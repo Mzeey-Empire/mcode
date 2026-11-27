@@ -1,4 +1,4 @@
-import { useId, type Ref } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { FieldError } from "@/components/ui/field-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +12,8 @@ interface NewProjectFormProps {
   readonly nameFieldRef?: Ref<HTMLInputElement>;
   /** Freezes the values while the move runs. They stay at full strength: the form is the record of what is moving. */
   readonly locked: boolean;
+  /** An error about the Location itself, shown under it. While it shows, the field takes the error state. */
+  readonly locationNotice?: ReactNode;
   readonly onChange: (values: NewProjectValues) => void;
 }
 
@@ -22,7 +24,7 @@ interface NewProjectFormProps {
 const LOCKED_FIELD_CLASS = "read-only:bg-field read-only:hover:border-control-border";
 
 /** Name and Location for a project that does not exist yet. */
-export function NewProjectForm({ values, messages, nameFieldRef, locked, onChange }: NewProjectFormProps) {
+export function NewProjectForm({ values, messages, nameFieldRef, locked, locationNotice, onChange }: NewProjectFormProps) {
   const nameId = useId();
   const locationId = useId();
   const nameErrorId = `${nameId}-error`;
@@ -60,7 +62,7 @@ export function NewProjectForm({ values, messages, nameFieldRef, locked, onChang
             autoComplete="off"
             readOnly={locked}
             className={lockedFieldClass}
-            aria-invalid={messages.location !== null || undefined}
+            aria-invalid={messages.location !== null || Boolean(locationNotice) || undefined}
             aria-describedby={messages.location === null ? undefined : locationErrorId}
             onChange={(event) => onChange({ ...values, location: event.target.value })}
           />
@@ -68,6 +70,7 @@ export function NewProjectForm({ values, messages, nameFieldRef, locked, onChang
         </div>
         {messages.location === null ? null : <FieldError id={locationErrorId}>{messages.location}</FieldError>}
       </div>
+      {locationNotice}
     </div>
   );
 }
