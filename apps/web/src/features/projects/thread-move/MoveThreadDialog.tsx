@@ -146,9 +146,21 @@ interface MoveThreadDialogViewProps {
   readonly preflight: MovePreflightState;
 }
 
+type TargetPicker = "workspace" | "target" | "baseBranch";
+type TargetPickerOpenChange = (picker: TargetPicker, open: boolean) => void;
+
 function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewProps) {
   const headingId = useId();
   const [chooserOpen, setChooserOpen] = useState(false);
+  const [openTargetPickers, setOpenTargetPickers] = useState<ReadonlySet<TargetPicker>>(() => new Set());
+  const onPickerOpenChange: TargetPickerOpenChange = (picker, open) => {
+    setOpenTargetPickers((current) => {
+      const next = new Set(current);
+      if (open) next.add(picker);
+      else next.delete(picker);
+      return next;
+    });
+  };
   const { picked, moving } = flow;
   const popupRef = useRef<HTMLDivElement>(null);
   // The Move button holds focus when pressed and leaves with the buttons. Without a handoff, focus falls to the
@@ -176,24 +188,31 @@ function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewPr
             projectName={picked?.name}
             prefix="Move to"
             suffix=""
-            pick={{ selectedWorkspaceId: picked?.id ?? null, onSelect: flow.pick, onOpenChange: setChooserOpen, disabled: moving || flow.failure?.unconfirmed }}
+            pick={{
+              selectedWorkspaceId: picked?.id ?? null,
+              onSelect: (workspace) => { setOpenTargetPickers(new Set()); flow.pick(workspace); },
+              onOpenChange: setChooserOpen,
+              disabled: moving || flow.failure?.unconfirmed,
+            }}
           />
         </DialogHeader>
         <MoveDialogBody busy={moving}>
-          <MoveBody flow={flow} preflight={preflight} />
+          <MoveBody flow={flow} preflight={preflight} onPickerOpenChange={onPickerOpenChange} />
         </MoveDialogBody>
-        <MoveFooter flow={flow} preflight={preflight} chooserOpen={chooserOpen} />
+        <MoveFooter flow={flow} preflight={preflight} pickerOpen={chooserOpen || openTargetPickers.size > 0} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePreflightState }) {
+function MoveBody({ flow, preflight, onPickerOpenChange }: {
+  flow: MoveFlow; preflight: MovePreflightState; onPickerOpenChange: TargetPickerOpenChange;
+}) {
   const { picked, failure, moving } = flow;
   if (!picked && !failure) return null;
   return (
     <div className="grid gap-4">
-      {picked ? <MoveTargetRail workspace={picked} target={flow.target} locked={moving} /> : null}
+      {picked ? <MoveTargetRail workspace={picked} target={flow.target} locked={moving} onPickerOpenChange={onPickerOpenChange} /> : null}
       {picked && preflight.read.status === "failed" ? <PreflightFailedNotice onRetry={preflight.retry} /> : null}
       {failure ? (
         <Notice
@@ -208,7 +227,7 @@ function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePrefligh
   );
 }
 
-function MoveFooter({ flow, preflight, chooserOpen }: { flow: MoveFlow; preflight: MovePreflightState; chooserOpen: boolean }) {
+function MoveFooter({ flow, preflight, pickerOpen }: { flow: MoveFlow; preflight: MovePreflightState; pickerOpen: boolean }) {
   const { picked, moving, failure } = flow;
   if (failure?.unconfirmed) return <DialogFooter showCloseButton />;
   const retrying = failure !== null && picked !== undefined;
@@ -217,7 +236,7 @@ function MoveFooter({ flow, preflight, chooserOpen }: { flow: MoveFlow; prefligh
     <MoveDialogFooter status={moving ? <MovingStatus /> : null}>
       <FilesNote preflight={preflightOf(preflight.read)} show={picked !== undefined && failure === null} />
       <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
-      <MoveSubmitButton retrying={retrying} disabled={!ready || chooserOpen} onClick={flow.move} />
+      <MoveSubmitButton retrying={retrying} disabled={!ready || pickerOpen} onClick={flow.move} />
     </MoveDialogFooter>
   );
 }
@@ -236,7 +255,9 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
  * name a destination the thread is not going to. A disabled fieldset locks the menus; its buttons would fade as
  * disabled, and a rail that fades mid-move reads as broken, so the fade is cancelled.
  */
-function MoveTargetRail({ workspace, target, locked }: { workspace: Workspace; target: MoveTargetState; locked: boolean }) {
+function MoveTargetRail({ workspace, target, locked, onPickerOpenChange }: {
+  workspace: Workspace; target: MoveTargetState; locked: boolean; onPickerOpenChange: TargetPickerOpenChange;
+}) {
   return (
     <fieldset
       disabled={locked}
@@ -250,12 +271,13 @@ function MoveTargetRail({ workspace, target, locked }: { workspace: Workspace; t
         folder={basename(workspace.path)}
         unavailable={target.unavailable}
         onModeChange={target.setMode}
+        onOpenChange={(open) => onPickerOpenChange("workspace", open)}
         side="bottom"
       />
       {workspace.is_git_repo && target.mode === "direct" ? <LocalBranchLabel workspaceId={workspace.id} /> : null}
       {workspace.is_git_repo && target.mode !== "direct" ? (
         <div className="ml-auto flex min-w-0 items-center gap-1">
-          <TargetTriggers selection={target.selection} side="bottom" />
+          <TargetTriggers selection={target.selection} side="bottom" onOpenChange={onPickerOpenChange} />
         </div>
       ) : null}
     </fieldset>
