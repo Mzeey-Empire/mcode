@@ -272,8 +272,8 @@ function MoveThreadDialogView({ title, flow, preflight, newProject }: MoveThread
           {intoNewProject
             ? <NewProjectBody newProject={newProject} preflight={preflight} moving={moving} nameFieldRef={nameFieldRef} />
             : <ExistingProjectBody picked={picked} flow={flow} preflight={preflight} onPickerOpenChange={onPickerOpenChange} />}
+          <MoveFooter flow={flow} preflight={preflight} chooserOpen={chooserOpen} targetPickerOpen={openTargetPickers.size > 0} newProject={newProject} />
         </MoveDialogBody>
-        <MoveFooter flow={flow} preflight={preflight} chooserOpen={chooserOpen || openTargetPickers.size > 0} newProject={newProject} />
       </DialogContent>
     </Dialog>
   );
@@ -314,6 +314,7 @@ interface NewProjectBodyProps {
 /** What the folder check found: the threads that move along, or that the check failed. */
 function FolderCheckNotice({ newProject, preflight }: { newProject: NewProjectMove; preflight: MovePreflightState }) {
   const { sharers, busy } = newProject;
+  if (newProject.retryLookup) return <PreflightFailedNotice onRetry={newProject.retryLookup} />;
   if (preflight.read.status === "failed") return <PreflightFailedNotice onRetry={preflight.retry} />;
   // When the only other thread is the busy one, its own notice already says everything the sharers notice would.
   const shown = sharers !== null && !(sharers.count === 1 && busy !== null && !busy.isOpenThread);
@@ -354,10 +355,11 @@ interface MoveFooterProps {
   readonly flow: MoveFlow;
   readonly preflight: MovePreflightState;
   readonly chooserOpen: boolean;
+  readonly targetPickerOpen: boolean;
   readonly newProject: NewProjectMove;
 }
 
-function MoveFooter({ flow, preflight, chooserOpen, newProject }: MoveFooterProps) {
+function MoveFooter({ flow, preflight, chooserOpen, targetPickerOpen, newProject }: MoveFooterProps) {
   if (flow.destination === "new-project") return <NewProjectFooter newProject={newProject} chooserOpen={chooserOpen} />;
   const { picked, moving, failure } = flow;
   if (failure?.unconfirmed) return <DialogFooter showCloseButton />;
@@ -367,7 +369,7 @@ function MoveFooter({ flow, preflight, chooserOpen, newProject }: MoveFooterProp
     <MoveDialogFooter status={moving ? <MovingStatus /> : null}>
       <FilesNote preflight={preflightOf(preflight.read)} show={picked !== undefined && failure === null} />
       <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
-      <MoveSubmitButton retrying={retrying} disabled={!ready || chooserOpen} onClick={flow.move} />
+      <MoveSubmitButton retrying={retrying} disabled={!ready || chooserOpen || targetPickerOpen} onClick={flow.move} />
     </MoveDialogFooter>
   );
 }
