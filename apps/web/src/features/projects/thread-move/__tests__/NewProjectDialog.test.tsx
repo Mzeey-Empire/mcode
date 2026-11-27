@@ -735,13 +735,17 @@ describe("New project from this folder", () => {
         await settle();
         expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
         const previousStatus = useConnectionStore.getState().status;
-        vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValueOnce(frame(4, FAILED_RESULT));
+        const read = vi.mocked(mockTransport.readWorkspaceMoveStatus);
+        let finishRead: (result: WorkspaceMoveFrame) => void = () => {};
+        read.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
 
         try {
           await act(async () => {
             useConnectionStore.setState({ status: "connecting" });
             useConnectionStore.setState({ status: "connected" });
           });
+          expect(read.mock.calls.filter(([input]) => "operationId" in input)).toHaveLength(4);
+          await act(async () => finishRead(frame(4, FAILED_RESULT)));
           vi.useRealTimers();
           expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
         } finally {
