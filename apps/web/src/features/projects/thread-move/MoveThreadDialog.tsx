@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { Clock3, FolderInput, FolderPlus, GitBranch, InboxIcon, RotateCcw } from "lucide-react";
 import type { ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
 import type { Workspace } from "@mcode/contracts/models/workspace";
@@ -228,15 +228,20 @@ function MoveThreadDialogView({ title, flow, preflight, newProject }: MoveThread
   const picked = intoNewProject ? undefined : flow.picked;
   const moving = flow.moving || newProject.run.kind === "moving";
   const popupRef = useRef<HTMLDivElement>(null);
+  const nameFieldRef = useRef<HTMLInputElement>(null);
   // The Move button holds focus when pressed and leaves with the buttons. Without a handoff, focus falls to the
   // page behind the dialog.
   useEffect(() => {
     if (moving) popupRef.current?.focus();
   }, [moving]);
+  // With no project to pick, the form is the only task. Otherwise focus stays on the dialog itself: the first
+  // control is the project slot, and focusing it would draw its ring and open its tooltip over the thread title.
+  const initialFocus = () => (intoNewProject && !moving ? nameFieldRef.current : null) ?? popupRef.current ?? false;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !moving) closeMoveThreadDialog(); }}>
       <DialogContent
         ref={popupRef}
+        initialFocus={initialFocus}
         aria-labelledby={headingId}
         showCloseButton={!moving}
         className={MOVE_DIALOG_CLASS}
@@ -267,7 +272,7 @@ function MoveThreadDialogView({ title, flow, preflight, newProject }: MoveThread
         </DialogHeader>
         <MoveDialogBody busy={moving}>
           {intoNewProject
-            ? <NewProjectBody newProject={newProject} moving={moving} />
+            ? <NewProjectBody newProject={newProject} moving={moving} nameFieldRef={nameFieldRef} />
             : <ExistingProjectBody picked={picked} flow={flow} preflight={preflight} onPickerOpenChange={onPickerOpenChange} />}
         </MoveDialogBody>
         <MoveFooter flow={flow} preflight={preflight} chooserOpen={chooserOpen || openTargetPickers.size > 0} newProject={newProject} />
@@ -305,7 +310,7 @@ function ExistingProjectBody({ picked, flow, preflight, onPickerOpenChange }: {
  * The new project's form and what to tell the user around it, in the order the prototype stacks them: the fields,
  * then why the move waits, then how a failed move ended, then who else moves along.
  */
-function NewProjectBody({ newProject, moving }: { newProject: NewProjectMove; moving: boolean }) {
+function NewProjectBody({ newProject, moving, nameFieldRef }: { newProject: NewProjectMove; moving: boolean; nameFieldRef: Ref<HTMLInputElement> }) {
   const { run, values, sharers, busy } = newProject;
   const failure = run.kind === "failed" || run.kind === "rollback-pending" ? run : null;
   // When the only other thread is the busy one, its own notice already says everything the sharers notice would.
@@ -316,6 +321,7 @@ function NewProjectBody({ newProject, moving }: { newProject: NewProjectMove; mo
         <NewProjectForm
           values={values}
           initGit={newProject.initGit}
+          nameFieldRef={nameFieldRef}
           messages={newProject.messages}
           locked={moving}
           onChange={newProject.setValues}
