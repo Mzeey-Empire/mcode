@@ -240,6 +240,7 @@ function MoveTargetRail({ workspace, target, locked }: { workspace: Workspace; t
       data-testid="move-target-rail"
       className="flex min-w-0 items-center gap-1 rounded-xl bg-field px-2 py-0.5 [&_button:disabled]:opacity-100"
     >
+      {/* Its menus open downward: the rail sits under the 'Move to' heading, which an upward menu would cover. */}
       <WorkspaceTargetMenu
         mode={target.mode}
         isGitRepo={workspace.is_git_repo}
