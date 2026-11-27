@@ -231,8 +231,11 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
   );
 }
 
-// A disabled fieldset locks the rail's menus; its buttons would fade as disabled, but a rail that
-// fades mid-move reads as broken, so the fade is cancelled and the rail only stops answering.
+/**
+ * The request captured the target when Move was pressed, so the rail is locked while it runs: a changed rail would
+ * name a destination the thread is not going to. A disabled fieldset locks the menus; its buttons would fade as
+ * disabled, and a rail that fades mid-move reads as broken, so the fade is cancelled.
+ */
 function MoveTargetRail({ workspace, target, locked }: { workspace: Workspace; target: MoveTargetState; locked: boolean }) {
   return (
     <fieldset
