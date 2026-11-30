@@ -3,6 +3,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { FieldError } from "@/components/ui/field-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 import { FolderBrowseButton } from "./FolderBrowseButton";
 import type { FieldMessages, NewProjectValues } from "./new-project-fields";
 
@@ -11,20 +12,26 @@ interface NewProjectFormProps {
   readonly initGit: boolean;
   readonly messages: FieldMessages;
   readonly nameFieldRef?: Ref<HTMLInputElement>;
-  /** Locks every control while the move runs. */
+  /** Freezes the values while the move runs. They stay at full strength: the form is the record of what is moving. */
   readonly locked: boolean;
   readonly onChange: (values: NewProjectValues) => void;
   readonly onInitGitChange: (initGit: boolean) => void;
 }
 
+/** A frozen text field: no fill and no hover edge, so it reads as a value, not a control. */
+const LOCKED_FIELD_CLASS = "read-only:bg-transparent read-only:hover:border-control-border";
+
+/** Name, Location and the git choice for a project that does not exist yet. */
 export function NewProjectForm({ values, initGit, messages, nameFieldRef, locked, onChange, onInitGitChange }: NewProjectFormProps) {
   const nameId = useId();
   const locationId = useId();
   const gitId = useId();
   const nameErrorId = `${nameId}-error`;
   const locationErrorId = `${locationId}-error`;
+  // Read-only, not disabled: a disabled control fades to half strength, which would make the values being moved look unavailable.
+  const lockedFieldClass = locked ? LOCKED_FIELD_CLASS : undefined;
   return (
-    <fieldset disabled={locked} className="grid min-w-0 gap-4">
+    <div className="grid min-w-0 gap-4">
       <div className="grid gap-1.5">
         <Label htmlFor={nameId} className="text-caption text-muted">Name</Label>
         <Input
@@ -35,6 +42,8 @@ export function NewProjectForm({ values, initGit, messages, nameFieldRef, locked
           placeholder="Project name"
           spellCheck={false}
           autoComplete="off"
+          readOnly={locked}
+          className={lockedFieldClass}
           aria-invalid={messages.name !== null || undefined}
           aria-describedby={messages.name === null ? undefined : nameErrorId}
           onChange={(event) => onChange({ ...values, name: event.target.value })}
@@ -50,19 +59,20 @@ export function NewProjectForm({ values, initGit, messages, nameFieldRef, locked
             value={values.location}
             spellCheck={false}
             autoComplete="off"
-            className="min-w-0 flex-1 font-code text-caption"
+            readOnly={locked}
+            className={cn("min-w-0 flex-1 font-code text-caption", lockedFieldClass)}
             aria-invalid={messages.location !== null || undefined}
             aria-describedby={messages.location === null ? undefined : locationErrorId}
             onChange={(event) => onChange({ ...values, location: event.target.value })}
           />
-          <FolderBrowseButton startPath={values.location} disabled={locked} onPick={(location) => onChange({ ...values, location })} />
+          {locked ? null : <FolderBrowseButton startPath={values.location} onPick={(location) => onChange({ ...values, location })} />}
         </div>
         {messages.location === null ? null : <FieldError id={locationErrorId}>{messages.location}</FieldError>}
       </div>
       <div className="flex items-center gap-2">
-        <Checkbox id={gitId} checked={initGit} aria-labelledby={`${gitId}-label`} onCheckedChange={(checked) => onInitGitChange(checked)} />
+        <Checkbox id={gitId} checked={initGit} readOnly={locked} aria-labelledby={`${gitId}-label`} onCheckedChange={(checked) => onInitGitChange(checked)} />
         <Label id={`${gitId}-label`} htmlFor={gitId} className="text-body-small font-normal">Start a git repo</Label>
       </div>
-    </fieldset>
+    </div>
   );
 }

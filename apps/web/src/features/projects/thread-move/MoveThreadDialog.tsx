@@ -396,7 +396,7 @@ function NewProjectFooter({ newProject, chooserOpen }: { newProject: NewProjectM
   const retrying = run.kind === "failed";
   return (
     <DialogFooter>
-      <Button type="button" variant="outline" disabled={moving} onClick={closeMoveThreadDialog}>Cancel</Button>
+      <MoveCancelButton moving={moving} retrying={retrying} />
       <Button type="button" loading={moving} disabled={!newProject.canCreate || chooserOpen} onClick={newProject.create}>
         {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderPlus aria-hidden data-icon="inline-start" />}
         {moving ? "Moving…" : retrying ? "Try again" : "Create project"}

@@ -92,7 +92,6 @@ function FolderBrowser({ startPath, onPick }: FolderBrowserProps) {
 
 interface FolderBrowseButtonProps {
   readonly startPath: string;
-  readonly disabled: boolean;
   readonly onPick: (path: string) => void;
 }
 
@@ -100,7 +99,7 @@ interface FolderBrowseButtonProps {
  * "Browse…" beside the Location. Electron has a native folder dialog, so it opens that, as Add project does. A browser
  * has none, so it opens the server's folder browser in a popover over the dialog.
  */
-export function FolderBrowseButton({ startPath, disabled, onPick }: FolderBrowseButtonProps) {
+export function FolderBrowseButton({ startPath, onPick }: FolderBrowseButtonProps) {
   const [open, setOpen] = useState(false);
   const bridge = window.desktopBridge;
   const face = (
@@ -114,11 +113,11 @@ export function FolderBrowseButton({ startPath, disabled, onPick }: FolderBrowse
       const path = await bridge.showOpenDialog({ title: "Choose where the project goes" });
       if (path) onPick(path);
     };
-    return <Button type="button" variant="outline" disabled={disabled} onClick={() => void chooseNatively()}>{face}</Button>;
+    return <Button type="button" variant="outline" onClick={() => void chooseNatively()}>{face}</Button>;
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<Button type="button" variant="outline" disabled={disabled}>{face}</Button>} />
+      <PopoverTrigger render={<Button type="button" variant="outline">{face}</Button>} />
       <PopoverContent role="dialog" aria-label="Choose a folder" side="top" align="end" sideOffset={8} className={PICKER_PANEL_CLASS}>
         <FolderBrowser
           startPath={startPath.trim() || "~"}

@@ -45,25 +45,22 @@ export function SharersNotice({ titles, count }: { readonly titles: readonly str
 
 /** Shown when the move was started but nothing could say how it ended. */
 export function ResultUnknownNotice() {
-  return <Notice tone="error" title="Couldn't get the result of the move. Check the sidebar to see where the thread is." />;
+  return <Notice appearance="inline" tone="error" title="Couldn't get the result of the move" detail="Check the sidebar to see where the thread is." />;
 }
 
 export type FolderMoveFailure = Extract<NewProjectRun, { kind: "failed" | "rollback-pending" }>;
 
 const FILE_IN_USE = /EBUSY|EPERM|EACCES|resource busy|permission denied|being used by another process/i;
 
-function stillInNoProject(threadCount: number): string {
-  return threadCount > 1 ? "the threads are still in No project" : "the thread is still in No project";
-}
-
 function unconfirmedDetail(threadCount: number): string {
-  return `Mcode could not confirm the move. ${threadCount > 1 ? "The threads stay" : "The thread stays"} in No project here until Mcode hears that it moved.`;
+  return `No answer came back. ${threadCount > 1 ? "The threads stay" : "The thread stays"} in No project here until Mcode hears how the move ended.`;
 }
 
+/** What the user can still rely on, then the one thing to do. A failed move was rolled back, so the files never left. */
 function failedDetail(failure: Extract<FolderMoveFailure, { kind: "failed" }>, threadCount: number): string {
   if (failure.outcome === "unconfirmed") return unconfirmedDetail(threadCount);
   const hint = FILE_IN_USE.test(failure.error) ? "Close any app using files in the folder, then try again." : "Try again in a moment.";
-  return `Nothing changed: ${stillInNoProject(threadCount)}. ${hint}`;
+  return `Your files are still in the old folder. ${hint}`;
 }
 
 function rollbackPendingDetail(folder: string | null): ReactNode {
@@ -71,7 +68,7 @@ function rollbackPendingDetail(folder: string | null): ReactNode {
     <>
       Mcode couldn't put the folder back.{" "}
       {folder === null ? null : <>Your files are in <BreakablePath path={folder} className="text-ink" />. </>}
-      The threads in this folder can't run until Mcode finishes; it will try again when it restarts.
+      The threads in this folder can't run until then. Mcode tries again when it restarts.
     </>
   );
 }
@@ -84,9 +81,13 @@ interface MoveFailureNoticeProps {
   readonly threadCount: number;
 }
 
-/** What went wrong with the folder move, what is left where, and the server's own words behind a disclosure. */
+function failureTitle(failure: FolderMoveFailure, projectName: string): string {
+  if (failure.kind === "failed" && failure.outcome === "unconfirmed") return "Couldn't confirm the move";
+  return projectName === "" ? "Couldn't move the folder" : `Couldn't move the folder to ${projectName}`;
+}
+
+/** What went wrong with the folder move, what is left where, and the server's own words behind Details. */
 export function MoveFailureNotice({ failure, projectName, threadCount }: MoveFailureNoticeProps) {
-  const title = projectName === "" ? "Couldn't move the folder" : `Couldn't move the folder to ${projectName}`;
   const detail = failure.kind === "failed" ? failedDetail(failure, threadCount) : rollbackPendingDetail(failure.folder);
-  return <Notice tone="error" title={title} detail={detail} more={failure.error} />;
+  return <Notice appearance="inline" tone="error" title={failureTitle(failure, projectName)} detail={detail} more={failure.error} />;
 }

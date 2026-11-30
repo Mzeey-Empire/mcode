@@ -342,7 +342,7 @@ describe("MoveThreadDialog", () => {
       await pickProject(user, "alpha");
 
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("Couldn't check this thread's folder. Try again.");
+      expect(alert).toHaveTextContent("Couldn't check this thread's folder");
       expect(moveButton()).toBeDisabled();
 
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
@@ -358,7 +358,7 @@ describe("MoveThreadDialog", () => {
       const user = await openDialog();
       await pickProject(user, "alpha");
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder");
       expect(moveButton()).toBeDisabled();
     });
 
@@ -369,7 +369,7 @@ describe("MoveThreadDialog", () => {
 
       await user.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder");
       expect(mockTransport.readThreadMovePreflight).toHaveBeenCalledTimes(2);
       expect(moveButton()).toBeDisabled();
     });

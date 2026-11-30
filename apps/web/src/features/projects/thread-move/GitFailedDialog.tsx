@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { RotateCcw } from "lucide-react";
+import { InboxIcon, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
@@ -22,9 +22,10 @@ interface GitFailedDialogProps {
 }
 
 /**
- * Tells the user the project exists and the thread is in it, and that only git setup failed. That is a result to
- * acknowledge, not a question, so it is an alert dialog with Done as the next step and Retry git setup as the option.
- * A retry that works swaps the failure for a success line and leaves Done to close, so the user reads the outcome.
+ * The move dialog after the project exists and the thread is in it, with only git setup left to report. It keeps the
+ * move dialog's own header, now naming the project in ink because nothing is left to choose. Retry sits on the failure
+ * line, so Done stays the one primary action. A retry that works swaps the failure for a success line and leaves
+ * Done to close, so the user reads the outcome.
  */
 export function GitFailedDialog({ threadTitle, projectName, projectPath, git, onRetry, onDone }: GitFailedDialogProps) {
   const doneRef = useRef<HTMLButtonElement>(null);
@@ -36,18 +37,25 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onDone(); }}>
       <DialogContent role="alertdialog" className="sm:max-w-[50rem]">
-        <DialogHeader className="items-center text-center">
-          <DialogTitle className="text-xl tracking-[-0.02em] text-ink">Project created</DialogTitle>
-          <DialogDescription className="text-body-small">“{threadTitle}” now runs in the {projectName} project.</DialogDescription>
+        <DialogHeader className="min-w-0 items-center text-center">
+          <span className="flex max-w-full min-w-0 items-center gap-2 text-body-small text-muted">
+            <InboxIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="min-w-0 text-fade">{threadTitle}</span>
+          </span>
+          <DialogTitle className="max-w-full min-w-0 text-xl tracking-[-0.02em] text-ink">
+            Move to <span className="text-fade">{projectName}</span>
+          </DialogTitle>
+          <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
         </DialogHeader>
-        {git.kind === "started" ? <Notice tone="success" title="Git repo started" /> : <GitFailureNotice error={git.error} projectPath={projectPath} />}
+        <div className="grid gap-4">
+          <Notice appearance="inline" tone="success" title="Project created" detail="The thread now runs in it." />
+          {git.kind === "started" ? (
+            <Notice appearance="inline" tone="success" title="Git repo started" />
+          ) : (
+            <GitFailureNotice error={git.error} projectPath={projectPath} retrying={git.retrying} onRetry={onRetry} />
+          )}
+        </div>
         <DialogFooter>
-          {git.kind === "failed" ? (
-            <Button type="button" variant="outline" loading={git.retrying} onClick={onRetry}>
-              <RotateCcw aria-hidden data-icon="inline-start" />
-              Retry git setup
-            </Button>
-          ) : null}
           <Button ref={doneRef} type="button" onClick={onDone}>Done</Button>
         </DialogFooter>
       </DialogContent>
@@ -55,17 +63,26 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
   );
 }
 
-function GitFailureNotice({ error, projectPath }: { readonly error: string; readonly projectPath: string }) {
+interface GitFailureNoticeProps {
+  readonly error: string;
+  readonly projectPath: string;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}
+
+function GitFailureNotice({ error, projectPath, retrying, onRetry }: GitFailureNoticeProps) {
+  const reason = PERMISSION_DENIED.test(error) ? "Permission denied in" : "Git failed in";
   return (
     <Notice
+      appearance="inline"
       tone="error"
       title="Couldn't start a git repo"
       detail={
         <>
-          {PERMISSION_DENIED.test(error) ? "Permission was denied in the project folder. " : ""}
-          The project works without git. Check you can write to <BreakablePath path={projectPath} />, then retry, or run git init later.
+          {reason} <BreakablePath path={projectPath} className="text-ink" />. The project works without git.
         </>
       }
+      action={{ label: "Retry", onClick: onRetry, emphasis: "outline", loading: retrying, icon: <RotateCcw aria-hidden data-icon="inline-start" /> }}
       more={error}
     />
   );
