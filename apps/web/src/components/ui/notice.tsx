@@ -174,7 +174,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
         <InlineNoticeIcon tone={tone} busy={busy} />
         <div className="min-w-0 flex-1 text-body font-medium text-ink">{title}</div>
       </div>
-      {showDetail ? <div className="pl-6 text-body-small text-muted">{detail}</div> : null}
+      {showDetail ? <div className="pl-6 text-body-small text-pretty text-muted">{detail}</div> : null}
       {action || disclosure ? (
         <div className="flex items-center gap-3 pl-6">
           {action ? (
