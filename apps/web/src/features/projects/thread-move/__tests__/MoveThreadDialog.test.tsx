@@ -674,7 +674,7 @@ describe("MoveThreadDialog worktree targets", () => {
     await pickProject(user, "gitty");
     await chooseMode(user, "New worktree");
     await user.click(moveButton());
-    expect(await screen.findByRole("button", { name: "Moving…" })).toBeVisible();
+    expect(await screen.findByText("Moving the thread")).toBeVisible();
 
     expect(workspaceTrigger()).toBeDisabled();
     expect(screen.getByTestId("composer-branch-trigger")).toBeDisabled();
