@@ -143,7 +143,7 @@ describe("MoveThreadDialog", () => {
     await user.click(moveButton());
 
     expect(await screen.findByRole("button", { name: "Moving…" })).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.getByRole("button", { name: "Close dialog" })).toBeDisabled();
     expect(screen.getByTestId("new-thread-project-slot")).toBeDisabled();
     await user.keyboard("{Escape}");
@@ -153,9 +153,28 @@ describe("MoveThreadDialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("locks a git project's target rail while the move runs", async () => {
+    let finish: (result: ThreadMoveResult) => void = () => {};
+    vi.mocked(mockTransport.moveThreadToProject).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const user = await openDialog();
+    await pickProject(user, "gitty");
+    expect(screen.getByTestId("workspace-target-trigger")).toBeEnabled();
+
+    await user.click(moveButton());
+
+    await screen.findByRole("button", { name: "Moving…" });
+    expect(screen.getByTestId("workspace-target-trigger")).toBeDisabled();
+    expect(screen.getByTestId("workspace-target-trigger")).toHaveTextContent("Local");
+
+    await act(async () => finish({ status: "failed", cause: "other", error: "write failed" }));
+
+    await screen.findByRole("alert");
+    expect(screen.getByTestId("workspace-target-trigger")).toBeEnabled();
+  });
+
   it.each([
-    ["database-busy", "Mcode's database was busy, so nothing changed: the thread is still in No project and its files are untouched. Try again in a moment."],
-    ["other", "Nothing changed: the thread is still in No project and its files are untouched. Try again in a moment."],
+    ["database-busy", "Mcode's database was busy. Try again in a moment."],
+    ["other", "Try again in a moment."],
   ] as const)("explains a %s failure, discloses the raw error, and can retry", async (cause, detail) => {
     const raw = "The database write could not finish";
     vi.mocked(mockTransport.moveThreadToProject)
@@ -170,9 +189,10 @@ describe("MoveThreadDialog", () => {
     expect(alert).toHaveTextContent("Couldn't move the thread");
     expect(within(alert).getByText(detail)).toBeVisible();
     expect(screen.queryByText(raw)).toBeNull();
-    await user.click(within(alert).getByRole("button", { name: "Show details" }));
+    await user.click(within(alert).getByRole("button", { name: "Details" }));
     expect(screen.getByText(raw)).toBeVisible();
     expect(screen.getByTestId("move-target-rail")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -181,10 +201,10 @@ describe("MoveThreadDialog", () => {
   });
 
   it.each<[RefusedMove, string]>([
-    [{ status: "busy", reason: "running" }, "This thread is running."],
-    [{ status: "busy", reason: "needs-approval" }, "This thread needs approval."],
-    [{ status: "busy", reason: "background" }, "This thread has work running in the background."],
-  ])("shows %j as the failed state with its cause", async (refusal, cause) => {
+    [{ status: "busy", reason: "running" }, "This thread is running. You can move it once it stops."],
+    [{ status: "busy", reason: "needs-approval" }, "This thread needs approval. You can move it once you answer it."],
+    [{ status: "busy", reason: "background" }, "This thread has work running in the background. You can move it once that work stops."],
+  ])("shows %j as the failed state with its cause", async (refusal, detail) => {
     vi.mocked(mockTransport.moveThreadToProject).mockResolvedValue(refusal);
     const user = await openDialog();
     await pickProject(user, "alpha");
@@ -192,8 +212,8 @@ describe("MoveThreadDialog", () => {
     await user.click(moveButton());
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(cause);
-    expect(alert).toHaveTextContent("Nothing changed: the thread is still in No project.");
+    expect(within(alert).getByText(detail)).toBeVisible();
+    expect(alert).not.toHaveTextContent("Nothing changed");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     expect(useWorkspaceStore.getState().threads[0]?.workspace_id).toBe(HIDDEN.id);
   });
@@ -205,7 +225,7 @@ describe("MoveThreadDialog", () => {
 
     await user.click(moveButton());
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("That project is no longer in Mcode.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("That project is no longer in Mcode. Choose another project.");
     expect(screen.getByRole("heading", { name: "Move to a project" })).toBeVisible();
     expect(moveButton()).toHaveTextContent("Move thread");
     expect(moveButton()).toBeDisabled();
@@ -224,7 +244,7 @@ describe("MoveThreadDialog", () => {
     expect(alert).toHaveTextContent("Check the sidebar to see where the thread is.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.queryByText(raw)).toBeNull();
-    await user.click(within(alert).getByRole("button", { name: "Show details" }));
+    await user.click(within(alert).getByRole("button", { name: "Details" }));
     expect(screen.getByText(raw)).toBeVisible();
     await user.click(screen.getByRole("button", { name: /^Close$/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -240,7 +260,7 @@ describe("MoveThreadDialog", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Mcode could not confirm the move.");
     expect(alert).not.toHaveTextContent("Nothing changed");
-    await user.click(within(alert).getByRole("button", { name: "Show details" }));
+    await user.click(within(alert).getByRole("button", { name: "Details" }));
     expect(screen.getByText("socket closed")).toBeVisible();
   });
 
@@ -330,6 +350,25 @@ describe("MoveThreadDialog", () => {
       await pickProject(user, "alpha");
 
       expect(await screen.findByText("Old files deleted once unused")).toBeVisible();
+    });
+
+    it("shows only in the idle form, not while the move runs or after it fails", async () => {
+      filesPreflight({});
+      let fail: (result: ThreadMoveResult) => void = () => {};
+      vi.mocked(mockTransport.moveThreadToProject).mockReturnValue(new Promise((resolve) => { fail = resolve; }));
+      const user = await openDialog();
+      await pickProject(user, "alpha");
+      expect(await screen.findByText(/^Old files deleted/)).toBeVisible();
+
+      await user.click(moveButton());
+
+      await screen.findByRole("button", { name: "Moving…" });
+      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+
+      await act(async () => fail({ status: "failed", cause: "other", error: "write failed" }));
+
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(screen.queryByText(/Old files deleted/)).toBeNull();
     });
 
     it("says nothing when the old folder holds no files", async () => {

@@ -62,7 +62,7 @@ function ProjectSlot({ projectName, suffix, pick }: ProjectSlotProps) {
             type="button"
             data-testid="new-thread-project-slot"
             className={cn(
-              "flex min-w-0 border-b-2 border-dashed border-primary pb-0.5 text-primary transition-colors disabled:opacity-50 hover:border-primary/60 hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+              "flex min-w-0 border-b-2 border-dashed border-primary pb-0.5 text-primary transition-colors disabled:pointer-events-none hover:border-primary/60 hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
               !projectName && "px-1",
             )}
           >

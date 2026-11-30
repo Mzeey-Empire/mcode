@@ -33,35 +33,31 @@ interface MoveFailure {
   readonly retryable: boolean;
 }
 
-const NOTHING_CHANGED = "Nothing changed: the thread is still in No project.";
-
 function describeRefusal(result: Exclude<ThreadMoveResult, { status: "moved" }>): MoveFailure {
   switch (result.status) {
     case "busy":
       switch (result.reason) {
         case "running":
-          return { detail: `This thread is running. ${NOTHING_CHANGED} You can move it once it stops.`, raw: null, retryable: true };
+          return { detail: "This thread is running. You can move it once it stops.", raw: null, retryable: true };
         case "needs-approval":
-          return { detail: `This thread needs approval. ${NOTHING_CHANGED} You can move it once you answer it.`, raw: null, retryable: true };
+          return { detail: "This thread needs approval. You can move it once you answer it.", raw: null, retryable: true };
         case "background":
-          return { detail: `This thread has work running in the background. ${NOTHING_CHANGED} You can move it once that work stops.`, raw: null, retryable: true };
+          return { detail: "This thread has work running in the background. You can move it once that work stops.", raw: null, retryable: true };
         default:
           throw new Error(`Unhandled move block reason: ${result.reason satisfies never}`);
       }
     case "destination-missing":
-      return { detail: `That project is no longer in Mcode. ${NOTHING_CHANGED} Choose another project.`, raw: null, retryable: false };
+      return { detail: "That project is no longer in Mcode. Choose another project.", raw: null, retryable: false };
     case "not-no-project":
       return { detail: "This thread is no longer in No project, so there is nothing to move.", raw: null, retryable: false };
     case "unconfirmed":
       return { detail: "Check the sidebar to see where the thread is.", raw: result.error, retryable: false, unconfirmed: true };
-    case "failed": {
-      const why = result.cause === "database-busy" ? "Mcode's database was busy, so nothing changed" : "Nothing changed";
+    case "failed":
       return {
-        detail: `${why}: the thread is still in No project and its files are untouched. Try again in a moment.`,
+        detail: result.cause === "database-busy" ? "Mcode's database was busy. Try again in a moment." : "Try again in a moment.",
         raw: result.error,
         retryable: true,
       };
-    }
   }
 }
 
@@ -179,13 +175,21 @@ function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewPr
 }
 
 function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePreflightState }) {
-  const { picked, failure } = flow;
+  const { picked, failure, moving } = flow;
   if (!picked && !failure) return null;
   return (
     <div className="grid gap-4">
-      {picked ? <MoveTargetRail workspace={picked} /> : null}
+      {picked ? <MoveTargetRail workspace={picked} locked={moving} /> : null}
       {picked && preflight.read.status === "failed" ? <PreflightFailedNotice onRetry={preflight.retry} /> : null}
-      {failure ? <Notice tone="error" title={failure.unconfirmed ? "Couldn't confirm the move" : "Couldn't move the thread"} detail={failure.detail} more={failure.raw ?? undefined} /> : null}
+      {failure ? (
+        <Notice
+          appearance="inline"
+          tone="error"
+          title={failure.unconfirmed ? "Couldn't confirm the move" : "Couldn't move the thread"}
+          detail={failure.detail}
+          more={failure.raw ?? undefined}
+        />
+      ) : null}
     </div>
   );
 }
@@ -194,25 +198,38 @@ function MoveFooter({ flow, preflight, chooserOpen }: { flow: MoveFlow; prefligh
   const { picked, moving, failure } = flow;
   if (failure?.unconfirmed) return <DialogFooter showCloseButton />;
   const retrying = failure !== null && picked !== undefined;
+  // The dialog refuses to close mid-move, so a Cancel there would only look pressable.
   return (
     <DialogFooter>
-      <FilesNote preflight={preflightOf(preflight.read)} picked={picked !== undefined} />
-      <Button type="button" variant="outline" disabled={moving} onClick={closeMoveThreadDialog}>Cancel</Button>
-      <Button type="button" loading={moving} disabled={picked === undefined || chooserOpen || preflight.read.status !== "ready"} onClick={flow.move}>
-        {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderInput aria-hidden data-icon="inline-start" />}
-        {moving ? "Moving…" : retrying ? "Try again" : "Move thread"}
-      </Button>
+      {failure === null && !moving ? <FilesNote preflight={preflightOf(preflight.read)} picked={picked !== undefined} /> : null}
+      {moving ? null : <Button type="button" variant={retrying ? "ghost" : "outline"} onClick={closeMoveThreadDialog}>Cancel</Button>}
+      <MoveSubmitButton retrying={retrying} moving={moving} disabled={picked === undefined || chooserOpen || preflight.read.status !== "ready"} onClick={flow.move} />
     </DialogFooter>
+  );
+}
+
+function MoveSubmitButton({ retrying, moving, disabled, onClick }: { retrying: boolean; moving: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <Button type="button" loading={moving} disabled={disabled} onClick={onClick}>
+      {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderInput aria-hidden data-icon="inline-start" />}
+      {moving ? "Moving…" : retrying ? "Try again" : "Move thread"}
+    </Button>
   );
 }
 
 const keepLocal = () => undefined;
 
-function MoveTargetRail({ workspace }: { workspace: Workspace }) {
+// A disabled fieldset locks the rail's menus; its buttons would fade as disabled, but a rail that
+// fades mid-move reads as broken, so the fade is cancelled and the rail only stops answering.
+function MoveTargetRail({ workspace, locked }: { workspace: Workspace; locked: boolean }) {
   const branch = useDefaultBranchTarget(workspace.is_git_repo ? { workspaceId: workspace.id } : null);
   const label = branch ? newThreadTargetLabel({ mode: "direct", branch: branch.name }) : null;
   return (
-    <div data-testid="move-target-rail" className="flex min-w-0 items-center gap-1 rounded-xl bg-page px-2 py-0.5">
+    <fieldset
+      disabled={locked}
+      data-testid="move-target-rail"
+      className="flex min-w-0 items-center gap-1 rounded-xl bg-page px-2 py-0.5 [&_button:disabled]:opacity-100"
+    >
       <WorkspaceTargetMenu
         mode="direct"
         isGitRepo={workspace.is_git_repo}
@@ -226,7 +243,7 @@ function MoveTargetRail({ workspace }: { workspace: Workspace }) {
           <span className="min-w-0 text-fade">{targetLabelText(label)}</span>
         </span>
       ) : null}
-    </div>
+    </fieldset>
   );
 }
 
