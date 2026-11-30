@@ -61,9 +61,12 @@ function unconfirmedDetail(threadCount: number): string {
 
 const OLD_FOLDER = "Your files are still in the old folder.";
 
-/** A path on its own line, in ink and regular weight, so the user can read it whole and select it. */
+/**
+ * A path on its own line, so the user can read it whole and select it. It keeps the detail's colour: the code font
+ * already sets it apart, and in ink it outweighed the advice around it.
+ */
 function PathLine({ path }: { readonly path: string }) {
-  return <p className="text-ink select-text"><BreakablePath path={path} /></p>;
+  return <p className="select-text"><BreakablePath path={path} /></p>;
 }
 
 /**
@@ -81,7 +84,7 @@ function leftoverNote(copy: WorkspaceMoveCopyLeftover | null): ReactNode {
         <>
           <p>{OLD_FOLDER} Mcode couldn't delete the partial copy:</p>
           <PathLine path={copy.path} />
-          <p>Delete it to free up space.</p>
+          <p>Delete the partial copy to free up space.</p>
         </>
       );
     case "foreign-staging":

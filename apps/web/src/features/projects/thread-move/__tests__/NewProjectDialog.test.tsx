@@ -1054,7 +1054,7 @@ describe("New project from this folder", () => {
         expect(alert).toBeVisible();
         expect(within(alert).getByText("Your files are still in the old folder. Mcode couldn't delete the partial copy:")).toBeVisible();
         expect(pathLine(alert, path)).toBeVisible();
-        expect(within(alert).getByText("Delete it to free up space.")).toBeVisible();
+        expect(within(alert).getByText("Delete the partial copy to free up space.")).toBeVisible();
         expect(alert).not.toHaveTextContent("when it restarts");
       });
 
