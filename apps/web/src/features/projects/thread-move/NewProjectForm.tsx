@@ -3,8 +3,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { FieldError } from "@/components/ui/field-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { cn } from "@/lib/utils";
 import { FolderBrowseButton } from "./FolderBrowseButton";
+import { LocationInput } from "./LocationInput";
 import type { FieldMessages, NewProjectValues } from "./new-project-fields";
 
 interface NewProjectFormProps {
@@ -18,8 +18,11 @@ interface NewProjectFormProps {
   readonly onInitGitChange: (initGit: boolean) => void;
 }
 
-/** A frozen text field: no fill and no hover edge, so it reads as a value, not a control. */
-const LOCKED_FIELD_CLASS = "read-only:bg-transparent read-only:hover:border-control-border";
+/**
+ * A frozen text field keeps the idle field's fill, so locking changes nothing the eye can see. Only the hover edge
+ * goes, because an edge that answers the pointer says the field can be edited.
+ */
+const LOCKED_FIELD_CLASS = "read-only:bg-field read-only:hover:border-control-border";
 
 /** Name, Location and the git choice for a project that does not exist yet. */
 export function NewProjectForm({ values, initGit, messages, nameFieldRef, locked, onChange, onInitGitChange }: NewProjectFormProps) {
@@ -53,19 +56,19 @@ export function NewProjectForm({ values, initGit, messages, nameFieldRef, locked
       <div className="grid gap-1.5">
         <Label htmlFor={locationId} className="text-caption text-muted">Location</Label>
         <div className="flex items-start gap-2">
-          <Input
+          <LocationInput
             id={locationId}
             size="compact"
             value={values.location}
             spellCheck={false}
             autoComplete="off"
             readOnly={locked}
-            className={cn("min-w-0 flex-1 font-code text-caption", lockedFieldClass)}
+            className={lockedFieldClass}
             aria-invalid={messages.location !== null || undefined}
             aria-describedby={messages.location === null ? undefined : locationErrorId}
             onChange={(event) => onChange({ ...values, location: event.target.value })}
           />
-          {locked ? null : <FolderBrowseButton startPath={values.location} onPick={(location) => onChange({ ...values, location })} />}
+          <FolderBrowseButton disabled={locked} startPath={values.location} onPick={(location) => onChange({ ...values, location })} />
         </div>
         {messages.location === null ? null : <FieldError id={locationErrorId}>{messages.location}</FieldError>}
       </div>

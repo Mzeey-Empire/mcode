@@ -392,14 +392,14 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
 
 function NewProjectFooter({ newProject, chooserOpen }: { newProject: NewProjectMove; chooserOpen: boolean }) {
   const { run } = newProject;
-  const moving = run.kind === "moving";
+  if (run.kind === "moving") return <MovingStatusFooter />;
   const retrying = run.kind === "failed";
   return (
     <DialogFooter>
-      <MoveCancelButton moving={moving} retrying={retrying} />
-      <Button type="button" loading={moving} disabled={!newProject.canCreate || chooserOpen} onClick={newProject.create}>
+      <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
+      <Button type="button" disabled={!newProject.canCreate || chooserOpen} onClick={newProject.create}>
         {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderPlus aria-hidden data-icon="inline-start" />}
-        {moving ? "Moving…" : retrying ? "Try again" : "Create project"}
+        {retrying ? "Try again" : "Create project"}
       </Button>
     </DialogFooter>
   );

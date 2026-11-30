@@ -69,12 +69,14 @@ async function openNewProject(): Promise<UserEvent> {
   return user;
 }
 
-/** The dialog that reports a created project: it keeps the move dialog's "Move to <project>" heading. */
-const GIT_DIALOG = { name: /^Move to / } as const;
+/** The dialog that reports a created project: it reads "Moved to <project>". */
+const GIT_DIALOG = { name: /^Moved to / } as const;
 
 const nameField = () => screen.getByRole("textbox", { name: "Name" });
 const locationField = () => screen.getByRole("textbox", { name: "Location" });
-const createButton = () => screen.getByRole("button", { name: /^(Create project|Try again|Moving…)$/ });
+const createButton = () => screen.getByRole("button", { name: /^(Create project|Try again)$/ });
+/** The footer's status while a move runs, in place of every button. */
+const movingStatus = () => screen.getByText("Moving the thread");
 
 async function retype(user: UserEvent, field: HTMLElement, text: string): Promise<void> {
   await user.clear(field);
@@ -121,10 +123,10 @@ describe("New project from this folder", () => {
       expect(locationField()).toHaveValue("~/src");
       expect(screen.getByRole("checkbox", { name: "Start a git repo" })).not.toBeChecked();
       expect(createButton()).toBeEnabled();
-      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+      expect(screen.queryByText(/Old folder kept/)).toBeNull();
     });
 
-    it("sends the typed values and the git choice, shows Moving…, and closes once the project exists", async () => {
+    it("sends the typed values and the git choice, shows the moving status, and closes once the project exists", async () => {
       const user = await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
       await retype(user, nameField(), "wal-notes");
@@ -134,13 +136,14 @@ describe("New project from this folder", () => {
       await startMove(user);
 
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes", initGit: true });
-      expect(createButton()).toHaveTextContent("Moving…");
+      expect(movingStatus()).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^(Create project|Try again)$/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Close dialog" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Close dialog" })).toBeNull();
       expect(nameField()).toHaveAttribute("readonly");
       expect(nameField()).toBeEnabled();
       expect(locationField()).toHaveAttribute("readonly");
-      expect(screen.queryByRole("button", { name: "Browse…" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Browse…" })).toBeDisabled();
       const git = screen.getByRole("checkbox", { name: "Start a git repo" });
       expect(git).toBeEnabled();
       await user.click(git);
@@ -469,12 +472,12 @@ describe("New project from this folder", () => {
 
       push(frame(3, gitFailed()));
 
-      const alert = await screen.findByRole("alertdialog", { name: "Move to sqlite-wal-vs-rollback" });
+      const alert = await screen.findByRole("alertdialog", { name: "Moved to sqlite-wal-vs-rollback" });
       expect(alert).toHaveTextContent("SQLite WAL vs rollback journal");
       expect(within(alert).getByText("Project created")).toBeVisible();
       expect(within(alert).getByText("The thread now runs in it.")).toBeVisible();
       expect(within(alert).getByRole("alert")).toHaveTextContent("Couldn't start a git repo");
-      expect(within(alert).getByRole("alert")).toHaveTextContent("Permission denied in ~/src/sqlite-wal-vs-rollback. The project works without git.");
+      expect(within(alert).getByRole("alert")).toHaveTextContent("Mcode can't write to ~/src/sqlite-wal-vs-rollback. Check the folder's permissions, then retry. The project works without git.");
       expect(useSidebarUiStore.getState().expandedProjects.has(HIDDEN.id)).toBe(true);
     });
 
@@ -510,7 +513,7 @@ describe("New project from this folder", () => {
       await waitFor(() => expect(within(alert).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-busy"));
       await user.click(within(alert).getByRole("button", { name: "Details" }));
       expect(within(alert).getByText("git: not found")).toBeVisible();
-      expect(within(alert).getByRole("alert")).toHaveTextContent("Git failed in ~/src/sqlite-wal-vs-rollback. The project works without git.");
+      expect(within(alert).getByRole("alert")).toHaveTextContent("Git couldn't start a repo in ~/src/sqlite-wal-vs-rollback. The project works without git.");
       expect(alert).toBeVisible();
     });
 
@@ -538,12 +541,12 @@ describe("New project from this folder", () => {
       expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenNthCalledWith(2, { operationId: OPERATION });
     });
 
-    it("opens on Moving… for a thread whose move is still running", async () => {
+    it("opens on the moving status for a thread whose move is still running", async () => {
       vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValue(frame(1));
 
       await openDialog();
 
-      expect(await screen.findByRole("button", { name: "Moving…" })).toBeVisible();
+      expect(await screen.findByText("Moving the thread")).toBeVisible();
       expect(screen.getByRole("heading", { name: "Move to a new project" })).toBeVisible();
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     });
@@ -561,7 +564,7 @@ describe("New project from this folder", () => {
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
 
       await act(async () => endLookup(frame(1)));
-      expect(createButton()).toHaveTextContent("Moving…");
+      expect(movingStatus()).toBeVisible();
       push(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" }));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
@@ -588,7 +591,7 @@ describe("New project from this folder", () => {
         expect(read.mock.calls).toEqual(Array.from({ length: 3 }, () => [{ threadId: THREAD.id }]));
         expect(screen.getByText("Couldn't check this thread's folder")).toBeVisible();
         await act(async () => { screen.getByRole("button", { name: "Retry" }).click(); });
-        expect(createButton()).toHaveTextContent("Moving…");
+        expect(movingStatus()).toBeVisible();
       } finally {
         vi.useRealTimers();
       }
@@ -612,7 +615,7 @@ describe("New project from this folder", () => {
       await act(async () => answerStatus(frame(1)));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
-      expect(screen.queryByRole("button", { name: "Moving…" })).toBeNull();
+      expect(screen.queryByText("Moving the thread")).toBeNull();
     });
 
     describe("when the status read fails", () => {
@@ -638,15 +641,15 @@ describe("New project from this folder", () => {
         vi.useRealTimers();
       });
 
-      it("ends Moving… with the sidebar notice and an enabled Close once every read has failed", async () => {
+      it("ends the moving status with the sidebar notice and an enabled Close once every read has failed", async () => {
         await startWithFailingStatusRead([]);
-        expect(createButton()).toHaveTextContent("Moving…");
+        expect(movingStatus()).toBeVisible();
 
         await settle();
 
         expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
         expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
-        expect(screen.queryByRole("button", { name: "Moving…" })).toBeNull();
+        expect(screen.queryByText("Moving the thread")).toBeNull();
         expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
         expect(screen.getByRole("button", { name: "Close dialog" })).toBeEnabled();
         expect(vi.mocked(mockTransport.readWorkspaceMoveStatus).mock.calls.filter(([input]) => "operationId" in input)).toHaveLength(3);
@@ -700,7 +703,7 @@ describe("New project from this folder", () => {
 
         await settle();
 
-        expect(createButton()).toHaveTextContent("Moving…");
+        expect(movingStatus()).toBeVisible();
         expect(screen.queryByText(/Couldn't get the result of the move/)).toBeNull();
       });
     });
@@ -712,7 +715,7 @@ describe("New project from this folder", () => {
 
       act(() => pushEmitter.emit("workspace.move.progress", { ...frame(9, { status: "created", workspaceId: "ws-other" }), operationId: "op-other" }));
 
-      expect(createButton()).toHaveTextContent("Moving…");
+      expect(movingStatus()).toBeVisible();
       expect(screen.getByRole("dialog", { name: /^Move to / })).toBeVisible();
     });
   });

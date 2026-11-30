@@ -23,7 +23,7 @@ interface GitFailedDialogProps {
 
 /**
  * The move dialog after the project exists and the thread is in it, with only git setup left to report. It keeps the
- * move dialog's own header, now naming the project in ink because nothing is left to choose. Retry sits on the failure
+ * move dialog's header layout, but reads "Moved to <project>" in ink because nothing is left to choose. Retry sits on the failure
  * line, so Done stays the one primary action. A retry that works swaps the failure for a success line and leaves
  * Done to close, so the user reads the outcome.
  */
@@ -43,10 +43,9 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
             <InboxIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="min-w-0 text-fade">{threadTitle}</span>
           </span>
-          {/* The same layout as the move dialog's heading: a long name fades on the title's line and wraps only when "Move to" leaves it under 12rem. */}
-          <DialogTitle aria-label={`Move to ${projectName}`} className="flex max-w-full min-w-0 flex-wrap justify-center text-xl tracking-[-0.02em] text-ink">
-            <span>Move to&nbsp;</span>
-            <span className="max-w-fit min-w-[12rem] flex-[1_1_0] text-fade">{projectName}</span>
+          {/* The name is the one thing this title reports, so a long one wraps onto a second line instead of fading. */}
+          <DialogTitle aria-label={`Moved to ${projectName}`} className="max-w-full min-w-0 text-xl tracking-[-0.02em] break-words text-ink">
+            Moved to {projectName}
           </DialogTitle>
           <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
         </DialogHeader>
@@ -74,16 +73,16 @@ interface GitFailureNoticeProps {
 }
 
 function GitFailureNotice({ error, projectPath, retrying, onRetry }: GitFailureNoticeProps) {
-  const reason = PERMISSION_DENIED.test(error) ? "Permission denied in" : "Git failed in";
+  const path = <BreakablePath path={projectPath} className="text-ink" />;
   return (
     <Notice
       appearance="inline"
       tone="error"
       title="Couldn't start a git repo"
       detail={
-        <>
-          {reason} <BreakablePath path={projectPath} className="text-ink" />. The project works without git.
-        </>
+        PERMISSION_DENIED.test(error)
+          ? <>Mcode can't write to {path}. Check the folder's permissions, then retry. The project works without git.</>
+          : <>Git couldn't start a repo in {path}. The project works without git.</>
       }
       action={{ label: "Retry", onClick: onRetry, emphasis: "outline", loading: retrying, icon: <RotateCcw aria-hidden data-icon="inline-start" /> }}
       more={error}

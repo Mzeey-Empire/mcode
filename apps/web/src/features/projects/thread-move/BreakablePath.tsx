@@ -8,7 +8,8 @@ const AFTER_SEPARATOR = /(?<=[\\/])/;
  */
 export function BreakablePath({ path, className }: { readonly path: string; readonly className?: string }) {
   return (
-    <span className={cn("font-code", className)}>
+    // Regular weight even inside a medium-weight parent, so a path never reads as emphasis.
+    <span className={cn("font-code font-normal", className)}>
       {path.split(AFTER_SEPARATOR).map((segment, index) => (
         // An atomic inline box has a break opportunity on either side and none inside, so each segment stays whole.
         <span key={`${index}:${segment}`} className="inline-block max-w-full break-all">{segment}</span>
