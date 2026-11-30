@@ -37,13 +37,16 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onDone(); }}>
       <DialogContent role="alertdialog" className="sm:max-w-[50rem]">
-        <DialogHeader className="min-w-0 items-center text-center">
+        {/* pl-9 matches the close button's inset, as the move dialog's header does, so the title centres on the dialog. */}
+        <DialogHeader className="min-w-0 items-center pl-9 text-center">
           <span className="flex max-w-full min-w-0 items-center gap-2 text-body-small text-muted">
             <InboxIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="min-w-0 text-fade">{threadTitle}</span>
           </span>
-          <DialogTitle className="max-w-full min-w-0 text-xl tracking-[-0.02em] text-ink">
-            Move to <span className="text-fade">{projectName}</span>
+          {/* The same layout as the move dialog's heading: a long name fades on the title's line and wraps only when "Move to" leaves it under 12rem. */}
+          <DialogTitle aria-label={`Move to ${projectName}`} className="flex max-w-full min-w-0 flex-wrap justify-center text-xl tracking-[-0.02em] text-ink">
+            <span>Move to&nbsp;</span>
+            <span className="max-w-fit min-w-[12rem] flex-[1_1_0] text-fade">{projectName}</span>
           </DialogTitle>
           <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
         </DialogHeader>
