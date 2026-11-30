@@ -17,12 +17,13 @@ import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isNoProjectWorkspace, isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { MoveThreadCommand } from "./MoveThreadCommand";
-import { CopyProgressBar } from "./CopyProgressBar";
+import { CopyProgressFooter } from "./CopyProgressFooter";
 import { NewProjectForm } from "./NewProjectForm";
 import { BusyNotice, MoveFailureNotice, ResultUnknownNotice, SharersNotice } from "./NewProjectNotices";
 import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
 import { MOVE_DIALOG_CLASS, MoveDialogBody } from "./MoveDialogLayout";
 import { MoveDialogFooter, MovingStatus } from "./MoveDialogFooter";
+import { windowsDriveOf } from "./new-project-fields";
 import { endsAtClose, failureIsAboutLocation, followsMove, isPastForm } from "./new-project-run";
 import { PreflightFailedNotice } from "./PreflightFailedNotice";
 import { useMoveTarget, type MoveTargetState } from "./useMoveTarget";
@@ -328,7 +329,6 @@ function NewProjectBody({ newProject, preflight, moving, nameFieldRef }: NewProj
           onChange={newProject.setValues}
         />
       )}
-      {run.kind === "moving" && run.copy ? <CopyProgressBar progress={run.copy} /> : null}
       {busy ? <BusyNotice busy={busy} /> : null}
       {belowForm}
       <FolderCheckNotice newProject={newProject} preflight={preflight} />
@@ -375,6 +375,7 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
 
 function NewProjectFooter({ newProject, chooserOpen }: { newProject: NewProjectMove; chooserOpen: boolean }) {
   const { run } = newProject;
+  if (run.kind === "moving" && run.copy) return <CopyProgressFooter progress={run.copy} drive={windowsDriveOf(newProject.values.location)} />;
   const retrying = run.kind === "failed";
   return (
     <MoveDialogFooter status={run.kind === "moving" ? <MovingStatus /> : null}>

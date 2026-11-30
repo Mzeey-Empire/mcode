@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
-import { Notice } from "@/components/ui/notice";
+import type { WorkspaceMoveCopyLeftover } from "@mcode/contracts/ws/workspace-move";
+import { FieldError } from "@/components/ui/field-error";
+import { Notice, RawDetails } from "@/components/ui/notice";
 import { BreakablePath } from "./BreakablePath";
 import type { MoveBlock } from "./move-thread-store";
-import type { NewProjectRun } from "./new-project-run";
+import { failureIsAboutLocation, type NewProjectRun } from "./new-project-run";
 
 /** A thread in the folder that cannot move yet, and why. */
 export interface BusyThread {
@@ -58,72 +60,79 @@ function unconfirmedDetail(threadCount: number): string {
   return `No answer came back. ${threadCount > 1 ? "The threads stay" : "The thread stays"} in No project here until Mcode hears how the move ended.`;
 }
 
-function stillInNoProject(threadCount: number): string {
-  return threadCount > 1 ? "the threads are still in No project" : "the thread is still in No project";
-}
+const OLD_FOLDER = "Your files are still in the old folder.";
 
-/** What to do next, by what went wrong. Only a full drive names the drive. `copied` is whether the move copied to another drive. */
-function failureAdvice({ cause }: RolledBackMove, copied: boolean): string {
-  switch (cause.kind) {
-    case "no-space":
-      return `Free up space on ${cause.drive} and try again, or choose another location.`;
-    case "permission":
-      return "Choose a location you can write to, then try again.";
-    case "in-use":
-      return "Close any app using files in the folder, then try again.";
-    case "other":
-      return copied ? "Try again, or choose another location." : "Try again in a moment.";
-    default:
-      throw new Error(`Unhandled move failure cause: ${cause satisfies never}`);
-  }
-}
-
-/**
- * The title of a failed move. A full drive and a refused write are about the destination, so they say so, and say
- * "copied" only when a copy to another drive ran. A file in use is not about the destination, so it keeps the folder move's title.
- */
-function failedTitle({ cause, copy }: RolledBackMove, folderMoveTitle: string): string {
-  if (copy?.kind === "kept") return "Couldn't create the project";
-  const action = copy === null ? "moved" : "copied";
-  switch (cause.kind) {
-    case "no-space":
-      return `Drive ${cause.drive} is full, so the folder couldn't be ${action} there`;
-    case "permission":
-      return `Permission was denied, so the folder couldn't be ${action} there`;
-    case "in-use":
-      return folderMoveTitle;
-    case "other":
-      return copy === null ? folderMoveTitle : "The folder couldn't be copied there";
-    default:
-      throw new Error(`Unhandled move failure cause: ${cause satisfies never}`);
-  }
-}
-
-/** What the user can still rely on, then the one thing to do. A move that did not copy was rolled back, so the files never left. */
-function failedDetail(failure: FailedMove, threadCount: number): ReactNode {
-  if (failure.outcome === "unconfirmed") return unconfirmedDetail(threadCount);
-  const { copy } = failure;
-  if (copy === null) return `Your files are still in the old folder. ${failureAdvice(failure, false)}`;
+/** Where the user's files are, then what a copy to another drive left behind. A failed move never moves the files. */
+function leftoverNote(copy: WorkspaceMoveCopyLeftover | null): ReactNode {
+  if (copy === null) return OLD_FOLDER;
   switch (copy.kind) {
     case "removed":
-      return `Your files are still in the old folder and ${stillInNoProject(threadCount)}; Mcode removed the partial copy. ${failureAdvice(failure, true)}`;
+      return `${OLD_FOLDER} Mcode deleted the partial copy.`;
     case "kept":
       return (
         <>
-          Mcode couldn't safely remove the copy at <BreakablePath path={copy.path} className="text-ink" />, so it kept it.
-          Your files are still in the old folder. Delete the copy yourself if you don't need it.
+          {OLD_FOLDER} Mcode couldn't safely remove the copy at <BreakablePath path={copy.path} className="text-ink" />, so it kept it.
+          Delete the copy if you don't need it.
         </>
       );
     case "foreign-staging":
       return (
         <>
-          Your files are still in the old folder. A folder Mcode didn't create was in the way at{" "}
-          <BreakablePath path={copy.path} className="text-ink" />, so Mcode left it alone. Delete it if you don't need it.
+          {OLD_FOLDER} A folder Mcode didn't create was in the way at <BreakablePath path={copy.path} className="text-ink" />, so Mcode
+          left it alone. Delete it if you don't need it.
         </>
       );
     default:
       throw new Error(`Unhandled copy cleanup outcome: ${copy satisfies never}`);
   }
+}
+
+/**
+ * The error line under Location. Only a full drive names the drive. A file in use is never about Location, so only
+ * an unknown failure of a copy reaches the generic line; `in-use` shares it to keep the switch exhaustive.
+ */
+function locationHeadline({ cause }: RolledBackMove): string {
+  switch (cause.kind) {
+    case "no-space":
+      return `${cause.drive} is full. Free up space, or choose another location.`;
+    case "permission":
+      return "Permission denied. Choose a location you can write to.";
+    case "other":
+    case "in-use":
+      return "The folder couldn't be copied there. Try again, or choose another location.";
+    default:
+      throw new Error(`Unhandled move failure cause: ${cause satisfies never}`);
+  }
+}
+
+/** What to do after a failure that is not about Location. */
+function folderMoveAdvice({ cause }: RolledBackMove): string {
+  return cause.kind === "in-use" ? "Close any app using files in the folder, then try again." : "Try again in a moment.";
+}
+
+interface FailureText {
+  readonly title: string;
+  readonly detail: ReactNode;
+}
+
+function failureText(failure: FolderMoveFailure, projectName: string, threadCount: number): FailureText {
+  const folderTitle = projectName === "" ? "Couldn't move the folder" : `Couldn't move the folder to ${projectName}`;
+  if (failure.kind === "rollback-pending") return { title: folderTitle, detail: rollbackPendingDetail(failure) };
+  if (failure.outcome === "unconfirmed") return { title: "Couldn't confirm the move", detail: unconfirmedDetail(threadCount) };
+  return { title: folderTitle, detail: <>{leftoverNote(failure.copy)} {folderMoveAdvice(failure)}</> };
+}
+
+/** A failure about the destination, as an error line on the Location field with what is left and where, and the raw error behind Details. */
+function LocationFailure({ failure }: { readonly failure: RolledBackMove }) {
+  return (
+    <div role="alert" className="grid justify-items-start gap-1.5">
+      <FieldError>{locationHeadline(failure)}</FieldError>
+      <div className="grid justify-items-start gap-1.5 pl-6 text-caption text-muted">
+        <p>{leftoverNote(failure.copy)}</p>
+        <RawDetails>{failure.error}</RawDetails>
+      </div>
+    </div>
+  );
 }
 
 const ROLLBACK_RESTART = "The threads in this folder can't run until Mcode finishes. It tries again when it restarts.";
@@ -154,15 +163,12 @@ interface MoveFailureNoticeProps {
   readonly threadCount: number;
 }
 
-function failureTitle(failure: FolderMoveFailure, projectName: string): string {
-  const folderMoveTitle = projectName === "" ? "Couldn't move the folder" : `Couldn't move the folder to ${projectName}`;
-  if (failure.kind !== "failed") return folderMoveTitle;
-  if (failure.outcome === "unconfirmed") return "Couldn't confirm the move";
-  return failedTitle(failure, folderMoveTitle);
-}
-
-/** What went wrong with the folder move, what is left where, and the server's own words behind Details. */
+/**
+ * What went wrong with the folder move, what is left where, and the server's own words behind Details. A failure
+ * about the destination is the Location's error line, to sit under that field; any other is an inline notice.
+ */
 export function MoveFailureNotice({ failure, projectName, threadCount }: MoveFailureNoticeProps) {
-  const detail = failure.kind === "failed" ? failedDetail(failure, threadCount) : rollbackPendingDetail(failure);
-  return <Notice appearance="inline" tone="error" title={failureTitle(failure, projectName)} detail={detail} more={failure.error} />;
+  if (failure.kind === "failed" && failure.outcome === "rolled-back" && failureIsAboutLocation(failure)) return <LocationFailure failure={failure} />;
+  const { title, detail } = failureText(failure, projectName, threadCount);
+  return <Notice appearance="inline" tone="error" title={title} detail={detail} more={failure.error} />;
 }

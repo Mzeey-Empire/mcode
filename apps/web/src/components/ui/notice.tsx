@@ -170,6 +170,22 @@ function DetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void
   );
 }
 
+const RAW_TEXT_CLASS = "rounded-control bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted";
+
+/**
+ * A Details button that opens raw text under it, for a message that is not a notice, such as the error line under a
+ * field. The caller sets the indent, because the button and the text sit in the caller's own column.
+ */
+export function RawDetails({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <DetailsToggle open={open} onToggle={() => setOpen((value) => !value)} />
+      {open ? <div className={cn("self-stretch", RAW_TEXT_CLASS)}>{children}</div> : null}
+    </>
+  );
+}
+
 interface InlineNoticeBodyProps {
   tone: NoticeTone;
   title: ReactNode;
@@ -197,7 +213,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
           {disclosure ? <DetailsToggle open={disclosure.open} onToggle={disclosure.onToggle} /> : null}
         </div>
       ) : null}
-      {showMore ? <div className="ml-6 rounded-control bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted">{more}</div> : null}
+      {showMore ? <div className={cn("ml-6", RAW_TEXT_CLASS)}>{more}</div> : null}
     </>
   );
 }
