@@ -230,7 +230,7 @@ function MoveTargetRail({ workspace, locked }: { workspace: Workspace; locked: b
     <fieldset
       disabled={locked}
       data-testid="move-target-rail"
-      className="flex min-w-0 items-center gap-1 rounded-xl bg-page px-2 py-0.5 [&_button:disabled]:opacity-100"
+      className="flex min-w-0 items-center gap-1 rounded-xl bg-field px-2 py-0.5 [&_button:disabled]:opacity-100"
     >
       <WorkspaceTargetMenu
         mode="direct"
