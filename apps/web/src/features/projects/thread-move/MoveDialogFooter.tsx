@@ -28,16 +28,16 @@ interface MoveDialogFooterProps {
 }
 
 /**
- * The dialog footer in every state. The status region stays mounted from the first idle frame, so the text that
- * arrives when a move starts, and each phase after it, is announced; a region mounted together with its text is often
- * not. The dialog cannot be dismissed mid-move, so no buttons show beside the status: a button that only looks
- * pressable is worse than none.
+ * The dialog footer in every state. The status region stays in the accessibility tree from the first idle frame, so
+ * the text that arrives when a move starts, and each phase after it, is announced; a region that appears together with
+ * its text is often not. That is why the idle region is visually hidden rather than `display: none`. The dialog cannot
+ * be dismissed mid-move, so no buttons show beside the status: a button that only looks pressable is worse than none.
  */
 export function MoveDialogFooter({ status, children }: MoveDialogFooterProps) {
   const running = Boolean(status);
   return (
     <DialogFooter className={running ? "sm:justify-start" : undefined}>
-      <div role="status" className="min-w-0 flex-1 empty:hidden">{status}</div>
+      <div role="status" className={running ? "min-w-0 flex-1" : "sr-only"}>{status}</div>
       {running ? null : children}
     </DialogFooter>
   );

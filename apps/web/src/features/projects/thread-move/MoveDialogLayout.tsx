@@ -14,12 +14,13 @@ interface MoveDialogBodyProps {
 }
 
 /**
- * The scrolling middle of a move dialog. The small negative margin and padding give focus rings and field edges
- * room, because a scroll container clips whatever it draws outside its box.
+ * The scrolling middle of a move dialog. In a short window its edge fades show that more of the form sits above or
+ * below. The small negative margin and padding give focus rings and field edges room, because a scroll container clips
+ * whatever it draws outside its box.
  */
 export function MoveDialogBody({ busy = false, children }: MoveDialogBodyProps) {
   return (
-    <div aria-busy={busy || undefined} className="-m-1 min-h-0 overflow-y-auto p-1 empty:hidden">
+    <div aria-busy={busy || undefined} className="scroll-fade-y -m-1 p-1 empty:hidden">
       {children}
     </div>
   );
