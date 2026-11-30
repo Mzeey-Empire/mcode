@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 
 /**
  * The move dialogs' popup: the shared dialog's width, a stack instead of its grid, and a height that never passes the
@@ -14,14 +15,19 @@ interface MoveDialogBodyProps {
 }
 
 /**
- * The scrolling middle of a move dialog. In a short window its edge fades show that more of the form sits above or
- * below. The small negative margin and padding give focus rings and field edges room, because a scroll container clips
- * whatever it draws outside its box.
+ * The scrolling middle of a move dialog. In a short window its scrollbar shows that more of the form sits below; an
+ * edge fade would dim the recovery advice that often ends a failure notice. The area reaches into the dialog's side
+ * padding so the scrollbar sits in that gutter, not on the fields, and pads its content back; the extra block margin
+ * and padding give focus rings room, because a scroll container clips whatever it draws outside its box.
  */
 export function MoveDialogBody({ busy = false, children }: MoveDialogBodyProps) {
   return (
-    <div aria-busy={busy || undefined} className="scroll-fade-y -m-1 p-1 empty:hidden">
+    <ScrollArea
+      aria-busy={busy || undefined}
+      className="-mx-5 -my-1 flex min-h-0 flex-col has-[[data-slot=scroll-area-viewport]:empty]:hidden"
+      viewportClassName="min-h-0 flex-1 px-5 py-1"
+    >
       {children}
-    </div>
+    </ScrollArea>
   );
 }
