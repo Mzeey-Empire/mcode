@@ -1,5 +1,5 @@
 import { DialogFooter } from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
+import { MovingStatusFooter } from "./MovingStatusFooter";
 import type { CopyProgress } from "./new-project-run";
 
 /** Whole percent copied. It rounds down, so 100 means every byte is across and not only nearly all of them. */
@@ -15,15 +15,17 @@ interface CopyProgressFooterProps {
 }
 
 /**
- * The dialog footer while files are copied to another drive: a 2px line along its top edge shows how far the copy
- * has got, and the note says where it is going and the percentage. At 100% the files are across and only the
- * thread is left to move, so the note says that instead of repeating a full line. It draws exactly the progress it
- * is given and nothing between two frames, so a long copy repaints only when the server reports more bytes.
+ * The dialog footer while files are copied to another drive: where they are going, a bar that fills the space
+ * between, and the whole percentage. At 100% the files are across and only the thread is left to move, so it hands
+ * over to the same status every move ends with. It draws exactly the progress it is given and nothing between two
+ * frames, so a long copy repaints only when the server reports more bytes.
  */
 export function CopyProgressFooter({ progress, drive }: CopyProgressFooterProps) {
   const percent = copiedPercent(progress);
+  if (percent === 100) return <MovingStatusFooter />;
   return (
-    <DialogFooter className="relative sm:justify-start">
+    <DialogFooter className="flex-row items-center sm:justify-start">
+      <span className="shrink-0 text-body-small text-muted">{drive === null ? "Copying files" : `Copying to ${drive}`}</span>
       <div
         role="progressbar"
         aria-label="Copying files"
@@ -31,20 +33,11 @@ export function CopyProgressFooter({ progress, drive }: CopyProgressFooterProps)
         aria-valuemax={100}
         aria-valuenow={percent}
         aria-valuetext={`${percent}%`}
-        className="absolute inset-x-0 -top-px h-0.5"
+        className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-border"
       >
-        <div className="h-full bg-ink" style={{ width: `${percent}%` }} />
+        <div className="h-full rounded-full bg-ink" style={{ width: `${percent}%` }} />
       </div>
-      {percent === 100 ? (
-        <p className="flex items-center gap-2 text-body-small text-ink">
-          <Spinner size={12} className="text-muted" />
-          Moving the thread
-        </p>
-      ) : (
-        <p className="text-body-small text-ink">
-          {drive === null ? "Copying files" : `Copying to ${drive}`} <span className="font-code tabular-nums text-muted">{percent}%</span>
-        </p>
-      )}
+      <span aria-hidden className="shrink-0 text-body-small text-ink tabular-nums">{percent}%</span>
     </DialogFooter>
   );
 }

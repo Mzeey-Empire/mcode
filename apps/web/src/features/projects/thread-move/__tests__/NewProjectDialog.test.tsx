@@ -85,6 +85,9 @@ async function openNewProject(): Promise<UserEvent> {
 const nameField = () => screen.getByRole("textbox", { name: "Name" });
 const locationField = () => screen.getByRole("textbox", { name: "Location" });
 const createButton = () => screen.getByRole("button", { name: /^(Create project|Try again)$/ });
+/** A path set on a line of its own: the path breaks into spans, so the line is found by its whole text. */
+const pathLine = (within_: HTMLElement, path: string) =>
+  within(within_).getByText((_, element) => element?.tagName === "P" && element.textContent === path);
 /** The footer's status while a move runs, in place of every button. */
 const movingStatus = () => screen.getByText("Moving the thread");
 
@@ -440,7 +443,7 @@ describe("New project from this folder", () => {
       const alert = await screen.findByRole("alert");
       expect(within(alert).getByText("Couldn't move the folder to wal-notes")).toBeVisible();
       expect(alert).not.toHaveTextContent("~/src");
-      expect(alert).toHaveTextContent("Your files are still in the old folder. Close any app using files in the folder, then try again.");
+      expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
       expect(alert).not.toHaveTextContent("Nothing changed");
       expect(screen.queryByText("EBUSY: resource busy or locked, rename 'a'")).toBeNull();
       await user.click(within(alert).getByRole("button", { name: "Details" }));
@@ -501,11 +504,13 @@ describe("New project from this folder", () => {
       const user = await reachFailure(permissionFrame());
 
       const alert = screen.getByRole("alert");
-      expect(within(alert).getByText("Permission denied. Choose a location you can write to.")).toBeVisible();
+      expect(within(alert).getByText("Permission denied")).toBeVisible();
+      expect(within(alert).getByText("Choose a location you can write to.")).toBeVisible();
       expect(alert).toHaveTextContent("Your files are still in the old folder.");
       expect(alert).not.toHaveTextContent("Nothing changed");
       expect(alert).not.toHaveTextContent("Close any app");
       expect(locationField()).toHaveAttribute("aria-invalid", "true");
+      expect(locationField()).toHaveAccessibleDescription(expect.stringContaining("Permission denied"));
       expect(nameField()).not.toHaveAttribute("aria-invalid");
       expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       await user.click(within(alert).getByRole("button", { name: "Details" }));
@@ -527,7 +532,8 @@ describe("New project from this folder", () => {
       await reachFailure(frame(2, { status: "failed", error: "ENOSPC: no space left on device", cause: { kind: "no-space", drive: "D:" }, copy: null }));
 
       const alert = screen.getByRole("alert");
-      expect(within(alert).getByText("D: is full. Free up space, or choose another location.")).toBeVisible();
+      expect(within(alert).getByText("D: is full")).toBeVisible();
+      expect(within(alert).getByText("Free up space on D:, or choose another location.")).toBeVisible();
       expect(alert).toHaveTextContent("Your files are still in the old folder.");
       expect(alert).not.toHaveTextContent("Nothing changed");
       expect(locationField()).toHaveAttribute("aria-invalid", "true");
@@ -541,7 +547,8 @@ describe("New project from this folder", () => {
       await user.click(createButton());
 
       const alert = await screen.findByRole("alert");
-      expect(within(alert).getByText("Permission denied. Choose a location you can write to.")).toBeVisible();
+      expect(within(alert).getByText("Permission denied")).toBeVisible();
+      expect(within(alert).getByText("Choose a location you can write to.")).toBeVisible();
       expect(locationField()).toHaveAttribute("aria-invalid", "true");
     });
 
@@ -550,7 +557,7 @@ describe("New project from this folder", () => {
 
       const alert = screen.getByRole("alert");
       expect(within(alert).getByText("Couldn't move the folder to sqlite-wal-vs-rollback")).toBeVisible();
-      expect(alert).toHaveTextContent("Your files are still in the old folder. Close any app using files in the folder, then try again.");
+      expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
       expect(locationField()).not.toHaveAttribute("aria-invalid");
       expect(nameField()).not.toHaveAttribute("aria-invalid");
       expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -593,7 +600,7 @@ describe("New project from this folder", () => {
       await startMove(user);
 
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(2);
-      expect(createButton()).toHaveTextContent("Moving…");
+      expect(movingStatus()).toBeVisible();
     });
   });
 
@@ -874,21 +881,24 @@ describe("New project from this folder", () => {
       push({ ...frame(3), phase: "converted" });
 
       expect(screen.queryByRole("progressbar")).toBeNull();
-      expect(createButton()).toHaveTextContent("Moving…");
+      expect(movingStatus()).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^(Create project|Try again|Moving…|Cancel)$/ })).toBeNull();
     });
 
-    it("says the thread is being moved once the files are across, and keeps the line full while the copy is published and the project converted", async () => {
+    it("swaps the bar for the thread-moving status once the files are across, and keeps it while the copy is published and the project converted", async () => {
       const user = await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
       await startMove(user);
-      push(copyingFrame(2, 48));
+      push(copyingFrame(2, 47));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "97");
 
-      push({ ...copyingFrame(3, 48), phase: "published" });
-      push({ ...copyingFrame(4, 48), phase: "converted" });
+      push(copyingFrame(3, 48));
+      push({ ...copyingFrame(4, 48), phase: "published" });
+      push({ ...copyingFrame(5, 48), phase: "converted" });
 
-      expect(copyBar()).toHaveAttribute("aria-valuenow", "100");
-      expect(screen.getByText("Moving the thread")).toBeVisible();
-      expect(screen.queryByText(/^Copying to/)).toBeNull();
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(movingStatus()).toBeVisible();
+      expect(screen.queryByText(/^Copying/)).toBeNull();
     });
 
     it("shows the progress a status read reports when the subscription started after the first frames", async () => {
@@ -914,7 +924,7 @@ describe("New project from this folder", () => {
       push(copyFailedFrame(9));
       await act(async () => answerStatus(copyingFrame(4, 30)));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space, or choose another location.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
       expect(screen.queryByRole("progressbar")).toBeNull();
     });
 
@@ -939,7 +949,7 @@ describe("New project from this folder", () => {
 
       await openDialog();
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space, or choose another location.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
       expect(screen.queryByRole("progressbar")).toBeNull();
       expect(createButton()).toHaveTextContent("Try again");
     });
@@ -957,7 +967,7 @@ describe("New project from this folder", () => {
       expect(screen.getByRole("progressbar")).toBeVisible();
       act(() => useConnectionStore.setState({ status: "connected" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space, or choose another location.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
       expect(screen.queryByRole("progressbar")).toBeNull();
       expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenLastCalledWith({ operationId: OPERATION });
     });
@@ -977,7 +987,8 @@ describe("New project from this folder", () => {
         const user = await reachCopyFailure(copyFailedFrame(3));
 
         const alert = screen.getByRole("alert");
-        expect(alert).toHaveTextContent("D: is full. Free up space, or choose another location.");
+        expect(within(alert).getByText("D: is full")).toBeVisible();
+        expect(within(alert).getByText("Free up space on D:, or choose another location.")).toBeVisible();
         expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
         expect(alert).not.toHaveTextContent("Nothing changed");
         expect(locationField()).toHaveAttribute("aria-invalid", "true");
@@ -990,14 +1001,15 @@ describe("New project from this folder", () => {
       });
 
       it.each([
-        ["a full drive", { kind: "no-space", drive: "E:" }, "E: is full. Free up space, or choose another location."],
-        ["a refused write", { kind: "permission" }, "Permission denied. Choose a location you can write to."],
-        ["any other failure", { kind: "other" }, "The folder couldn't be copied there. Try again, or choose another location."],
-      ] as const)("words %s on the Location field from its typed cause, not from the error text", async (_name, cause, headline) => {
+        ["a full drive", { kind: "no-space", drive: "E:" }, "E: is full", "Free up space on E:, or choose another location."],
+        ["a refused write", { kind: "permission" }, "Permission denied", "Choose a location you can write to."],
+        ["any other failure", { kind: "other" }, "Couldn't copy the folder there", "Try again, or choose another location."],
+      ] as const)("words %s on the Location field from its typed cause, not from the error text", async (_name, cause, title, detail) => {
         await reachCopyFailure(copyFailedFrame(3, { error: "unexpected", cause }));
 
         const alert = screen.getByRole("alert");
-        expect(within(alert).getByText(headline)).toBeVisible();
+        expect(within(alert).getByText(title)).toBeVisible();
+        expect(within(alert).getByText(detail)).toBeVisible();
         expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
         expect(locationField()).toHaveAttribute("aria-invalid", "true");
       });
@@ -1007,7 +1019,8 @@ describe("New project from this folder", () => {
 
         const alert = screen.getByRole("alert");
         expect(within(alert).getByText("Couldn't move the folder to sqlite-wal-vs-rollback")).toBeVisible();
-        expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy. Close any app using files in the folder, then try again.");
+        expect(within(alert).getByText("A file in the old folder is in use. Close any app using it, then try again.")).toBeVisible();
+        expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
         expect(locationField()).not.toHaveAttribute("aria-invalid");
       });
 
@@ -1019,7 +1032,9 @@ describe("New project from this folder", () => {
 
         const alert = screen.getByRole("alert");
         expect(alert).toBeVisible();
-        expect(alert).toHaveTextContent(`Your files are still in the old folder. Mcode couldn't delete the partial copy in ${path}. Delete it if you don't need it.`);
+        expect(within(alert).getByText("Your files are still in the old folder. Mcode couldn't delete the partial copy:")).toBeVisible();
+        expect(pathLine(alert, path)).toBeVisible();
+        expect(within(alert).getByText("Delete it to free up space.")).toBeVisible();
         expect(alert).not.toHaveTextContent("when it restarts");
       });
 
@@ -1029,7 +1044,9 @@ describe("New project from this folder", () => {
 
         const alert = screen.getByRole("alert");
         expect(alert).toBeVisible();
-        expect(alert).toHaveTextContent(`Your files are still in the old folder. A folder Mcode didn't create was in the way at ${path}, so Mcode left it alone. Delete it if you don't need it.`);
+        expect(within(alert).getByText("Your files are still in the old folder. A folder Mcode didn't create was in the way, so Mcode left it alone:")).toBeVisible();
+        expect(pathLine(alert, path)).toBeVisible();
+        expect(within(alert).getByText("Delete it if you don't need it.")).toBeVisible();
         expect(alert).not.toHaveTextContent("when it restarts");
       });
 
@@ -1051,7 +1068,7 @@ describe("New project from this folder", () => {
 
         const alert = screen.getByRole("alert");
         expect(alert).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
-        expect(alert).toHaveTextContent("Your files are still in the old folder. Close any app using files in the folder, then try again.");
+        expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
         expect(alert).not.toHaveTextContent("Nothing changed");
         expect(locationField()).not.toHaveAttribute("aria-invalid");
         expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

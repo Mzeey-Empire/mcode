@@ -293,12 +293,14 @@ interface NewProjectBodyProps {
  * Where a failed move's notice goes. A failure about the destination is about the Location, so its notice sits under
  * that field; any other failure sits below the form.
  */
-function failureNotices(newProject: NewProjectMove): { readonly underLocation: ReactNode; readonly belowForm: ReactNode } {
+function failureNotices(newProject: NewProjectMove): { readonly underLocation: ((titleId: string) => ReactNode) | undefined; readonly belowForm: ReactNode } {
   const { run, values } = newProject;
-  if (run.kind === "result-unknown") return { underLocation: null, belowForm: <ResultUnknownNotice /> };
-  if (run.kind !== "failed" && run.kind !== "rollback-pending") return { underLocation: null, belowForm: null };
-  const notice = <MoveFailureNotice failure={run} projectName={values.name.trim()} threadCount={newProject.threadCount} />;
-  return run.kind === "failed" && failureIsAboutLocation(run) ? { underLocation: notice, belowForm: null } : { underLocation: null, belowForm: notice };
+  if (run.kind === "result-unknown") return { underLocation: undefined, belowForm: <ResultUnknownNotice /> };
+  if (run.kind !== "failed" && run.kind !== "rollback-pending") return { underLocation: undefined, belowForm: null };
+  const notice = (titleId?: string) => (
+    <MoveFailureNotice failure={run} projectName={values.name.trim()} threadCount={newProject.threadCount} titleId={titleId} />
+  );
+  return run.kind === "failed" && failureIsAboutLocation(run) ? { underLocation: notice, belowForm: null } : { underLocation: undefined, belowForm: notice() };
 }
 
 /** The other threads the notice lists, or null when it would only repeat the busy notice. */
