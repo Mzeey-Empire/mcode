@@ -91,8 +91,8 @@ const pathLine = (within_: HTMLElement, path: string) =>
 /** The footer's status while a move runs, in place of every button. */
 const movingStatus = () => screen.getByText("Moving the thread");
 
-/** The status region a notice sits in. The footer's own status region is empty until a move runs, so it never matches. */
-function noticeStatus(text: HTMLElement): HTMLElement {
+/** The status region some text sits in: a notice's, or the footer's once a move runs. The footer's is empty until then. */
+function statusRegionOf(text: HTMLElement): HTMLElement {
   const region = text.closest<HTMLElement>("[role='status']");
   if (!region) throw new Error(`"${text.textContent}" is not inside a status region`);
   return region;
@@ -169,7 +169,7 @@ describe("New project from this folder", () => {
 
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes" });
       expect(movingStatus()).toBeVisible();
-      expect(movingStatus().closest("[role='status']")).not.toBeNull();
+      expect(statusRegionOf(movingStatus())).toBeVisible();
       expect(document.activeElement).not.toBe(document.body);
       expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
       expect(screen.queryByRole("button", { name: /^(Create project|Try again)$/ })).toBeNull();
@@ -307,7 +307,7 @@ describe("New project from this folder", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight([SHARER.title, "Compare checkpoint modes"]));
       await openNewProject();
 
-      const notice = noticeStatus(await screen.findByText("2 other threads work in this folder and move with it"));
+      const notice = statusRegionOf(await screen.findByText("2 other threads work in this folder and move with it"));
       expect(notice).toHaveTextContent("2 other threads work in this folder and move with it");
       expect(within(notice).getAllByRole("listitem").map((item) => item.textContent)).toEqual([SHARER.title, "Compare checkpoint modes"]);
     });
@@ -333,7 +333,7 @@ describe("New project from this folder", () => {
       await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
 
-      const notice = noticeStatus(await screen.findByText("“Branch: WAL checkpoint tuning” is running"));
+      const notice = statusRegionOf(await screen.findByText("“Branch: WAL checkpoint tuning” is running"));
       expect(notice).toHaveTextContent("“Branch: WAL checkpoint tuning” is running");
       expect(notice).toHaveTextContent("It works in this folder, so it moves with the new project. You can move once it stops.");
       expect(screen.queryByText(/other thread works in this folder/)).toBeNull();
@@ -869,7 +869,27 @@ describe("New project from this folder", () => {
       push(copyingFrame(2, 12));
 
       expect(screen.getByText("Copying to D:")).toBeVisible();
+      expect(screen.getByRole("progressbar", { name: "Copying to D:" })).toHaveAttribute("aria-valuenow", "25");
       expect(screen.queryByText("Copying files")).toBeNull();
+    });
+
+    it("announces the copy, then the thread's move, in one status region while focus stays in the dialog", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await retype(user, locationField(), "d:\\projects");
+      await startMove(user);
+      push(copyingFrame(2, 12));
+
+      const region = statusRegionOf(screen.getByText("Copying to D:"));
+      expect(region).toHaveTextContent("Copying to D:");
+      expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+
+      push(copyingFrame(3, 48));
+
+      expect(region).toBeInTheDocument();
+      expect(region).toHaveTextContent("Moving the thread");
+      expect(region).not.toHaveTextContent("Copying to D:");
+      expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
     });
 
     it("shows no bar for a move on the same drive, which only renames", async () => {

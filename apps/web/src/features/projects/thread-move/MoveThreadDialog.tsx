@@ -17,7 +17,7 @@ import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isNoProjectWorkspace, isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { MoveThreadCommand } from "./MoveThreadCommand";
-import { CopyProgressFooter } from "./CopyProgressFooter";
+import { CopyProgressStatus } from "./CopyProgressStatus";
 import { NewProjectForm } from "./NewProjectForm";
 import { BusyNotice, MoveFailureNotice, ResultUnknownNotice, SharersNotice } from "./NewProjectNotices";
 import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
@@ -375,12 +375,17 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
   );
 }
 
+/** What the footer says while the new project's move runs: the copy's progress when files cross drives, else the thread's move. */
+function newProjectStatus({ run, values }: NewProjectMove): ReactNode {
+  if (run.kind !== "moving") return null;
+  return run.copy ? <CopyProgressStatus progress={run.copy} drive={windowsDriveOf(values.location)} /> : <MovingStatus />;
+}
+
 function NewProjectFooter({ newProject, chooserOpen }: { newProject: NewProjectMove; chooserOpen: boolean }) {
   const { run } = newProject;
-  if (run.kind === "moving" && run.copy) return <CopyProgressFooter progress={run.copy} drive={windowsDriveOf(newProject.values.location)} />;
   const retrying = run.kind === "failed";
   return (
-    <MoveDialogFooter status={run.kind === "moving" ? <MovingStatus /> : null}>
+    <MoveDialogFooter status={newProjectStatus(newProject)}>
       <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
       <Button type="button" disabled={!newProject.canCreate || chooserOpen} onClick={newProject.create}>
         {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderPlus aria-hidden data-icon="inline-start" />}
