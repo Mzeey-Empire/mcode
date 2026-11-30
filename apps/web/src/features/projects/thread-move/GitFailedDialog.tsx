@@ -44,9 +44,10 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
             <InboxIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="min-w-0 text-fade">{threadTitle}</span>
           </span>
-          {/* The name is the one thing this title reports, so a long one wraps onto a second line instead of fading. */}
+          {/* The name is the one thing this title reports, so a long one wraps onto a second line instead of fading.
+              Its own inline block keeps it whole on that line; it only breaks inside when it is wider than the title. */}
           <DialogTitle aria-label={`Moved to ${projectName}`} className="max-w-full min-w-0 text-xl tracking-[-0.02em] break-words text-balance text-ink">
-            Moved to {projectName}
+            Moved to <span className="inline-block max-w-full">{projectName}</span>
           </DialogTitle>
           <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
         </DialogHeader>
@@ -85,7 +86,7 @@ function GitFailureNotice({ error, projectPath, retrying, onRetry }: GitFailureN
       detail={
         <div className="grid gap-1">
           <p>{permissionDenied ? "Mcode can't write to this folder:" : "Project folder:"}</p>
-          <p className="text-ink select-text"><BreakablePath path={projectPath} /></p>
+          <p className="select-text"><BreakablePath path={projectPath} /></p>
           <p>
             {permissionDenied
               ? "Check its permissions, then retry. The project works without git."
