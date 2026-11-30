@@ -45,7 +45,7 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
             <span className="min-w-0 text-fade">{threadTitle}</span>
           </span>
           {/* The name is the one thing this title reports, so a long one wraps onto a second line instead of fading. */}
-          <DialogTitle aria-label={`Moved to ${projectName}`} className="max-w-full min-w-0 text-xl tracking-[-0.02em] break-words text-ink">
+          <DialogTitle aria-label={`Moved to ${projectName}`} className="max-w-full min-w-0 text-xl tracking-[-0.02em] break-words text-balance text-ink">
             Moved to {projectName}
           </DialogTitle>
           <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
@@ -83,13 +83,15 @@ function GitFailureNotice({ error, projectPath, retrying, onRetry }: GitFailureN
       tone="error"
       title="Couldn't start a git repo"
       detail={
-        <>
-          {permissionDenied ? "Mcode can't write to this folder:" : "Git couldn't start a repo in this folder:"}
+        <div className="grid gap-1">
+          <p>{permissionDenied ? "Mcode can't write to this folder:" : "Project folder:"}</p>
           <p className="text-ink select-text"><BreakablePath path={projectPath} /></p>
-          {permissionDenied
-            ? "Check its permissions, then retry. The project works without git."
-            : "See Details for git's error. The project works without git."}
-        </>
+          <p>
+            {permissionDenied
+              ? "Check its permissions, then retry. The project works without git."
+              : "See Details for git's error. The project works without git."}
+          </p>
+        </div>
       }
       action={{ label: "Retry", onClick: onRetry, emphasis: "outline", loading: retrying, icon: <RotateCcw aria-hidden data-icon="inline-start" /> }}
       more={error}

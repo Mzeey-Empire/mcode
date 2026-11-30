@@ -528,7 +528,7 @@ describe("New project from this folder", () => {
       await user.click(within(alert).getByRole("button", { name: "Details" }));
       expect(within(alert).getByText("git: not found")).toBeVisible();
       const failure = within(alert).getByRole("alert");
-      expect(failure).toHaveTextContent("Git couldn't start a repo in this folder:");
+      expect(failure).toHaveTextContent("Project folder:");
       expect(failure).toHaveTextContent("~/src/sqlite-wal-vs-rollback");
       expect(failure).toHaveTextContent("See Details for git's error. The project works without git.");
       expect(alert).toBeVisible();
