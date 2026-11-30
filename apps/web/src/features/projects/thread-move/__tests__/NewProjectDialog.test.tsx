@@ -78,6 +78,13 @@ const createButton = () => screen.getByRole("button", { name: /^(Create project|
 /** The footer's status while a move runs, in place of every button. */
 const movingStatus = () => screen.getByText("Moving the thread");
 
+/** The status region a notice sits in. The footer's own status region is empty until a move runs, so it never matches. */
+function noticeStatus(text: HTMLElement): HTMLElement {
+  const region = text.closest<HTMLElement>("[role='status']");
+  if (!region) throw new Error(`"${text.textContent}" is not inside a status region`);
+  return region;
+}
+
 async function retype(user: UserEvent, field: HTMLElement, text: string): Promise<void> {
   await user.clear(field);
   if (text !== "") await user.type(field, text);
@@ -137,6 +144,9 @@ describe("New project from this folder", () => {
 
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes", initGit: true });
       expect(movingStatus()).toBeVisible();
+      expect(movingStatus().closest("[role='status']")).not.toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
       expect(screen.queryByRole("button", { name: /^(Create project|Try again)$/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Close dialog" })).toBeNull();
@@ -276,7 +286,7 @@ describe("New project from this folder", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight([SHARER.title, "Compare checkpoint modes"]));
       await openNewProject();
 
-      const notice = await screen.findByRole("status");
+      const notice = noticeStatus(await screen.findByText("2 other threads work in this folder and move with it"));
       expect(notice).toHaveTextContent("2 other threads work in this folder and move with it");
       expect(within(notice).getAllByRole("listitem").map((item) => item.textContent)).toEqual([SHARER.title, "Compare checkpoint modes"]);
     });
@@ -293,7 +303,8 @@ describe("New project from this folder", () => {
       await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
 
-      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByText(/other threads? works? in this folder/)).toBeNull();
+      expect(screen.queryByText(/is running/)).toBeNull();
     });
 
     it("shows only the busy notice when the busy thread is the only other thread, and keeps Create project off", async () => {
@@ -301,7 +312,7 @@ describe("New project from this folder", () => {
       await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
 
-      const notice = await screen.findByRole("status");
+      const notice = noticeStatus(await screen.findByText("“Branch: WAL checkpoint tuning” is running"));
       expect(notice).toHaveTextContent("“Branch: WAL checkpoint tuning” is running");
       expect(notice).toHaveTextContent("It works in this folder, so it moves with the new project. You can move once it stops.");
       expect(screen.queryByText(/other thread works in this folder/)).toBeNull();
@@ -477,7 +488,10 @@ describe("New project from this folder", () => {
       expect(within(alert).getByText("Project created")).toBeVisible();
       expect(within(alert).getByText("The thread now runs in it.")).toBeVisible();
       expect(within(alert).getByRole("alert")).toHaveTextContent("Couldn't start a git repo");
-      expect(within(alert).getByRole("alert")).toHaveTextContent("Mcode can't write to ~/src/sqlite-wal-vs-rollback. Check the folder's permissions, then retry. The project works without git.");
+      const failure = within(alert).getByRole("alert");
+      expect(failure).toHaveTextContent("Mcode can't write to this folder:");
+      expect(failure).toHaveTextContent("~/src/sqlite-wal-vs-rollback");
+      expect(failure).toHaveTextContent("Check its permissions, then retry. The project works without git.");
       expect(useSidebarUiStore.getState().expandedProjects.has(HIDDEN.id)).toBe(true);
     });
 
@@ -513,7 +527,10 @@ describe("New project from this folder", () => {
       await waitFor(() => expect(within(alert).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-busy"));
       await user.click(within(alert).getByRole("button", { name: "Details" }));
       expect(within(alert).getByText("git: not found")).toBeVisible();
-      expect(within(alert).getByRole("alert")).toHaveTextContent("Git couldn't start a repo in ~/src/sqlite-wal-vs-rollback. The project works without git.");
+      const failure = within(alert).getByRole("alert");
+      expect(failure).toHaveTextContent("Git couldn't start a repo in this folder:");
+      expect(failure).toHaveTextContent("~/src/sqlite-wal-vs-rollback");
+      expect(failure).toHaveTextContent("See Details for git's error. The project works without git.");
       expect(alert).toBeVisible();
     });
 

@@ -90,10 +90,16 @@ function FolderBrowser({ startPath, onPick }: FolderBrowserProps) {
   );
 }
 
+/**
+ * While the dialog is locked everything in it keeps its idle look, so a button that fades would be the one control
+ * that reads as broken. It stays unpressable, because the disabled button ignores the pointer.
+ */
+const LOCKED_LOOK_CLASS = "disabled:opacity-100";
+
 interface FolderBrowseButtonProps {
   readonly startPath: string;
   readonly onPick: (path: string) => void;
-  /** Keeps the button in place but unpressable, so the Location beside it does not change width. */
+  /** Keeps the button in place, at full strength and unpressable, like the locked fields beside it. */
   readonly disabled?: boolean;
 }
 
@@ -115,11 +121,11 @@ export function FolderBrowseButton({ startPath, onPick, disabled = false }: Fold
       const path = await bridge.showOpenDialog({ title: "Choose where the project goes" });
       if (path) onPick(path);
     };
-    return <Button type="button" variant="outline" disabled={disabled} onClick={() => void chooseNatively()}>{face}</Button>;
+    return <Button type="button" variant="outline" disabled={disabled} className={LOCKED_LOOK_CLASS} onClick={() => void chooseNatively()}>{face}</Button>;
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<Button type="button" variant="outline" disabled={disabled}>{face}</Button>} />
+      <PopoverTrigger render={<Button type="button" variant="outline" disabled={disabled} className={LOCKED_LOOK_CLASS}>{face}</Button>} />
       <PopoverContent role="dialog" aria-label="Choose a folder" side="top" align="end" sideOffset={8} className={PICKER_PANEL_CLASS}>
         <FolderBrowser
           startPath={startPath.trim() || "~"}

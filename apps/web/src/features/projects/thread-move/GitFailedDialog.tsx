@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { BreakablePath } from "./BreakablePath";
+import { MOVE_DIALOG_CLASS, MoveDialogBody } from "./MoveDialogLayout";
 
 const PERMISSION_DENIED = /EACCES|EPERM|permission denied/i;
 
@@ -36,7 +37,7 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
   }, [started]);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onDone(); }}>
-      <DialogContent role="alertdialog" className="sm:max-w-[50rem]">
+      <DialogContent role="alertdialog" className={MOVE_DIALOG_CLASS}>
         {/* pl-9 matches the close button's inset, as the move dialog's header does, so the title centres on the dialog. */}
         <DialogHeader className="min-w-0 items-center pl-9 text-center">
           <span className="flex max-w-full min-w-0 items-center gap-2 text-body-small text-muted">
@@ -49,14 +50,16 @@ export function GitFailedDialog({ threadTitle, projectName, projectPath, git, on
           </DialogTitle>
           <DialogDescription className="sr-only">The project exists and the thread is in it.</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4">
-          <Notice appearance="inline" tone="success" title="Project created" detail="The thread now runs in it." />
-          {git.kind === "started" ? (
-            <Notice appearance="inline" tone="success" title="Git repo started" />
-          ) : (
-            <GitFailureNotice error={git.error} projectPath={projectPath} retrying={git.retrying} onRetry={onRetry} />
-          )}
-        </div>
+        <MoveDialogBody>
+          <div className="grid gap-4">
+            <Notice appearance="inline" tone="success" title="Project created" detail="The thread now runs in it." />
+            {git.kind === "started" ? (
+              <Notice appearance="inline" tone="success" title="Git repo started" />
+            ) : (
+              <GitFailureNotice error={git.error} projectPath={projectPath} retrying={git.retrying} onRetry={onRetry} />
+            )}
+          </div>
+        </MoveDialogBody>
         <DialogFooter>
           <Button ref={doneRef} type="button" onClick={onDone}>Done</Button>
         </DialogFooter>
@@ -73,16 +76,20 @@ interface GitFailureNoticeProps {
 }
 
 function GitFailureNotice({ error, projectPath, retrying, onRetry }: GitFailureNoticeProps) {
-  const path = <BreakablePath path={projectPath} className="text-ink" />;
+  const permissionDenied = PERMISSION_DENIED.test(error);
   return (
     <Notice
       appearance="inline"
       tone="error"
       title="Couldn't start a git repo"
       detail={
-        PERMISSION_DENIED.test(error)
-          ? <>Mcode can't write to {path}. Check the folder's permissions, then retry. The project works without git.</>
-          : <>Git couldn't start a repo in {path}. The project works without git.</>
+        <>
+          {permissionDenied ? "Mcode can't write to this folder:" : "Git couldn't start a repo in this folder:"}
+          <p className="text-ink select-text"><BreakablePath path={projectPath} /></p>
+          {permissionDenied
+            ? "Check its permissions, then retry. The project works without git."
+            : "See Details for git's error. The project works without git."}
+        </>
       }
       action={{ label: "Retry", onClick: onRetry, emphasis: "outline", loading: retrying, icon: <RotateCcw aria-hidden data-icon="inline-start" /> }}
       more={error}
