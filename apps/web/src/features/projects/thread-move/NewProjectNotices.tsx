@@ -71,8 +71,8 @@ function leftoverNote(copy: WorkspaceMoveCopyLeftover | null): ReactNode {
     case "kept":
       return (
         <>
-          {OLD_FOLDER} Mcode couldn't safely remove the copy at <BreakablePath path={copy.path} className="text-ink" />, so it kept it.
-          Delete the copy if you don't need it.
+          {OLD_FOLDER} Mcode couldn't delete the partial copy in <BreakablePath path={copy.path} className="text-ink" />. Delete it
+          if you don't need it.
         </>
       );
     case "foreign-staging":

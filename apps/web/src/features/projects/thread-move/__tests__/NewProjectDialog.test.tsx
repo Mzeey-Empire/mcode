@@ -1019,7 +1019,7 @@ describe("New project from this folder", () => {
 
         const alert = screen.getByRole("alert");
         expect(alert).toBeVisible();
-        expect(alert).toHaveTextContent(`Your files are still in the old folder. Mcode couldn't safely remove the copy at ${path}, so it kept it. Delete the copy if you don't need it.`);
+        expect(alert).toHaveTextContent(`Your files are still in the old folder. Mcode couldn't delete the partial copy in ${path}. Delete it if you don't need it.`);
         expect(alert).not.toHaveTextContent("when it restarts");
       });
 
