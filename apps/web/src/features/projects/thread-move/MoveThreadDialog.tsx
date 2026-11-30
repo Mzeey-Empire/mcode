@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { FolderInput, GitBranch, InboxIcon, RotateCcw, Trash2 } from "lucide-react";
+import { Clock3, FolderInput, GitBranch, InboxIcon, RotateCcw } from "lucide-react";
 import type { ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isNoProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
+import { MovingStatusFooter } from "./MovingStatusFooter";
 import { PreflightFailedNotice } from "./PreflightFailedNotice";
 import { preflightOf, useMovePreflight, type MovePreflightState } from "./useMovePreflight";
 
@@ -149,7 +150,7 @@ function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewPr
       <DialogContent
         aria-labelledby={headingId}
         aria-busy={moving || undefined}
-        closeDisabled={moving}
+        showCloseButton={!moving}
         className="sm:max-w-[50rem]"
       >
         {/* min-w-0 lets the one-line title fade at the dialog's edge instead of widening the dialog's grid column. */}
@@ -197,22 +198,23 @@ function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePrefligh
 function MoveFooter({ flow, preflight, chooserOpen }: { flow: MoveFlow; preflight: MovePreflightState; chooserOpen: boolean }) {
   const { picked, moving, failure } = flow;
   if (failure?.unconfirmed) return <DialogFooter showCloseButton />;
+  // The dialog refuses to close mid-move, so the footer offers no buttons that would only look pressable.
+  if (moving) return <MovingStatusFooter />;
   const retrying = failure !== null && picked !== undefined;
-  // The dialog refuses to close mid-move, so a Cancel there would only look pressable.
   return (
     <DialogFooter>
-      {failure === null && !moving ? <FilesNote preflight={preflightOf(preflight.read)} picked={picked !== undefined} /> : null}
-      {moving ? null : <Button type="button" variant={retrying ? "ghost" : "outline"} onClick={closeMoveThreadDialog}>Cancel</Button>}
-      <MoveSubmitButton retrying={retrying} moving={moving} disabled={picked === undefined || chooserOpen || preflight.read.status !== "ready"} onClick={flow.move} />
+      {failure === null ? <FilesNote preflight={preflightOf(preflight.read)} picked={picked !== undefined} /> : null}
+      <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
+      <MoveSubmitButton retrying={retrying} disabled={picked === undefined || chooserOpen || preflight.read.status !== "ready"} onClick={flow.move} />
     </DialogFooter>
   );
 }
 
-function MoveSubmitButton({ retrying, moving, disabled, onClick }: { retrying: boolean; moving: boolean; disabled: boolean; onClick: () => void }) {
+function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; disabled: boolean; onClick: () => void }) {
   return (
-    <Button type="button" loading={moving} disabled={disabled} onClick={onClick}>
+    <Button type="button" disabled={disabled} onClick={onClick}>
       {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderInput aria-hidden data-icon="inline-start" />}
-      {moving ? "Moving…" : retrying ? "Try again" : "Move thread"}
+      {retrying ? "Try again" : "Move thread"}
     </Button>
   );
 }
@@ -249,13 +251,13 @@ function MoveTargetRail({ workspace, locked }: { workspace: Workspace; locked: b
 
 function FilesNote({ preflight, picked }: { preflight: ThreadMovePreflight | null; picked: boolean }) {
   if (!picked || !preflight?.hasFiles) return null;
-  const when: ReactNode = preflight.otherThreadsInFolder.count > 0
-    ? "once unused"
-    : <span className="text-ink">{formatRemovalDate(preflight.deadline)}</span>;
+  const note: ReactNode = preflight.otherThreadsInFolder.count > 0
+    ? "Old folder kept while in use"
+    : <>Old folder kept until <span className="text-ink">{formatRemovalDate(preflight.deadline)}</span></>;
   return (
     <p className="flex min-w-0 items-center gap-2 text-body-small text-muted sm:mr-auto">
-      <Trash2 aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 text-fade">Old files deleted {when}</span>
+      <Clock3 aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 text-fade">{note}</span>
     </p>
   );
 }

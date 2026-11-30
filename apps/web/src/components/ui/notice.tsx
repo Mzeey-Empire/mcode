@@ -183,7 +183,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
           {disclosure ? <DetailsToggle open={disclosure.open} onToggle={disclosure.onToggle} /> : null}
         </div>
       ) : null}
-      {showMore ? <div className="ml-6 rounded-lg bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted">{more}</div> : null}
+      {showMore ? <div className="ml-6 rounded-control bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted">{more}</div> : null}
     </>
   );
 }

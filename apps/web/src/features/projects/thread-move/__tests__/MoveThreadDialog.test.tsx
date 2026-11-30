@@ -66,7 +66,7 @@ async function pickProject(user: UserEvent, name: string): Promise<void> {
 }
 
 function moveButton(): HTMLElement {
-  return screen.getByRole("button", { name: /^(Move thread|Try again|Moving…)$/ });
+  return screen.getByRole("button", { name: /^(Move thread|Try again)$/ });
 }
 
 describe("MoveThreadDialog", () => {
@@ -142,9 +142,11 @@ describe("MoveThreadDialog", () => {
 
     await user.click(moveButton());
 
-    expect(await screen.findByRole("button", { name: "Moving…" })).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByText("Moving the thread")).toBeVisible();
+    expect(await dialog()).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /^(Move thread|Try again)$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Close dialog" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Close dialog" })).toBeNull();
     expect(screen.getByTestId("new-thread-project-slot")).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(await dialog()).toBeVisible();
@@ -162,7 +164,7 @@ describe("MoveThreadDialog", () => {
 
     await user.click(moveButton());
 
-    await screen.findByRole("button", { name: "Moving…" });
+    await screen.findByText("Moving the thread");
     expect(screen.getByTestId("workspace-target-trigger")).toBeDisabled();
     expect(screen.getByTestId("workspace-target-trigger")).toHaveTextContent("Local");
 
@@ -298,7 +300,7 @@ describe("MoveThreadDialog", () => {
 
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
 
-      expect(await screen.findByText(/^Old files deleted/)).toBeVisible();
+      expect(await screen.findByText(/^Old folder kept/)).toBeVisible();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(moveButton()).toBeEnabled();
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
@@ -331,25 +333,25 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...noFiles(), hasFiles: true, ...overrides });
     }
 
-    it("gives the deletion date beside Move once a project is picked, and not before", async () => {
+    it("gives the date the old folder is kept until beside Move once a project is picked, and not before", async () => {
       filesPreflight({});
       const user = await openDialog();
       await waitFor(() => expect(mockTransport.readThreadMovePreflight).toHaveBeenCalled());
-      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+      expect(screen.queryByText(/Old folder kept/)).toBeNull();
 
       await pickProject(user, "alpha");
 
-      const note = await screen.findByText(/^Old files deleted/);
-      expect(note.textContent).toMatch(/^Old files deleted (3 Dec|Dec 3)$/);
+      const note = await screen.findByText(/^Old folder kept/);
+      expect(note.textContent).toMatch(/^Old folder kept until (3 Dec|Dec 3)$/);
     });
 
-    it("says once unused while another thread still works in the folder", async () => {
+    it("says the old folder is kept while in use while another thread still works in it", async () => {
       filesPreflight({ otherThreadsInFolder: { count: 1, titles: ["A fork"] } });
       const user = await openDialog();
 
       await pickProject(user, "alpha");
 
-      expect(await screen.findByText("Old files deleted once unused")).toBeVisible();
+      expect(await screen.findByText("Old folder kept while in use")).toBeVisible();
     });
 
     it("shows only in the idle form, not while the move runs or after it fails", async () => {
@@ -358,17 +360,17 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.moveThreadToProject).mockReturnValue(new Promise((resolve) => { fail = resolve; }));
       const user = await openDialog();
       await pickProject(user, "alpha");
-      expect(await screen.findByText(/^Old files deleted/)).toBeVisible();
+      expect(await screen.findByText(/^Old folder kept/)).toBeVisible();
 
       await user.click(moveButton());
 
-      await screen.findByRole("button", { name: "Moving…" });
-      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+      await screen.findByText("Moving the thread");
+      expect(screen.queryByText(/Old folder kept/)).toBeNull();
 
       await act(async () => fail({ status: "failed", cause: "other", error: "write failed" }));
 
       expect(await screen.findByRole("alert")).toBeVisible();
-      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+      expect(screen.queryByText(/Old folder kept/)).toBeNull();
     });
 
     it("says nothing when the old folder holds no files", async () => {
@@ -377,7 +379,7 @@ describe("MoveThreadDialog", () => {
 
       await pickProject(user, "alpha");
 
-      expect(screen.queryByText(/Old files deleted/)).toBeNull();
+      expect(screen.queryByText(/Old folder kept/)).toBeNull();
     });
   });
 });
