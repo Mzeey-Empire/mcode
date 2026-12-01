@@ -116,7 +116,6 @@ export const workspaceMoves = sqliteTable("workspace_moves", {
   sourcePath: text("source_path").notNull(),
   destinationPath: text("destination_path").notNull(),
   stagingPath: text("staging_path"),
-  initGit: integer("init_git", { mode: "boolean" }).notNull(),
   phase: text("phase").$type<WorkspaceMovePhase>().notNull(),
   revision: integer("revision").notNull(),
   result: text("result", { mode: "json" }).$type<WorkspaceMoveResult>(),

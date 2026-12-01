@@ -1300,18 +1300,18 @@ describe("provider switch on send", () => {
     const id = crypto.randomUUID();
     await databaseWriter.execute(workspaceMoveWrites.start, [{
       id, workspaceId: source.id, name: "Example", sourcePath: source.path,
-      destinationPath: NodePath.join(NodePath.dirname(source.path), "..", "Example"), createdAt: MOVE_AT, initGit: false,
+      destinationPath: NodePath.join(NodePath.dirname(source.path), "..", "Example"), createdAt: MOVE_AT,
     }, [threadId]]);
     await databaseWriter.execute(workspaceMoveWrites.advance, [id, 1, {
       phase: "intent", cleanup: "kept", error: "rollback needs a retry",
       result: { status: "rollback-pending", error: "rollback needs a retry", markerPath: null },
-    }, MOVE_AT, undefined]);
+    }, MOVE_AT]);
     await expect(send(claude, "Continue the work")).rejects.toMatchObject({ reason: "pending_mutation" });
     expect(claude.sendTurn.mock.calls).toEqual([]);
     expect(container.resolve(MessageRepo).listIncludingInternal(threadId)).toEqual([]);
   });
 
-  it("re-arms a note that was already consumed and starts every sharer fresh in the converted repository", async () => {
+  it("re-arms a note that was already consumed and starts every sharer fresh in the converted project", async () => {
     const { source, project, move, threads } = await relocationFixture();
     const movedOut = threadId;
     const sharers = await Promise.all([
@@ -1327,7 +1327,7 @@ describe("provider switch on send", () => {
     }
     const [selected] = sharers;
     if (!selected) throw new Error("Missing sharer fixture");
-    await convertFolder(selected.id, project.path, true);
+    await convertFolder(selected.id, project.path);
     const converted = NodePath.join(await NodeFSPromises.realpath(project.path), "Converted");
     for (const sharer of sharers) {
       threadId = sharer.id;
@@ -1502,7 +1502,7 @@ describe("provider switch on send", () => {
     return { source, project, move, service, backgroundCommands, threads, environment };
   }
 
-  async function convertFolder(sharer: string, parentPath: string, initGit = false): Promise<void> {
+  async function convertFolder(sharer: string, parentPath: string): Promise<void> {
     if (!temporaryDirectory || !database || !databaseWriter) throw new Error("Expected a test database");
     const done = Promise.withResolvers<string>();
     const service = new WorkspaceMoveService(temporaryDirectory, {
@@ -1520,7 +1520,7 @@ describe("provider switch on send", () => {
       publishProgress: (frame) => { if (frame.result) done.resolve(frame.result.status); },
       publishConverted: () => undefined,
     });
-    expect(await service.createProject({ threadId: sharer, name: "Converted", parentPath, initGit })).toHaveProperty("operationId");
+    expect(await service.createProject({ threadId: sharer, name: "Converted", parentPath })).toHaveProperty("operationId");
     expect(await done.promise).toBe("created");
   }
 

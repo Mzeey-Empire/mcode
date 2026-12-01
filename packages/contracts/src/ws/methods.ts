@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   CreateProjectFromFolderInputSchema, CreateProjectFromFolderResultSchema,
-  WorkspaceMoveFrameSchema, WorkspaceMoveRetryGitResultSchema, WorkspaceMoveStatusInputSchema,
+  WorkspaceMoveFrameSchema, WorkspaceMoveStatusInputSchema,
 } from "./workspace-move.js";
 import { HandoffAuditMetadataSchema } from "../handoff.js";
 import { BuildStageSchema } from "../build-stage.js";
@@ -947,10 +947,6 @@ export const WS_METHODS = lazySchema(() => ({
   "workspace.move.status": {
     params: WorkspaceMoveStatusInputSchema(),
     result: WorkspaceMoveFrameSchema().nullable(),
-  },
-  "workspace.move.retryGit": {
-    params: z.object({ operationId: z.string() }),
-    result: WorkspaceMoveRetryGitResultSchema(),
   },
   "thread.updateSettings": {
     params: z.object({

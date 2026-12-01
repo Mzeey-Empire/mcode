@@ -6,7 +6,6 @@ export const CreateProjectFromFolderInputSchema = lazySchema(() => z.object({
   threadId: z.string(),
   name: z.string(),
   parentPath: z.string(),
-  initGit: z.boolean(),
 }));
 
 export type CreateProjectFromFolderInput = z.infer<ReturnType<typeof CreateProjectFromFolderInputSchema>>;
@@ -27,7 +26,6 @@ export type CreateProjectFromFolderResult = z.infer<ReturnType<typeof CreateProj
 /** Durable outcome of a same-drive project move. */
 export const WorkspaceMoveResultSchema = lazySchema(() => z.discriminatedUnion("status", [
   z.object({ status: z.literal("created"), workspaceId: z.string() }),
-  z.object({ status: z.literal("git-failed"), workspaceId: z.string(), error: z.string() }),
   z.object({ status: z.literal("failed"), error: z.string() }),
   z.object({ status: z.literal("rollback-pending"), error: z.string(), markerPath: z.string().nullable() }),
 ]));
@@ -59,12 +57,3 @@ export const WorkspaceMoveStatusInputSchema = lazySchema(() => z.union([
 ]));
 
 export type WorkspaceMoveStatusInput = z.infer<ReturnType<typeof WorkspaceMoveStatusInputSchema>>;
-
-/** Outcome of retrying Git initialization on a converted project. */
-export const WorkspaceMoveRetryGitResultSchema = lazySchema(() => z.discriminatedUnion("status", [
-  z.object({ status: z.literal("created"), workspaceId: z.string() }),
-  z.object({ status: z.literal("git-failed"), workspaceId: z.string(), error: z.string() }),
-  z.object({ status: z.literal("failed"), error: z.string() }),
-]));
-
-export type WorkspaceMoveRetryGitResult = z.infer<ReturnType<typeof WorkspaceMoveRetryGitResultSchema>>;

@@ -73,7 +73,7 @@ async function fixture() {
     frames.push(frame);
     if (frame.result) terminal.resolve(frame);
   };
-  const input = { threadId: first.id, name: "NewProject", parentPath: parent, initGit: false };
+  const input = { threadId: first.id, name: "NewProject", parentPath: parent };
   function makeService(overrides: Options = {}) {
     return new WorkspaceMoveService(root, {
       store, writer: runtime.writer, workspaces, threads, reservations, git,
@@ -92,7 +92,7 @@ async function fixture() {
     const operationId = crypto.randomUUID();
     storeForCrash.start({
       id: operationId, workspaceId: id, name: input.name, sourcePath: source,
-      destinationPath: destination, initGit: false, createdAt: NOW.toISOString(),
+      destinationPath: destination, createdAt: NOW.toISOString(),
     }, [first.id, fork.id]);
     return { operationId, sourceMarker: markerPath(source, operationId), destinationMarker: markerPath(destination, operationId) };
   }
@@ -342,27 +342,6 @@ describe("same-drive project creation", () => {
       }
     },
   );
-
-  it("leaves the project usable after a Git failure and retries only its Git initialization", async () => {
-    const f = await fixture();
-    const service = f.makeService({ git: { exec: (args) => {
-      if (args.includes("init")) return Promise.reject(new Error("fatal: Git can't create .git"));
-      return f.git.exec(args);
-    } } });
-    const start = await service.createProject({ ...f.input, initGit: true });
-    if (!("operationId" in start)) throw new Error(JSON.stringify(start));
-    expect((await f.terminal).result).toEqual({ status: "git-failed", workspaceId: f.id, error: "fatal: Git can't create .git" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(f.workspaces.hasUnfinishedMove(f.id)).toBe(false);
-    expect(f.workspaces.findById(f.id)?.is_git_repo).toBe(false);
-    const retry = f.makeService();
-    expect(await retry.retryGit("unrelated")).toMatchObject({ status: "failed" });
-    expect(await retry.retryGit(start.operationId)).toEqual({ status: "created", workspaceId: f.id });
-    expect(f.workspaces.findById(f.id)?.is_git_repo).toBe(true);
-    expect(await retry.retryGit(start.operationId)).toMatchObject({ status: "failed" });
-    expect(f.frames.filter(({ result }) => result)).toHaveLength(1);
-    expect((await f.git.exec(["-C", f.destination, "rev-parse", "--show-toplevel"])).stdout.trim()).not.toBe("");
-  });
 });
 
 describe("folder move startup recovery", () => {
@@ -389,11 +368,11 @@ describe("folder move startup recovery", () => {
     expect(NodeFS.existsSync(f.destination)).toBe(false);
   });
 
-  it.each(["source-marker", "claim", "renamed", "converted", "git-init", "marker-removed"] as const)(
+  it.each(["source-marker", "claim", "renamed", "converted", "result-recorded", "marker-removed"] as const)(
     "recovers the real directory when interrupted after %s", async (step) => {
     const f = await fixture();
     const interrupted = Promise.withResolvers<void>();
-    const rollForward = step === "converted" || step === "git-init" || step === "marker-removed";
+    const rollForward = step === "converted" || step === "result-recorded" || step === "marker-removed";
     function loseServer(): never {
       interrupted.resolve();
       throw new DatabaseWriteOutcomeUnknown(`Interrupted after ${step}`);
@@ -409,7 +388,7 @@ describe("folder move startup recovery", () => {
           if (operation.name === workspaceMoveWrites.advance.name) {
             const [, , next] = workspaceMoveWrites.advance.input.parse(input);
             if (next.phase === "renamed" && step === "renamed") loseServer();
-            if (next.phase === "converted" && step === "git-init") loseServer();
+            if (next.phase === "converted" && step === "result-recorded") loseServer();
             if (next.phase === "done" && step === "marker-removed") loseServer();
           }
           const result = await f.writer.execute(operation, input);
@@ -418,7 +397,7 @@ describe("folder move startup recovery", () => {
         },
       },
     });
-    const start = await service.createProject({ ...f.input, initGit: rollForward });
+    const start = await service.createProject(f.input);
     if (!("operationId" in start)) throw new Error(JSON.stringify(start));
     await interrupted.promise;
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -437,7 +416,7 @@ describe("folder move startup recovery", () => {
     expect(NodeFS.existsSync(markerPath(retained, start.operationId))).toBe(false);
     expect(NodeFS.existsSync(rollForward ? f.source : f.destination)).toBe(false);
     expect(f.workspaces.findById(f.id)).toMatchObject({
-      path: retained, kind: rollForward ? "project" : "no_project", is_git_repo: rollForward,
+      path: retained, kind: rollForward ? "project" : "no_project", is_git_repo: false,
     });
   });
 

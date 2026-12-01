@@ -5,7 +5,6 @@ CREATE TABLE IF NOT EXISTS `workspace_moves` (
 	`source_path` text NOT NULL,
 	`destination_path` text NOT NULL,
 	`staging_path` text,
-	`init_git` integer NOT NULL,
 	`phase` text NOT NULL,
 	`revision` integer NOT NULL,
 	`result` text,

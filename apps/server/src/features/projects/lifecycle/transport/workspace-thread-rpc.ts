@@ -61,7 +61,7 @@ export interface WorkspaceThreadRouterDeps {
   threadCompletionService: Pick<ThreadCompletionService, "cleanupBlockedCount" | "complete" | "reopen" | "retryCleanup">;
   threadMoveService: Pick<ThreadMoveService, "moveToProject">;
   threadMovePreflightService: Pick<ThreadMovePreflightService, "read">;
-  workspaceMoveService: Pick<WorkspaceMoveService, "createProject" | "status" | "retryGit" | "withDeletion">;
+  workspaceMoveService: Pick<WorkspaceMoveService, "createProject" | "status" | "withDeletion">;
   threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "teardownThread">;
   threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll">;
   workspaceRepo: Pick<WorkspaceRepo, "findById" | "removeRecent" | "setPinned" | "touchLastOpened">;
@@ -78,7 +78,6 @@ const workspaceThreadHandlers = {
   "thread.moveToProjectPreflight": (deps, params) => deps.threadMovePreflightService.read(params.threadId),
   "thread.createProjectFromFolder": (deps, params) => deps.workspaceMoveService.createProject(params),
   "workspace.move.status": (deps, params) => deps.workspaceMoveService.status(params),
-  "workspace.move.retryGit": (deps, params) => deps.workspaceMoveService.retryGit(params.operationId),
   "workspace.list": (deps) => deps.workspaceService.list(),
   "workspace.create": createWorkspace,
   "workspace.createNoProject": createNoProjectWorkspace,

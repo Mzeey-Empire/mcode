@@ -2,8 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import type {
-  CreateProjectFromFolderInput, CreateProjectFromFolderResult, WorkspaceMoveFrame,
-  WorkspaceMoveRetryGitResult, WorkspaceMoveStatusInput,
+  CreateProjectFromFolderInput, CreateProjectFromFolderResult, WorkspaceMoveFrame, WorkspaceMoveStatusInput,
 } from "@mcode/contracts/ws/workspace-move";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -95,7 +94,7 @@ export class WorkspaceMoveService {
       const paths = await this.preparePaths(thread, workspace, input);
       const id = NodeCrypto.randomUUID();
       await this.deps.writer.execute(workspaceMoveWrites.start, [{
-        id, workspaceId: workspace.id, name: input.name, initGit: input.initGit, createdAt: this.now(), ...paths,
+        id, workspaceId: workspace.id, name: input.name, createdAt: this.now(), ...paths,
       }, [...reservations.keys()]]);
       const move = this.requireMove(id);
       this.deps.publishProgress(moveFrame(move));
@@ -155,35 +154,6 @@ export class WorkspaceMoveService {
       return await remove();
     } finally {
       release();
-    }
-  }
-
-  /** Retry only Git initialization for a project created by this operation. */
-  async retryGit(id: string): Promise<WorkspaceMoveRetryGitResult> {
-    const move = this.deps.store.find(id);
-    if (!move?.initGit || move.result?.status !== "git-failed" || move.phase !== "done") {
-      return { status: "failed", error: "This operation has no Git initialization to retry" };
-    }
-    const release = acquireWorkspaceMoveGate(move.workspaceId, null);
-    if (!release) return { status: "failed", error: "The workspace is already being changed" };
-    try {
-      this.assertGitRetryProject(move);
-      const { result, git } = await this.initializeGit(move);
-      // Retrying Git updates the receipt, but does not emit a second terminal frame for the move.
-      await this.save(move, { phase: "done", cleanup: "done", result, error: result.status === "git-failed" ? result.error : null }, git, false);
-      this.publishProject(move, []);
-      return result;
-    } catch (error) {
-      return { status: "failed", error: moveError(error) };
-    } finally {
-      release();
-    }
-  }
-
-  private assertGitRetryProject(move: WorkspaceMove): void {
-    const workspace = this.deps.workspaces.findById(move.workspaceId);
-    if (workspace?.kind !== "project" || workspace.path !== move.destinationPath || workspace.is_git_repo) {
-      throw new Error("The converted project is unavailable or already has Git");
     }
   }
 
@@ -306,42 +276,21 @@ export class WorkspaceMoveService {
 
   private async cleanRolledBackMarker(move: WorkspaceMove): Promise<void> {
     await removeMoveMarker(move.sourcePath, move.id);
-    await this.save(move, { ...move, cleanup: "done" }, undefined, false);
+    await this.save(move, { ...move, cleanup: "done" }, false);
   }
 
   private async finishConverted(move: WorkspaceMove, sharers: ReturnType<WorkspaceMoveStore["convert"]>): Promise<void> {
     if (!move.result) {
       const state = await inspectMoveFolder(move.destinationPath, move.id);
       if (!holdsMarker(state)) throw new Error("The converted project does not hold its move marker");
-      const { result, git } = move.initGit
-        ? await this.initializeGit(move)
-        : { result: { status: "created" as const, workspaceId: move.workspaceId }, git: undefined };
       move = await this.save(move, {
-        phase: "converted", result, cleanup: "done", error: result.status === "git-failed" ? result.error : null,
-      }, git);
+        phase: "converted", result: { status: "created", workspaceId: move.workspaceId }, cleanup: "done", error: null,
+      });
     }
-    // The Git outcome must be durable before removing the only proof of the rename.
+    // The result must be durable before removing the only proof of the rename.
     await removeMoveMarker(move.destinationPath, move.id);
     await this.save(move, { ...move, phase: "done" });
     this.publishProject(move, sharers);
-  }
-
-  private async initializeGit(move: WorkspaceMove): Promise<{
-    result: Extract<WorkspaceMoveRetryGitResult, { status: "created" | "git-failed" }>; git?: Placement;
-  }> {
-    try {
-      await assertRecordedParent(move.destinationPath);
-      if (!(await NodeFSPromises.lstat(move.destinationPath)).isDirectory()) throw new Error("The project folder no longer exists");
-      let git = await this.gitPlacement(move.destinationPath);
-      if (!git) {
-        await this.deps.git.exec(["-C", move.destinationPath, "init"]);
-        git = await this.gitPlacement(move.destinationPath);
-        if (!git) throw new Error("Git init did not create a repository in the project folder");
-      }
-      return { result: { status: "created", workspaceId: move.workspaceId }, git };
-    } catch (error) {
-      return { result: { status: "git-failed", workspaceId: move.workspaceId, error: moveError(error) } };
-    }
   }
 
   private async gitPlacement(path: string): Promise<Placement | null> {
@@ -356,10 +305,10 @@ export class WorkspaceMoveService {
     return { isGitRepo: true, branch: branch?.stdout.trim() || "HEAD" };
   }
 
-  private async save(move: WorkspaceMove, next: Receipt, git?: Placement, publish = true): Promise<WorkspaceMove> {
+  private async save(move: WorkspaceMove, next: Receipt, publish = true): Promise<WorkspaceMove> {
     const { phase, cleanup, result, error } = next;
     await this.deps.writer.execute(workspaceMoveWrites.advance, [
-      move.id, move.revision, { phase, cleanup, result, error }, this.now(), git,
+      move.id, move.revision, { phase, cleanup, result, error }, this.now(),
     ]);
     const updated = this.requireMove(move.id);
     if (publish) this.deps.publishProgress(moveFrame(updated));

@@ -6627,13 +6627,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "init_git": {
-          "name": "init_git",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
         "phase": {
           "name": "phase",
           "type": "text",

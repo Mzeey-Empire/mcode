@@ -19,7 +19,6 @@ const intent = z.object({
   name: z.string(),
   sourcePath: z.string(),
   destinationPath: z.string(),
-  initGit: z.boolean(),
   createdAt: z.string().datetime(),
 });
 const checkpoint = z.object({
@@ -36,7 +35,7 @@ const convertedThread = z.object({ thread: ThreadSchema(), marker: MessageSchema
 export const workspaceMoveWrites = {
   start: databaseWriteOperation("workspace.move.start", z.tuple([intent, z.array(z.string())]), z.void()),
   advance: databaseWriteOperation("workspace.move.advance", z.tuple([
-    z.string(), z.number().int(), checkpoint, z.string().datetime(), placement.optional(),
+    z.string(), z.number().int(), checkpoint, z.string().datetime(),
   ]), z.void()),
   convert: databaseWriteOperation("workspace.move.convert", z.tuple([
     z.string(), placement, z.string().datetime(),
@@ -89,19 +88,10 @@ export class WorkspaceMoveStore {
   }
 
   /** Advance a receipt against its durable revision, including cleanup and recovery updates. */
-  advance(id: string, revision: number, next: z.infer<typeof checkpoint>, now: string, git?: z.infer<typeof placement>): void {
+  advance(id: string, revision: number, next: z.infer<typeof checkpoint>, now: string): void {
     this.db.transaction(() => {
       const move = this.find(id);
       if (move?.revision !== revision) throw new Error("The workspace move changed before its checkpoint was recorded");
-      if (git) {
-        const project = runChanges(this.orm.update(workspaces).set({ isGitRepo: Number(git.isGitRepo), updatedAt: now }).where(and(
-          eq(workspaces.id, move.workspaceId), eq(workspaces.path, move.destinationPath),
-          eq(workspaces.kind, "project"), isNull(workspaces.deletedAt),
-        )));
-        if (project.changes !== 1) throw new Error("The converted project is no longer available");
-        this.orm.update(threads).set({ branch: git.branch, updatedAt: now })
-          .where(eq(threads.workspaceId, move.workspaceId)).run();
-      }
       this.orm.update(workspaceMoves).set({ ...next, revision: revision + 1, updatedAt: now })
         .where(eq(workspaceMoves.id, id)).run();
     }).immediate();
