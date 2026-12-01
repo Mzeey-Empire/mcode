@@ -153,6 +153,8 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       await user.click(await option("Move to alpha"));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
+      // The row can move again, so what happens to the old folder must still be on screen.
+      expect(screen.getByText(/^Old folder deleted after/)).toBeVisible();
       await user.click(await option("Move to alpha"));
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(2));
     });

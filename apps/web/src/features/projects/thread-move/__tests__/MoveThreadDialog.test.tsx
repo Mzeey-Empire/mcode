@@ -204,7 +204,7 @@ describe("MoveThreadDialog", () => {
       expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
     });
 
-    it("drops the note while the move runs and when it fails, where the failure takes its place", async () => {
+    it("keeps the note under a failure the user can retry, since the row still moves", async () => {
       vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "write failed" });
       const user = await openDialog(ALPHA.id);
       await screen.findByText(REMOVAL_NOTE);
@@ -212,7 +212,8 @@ describe("MoveThreadDialog", () => {
       await user.keyboard("{Enter}");
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a moment.");
-      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
+      expect(screen.getByText(REMOVAL_NOTE)).toBeVisible();
+      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
     });
   });
 

@@ -139,7 +139,7 @@ interface MoveStepFrameProps {
   readonly threadTitle: string;
   readonly input: PaletteInputProps;
   readonly run: MoveRun;
-  /** The step's own line about what is wrong or what it waits for. A failed run's line takes its place. */
+  /** The step's own line about what is wrong or what it waits for. A failed run that leaves only closing takes its place. */
   readonly message: ReactNode;
   readonly hints: readonly PaletteHint[];
   /** The rows. They are not drawn while a move runs or after it ended where only closing is left. */
@@ -168,7 +168,10 @@ export function MoveStepFrame({ job, threadTitle, input, run, message, hints, ch
   );
 }
 
-/** What stands where the step's own line would: a failed run's line, or the status of one that is running. */
+/**
+ * What stands where the step's own line would: a failed run's line, or the status of one that is running. A failure the
+ * user can retry keeps the step's line under it, because the rows still move and that line says what happens to the old folder.
+ */
 function RunNotice({ run, message }: { readonly run: MoveRun; readonly message: ReactNode }) {
   switch (run.kind) {
     case "failed":
@@ -176,6 +179,7 @@ function RunNotice({ run, message }: { readonly run: MoveRun; readonly message: 
         <>
           <FailureMessage copy={run.copy} />
           {run.closeOnly && run.copy.body ? <p className="px-2 py-3 text-body-small text-muted select-text"><FailureSentence text={run.copy.body} /></p> : null}
+          {run.closeOnly ? null : message}
         </>
       );
     case "moving":
