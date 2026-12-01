@@ -57,7 +57,6 @@ export function MoveMessage({ tone, children, raw = null, action }: MoveMessageP
             aria-controls={rawId}
             className={TEXT_BUTTON_CLASS}
             onMouseDown={(event) => event.preventDefault()}
-           
             onClick={() => setOpen((value) => !value)}
           >
             Details
