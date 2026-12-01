@@ -370,7 +370,6 @@ export function BrowseList({
   leafFilter,
   filteredEntries,
   onSelect,
-  className = "max-h-80",
   namesAnyFolder = false,
 }: {
   loading: boolean;
@@ -380,12 +379,11 @@ export function BrowseList({
   leafFilter: string;
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
-  className?: string;
   /** Heads the list with the folder's name for any folder, including home, where the palette's Add refuses one. */
   namesAnyFolder?: boolean;
 }) {
   return (
-    <CommandList className={className}>
+    <CommandList className="max-h-80">
       <BrowseEntries
         error={error}
         result={result}

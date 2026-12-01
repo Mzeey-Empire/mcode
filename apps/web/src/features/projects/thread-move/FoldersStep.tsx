@@ -1,5 +1,6 @@
 import { Folder } from "lucide-react";
-import { BrowseError, BrowseList, useBrowseFolders } from "@/components/palette/views/BrowseView";
+import { BrowseList, useBrowseFolders } from "@/components/palette/views/BrowseView";
+import { isMac, isWindows } from "@/lib/platform";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { busyLine } from "./move-failure-copy";
 import { isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
@@ -16,12 +17,17 @@ function wholeListing({ isDrivesMode, loading, error, leafFilter, result }: Fold
   return result?.requestedPath === "folder" ? result : null;
 }
 
+/** Whether two folder names are one folder here. Windows and macOS ignore case in a path; Linux does not, so `Demo` and `demo` can both exist. */
+function sameFolderName(left: string, right: string): boolean {
+  return isWindows || isMac ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 function useFolderChoice(ctx: MoveStepContext) {
   const { newProject } = ctx;
   const { values } = newProject;
   const folders = useBrowseFolders(ctx.query, ctx.setQuery);
   const listing = wholeListing(folders);
-  const taken = listing?.entries.some((entry) => entry.name.toLowerCase() === values.name.toLowerCase()) ?? false;
+  const taken = listing?.entries.some((entry) => sameFolderName(entry.name, values.name)) ?? false;
   const createHere = listing && !taken && newProject.canCreateAt(listing.path) ? listing.path : null;
   const create = () => {
     if (createHere === null) return;
@@ -67,23 +73,29 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
       threadTitle={ctx.threadTitle}
       input={input}
       run={ctx.run}
-      message={listed ? <FolderMessage takenLine={takenLine} problem={newProject.messages.name} busyText={busyText} /> : null}
+      message={folders.error !== null ? <ListingFailed error={folders.error} onRetry={folders.retry} /> : listed ? <FolderMessage takenLine={takenLine} problem={newProject.messages.name} busyText={busyText} /> : null}
       // Create here is the chip beside the input, so the hints stay the palette browser's own: no second copy of its key.
       hints={moveHints(ctx, { enter: "Open", parent: folders.canAscend })}
     >
-      <BrowseList
-        loading={folders.loading}
-        error={folders.error}
-        result={folders.result}
-        isDrivesMode={folders.isDrivesMode}
-        leafFilter={folders.leafFilter}
-        filteredEntries={folders.filteredEntries}
-        onSelect={folders.handleSelect}
-        namesAnyFolder
-      />
-      <BrowseError error={folders.error} onRetry={folders.retry} />
+      {/* A failed listing is the one line above, so the list itself and its own retry panel stay away. */}
+      {folders.error === null ? (
+        <BrowseList
+          loading={folders.loading}
+          error={null}
+          result={folders.result}
+          isDrivesMode={folders.isDrivesMode}
+          leafFilter={folders.leafFilter}
+          filteredEntries={folders.filteredEntries}
+          onSelect={folders.handleSelect}
+          namesAnyFolder
+        />
+      ) : null}
     </MoveStepFrame>
   );
+}
+
+function ListingFailed({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
+  return <MoveMessage tone="error" action={{ label: "Retry", onClick: onRetry }}>{error}</MoveMessage>;
 }
 
 /** Why Create here is missing for a folder that is listed: the name is taken, the name is wrong, or a thread must stop first. */
