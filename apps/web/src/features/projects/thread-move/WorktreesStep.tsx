@@ -76,7 +76,7 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
     modeLabel: "worktrees",
     query: ctx.query,
     setQuery: ctx.setQuery,
-    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: "Worktree" }]} />,
+    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: "Worktrees" }]} />,
     onKeyDown: (event) => {
       if (backOnEmptyBackspace(ctx, event)) return;
       if (event.key === "ArrowRight" && ctx.highlight === NEW_WORKTREE_ROW && event.currentTarget.selectionStart === ctx.query.length) {
