@@ -171,6 +171,8 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       const user = await openDialog(GIT.id);
       const footer = () => Array.from(document.querySelector('[data-slot="palette-footer"]')?.children ?? []).map((hint) => hint.textContent);
       await option("Run in a worktree");
+      // The keyboard starts on the move row once the folder check ends, not on the row it passed through meanwhile.
+      await waitFor(() => expect(footer()).toContain("EnterMove"));
       expect(footer()).not.toContain("→Worktrees");
 
       await user.keyboard("{ArrowDown}");

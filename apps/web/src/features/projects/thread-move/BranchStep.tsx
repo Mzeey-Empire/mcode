@@ -9,13 +9,16 @@ import { revalidatePullRequestTargets, usePullRequestTargets } from "@/features/
 import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
-import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { actionLabel, backOnEmptyBackspace, moveHints, moveReady, stepInput, useHighlightWhenReady, type MoveStepContext } from "./move-step-context";
 import { rowsAnswerQuery } from "./search-rows";
 import { projectCrumb } from "./WhereStep";
 
 const MORE_BRANCHES_ROW = "more-branches";
 const MORE_PULL_REQUESTS_ROW = "more-pull-requests";
 const ORIGIN_ROW = "start-from-origin";
+
+const branchRowId = (branch: BranchRefTarget) => `branch:${branch.name}`;
+const pullRequestRowId = (pullRequest: PullRequestBranchTarget) => `pr:${pullRequest.number}`;
 
 function isBranch(target: BranchTarget): target is BranchRefTarget {
   return target.kind === "branch";
@@ -76,6 +79,9 @@ export function BranchStep({ ctx, project, baseFor }: BranchStepProps) {
     ? <MoveMessage tone="error" action={{ label: "Retry", onClick: sources.branches.retry }}>Couldn't list this project's branches.</MoveMessage>
     : null;
   const message = existingFolderMessage(ctx, listFailed);
+  const firstBranch = sources.branchRows[0];
+  const firstPullRequest = sources.pullRequestRows[0];
+  useHighlightWhenReady(ctx, firstBranch ? branchRowId(firstBranch) : firstPullRequest ? pullRequestRowId(firstPullRequest) : null);
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter: enterLabel(ctx) })}>
       <CommandList className="max-h-80">
@@ -104,7 +110,7 @@ function SourceRows({ ctx, project, baseFor, filter, sources }: SourceRowsProps)
   return (
     <>
       {branchRows.map((branch) => (
-        <BranchRow key={branch.name} branch={branch} isBase={baseFor === undefined && isPickedBranch(ctx, branch)} onPick={branchesAnswer ? pickBranch : ignorePick} />
+        <BranchRow key={branch.name} branch={branch} disabled={!moveReady(ctx)} isBase={baseFor === undefined && isPickedBranch(ctx, branch)} onPick={branchesAnswer ? pickBranch : ignorePick} />
       ))}
       {sources.moreBranches ? (
         <MoveRow id={MORE_BRANCHES_ROW} lead={null} label="Show more" meta={`Showing ${branches.items.length} of ${branches.total}`} onSelect={branches.loadMore} />
@@ -112,7 +118,7 @@ function SourceRows({ ctx, project, baseFor, filter, sources }: SourceRowsProps)
       {pullRequestRows.length > 0 ? (
         <CommandGroup heading="Pull requests" className="mt-1 p-0">
           {pullRequestRows.map((pullRequest) => (
-            <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} ctx={ctx} onPick={pullRequestsAnswer ? pickPullRequest : ignorePick} />
+            <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} ctx={ctx} disabled={!moveReady(ctx)} onPick={pullRequestsAnswer ? pickPullRequest : ignorePick} />
           ))}
         </CommandGroup>
       ) : null}
@@ -150,22 +156,25 @@ function isPickedBranch(ctx: MoveStepContext, branch: BranchRefTarget): boolean 
 interface BranchRowProps {
   readonly branch: BranchRefTarget;
   readonly isBase: boolean;
+  /** A pick is the move, so the row waits for the folder check. */
+  readonly disabled: boolean;
   readonly onPick: (branch: BranchRefTarget, row: string) => void;
 }
 
-function BranchRow({ branch, isBase, onPick }: BranchRowProps) {
-  const id = `branch:${branch.name}`;
-  return <MoveRow id={id} lead={isBase ? <Check aria-label="Starts from this branch" className="size-[1.4rem]" /> : null} label={branch.name} mono onSelect={() => onPick(branch, id)} />;
+function BranchRow({ branch, isBase, disabled, onPick }: BranchRowProps) {
+  const id = branchRowId(branch);
+  return <MoveRow id={id} lead={isBase ? <Check aria-label="Starts from this branch" className="size-[1.4rem]" /> : null} label={branch.name} mono disabled={disabled} onSelect={() => onPick(branch, id)} />;
 }
 
 interface PullRequestRowProps {
   readonly pullRequest: PullRequestBranchTarget;
   readonly ctx: MoveStepContext;
+  readonly disabled: boolean;
   readonly onPick: (pullRequest: PullRequestBranchTarget, row: string) => void;
 }
 
-function PullRequestRow({ pullRequest, ctx, onPick }: PullRequestRowProps) {
-  const id = `pr:${pullRequest.number}`;
+function PullRequestRow({ pullRequest, ctx, disabled, onPick }: PullRequestRowProps) {
+  const id = pullRequestRowId(pullRequest);
   const isBase = ctx.target.source === "pr" && ctx.target.pullRequestNumber === pullRequest.number;
   return (
     <MoveRow
@@ -173,12 +182,13 @@ function PullRequestRow({ pullRequest, ctx, onPick }: PullRequestRowProps) {
       lead={isBase ? <Check aria-label="Starts from this pull request" className="size-[1.4rem]" /> : <GitPullRequest aria-hidden className="size-[1.4rem]" />}
       label={pullRequest.title}
       meta={<span className="font-mono">{`#${pullRequest.number} · ${pullRequest.headRefName}`}</span>}
+      disabled={disabled}
       onSelect={() => onPick(pullRequest, id)}
     />
   );
 }
 
-function enterLabel(ctx: MoveStepContext): string {
+function enterLabel(ctx: MoveStepContext): string | null {
   if (ctx.highlight === ORIGIN_ROW) return ctx.target.originOn ? "Turn off" : "Turn on";
   if (ctx.highlight === MORE_BRANCHES_ROW || ctx.highlight === MORE_PULL_REQUESTS_ROW) return "Show more";
   return actionLabel(ctx, ctx.highlight, "Move");

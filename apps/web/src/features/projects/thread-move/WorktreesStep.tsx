@@ -8,7 +8,7 @@ import { revalidateBranchTargets, useBranchTargets, useDebouncedQuery } from "@/
 import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
-import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { actionLabel, backOnEmptyBackspace, moveHints, moveReady, stepInput, useHighlightWhenReady, type MoveStepContext } from "./move-step-context";
 import { rowsAnswerQuery } from "./search-rows";
 import { projectCrumb } from "./WhereStep";
 
@@ -55,7 +55,7 @@ function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOp
 }
 
 /** What Enter does on the row the keyboard is on. A new worktree opens the branch list until its base branch is known. */
-function enterLabel(ctx: MoveStepContext, { needsBase, baseUnknown }: { readonly needsBase: boolean; readonly baseUnknown: boolean }): string {
+function enterLabel(ctx: MoveStepContext, { needsBase, baseUnknown }: { readonly needsBase: boolean; readonly baseUnknown: boolean }): string | null {
   if (needsBase) return "Choose base";
   if (ctx.highlight === MORE_WORKTREES_ROW) return "Show more";
   if (ctx.highlight === NEW_WORKTREE_ROW && baseUnknown) return "Choose";
@@ -102,7 +102,10 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
     : null;
   const message = existingFolderMessage(ctx, listFailed);
   const needsBase = existing.some(({ choice, worktree }) => choice.kind === "detached-worktree" && ctx.highlight === `worktree:${worktree.path}`);
-  const enter = enterLabel(ctx, { needsBase, baseUnknown: ctx.target.newWorktree() === null });
+  const baseUnknown = ctx.target.newWorktree() === null;
+  const enter = enterLabel(ctx, { needsBase, baseUnknown });
+  const ready = moveReady(ctx);
+  useHighlightWhenReady(ctx, NEW_WORKTREE_ROW);
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, right: ctx.highlight === NEW_WORKTREE_ROW ? "Branch" : undefined })}>
       <CommandList className="max-h-80">
@@ -111,6 +114,8 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
           lead={<GitBranch aria-hidden className="size-[1.4rem]" />}
           label="New worktree"
           meta={<FromBranch branch={ctx.target.baseLabel} onOpen={openBranches} />}
+          // Without a base branch the row opens the branch list, which needs no folder check.
+          disabled={!ready && !baseUnknown}
           onSelect={startNewWorktree}
         />
         {existing.length > 0 ? (
@@ -126,6 +131,8 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
                   label={worktree.folder}
                   mono
                   meta={worktreeDetail(entry)}
+                  // A detached checkout only opens the branch step, where its base is picked.
+                  disabled={!ready && choice.kind !== "detached-worktree"}
                   // A detached checkout has no branch of its own, so its move waits for a base picked in the branch step.
                   onSelect={() => {
                     // Rows kept from the previous search must not act on a search the user has already changed.

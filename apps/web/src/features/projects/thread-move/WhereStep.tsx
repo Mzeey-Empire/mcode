@@ -7,7 +7,7 @@ import { ProjectIcon } from "../icons/ProjectIcon";
 import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, MoveRow } from "./MoveRow";
 import { MoveStepFrame } from "./MoveStepFrame";
-import { backOnEmptyBackspace, actionLabel, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { backOnEmptyBackspace, actionLabel, moveHints, moveReady, stepInput, useHighlightWhenReady, type MoveStepContext } from "./move-step-context";
 import { LOCAL_TARGET } from "./useMoveTarget";
 
 const MOVE_ROW = "move";
@@ -25,6 +25,7 @@ export function projectCrumb(project: Workspace) {
 export function WhereStep({ ctx, project }: { readonly ctx: MoveStepContext; readonly project: Workspace }) {
   const branch = useDefaultBranchTarget(project.is_git_repo ? { workspaceId: project.id } : null);
   const openWorktrees = () => ctx.open({ kind: "worktrees", projectId: project.id });
+  useHighlightWhenReady(ctx, MOVE_ROW);
   const input = stepInput(ctx, {
     placeholder: "Where should it run",
     inputLabel: "Where should the thread run",
@@ -50,6 +51,7 @@ export function WhereStep({ ctx, project }: { readonly ctx: MoveStepContext; rea
           lead={<FolderInput aria-hidden className="size-[1.4rem]" />}
           label={`Move to ${project.name}`}
           meta={project.is_git_repo && branch ? `Local, on ${branch.name}` : null}
+          disabled={!moveReady(ctx)}
           onSelect={() => ctx.moveInto(project, MOVE_ROW, LOCAL_TARGET)}
         />
         {project.is_git_repo ? (

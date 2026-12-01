@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 import type { PaletteHint } from "@/components/palette/PaletteFooterHints";
 import type { PaletteInputProps } from "@/components/palette/PaletteShell";
 import type { Workspace } from "@mcode/contracts/models/workspace";
@@ -64,9 +64,38 @@ export function moveHints(ctx: Pick<MoveStepContext, "atRoot">, { enter, right, 
   ];
 }
 
-/** Enter's label for a row that moves the thread: Try again while that row's failure stands on screen, and not after. */
-export function actionLabel(ctx: Pick<MoveStepContext, "attempt" | "run">, rowId: string, label: string): string {
+/** Whether a row may move the thread yet. Until the folder check ends, a move would hide what the user agrees to. */
+export function moveReady({ preflight }: Pick<MoveStepContext, "preflight">): boolean {
+  return preflight.read.status === "ready";
+}
+
+/**
+ * Enter's label for a row that moves the thread: Try again while that row's failure stands on screen, and not after.
+ * Null while the folder check holds the move, so no hint promises it.
+ */
+export function actionLabel(ctx: Pick<MoveStepContext, "attempt" | "run" | "preflight">, rowId: string, label: string): string | null {
+  if (!moveReady(ctx)) return null;
   return ctx.attempt === rowId && ctx.run.kind === "failed" ? "Try again" : label;
+}
+
+/**
+ * cmdk picks the highlighted row when the rows mount and skips disabled ones, so a step opened during the folder check
+ * has the keyboard on a row that only opens another step. When the check ends, the keyboard goes to the step's first
+ * row that moves, which is where it lands when the step opens after the check.
+ */
+export function useHighlightWhenReady(ctx: Pick<MoveStepContext, "preflight" | "setHighlight">, firstMoveRow: string | null): void {
+  const ready = moveReady(ctx);
+  const wasReady = useRef(ready);
+  const { setHighlight } = ctx;
+  useEffect(() => {
+    if (!ready) {
+      wasReady.current = false;
+      return;
+    }
+    if (wasReady.current || firstMoveRow === null) return;
+    wasReady.current = true;
+    setHighlight(firstMoveRow);
+  }, [ready, firstMoveRow, setHighlight]);
 }
 
 /** The input row every step shares: the back arrow, the lead, and the keys. A step adds its own placeholder and fields. */

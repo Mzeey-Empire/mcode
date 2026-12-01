@@ -233,6 +233,40 @@ describe("MoveThreadDialog", () => {
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1));
     });
 
+    it("shows the move row disabled, with no Enter hint and a Checking folder line, until the check ends", async () => {
+      let finish: (read: ThreadMovePreflight) => void = () => {};
+      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      await openDialog(ALPHA.id);
+
+      expect(await option("Move to alpha")).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("status")).toHaveTextContent("Checking folder");
+      expect(await footerHints()).not.toContain("EnterMove");
+      expect(await footerHints()).toContain("EscBack");
+
+      await act(async () => finish(preflight("~/src")));
+
+      await screen.findByText(/^Old folder deleted/);
+      expect(screen.queryByText("Checking folder")).toBeNull();
+      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
+      await waitFor(async () => expect(await footerHints()).toContain("EnterMove"));
+    });
+
+    it("keeps the move row disabled and its Enter hint away when the check fails, until a retry succeeds", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockRejectedValueOnce(new Error("socket closed"));
+      const user = await openDialog(ALPHA.id);
+
+      const line = await screen.findByRole("alert");
+      expect(await option("Move to alpha")).toHaveAttribute("aria-disabled", "true");
+      expect(await footerHints()).not.toContain("EnterMove");
+      expect(within(line).getByRole("button", { name: "Retry" })).toBeVisible();
+
+      await user.click(within(line).getByRole("button", { name: "Retry" }));
+
+      await screen.findByText(/^Old folder deleted/);
+      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
+      await waitFor(async () => expect(await footerHints()).toContain("EnterMove"));
+    });
+
     it("shows one line with Retry when the check fails, starts no move, and moves after a retry succeeds", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockRejectedValueOnce(new Error("socket closed"));
       const user = await openDialog(ALPHA.id);

@@ -274,6 +274,32 @@ describe("MoveThreadDialog worktree sources", () => {
     expect(await option(/^reconnect-retry/)).toBeVisible();
   });
 
+  it("holds every row that moves until the folder check ends, and keeps the rows that only open a step", async () => {
+    let finish: () => void = () => {};
+    vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = () => resolve(noFiles()); }));
+    const user = await openWorktrees();
+    const newWorktree = await option(/^New worktree/);
+    await waitFor(() => expect(newWorktree).toHaveTextContent("from main"));
+    const moveHints = () => Array.from(document.querySelector('[data-slot="palette-footer"]')?.children ?? []).map((hint) => hint.textContent);
+
+    expect(newWorktree).toHaveAttribute("aria-disabled", "true");
+    expect(await option(/^reconnect-retry/)).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Checking folder");
+    expect(moveHints()).not.toContain("EnterMove");
+    await user.click(await option(/^reconnect-retry/));
+    expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+    await user.click(within(newWorktree).getByRole("button", { name: "main" }));
+    expect(await option(MAIN_ROW)).toHaveAttribute("aria-disabled", "true");
+    expect(await option(/^Retry the websocket reconnect with backoff/)).toHaveAttribute("aria-disabled", "true");
+    expect(await option("Start from origin Off")).not.toHaveAttribute("aria-disabled", "true");
+
+    await act(async () => finish());
+
+    await waitFor(() => expect(screen.getByRole("option", { name: MAIN_ROW })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(screen.queryByText("Checking folder")).toBeNull();
+  });
+
   it("keeps the old-folder line beside a worktree list error, because New worktree still moves", async () => {
     vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...noFiles(), hasFiles: true });
     vi.mocked(mockTransport.listRefs).mockImplementation(async (params) =>

@@ -151,3 +151,6 @@ export function describeRunFailure(run: FailedRun): FailureCopy {
 
 /** Copy for a check of the thread's folder that failed, which keeps Create away until it succeeds. */
 export const FOLDER_CHECK_FAILED = "Couldn't check this thread's folder.";
+
+/** Copy for the check while it runs, which holds every row that moves. */
+export const FOLDER_CHECKING = "Checking folder";
