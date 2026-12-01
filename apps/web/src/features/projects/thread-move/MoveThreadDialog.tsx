@@ -62,9 +62,15 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
   useEffect(() => {
     if (projectGone) dispatch({ type: "root" });
   }, [projectGone]);
+  // The lookup can find a move that was already running when the dialog opened, after the user is on another step.
+  const followingNewProject = followsMove(newProject.run);
+  const hasProjects = projects.length > 0;
+  useEffect(() => {
+    if (followingNewProject) dispatch({ type: "follow-new-project", hasProjects });
+  }, [followingNewProject, hasProjects]);
   if (!thread || stale) return null;
 
-  const run = moveRunOf(existing, { run: newProject.run, location: newProject.values.location, threadCount: newProject.threadCount });
+  const run = moveRunOf(existing, { run: newProject.run, onItsSteps: isNewProjectFlow(state), location: newProject.values.location, threadCount: newProject.threadCount });
   const locked = isLocked(run);
   const running = run.kind === "moving" || run.kind === "copying";
   const atRoot = isAtRoot(state);

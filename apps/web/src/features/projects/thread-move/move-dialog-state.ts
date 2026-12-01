@@ -38,7 +38,9 @@ export type MoveDialogAction =
   | { readonly type: "root" }
   | { readonly type: "highlight"; readonly id: string }
   | { readonly type: "query"; readonly query: string }
-  | { readonly type: "attempt"; readonly row: string };
+  | { readonly type: "attempt"; readonly row: string }
+  /** A new-project move is already running, so the dialog shows it where it belongs. */
+  | { readonly type: "follow-new-project"; readonly hasProjects: boolean };
 
 function step(view: MoveView): Step {
   return { view, highlight: "" };
@@ -84,6 +86,15 @@ function pop(state: MoveDialogState): MoveDialogState {
   return state;
 }
 
+/** The new project step, as if the user had opened it from the list, or on its own when there is no list. */
+function followNewProject(hasProjects: boolean): MoveDialogState {
+  return { top: step({ kind: "new" }), below: hasProjects ? [step({ kind: "projects" })] : [], query: "", dropped: false, attempt: null };
+}
+
+function highlighted(state: MoveDialogState, id: string): MoveDialogState {
+  return state.top.highlight === id ? state : { ...state, top: { ...state.top, highlight: id } };
+}
+
 export function moveDialogReducer(state: MoveDialogState, action: MoveDialogAction): MoveDialogState {
   switch (action.type) {
     case "push":
@@ -93,10 +104,12 @@ export function moveDialogReducer(state: MoveDialogState, action: MoveDialogActi
     case "root":
       return { ...state, top: step({ kind: "projects" }), below: [], query: "", dropped: false, attempt: null };
     case "highlight":
-      return state.top.highlight === action.id ? state : { ...state, top: { ...state.top, highlight: action.id } };
+      return highlighted(state, action.id);
     case "query":
       return { ...state, query: action.query, attempt: null };
     case "attempt":
       return { ...state, attempt: action.row };
+    case "follow-new-project":
+      return isNewProjectFlow(state) ? state : followNewProject(action.hasProjects);
   }
 }

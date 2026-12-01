@@ -51,9 +51,9 @@ export type NewProjectRun =
   /**
    * The status of a move that was started could not be read, and no frame arrived to say how it ended. Nothing is
    * known about where the thread is, so the user is sent to the sidebar rather than offered a retry that could
-   * start a second move.
+   * start a second move. The operation is unknown when the request's own reply was lost.
    */
-  | { readonly kind: "result-unknown"; readonly operationId: string; readonly revision: number }
+  | { readonly kind: "result-unknown"; readonly operationId: string | null; readonly revision: number }
   | { readonly kind: "created"; readonly workspaceId: string };
 
 export const FORM_RUN: NewProjectRun = { kind: "form", refusal: null };
@@ -65,7 +65,7 @@ export type NewProjectRunAction =
   | { readonly type: "failed"; readonly error: string; readonly outcome: "rolled-back"; readonly cause: WorkspaceMoveFailureCause }
   | { readonly type: "failed"; readonly error: string; readonly outcome: "unconfirmed" }
   | { readonly type: "started"; readonly operationId: string }
-  | { readonly type: "result-unreadable"; readonly operationId: string }
+  | { readonly type: "result-unreadable"; readonly operationId: string | null }
   | { readonly type: "frame"; readonly frame: WorkspaceMoveFrame }
   | { readonly type: "adopted"; readonly frame: WorkspaceMoveFrame };
 
@@ -143,7 +143,7 @@ function applyFrame(run: NewProjectRun, frame: WorkspaceMoveFrame): NewProjectRu
   return runOfFrame(frame);
 }
 
-function runAfterUnreadableStatus(run: NewProjectRun, operationId: string): NewProjectRun {
+function runAfterUnreadableStatus(run: NewProjectRun, operationId: string | null): NewProjectRun {
   return run.kind === "moving" && run.operationId === operationId
     ? { kind: "result-unknown", operationId, revision: run.revision }
     : run;

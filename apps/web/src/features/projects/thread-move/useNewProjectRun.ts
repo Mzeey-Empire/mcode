@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import type { WorkspaceMoveFrame, WorkspaceMoveStatusInput } from "@mcode/contracts/ws/workspace-move";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -114,9 +114,20 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
     };
   }, [operationId]);
 
+  // A request that got no reply may still have started the move, so the thread is asked before anything is offered.
+  const stopLostReplyRead = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopLostReplyRead.current?.(), []);
   const create = (values: NewProjectValues) => {
+    stopLostReplyRead.current?.();
     dispatch({ type: "submitted" });
-    void requestCreation(threadId, values).then(dispatch);
+    void requestCreation(threadId, values).then((action) => {
+      if (action.type !== "failed" || action.outcome !== "unconfirmed") return dispatch(action);
+      stopLostReplyRead.current = readStatusWithRetry(
+        { threadId },
+        (frame) => dispatch(frame ? { type: "adopted", frame } : action),
+        () => dispatch({ type: "result-unreadable", operationId: null }),
+      );
+    });
   };
 
   const lookupStatus = lookup?.threadId === threadId ? lookup.status : null;

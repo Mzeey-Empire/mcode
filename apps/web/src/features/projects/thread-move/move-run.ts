@@ -1,6 +1,6 @@
 import { windowsDriveOf } from "./new-project-fields";
 import { describeRunFailure, type ExistingMoveFailure, type FailureCopy } from "./move-failure-copy";
-import type { CopyProgress, NewProjectRun } from "./new-project-run";
+import { followsMove, type CopyProgress, type NewProjectRun } from "./new-project-run";
 
 /**
  * Whether a move is running and how it ended, whichever way it started. It locks the dialog: while it runs nothing
@@ -27,6 +27,8 @@ interface ExistingMoveRun {
 
 interface NewProjectMoveRun {
   readonly run: NewProjectRun;
+  /** Whether the dialog is on the new project's steps, where its failure is shown. */
+  readonly onItsSteps: boolean;
   readonly location: string;
   readonly threadCount: number;
 }
@@ -50,10 +52,14 @@ function runOfNewProject({ run, location, threadCount }: NewProjectMoveRun): Mov
   }
 }
 
-/** The run of whichever move the dialog started: a new project, or the thread into an existing one. */
+/**
+ * The run of whichever move the dialog started: a new project, or the thread into an existing one. The new project's
+ * run counts while a move is being followed, which can begin before the user reaches its steps, and while the dialog
+ * is on its steps, so a failure left there cannot hide a later move into an existing project.
+ */
 export function moveRunOf(existing: ExistingMoveRun, newProject: NewProjectMoveRun): MoveRun {
   const fromNewProject = runOfNewProject(newProject);
-  if (fromNewProject.kind !== "idle") return fromNewProject;
+  if (fromNewProject.kind !== "idle" && (newProject.onItsSteps || followsMove(newProject.run))) return fromNewProject;
   if (existing.moving) return { kind: "moving" };
   return existing.failure ? { kind: "failed", copy: existing.failure.copy, closeOnly: existing.failure.closeOnly } : IDLE_RUN;
 }
