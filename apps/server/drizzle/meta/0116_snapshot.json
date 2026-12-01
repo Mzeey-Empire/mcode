@@ -6676,9 +6676,9 @@
           "notNull": true,
           "autoincrement": false
         },
-        "completed_at": {
-          "name": "completed_at",
-          "type": "text",
+        "completion_sequence": {
+          "name": "completion_sequence",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

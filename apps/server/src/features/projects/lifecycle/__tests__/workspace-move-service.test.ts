@@ -116,10 +116,10 @@ describe("workspace move receipt", () => {
     } satisfies Parameters<WorkspaceMoveStore["advance"]>[2];
 
     f.storeForCrash.advance(operationId, 1, failed, completedAt);
-    expect(f.store.find(operationId)).toMatchObject({ phase: "done", completedAt, cleanup: "pending" });
+    expect(f.store.find(operationId)).toMatchObject({ phase: "done", completionSequence: 1, cleanup: "pending" });
 
     f.storeForCrash.advance(operationId, 2, { ...failed, cleanup: "done" }, cleanedAt);
-    expect(f.store.find(operationId)).toMatchObject({ completedAt, updatedAt: cleanedAt, cleanup: "done" });
+    expect(f.store.find(operationId)).toMatchObject({ completionSequence: 1, updatedAt: cleanedAt, cleanup: "done" });
   });
 });
 

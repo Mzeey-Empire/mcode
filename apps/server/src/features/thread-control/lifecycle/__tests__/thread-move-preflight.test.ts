@@ -15,19 +15,19 @@ const NOW = new Date("2026-11-26T12:00:00.000Z");
 type RecordedMove = {
   destination: string;
   createdAt: string;
-  completedAt?: string;
-  /** A later write to the row, such as source cleanup, that leaves its completion time alone. */
+  completionSequence?: number;
+  /** A later write to the row, such as source cleanup, that leaves its completion order alone. */
   touchedAt?: string;
   phase?: "intent" | "done";
   result?: { status: "created"; workspaceId: string } | { status: "failed"; error: string } | null;
 };
 
-function createdMove(destination: string, completedAt: string): RecordedMove {
-  return { destination, createdAt: completedAt, completedAt, phase: "done", result: { status: "created", workspaceId: "no-project-1" } };
+function createdMove(destination: string, createdAt: string, completionSequence: number): RecordedMove {
+  return { destination, createdAt, completionSequence, phase: "done", result: { status: "created", workspaceId: "no-project-1" } };
 }
 
-function failedMove(destination: string, completedAt: string): RecordedMove {
-  return { destination, createdAt: completedAt, completedAt, phase: "done", result: { status: "failed", error: "The folder was in use" } };
+function failedMove(destination: string, createdAt: string, completionSequence: number): RecordedMove {
+  return { destination, createdAt, completionSequence, phase: "done", result: { status: "failed", error: "The folder was in use" } };
 }
 
 describe("ThreadMovePreflightService", () => {
@@ -46,19 +46,18 @@ describe("ThreadMovePreflightService", () => {
     folderName?: string;
     projects?: ReturnType<typeof createMockWorkspace>[];
     moves?: RecordedMove[];
-  } = {}) {
+  } = {}, database = createThreadPersistenceTestRuntime().database) {
     const path = options.folderName ? NodePath.join(folder, options.folderName) : folder;
     const workspace = createMockWorkspace({ id: "no-project-1", kind: options.kind ?? "no_project", path });
     const threads = [createMockThread({ id: "mine", workspace_id: workspace.id, title: "Mine" }), ...(options.threads ?? [])];
-    const runtime = createThreadPersistenceTestRuntime();
-    const orm = drizzle(runtime.database);
+    const orm = drizzle(database);
     (options.moves ?? []).forEach((move, index) => {
       orm.insert(workspaceMoves).values({
-        id: `move-${index}`, workspaceId: workspace.id, name: `Project${index}`,
+        id: `move-${index}`, workspaceId: `move-workspace-${index}`, name: `Project${index}`,
         sourcePath: NodePath.join(folder, `source-${index}`), destinationPath: move.destination,
         phase: move.phase ?? "done", revision: 2, result: move.result ?? null, cleanup: "done", error: null,
-        createdAt: move.createdAt, completedAt: move.completedAt ?? null,
-        updatedAt: move.touchedAt ?? move.completedAt ?? move.createdAt,
+        createdAt: move.createdAt, completionSequence: move.completionSequence ?? null,
+        updatedAt: move.touchedAt ?? move.createdAt,
       }).run();
     });
     return new ThreadMovePreflightService(
@@ -67,7 +66,7 @@ describe("ThreadMovePreflightService", () => {
         listAllByWorkspace: (workspaceId) => threads.filter((thread) => thread.workspace_id === workspaceId),
       },
       { findById: (id) => (id === workspace.id ? workspace : null), listAll: () => options.projects ?? [] },
-      new WorkspaceMoveStore(runtime.database),
+      new WorkspaceMoveStore(database),
       () => NOW,
     );
   }
@@ -133,7 +132,7 @@ describe("ThreadMovePreflightService", () => {
       const parent = makeFolder("projects");
       const result = await service({
         moves: [
-          failedMove(NodePath.join(parent, "A"), "2026-11-25T00:00:00.000Z"),
+          failedMove(NodePath.join(parent, "A"), "2026-11-25T00:00:00.000Z", 1),
           { destination: NodePath.join(parent, "B"), createdAt: "2026-11-25T01:00:00.000Z", phase: "intent" },
         ],
       }).read("mine");
@@ -145,8 +144,8 @@ describe("ThreadMovePreflightService", () => {
       const latest = makeFolder("latest");
       const result = await service({
         moves: [
-          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
-          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z"),
+          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z", 1),
+          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z", 2),
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBe(latest);
@@ -157,8 +156,8 @@ describe("ThreadMovePreflightService", () => {
       const firstFinished = makeFolder("first-finished");
       const result = await service({
         moves: [
-          { ...createdMove(NodePath.join(firstStarted, "Slow"), "2026-11-26T12:00:00.000Z"), createdAt: "2026-11-24T12:00:00.000Z" },
-          { ...createdMove(NodePath.join(firstFinished, "Fast"), "2026-11-25T12:01:00.000Z"), createdAt: "2026-11-25T12:00:00.000Z" },
+          createdMove(NodePath.join(firstStarted, "Slow"), "2026-11-24T12:00:00.000Z", 2),
+          createdMove(NodePath.join(firstFinished, "Fast"), "2026-11-25T12:00:00.000Z", 1),
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBe(firstStarted);
@@ -169,19 +168,42 @@ describe("ThreadMovePreflightService", () => {
       const latest = makeFolder("latest");
       const result = await service({
         moves: [
-          { ...createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"), touchedAt: "2026-11-26T11:00:00.000Z" },
-          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z"),
+          { ...createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z", 1), touchedAt: "2026-11-26T11:00:00.000Z" },
+          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z", 2),
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBe(latest);
+    });
+
+    it("suggests the parent of the move that finished second in the same millisecond", async () => {
+      const latest = makeFolder("finished-second");
+      const older = makeFolder("finished-first");
+      const { database } = createThreadPersistenceTestRuntime();
+      const now = NOW.toISOString();
+      const preflight = service({
+        moves: [
+          { destination: NodePath.join(latest, "Slow"), createdAt: now, phase: "intent" },
+          { destination: NodePath.join(older, "Fast"), createdAt: now, phase: "intent" },
+        ],
+      }, database);
+      const store = new WorkspaceMoveStore(database);
+
+      store.advance("move-1", 2, {
+        phase: "done", cleanup: "done", error: null, result: { status: "created", workspaceId: "move-workspace-1" },
+      }, now);
+      store.advance("move-0", 2, {
+        phase: "done", cleanup: "done", error: null, result: { status: "created", workspaceId: "move-workspace-0" },
+      }, now);
+
+      expect((await preflight.read("mine"))?.defaultLocation).toBe(latest);
     });
 
     it("skips a newer move that failed and uses the latest one that created a project", async () => {
       const parent = makeFolder("projects");
       const result = await service({
         moves: [
-          createdMove(NodePath.join(parent, "Good"), "2026-11-24T12:00:00.000Z"),
-          failedMove(NodePath.join(makeFolder("elsewhere"), "Broken"), "2026-11-25T12:00:00.000Z"),
+          createdMove(NodePath.join(parent, "Good"), "2026-11-24T12:00:00.000Z", 1),
+          failedMove(NodePath.join(makeFolder("elsewhere"), "Broken"), "2026-11-25T12:00:00.000Z", 2),
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBe(parent);
@@ -189,7 +211,7 @@ describe("ThreadMovePreflightService", () => {
 
     it("is absent when that folder no longer exists", async () => {
       const result = await service({
-        moves: [createdMove(NodePath.join(folder, "deleted", "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(folder, "deleted", "Project"), "2026-11-25T12:00:00.000Z", 1)],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
     });
@@ -197,7 +219,7 @@ describe("ThreadMovePreflightService", () => {
     it("is absent when that folder is now a project", async () => {
       const parent = makeFolder("projects");
       const result = await service({
-        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: parent })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -207,7 +229,7 @@ describe("ThreadMovePreflightService", () => {
       const project = makeFolder("repo");
       const inside = makeFolder("repo", "packages");
       const result = await service({
-        moves: [createdMove(NodePath.join(inside, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(inside, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: project })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -217,8 +239,8 @@ describe("ThreadMovePreflightService", () => {
       const older = makeFolder("older");
       const result = await service({
         moves: [
-          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
-          createdMove(NodePath.join(folder, "deleted", "Newest"), "2026-11-25T12:00:00.000Z"),
+          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z", 1),
+          createdMove(NodePath.join(folder, "deleted", "Newest"), "2026-11-25T12:00:00.000Z", 2),
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -230,7 +252,7 @@ describe("ThreadMovePreflightService", () => {
       const parent = NodePath.join(folder, "remembered");
       NodeFS.symlinkSync(inside, parent, process.platform === "win32" ? "junction" : "dir");
       const result = await service({
-        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: project })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -242,7 +264,7 @@ describe("ThreadMovePreflightService", () => {
       const projectLink = NodePath.join(folder, "repo-link");
       NodeFS.symlinkSync(project, projectLink, process.platform === "win32" ? "junction" : "dir");
       const result = await service({
-        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: projectLink })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -251,7 +273,7 @@ describe("ThreadMovePreflightService", () => {
     it("is offered when a project only shares a name prefix with the folder", async () => {
       const parent = makeFolder("code-old");
       const result = await service({
-        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: NodePath.join(folder, "code") })],
       }).read("mine");
       expect(result?.defaultLocation).toBe(parent);
@@ -260,7 +282,7 @@ describe("ThreadMovePreflightService", () => {
     it.runIf(process.platform === "win32")("treats a differently cased project path as the same folder on Windows", async () => {
       const parent = makeFolder("Projects");
       const result = await service({
-        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z", 1)],
         projects: [createMockWorkspace({ path: parent.toLowerCase() })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();

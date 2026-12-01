@@ -123,7 +123,7 @@ export const workspaceMoves = sqliteTable("workspace_moves", {
   error: text("error"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-  completedAt: text("completed_at"),
+  completionSequence: integer("completion_sequence"),
 }, (table) => [
   uniqueIndex("idx_workspace_moves_unfinished").on(table.workspaceId).where(sql`${table.phase} <> 'done'`),
 ]);
