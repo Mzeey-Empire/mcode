@@ -1,11 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Folder, FolderPlus, MessageSquare } from "lucide-react";
 import { CommandGroup, CommandList } from "@/components/ui/command";
 import { MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { FOLDER_CHECK_FAILED, busyLine } from "./move-failure-copy";
-import { actionLabel, isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
-import { destinationPath } from "./new-project-fields";
+import { isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
 
 const CREATE_ROW = "create";
 const CHOOSE_ROW = "choose-location";
@@ -34,6 +33,13 @@ function stepMessage(ctx: MoveStepContext): ReactNode {
   return null;
 }
 
+/** What Enter does on the row the keyboard is on. Create reads Try again only while a failure that a retry can get past stands. */
+function enterLabel(ctx: MoveStepContext, showOthers: boolean): string {
+  if (ctx.highlight === CREATE_ROW) return ctx.newProject.retryable ? "Try again" : "Create";
+  if (ctx.highlight === OTHERS_ROW) return showOthers ? "Hide" : "Show";
+  return "Choose";
+}
+
 function OtherThreads({ titles, count, shown, onToggle }: { readonly titles: readonly string[]; readonly count: number; readonly shown: boolean; readonly onToggle: () => void }) {
   const unlisted = count - titles.length;
   return (
@@ -56,17 +62,30 @@ function OtherThreads({ titles, count, shown, onToggle }: { readonly titles: rea
 }
 
 /**
+ * Keeps Enter on a row that exists. cmdk leaves a controlled highlight on a row that has gone, so a Create row that
+ * vanishes would leave Enter pressing nothing; when it returns, Enter goes back to it, since the user is naming a project.
+ */
+function useCreateRowHighlight(ctx: MoveStepContext, canCreate: boolean): void {
+  const { highlight, setHighlight } = ctx;
+  const wasCreatable = useRef(canCreate);
+  useEffect(() => {
+    if (wasCreatable.current === canCreate) return;
+    wasCreatable.current = canCreate;
+    if (canCreate) setHighlight(CREATE_ROW);
+    else if (highlight === CREATE_ROW) setHighlight(CHOOSE_ROW);
+  }, [canCreate, highlight, setHighlight]);
+}
+
+/**
  * Making a project from the thread's folder. The input is the project's name. Create is a row only once it could
  * work, so a user with nothing remembered sees one row, Choose a location, and nothing to press before that.
  */
 export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
   const { newProject } = ctx;
   const { values, canCreate, sharers } = newProject;
+  useCreateRowHighlight(ctx, canCreate);
   const [showOthers, setShowOthers] = useState(false);
-  const create = () => {
-    ctx.markAttempt(CREATE_ROW);
-    newProject.create();
-  };
+  const create = () => newProject.create();
   const input = stepInput(ctx, {
     placeholder: "Project name",
     inputLabel: "Project name",
@@ -83,7 +102,7 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
     },
   });
   const hasLocation = values.location.trim() !== "";
-  const enter = ctx.highlight === CREATE_ROW ? actionLabel(ctx, CREATE_ROW, "Create") : ctx.highlight === OTHERS_ROW ? (showOthers ? "Hide" : "Show") : "Choose";
+  const enter = enterLabel(ctx, showOthers);
   return (
     <MoveStepFrame
       job={ctx.job}
@@ -91,14 +110,16 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
       input={input}
       run={ctx.run}
       message={stepMessage(ctx)}
-      hints={moveHints(ctx, { enter, confirm: canCreate ? "Create" : undefined })}
+      hints={moveHints(ctx, { enter, confirm: canCreate && ctx.highlight !== CREATE_ROW ? "Create" : undefined })}
     >
       <CommandList className="max-h-80">
         {canCreate ? (
           <MoveRow
             id={CREATE_ROW}
             lead={<FolderPlus aria-hidden className="size-[1.4rem]" />}
-            label={<>Create <span className="font-mono">{destinationPath(values)}</span></>}
+            label={<>Create <span className="font-mono">{values.name}</span></>}
+            meta={values.location.trim()}
+            metaFade="start"
             onSelect={create}
           />
         ) : null}

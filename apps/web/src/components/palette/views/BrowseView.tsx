@@ -371,6 +371,7 @@ export function BrowseList({
   filteredEntries,
   onSelect,
   className = "max-h-80",
+  namesAnyFolder = false,
 }: {
   loading: boolean;
   error: string | null;
@@ -380,6 +381,8 @@ export function BrowseList({
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
   className?: string;
+  /** Heads the list with the folder's name for any folder, including home, where the palette's Add refuses one. */
+  namesAnyFolder?: boolean;
 }) {
   return (
     <CommandList className={className}>
@@ -390,6 +393,7 @@ export function BrowseList({
         leafFilter={leafFilter}
         filteredEntries={filteredEntries}
         onSelect={onSelect}
+        namesAnyFolder={namesAnyFolder}
       />
       <BrowseMessages
         loading={loading}
@@ -498,6 +502,7 @@ function BrowseEntries({
   leafFilter,
   filteredEntries,
   onSelect,
+  namesAnyFolder,
 }: {
   error: string | null;
   result: BrowseResult | null;
@@ -505,11 +510,12 @@ function BrowseEntries({
   leafFilter: string;
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
+  namesAnyFolder: boolean;
 }) {
   if (error) return null;
 
   return (
-    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter)}>
+    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter, namesAnyFolder)}>
       {filteredEntries.map((entry) => (
         <CommandItem
           key={entry.name}
@@ -528,9 +534,10 @@ function BrowseEntries({
 }
 
 // Naming the folder only once it can be added tells the user which folder Add would register.
-function getEntriesHeading(result: BrowseResult | null, isDrivesMode: boolean, leafFilter: string): string {
+function getEntriesHeading(result: BrowseResult | null, isDrivesMode: boolean, leafFilter: string, namesAnyFolder: boolean): string {
   if (isDrivesMode) return "Drives";
-  if (leafFilter !== "" || !isAddableFolder(result)) return "Folders";
+  const nameable = namesAnyFolder ? result?.requestedPath === "folder" : isAddableFolder(result);
+  if (leafFilter !== "" || !nameable) return "Folders";
   return `Folders in ${folderName(result?.path ?? "")}`;
 }
 

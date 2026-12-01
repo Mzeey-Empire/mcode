@@ -43,6 +43,17 @@ export function destinationPath(values: NewProjectValues): string {
   return joinPaths(values.location.trim(), values.name);
 }
 
+/** The last part of a path, so a message can name a folder without the whole way to it. A root names itself. */
+function lastPart(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  return trimmed.split(/[\\/]/).pop() || path.trim();
+}
+
+/** The one line for a folder that is already there: it names the folder and the one it would go in, not the path. */
+export function alreadyExistsLine(values: NewProjectValues): string {
+  return `${values.name} already exists in ${lastPart(values.location)}. Choose another name or location.`;
+}
+
 /** The Windows drive a path starts with, such as "D:", or null for a path that names none. */
 export function windowsDriveOf(path: string): string | null {
   const letter = /^([A-Za-z]):/.exec(path.trim())?.[1];
@@ -98,7 +109,7 @@ export function describeFieldRefusal(error: string, values: NewProjectValues): F
     case SERVER_REFUSALS.duplicateName:
       return { field: "name", message: duplicateProblem(values.name) };
     case SERVER_REFUSALS.destinationExists:
-      return { field: "name", message: `${destinationPath(values)} already exists. Choose another name or location.` };
+      return { field: "name", message: alreadyExistsLine(values) };
     case SERVER_REFUSALS.relativeLocation:
       return { field: "location", message: LOCATION_PROBLEM };
     default:

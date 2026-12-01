@@ -176,10 +176,10 @@ describe("describeFieldRefusal", () => {
     expect(describeFieldRefusal("The thread has no managed No project folder", values)).toBeNull();
   });
 
-  it("words a taken folder with the path the user would read", () => {
-    expect(describeFieldRefusal("Project destination already exists", { name: "notes", location: " D:\\work " })).toEqual({
+  it("words a taken folder by its name and the folder it would go in", () => {
+    expect(describeFieldRefusal("Project destination already exists", { name: "notes", location: " D:\\work\\ " })).toEqual({
       field: "name",
-      message: "D:\\work\\notes already exists. Choose another name or location.",
+      message: "notes already exists in work. Choose another name or location.",
     });
   });
 });

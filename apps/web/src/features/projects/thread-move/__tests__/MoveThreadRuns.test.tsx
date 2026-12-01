@@ -180,7 +180,7 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       const user = await openDialog(GIT.id);
       await user.click(await option("Run in a worktree"));
 
-      await user.click(await option(/^fix\/journal/));
+      await user.click(await option(/^gitty-journal/));
 
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({
         threadId: THREAD.id,
@@ -223,7 +223,7 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
 
       act(() => useThreadStore.setState({ runningThreadIds: new Set() }));
 
-      await option(`Create D:\\src\\${SUGGESTED_NAME}`);
+      await option(`Create ${SUGGESTED_NAME} D:\\src`);
     });
 
     it("lists the other threads that move along only when asked", async () => {
@@ -251,7 +251,9 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space on D:, or choose another location.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME);
-      expect(await option(`Create D:\\src\\${SUGGESTED_NAME}`)).toBeVisible();
+      expect(await option(`Create ${SUGGESTED_NAME} D:\\src`)).toBeVisible();
+      // A copy that failed can succeed on a retry, unlike a name or location the server refused.
+      expect(screen.getByText("Try again")).toBeVisible();
     });
 
     it("leaves only Close when the rollback could not finish, with what to do in a paragraph", async () => {

@@ -51,6 +51,18 @@ const dialog = () => screen.findByRole("dialog", { name: "Move to project" });
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
 const noOption = (name: RegExp) => expect(screen.queryByRole("option", { name })).toBeNull();
 
+/** Each key hint under the list as the user reads it: its keys, then its label. */
+async function footerHints(): Promise<string[]> {
+  const footer = (await dialog()).querySelector('[data-slot="palette-footer"]');
+  return Array.from(footer?.children ?? []).map((hint) => hint.textContent ?? "");
+}
+
+const FOLDER_TAKEN: Awaited<ReturnType<typeof mockTransport.createProjectFromFolder>> = {
+  status: "failed",
+  error: "Project destination already exists",
+  cause: { kind: "other" },
+};
+
 async function openDialog(droppedOn: string | null = null): Promise<UserEvent> {
   const user = userEvent.setup();
   render(<MoveThreadDialogHost />);
@@ -181,6 +193,18 @@ describe("MoveThreadDialog", () => {
       await waitFor(() => expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: SUGGESTED_NAME, parentPath: "/home/chuk/" }));
     });
 
+    it("keeps the folder browser's keys to the browser's own, and heads the list with the folder even at home", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
+      // The palette's own browser calls home too broad to add and heads it plain "Folders"; here every folder is a choice.
+      vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue({ ...homeListing(), isTooBroad: true });
+      const user = await openNewProject();
+      await user.click(await option("Choose a location"));
+      await screen.findByRole("option", { name: "src" });
+
+      expect(screen.getByText("Folders in chuk")).toBeVisible();
+      expect(await footerHints()).toEqual(["↑↓Navigate", "EnterOpen", "Alt↑Parent", "EscBack"]);
+    });
+
     it("offers Create here only for a folder the listing shows, and not while a name is typed after the last separator", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
       const user = await openNewProject();
@@ -198,8 +222,8 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
       const user = await openNewProject();
 
-      const create = await option(`Create ~/src/${SUGGESTED_NAME}`);
-      expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual([`Create ~/src/${SUGGESTED_NAME}`, "Choose another location"]);
+      const create = await option(`Create ${SUGGESTED_NAME} ~/src`);
+      expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual([`Create ${SUGGESTED_NAME} ~/src`, "Choose another location"]);
 
       await user.click(create);
 
@@ -208,7 +232,7 @@ describe("MoveThreadDialog", () => {
 
     it("takes Create away when the name is one a project already has", async () => {
       const user = await openNewProject();
-      await option(`Create ~/src/${SUGGESTED_NAME}`);
+      await option(`Create ${SUGGESTED_NAME} ~/src`);
 
       const name = screen.getByLabelText("Project name");
       await user.clear(name);
@@ -218,6 +242,103 @@ describe("MoveThreadDialog", () => {
       noOption(/^Create /);
       await user.keyboard("{Control>}{Enter}{/Control}");
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("after a create fails", () => {
+    async function refuseTakenName(): Promise<{ user: UserEvent; name: HTMLElement }> {
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue(FOLDER_TAKEN);
+      const user = await openNewProject();
+      const name = screen.getByLabelText("Project name");
+      await user.click(await option(`Create ${SUGGESTED_NAME} ~/src`));
+      await screen.findByRole("alert");
+      return { user, name };
+    }
+
+    it("says it in one short line and leaves no Create to press until the name or the location changes", async () => {
+      const { user, name } = await refuseTakenName();
+
+      expect(screen.getByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in src. Choose another name or location.`);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      noOption(/^Create /);
+      // Enter lands on the row that is left, so it opens the folders and does not repeat the create.
+      await waitFor(async () => expect(await footerHints()).toContain("EnterChoose"));
+      expect(await footerHints()).not.toContain("CtrlEnterCreate");
+
+      await user.click(name);
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
+      await user.keyboard("{Enter}");
+      expect(await screen.findByLabelText("Folder path")).toBeVisible();
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
+      await user.keyboard("{Escape}");
+
+      await user.type(name, "-2");
+      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
+    });
+
+    it("clears the whole failure when the name is edited, the footer included", async () => {
+      const { user, name } = await refuseTakenName();
+
+      await user.type(name, "-2");
+
+      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(await footerHints()).toContain("EnterCreate");
+      expect(await footerHints()).not.toContain("EnterTry again");
+    });
+
+    it("clears a failed create when the name is edited: no notice, no Details, and Enter says Create again", async () => {
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({
+        status: "failed",
+        error: "EACCES: permission denied, rename 'a'",
+        cause: { kind: "permission" },
+      });
+      const user = await openNewProject();
+      await user.click(await option(`Create ${SUGGESTED_NAME} ~/src`));
+      await screen.findByRole("alert");
+      expect(await footerHints()).toContain("EnterTry again");
+
+      await user.type(screen.getByLabelText("Project name"), "-2");
+
+      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
+      expect(await footerHints()).toContain("EnterCreate");
+      expect(await footerHints()).not.toContain("EnterTry again");
+    });
+
+    it("opens clean after a failure: closing and opening again shows no failure", async () => {
+      await refuseTakenName();
+
+      act(() => closeMoveThreadDialog());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      act(() => openMoveThreadDialog(THREAD.id, null));
+      await dialog();
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(await footerHints()).not.toContain("EnterTry again");
+      await option("New project");
+    });
+  });
+
+  describe("the keys under a new project's list", () => {
+    it("names Enter's own action on the Create row and shows Ctrl+Enter only on the other rows, where it does something Enter does not", async () => {
+      await openNewProject();
+      await option(`Create ${SUGGESTED_NAME} ~/src`);
+
+      expect(await footerHints()).toContain("EnterCreate");
+      expect(await footerHints()).not.toContain("CtrlEnterCreate");
+    });
+
+    it("shows Ctrl+Enter Create when Enter would do something else", async () => {
+      const user = await openNewProject();
+      await option(`Create ${SUGGESTED_NAME} ~/src`);
+
+      await user.keyboard("{ArrowDown}");
+
+      expect(await footerHints()).toContain("EnterChoose");
+      expect(await footerHints()).toContain("CtrlEnterCreate");
     });
   });
 
@@ -255,12 +376,12 @@ describe("MoveThreadDialog", () => {
       await user.clear(name);
       await user.type(name, "wal-notes");
 
-      await user.click(await option("Create ~/src/wal-notes"));
+      await user.click(await option("Create wal-notes ~/src"));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied. Choose a location you can write to.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(name).toHaveValue("wal-notes");
-      expect(await option("Create ~/src/wal-notes")).toBeVisible();
+      expect(await option("Create wal-notes ~/src")).toBeVisible();
       expect(screen.getByRole("button", { name: "Details" })).toBeVisible();
     });
 

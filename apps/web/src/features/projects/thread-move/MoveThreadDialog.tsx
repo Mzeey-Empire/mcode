@@ -101,6 +101,7 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
       dispatch({ type: "query", query });
     },
     highlight: state.top.highlight,
+    setHighlight: (id) => dispatch({ type: "highlight", id }),
     attempt: state.attempt,
     atRoot,
     back,
@@ -109,7 +110,6 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
     moveInto,
     newProject,
     preflight,
-    markAttempt: (row) => dispatch({ type: "attempt", row }),
     target,
   };
 

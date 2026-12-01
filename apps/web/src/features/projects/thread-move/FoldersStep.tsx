@@ -3,7 +3,7 @@ import { BrowseError, BrowseList, useBrowseFolders } from "@/components/palette/
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { busyLine } from "./move-failure-copy";
 import { isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
-import { destinationPath } from "./new-project-fields";
+import { alreadyExistsLine } from "./new-project-fields";
 
 /**
  * What the browser shows and what Create here would do with it. Only a folder the listing shows whole, with nothing
@@ -27,11 +27,10 @@ function useFolderChoice(ctx: MoveStepContext) {
     if (createHere === null) return;
     // The failure of this attempt is shown on the new project's step, where the name and Location it used still are.
     ctx.back();
-    ctx.markAttempt("create");
     newProject.create(createHere);
   };
-  const takenPath = listing && taken ? destinationPath({ name: values.name, location: listing.path }) : null;
-  return { folders, listed: listing !== null, takenPath, createHere, create };
+  const takenLine = listing && taken ? alreadyExistsLine({ name: values.name, location: listing.path }) : null;
+  return { folders, listed: listing !== null, takenLine, createHere, create };
 }
 
 /**
@@ -40,7 +39,7 @@ function useFolderChoice(ctx: MoveStepContext) {
  */
 export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
   const { newProject } = ctx;
-  const { folders, listed, takenPath, createHere, create } = useFolderChoice(ctx);
+  const { folders, listed, takenLine, createHere, create } = useFolderChoice(ctx);
   const input = stepInput(ctx, {
     placeholder: "Type a path",
     inputLabel: "Folder path",
@@ -68,8 +67,9 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
       threadTitle={ctx.threadTitle}
       input={input}
       run={ctx.run}
-      message={listed ? <FolderMessage takenPath={takenPath} problem={newProject.messages.name} busyText={busyText} /> : null}
-      hints={moveHints(ctx, { enter: "Open", parent: folders.canAscend, confirm: createHere === null ? undefined : "Create here" })}
+      message={listed ? <FolderMessage takenLine={takenLine} problem={newProject.messages.name} busyText={busyText} /> : null}
+      // Create here is the chip beside the input, so the hints stay the palette browser's own: no second copy of its key.
+      hints={moveHints(ctx, { enter: "Open", parent: folders.canAscend })}
     >
       <BrowseList
         loading={folders.loading}
@@ -79,6 +79,7 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
         leafFilter={folders.leafFilter}
         filteredEntries={folders.filteredEntries}
         onSelect={folders.handleSelect}
+        namesAnyFolder
       />
       <BrowseError error={folders.error} onRetry={folders.retry} />
     </MoveStepFrame>
@@ -86,8 +87,8 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
 }
 
 /** Why Create here is missing for a folder that is listed: the name is taken, the name is wrong, or a thread must stop first. */
-function FolderMessage({ takenPath, problem, busyText }: { readonly takenPath: string | null; readonly problem: string | null; readonly busyText: string | null }) {
-  if (takenPath) return <MoveMessage tone="error">{`${takenPath} already exists. Choose another name or location.`}</MoveMessage>;
+function FolderMessage({ takenLine, problem, busyText }: { readonly takenLine: string | null; readonly problem: string | null; readonly busyText: string | null }) {
+  if (takenLine) return <MoveMessage tone="error">{takenLine}</MoveMessage>;
   if (problem) return <MoveMessage tone="error">{problem}</MoveMessage>;
   if (busyText) return <MoveMessage tone="quiet">{busyText}</MoveMessage>;
   return null;

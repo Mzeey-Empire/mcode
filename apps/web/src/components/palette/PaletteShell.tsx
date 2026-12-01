@@ -1,4 +1,4 @@
-import type { ComponentProps, KeyboardEventHandler, MouseEvent, ReactNode } from "react";
+import { useLayoutEffect, useRef, type ComponentProps, type KeyboardEventHandler, type MouseEvent, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Command as CommandPrimitive } from "cmdk";
 import { ArrowLeft, SearchIcon } from "lucide-react";
@@ -115,6 +115,13 @@ export function PaletteInput({
   disabled,
 }: PaletteInputProps) {
   const hasBack = onBack !== undefined;
+  const inputRef = useRef<HTMLInputElement>(null);
+  // A path longer than the input scrolls to its end while the user types there, so the folder they are naming stays in view.
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!mono || !input || document.activeElement !== input || input.selectionStart !== query.length) return;
+    input.scrollLeft = input.scrollWidth;
+  }, [mono, query]);
   return (
     <>
       <div
@@ -139,6 +146,7 @@ export function PaletteInput({
         )}
         {crumbs}
         <CommandPrimitive.Input
+          ref={inputRef}
           autoFocus
           data-slot="palette-input"
           placeholder={placeholder}
@@ -150,7 +158,8 @@ export function PaletteInput({
           onKeyDownCapture={onKeyDown}
           className={cn(
             "min-w-0 flex-1 bg-transparent text-body-small text-ink outline-none placeholder:text-muted disabled:cursor-not-allowed disabled:opacity-50",
-            mono && "font-mono",
+            // Typed text is code; the hint that asks for it is not.
+            mono && "font-mono placeholder:font-sans",
           )}
         />
         {chip ? (

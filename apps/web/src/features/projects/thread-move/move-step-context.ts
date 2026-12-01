@@ -22,6 +22,8 @@ export interface MoveStepContext {
   readonly setQuery: (query: string) => void;
   /** The row the keyboard is on, so a step can name what Enter and the right arrow do there. */
   readonly highlight: string;
+  /** Puts the keyboard on a row, for a step whose own rows come and go while the user types. */
+  readonly setHighlight: (id: string) => void;
   /** The row whose move failed, so its hint reads Try again. */
   readonly attempt: string | null;
   /** True when Esc leaves the dialog instead of stepping back. */
@@ -35,8 +37,6 @@ export interface MoveStepContext {
   readonly moveInto: (project: Workspace, row: string, target: MoveTarget | null) => void;
   readonly newProject: NewProjectMove;
   readonly preflight: MovePreflightState;
-  /** Marks the new project's own Create as the row that failed, when the move starts from the dialog's own controls. */
-  readonly markAttempt: (row: string) => void;
   readonly target: MoveTargetState;
 }
 
@@ -64,9 +64,9 @@ export function moveHints(ctx: Pick<MoveStepContext, "atRoot">, { enter, branch 
   ];
 }
 
-/** Enter's label for a row that moves the thread, or creates the project: Try again once that row has failed. */
-export function actionLabel(ctx: Pick<MoveStepContext, "attempt">, rowId: string, label: string): string {
-  return ctx.attempt === rowId ? "Try again" : label;
+/** Enter's label for a row that moves the thread: Try again while that row's failure stands on screen, and not after. */
+export function actionLabel(ctx: Pick<MoveStepContext, "attempt" | "run">, rowId: string, label: string): string {
+  return ctx.attempt === rowId && ctx.run.kind === "failed" ? "Try again" : label;
 }
 
 /** The input row every step shares: the back arrow, the lead, and the keys. A step adds its own placeholder and fields. */
