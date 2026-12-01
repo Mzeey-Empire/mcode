@@ -6764,6 +6764,13 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "completion_sequence": {
+          "name": "completion_sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {
