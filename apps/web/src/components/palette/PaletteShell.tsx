@@ -52,6 +52,8 @@ export function PaletteShell({ open, onOpenChange, label, testId, commandProps, 
             // Callers rank and filter themselves: cmdk's filter would hide matches whose text is not in an item's
             // value, such as a `>` or `~/` prefix.
             shouldFilter={false}
+            // cmdk names its input by this label and ignores the input's own aria-label, so without it the input has no name.
+            label={label}
             loop
             {...commandProps}
           >
