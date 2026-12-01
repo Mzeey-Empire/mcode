@@ -1,6 +1,5 @@
 import { Folder } from "lucide-react";
 import { BrowseList, useBrowseFolders } from "@/components/palette/views/BrowseView";
-import { isMac, isWindows } from "@/lib/platform";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { busyLine } from "./move-failure-copy";
 import { isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
@@ -17,17 +16,14 @@ function wholeListing({ isDrivesMode, loading, error, leafFilter, result }: Fold
   return result?.requestedPath === "folder" ? result : null;
 }
 
-/** Whether two folder names are one folder here. Windows and macOS ignore case in a path; Linux does not, so `Demo` and `demo` can both exist. */
-function sameFolderName(left: string, right: string): boolean {
-  return isWindows || isMac ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
 function useFolderChoice(ctx: MoveStepContext) {
   const { newProject } = ctx;
   const { values } = newProject;
   const folders = useBrowseFolders(ctx.query, ctx.setQuery);
   const listing = wholeListing(folders);
-  const taken = listing?.entries.some((entry) => sameFolderName(entry.name, values.name)) ?? false;
+  // Names match exactly: the folders are on the server, whose disk may ignore case where this browser's does not.
+  // A name that differs only in case is the server's to refuse when Create runs, and that refusal keeps Create away.
+  const taken = listing?.entries.some((entry) => entry.name === values.name) ?? false;
   const createHere = listing && !taken && newProject.canCreateAt(listing.path) ? listing.path : null;
   const create = () => {
     if (createHere === null) return;

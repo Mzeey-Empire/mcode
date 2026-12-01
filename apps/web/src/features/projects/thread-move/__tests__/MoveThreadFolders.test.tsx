@@ -10,11 +10,11 @@ vi.mock("@/transport", async () => ({
   getTransport: () => mockTransport,
 }));
 
-const platform = vi.hoisted(() => ({ windows: false, mac: false }));
-// Read on every access, so each test chooses the platform whose filesystem it is about.
+const browser = vi.hoisted(() => ({ windows: false, mac: false }));
+// The folders are on the server, so the browser's own operating system must not decide what counts as the same folder.
 vi.mock("@/lib/platform", () => ({
-  get isWindows() { return platform.windows; },
-  get isMac() { return platform.mac; },
+  get isWindows() { return browser.windows; },
+  get isMac() { return browser.mac; },
 }));
 
 import { useWorkspaceStore } from "../../state/workspaceStore";
@@ -52,8 +52,8 @@ async function openFolders(): Promise<UserEvent> {
 describe("MoveThreadDialog folder step", () => {
   beforeEach(() => {
     Element.prototype.scrollIntoView = () => {};
-    platform.windows = false;
-    platform.mac = false;
+    browser.windows = false;
+    browser.mac = false;
     useWorkspaceStore.setState({
       workspaces: [HIDDEN],
       workspacesLoaded: true,
@@ -75,7 +75,12 @@ describe("MoveThreadDialog folder step", () => {
   });
 
   describe("a folder that already holds the project's name", () => {
-    it("is a different folder on a filesystem that tells letter case apart", async () => {
+    it.each([
+      ["Linux", { windows: false, mac: false }],
+      ["Windows", { windows: true, mac: false }],
+      ["macOS", { windows: false, mac: true }],
+    ])("is a different folder when its name differs only in letter case, in a browser on %s", async (_name, flags) => {
+      Object.assign(browser, flags);
       vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue(listing(SUGGESTED_NAME.toUpperCase()));
       await openFolders();
 
@@ -84,23 +89,23 @@ describe("MoveThreadDialog folder step", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    it("is the same folder when the name matches exactly, whatever the platform", async () => {
+    it("leaves a disk that ignores letter case to the server, whose refusal keeps Create away", async () => {
+      vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue(listing(SUGGESTED_NAME.toUpperCase()));
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ status: "failed", error: "Project destination already exists", cause: { kind: "other" } });
+      const user = await openFolders();
+
+      await user.click(await screen.findByRole("button", { name: "Create project here" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in chuk.`);
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+    });
+
+    it("is the same folder when the name matches exactly", async () => {
       vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue(listing(SUGGESTED_NAME));
       await openFolders();
 
       expect(await screen.findByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in chuk. Choose another name or location.`);
-      expect(createHere()).toBeNull();
-    });
-
-    it.each([
-      ["Windows", { windows: true, mac: false }],
-      ["macOS", { windows: false, mac: true }],
-    ])("is the same folder on %s, which ignore letter case", async (_name, flags) => {
-      Object.assign(platform, flags);
-      vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue(listing(SUGGESTED_NAME.toUpperCase()));
-      await openFolders();
-
-      expect(await screen.findByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in chuk.`);
       expect(createHere()).toBeNull();
     });
   });
