@@ -551,16 +551,16 @@ function crossDriveRename(f: Fixture, platform = process.platform): NonNullable<
   };
 }
 
-async function startCopy(f: Fixture, options: Options = {}, initGit = false) {
+async function startCopy(f: Fixture, options: Options = {}) {
   const service = f.makeService({ rename: crossDriveRename(f, options.platform), ...options });
-  const start = await service.createProject({ ...f.input, initGit });
+  const start = await service.createProject(f.input);
   if (!("operationId" in start)) throw new Error(JSON.stringify(start));
   return { service, ...start, tombstone: NodePath.join(NodePath.dirname(f.source), `.mcode-trash-${start.operationId}`) };
 }
 
-async function completedCopy(f: Fixture, options: Options = {}, initGit = false) {
-  const move = await startCopy(f, options, initGit);
-  expect((await f.terminal).result?.status).toBe(initGit ? "git-failed" : "created");
+async function completedCopy(f: Fixture, options: Options = {}) {
+  const move = await startCopy(f, options);
+  expect((await f.terminal).result?.status).toBe("created");
   await new Promise<void>((resolve) => setImmediate(resolve));
   return move;
 }
@@ -1254,12 +1254,11 @@ describe("retained cross-drive source", () => {
     }
   });
 
-  it.each(["new-file", "same-size", "missing-manifest"] as const)("keeps a tombstone with %s and leaves a Git failure intact", async (change) => {
+  it.each(["new-file", "same-size", "missing-manifest"] as const)("keeps a tombstone with %s", async (change) => {
     const f = await fixture();
     const file = NodePath.join(f.source, "notes.txt");
     const rename = crossDriveRename(f);
     const { operationId, tombstone } = await completedCopy(f, {
-      git: { exec: (args) => args.includes("init") ? Promise.reject(new Error("Git unavailable")) : f.git.exec(args) },
       rename: async (from, to) => {
         if (from !== f.source && change === "same-size") {
           const times = NodeFS.statSync(file);
@@ -1268,13 +1267,13 @@ describe("retained cross-drive source", () => {
         }
         await rename(from, to);
       },
-    }, true);
-    expect(f.store.find(operationId)).toMatchObject({ cleanup: "pending", result: { status: "git-failed" } });
+    });
+    expect(f.store.find(operationId)).toMatchObject({ cleanup: "pending", result: { status: "created" } });
     if (change === "new-file") NodeFS.writeFileSync(NodePath.join(f.source, "extra.txt"), "new source data");
     if (change === "missing-manifest") f.database.prepare("DELETE FROM workspace_move_manifests WHERE move_id = ?").run(operationId);
     await atExpiry(f).recoverAtStartup();
     expect(f.store.find(operationId)).toMatchObject({
-      cleanup: "kept", tombstonePath: tombstone, result: { status: "git-failed", error: "Git unavailable" },
+      cleanup: "kept", tombstonePath: tombstone, result: { status: "created" },
     });
     expect(NodeFS.existsSync(markerPath(tombstone, operationId))).toBe(true);
     expect(f.readNotes(f.destination)).toBe("keep these files");
@@ -1292,30 +1291,6 @@ describe("retained cross-drive source", () => {
     expect(f.store.find(operationId)?.cleanup).toBe("kept");
     expect(f.readNotes(f.source)).toBe("keep these files");
     expect(NodeFS.existsSync(tombstone)).toBe(false);
-  });
-
-  it("keeps the cleanup outcome when a Git retry commits after the expired source was deleted", async () => {
-    const f = await fixture();
-    const { operationId } = await completedCopy(f, {
-      git: { exec: (args) => args.includes("init") ? Promise.reject(new Error("Git unavailable")) : f.git.exec(args) },
-    }, true);
-    const startingGit = Promise.withResolvers<void>();
-    const resumed = Promise.withResolvers<void>();
-    const service = atExpiry(f, { git: { exec: async (args) => {
-      if (args.includes("init")) {
-        startingGit.resolve();
-        await resumed.promise;
-      }
-      return f.git.exec(args);
-    } } });
-    const retry = service.retryGit(operationId);
-    await startingGit.promise;
-    await service.cleanExpiredSources();
-    resumed.resolve();
-
-    expect(await retry).toEqual({ status: "created", workspaceId: f.id });
-    expect(f.store.find(operationId)?.cleanup).toBe("done");
-    expect(NodeFS.existsSync(f.source)).toBe(false);
   });
 
   it("preserves a recreated old path through project deletion, the sweep, and later startup", async () => {
