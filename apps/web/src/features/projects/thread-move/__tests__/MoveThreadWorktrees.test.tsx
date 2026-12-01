@@ -274,6 +274,17 @@ describe("MoveThreadDialog worktree sources", () => {
     expect(await option(/^reconnect-retry/)).toBeVisible();
   });
 
+  it("keeps the old-folder line beside a worktree list error, because New worktree still moves", async () => {
+    vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...noFiles(), hasFiles: true });
+    vi.mocked(mockTransport.listRefs).mockImplementation(async (params) =>
+      params.purpose === "existing-worktree" ? { ok: false, error: { code: "git_failed", message: "git failed" } } : answerRefs(params));
+    await openWorktrees();
+
+    expect(await screen.findByText("Couldn't list this project's worktrees.")).toBeVisible();
+    expect(await screen.findByText(/^Old folder deleted after/)).toBeVisible();
+    expect(await option(/^New worktree/)).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("says when the old folder is deleted on the worktrees and the branch steps, and holds the move for a failed check", async () => {
     vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValueOnce(null).mockResolvedValue({ ...noFiles(), hasFiles: true });
     const user = await openWorktrees();
