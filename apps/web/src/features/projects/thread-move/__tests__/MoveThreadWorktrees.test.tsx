@@ -2,7 +2,7 @@ import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing"
 import type { DetachedWorktreeTarget, GitRef, GitRefsListParams, GitRefsListResult } from "@mcode/contracts/git";
 import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadMovePreflight } from "@mcode/contracts/ws/methods";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -253,6 +253,57 @@ describe("MoveThreadDialog worktree sources", () => {
     await user.click(await option("Run in a worktree"));
 
     expect(await option(/^reconnect-retry/)).toBeVisible();
+  });
+
+  it("says when the old folder is deleted on the worktrees and the branch steps, and holds the move for a failed check", async () => {
+    vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValueOnce(null).mockResolvedValue({ ...noFiles(), hasFiles: true });
+    const user = await openWorktrees();
+
+    const line = await screen.findByRole("alert");
+    expect(line).toHaveTextContent("Couldn't check this thread's folder.");
+    await user.keyboard("{Enter}");
+    expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText(/^Old folder deleted after/)).toBeVisible();
+    await openBranches(user);
+    expect(await screen.findByText(/^Old folder deleted after/)).toBeVisible();
+  });
+
+  it("says the worktrees could not be listed with Retry, and lists them after it", async () => {
+    let failing = true;
+    vi.mocked(mockTransport.listRefs).mockImplementation(async (params) => {
+      if (params.purpose === "existing-worktree" && failing) return { ok: false, error: { code: "git_failed", message: "git failed" } };
+      return answerRefs(params);
+    });
+    const user = await openWorktrees();
+
+    const line = await screen.findByRole("alert");
+    expect(line).toHaveTextContent("Couldn't list this project's worktrees.");
+    failing = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+
+    expect(await option(/^reconnect-retry/)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says the branches could not be listed with Retry, and lists them after it", async () => {
+    let failing = false;
+    vi.mocked(mockTransport.listRefs).mockImplementation(async (params) => {
+      if (params.purpose === "new-thread" && params.query === "zzz" && failing) return { ok: false, error: { code: "git_failed", message: "git failed" } };
+      return answerRefs(params);
+    });
+    const user = await openWorktrees();
+    await openBranches(user);
+    failing = true;
+
+    await user.type(screen.getByLabelText("Search branches and pull requests"), "zzz");
+
+    const line = await screen.findByRole("alert");
+    expect(line).toHaveTextContent("Couldn't list this project's branches.");
+    failing = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
   describe("while a search is still typed", () => {
