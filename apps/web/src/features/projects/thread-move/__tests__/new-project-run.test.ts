@@ -141,6 +141,15 @@ describe("newProjectRunReducer", () => {
     expect(newProjectRunReducer(moving, { type: "reset" })).toBe(moving);
     expect(newProjectRunReducer(run({ type: "failed", error: "x", outcome: "rolled-back", cause: { kind: "other" } }), { type: "reset" })).toBe(FORM_RUN);
   });
+
+  it("keeps a refusal of one field through a reset, since it already stops applying when its values change, and drops a busy one", () => {
+    const values = { name: "demo", location: "~/src" };
+    const fieldRefusal = run({ type: "refused", refusal: { kind: "field", problem: { field: "name", message: "taken" }, values } });
+    const busyRefusal = run({ type: "refused", refusal: { kind: "busy", threadId: "t-2", reason: "running" } });
+
+    expect(newProjectRunReducer(fieldRefusal, { type: "reset" })).toBe(fieldRefusal);
+    expect(newProjectRunReducer(busyRefusal, { type: "reset" })).toBe(FORM_RUN);
+  });
 });
 
 describe("failureIsAboutLocation", () => {

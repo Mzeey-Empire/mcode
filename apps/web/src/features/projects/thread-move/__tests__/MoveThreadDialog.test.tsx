@@ -408,6 +408,19 @@ describe("MoveThreadDialog", () => {
       await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
     });
 
+    it("still offers no Create after the user opens the folders and comes back without changing anything", async () => {
+      const { user } = await refuseTakenName();
+
+      await user.click(await option("Choose another location"));
+      await screen.findByLabelText("Folder path");
+      await user.keyboard("{Escape}");
+
+      await option("Choose another location");
+      noOption(/^Create /);
+      expect(screen.getByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in src.`);
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
+    });
+
     it("clears the whole failure when the name is edited, the footer included", async () => {
       const { user, name } = await refuseTakenName();
 

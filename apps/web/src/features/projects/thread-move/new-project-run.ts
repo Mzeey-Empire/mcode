@@ -171,12 +171,22 @@ function runOfRequestFailure(action: Extract<NewProjectRunAction, { type: "faile
     : { kind: "failed", error: action.error, outcome: "rolled-back", cause: action.cause, copy: null };
 }
 
+/**
+ * Leaving a step lets go of a failure, but not of a field refusal: that one holds for the name and location it was
+ * given and stops applying the moment either changes, so walking to the folder list and back must not offer the same
+ * Create the server already refused.
+ */
+function resetRun(run: NewProjectRun): NewProjectRun {
+  if (run.kind === "form" && run.refusal?.kind === "field") return run;
+  return run.kind === "failed" || run.kind === "form" ? FORM_RUN : run;
+}
+
 function respond(run: NewProjectRun, action: Exclude<NewProjectRunAction, FollowUpAction>): NewProjectRun {
   switch (action.type) {
     case "submitted":
       return { kind: "moving", operationId: null, revision: -1, copy: null };
     case "reset":
-      return run.kind === "failed" || run.kind === "form" ? FORM_RUN : run;
+      return resetRun(run);
     case "refused":
       return { kind: "form", refusal: action.refusal };
     case "failed":
