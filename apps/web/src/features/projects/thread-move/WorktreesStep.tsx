@@ -25,6 +25,12 @@ function existingWorktrees(items: readonly BranchTarget[]): readonly ExistingWor
   });
 }
 
+/** What the checkout is on, in one line beside its folder: the branch, or the short commit of a detached one. Nothing when the folder already says it. */
+function worktreeDetail({ choice, worktree }: ExistingWorktree): string | undefined {
+  const detail = choice.kind === "branch" ? choice.branchName : choice.headShortSha;
+  return detail === worktree.folder ? undefined : detail;
+}
+
 function keepOffRows(event: KeyboardEvent): void {
   if (event.key === "Enter" || event.key === " ") event.stopPropagation();
 }
@@ -96,16 +102,17 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
         />
         {existing.length > 0 ? (
           <CommandGroup heading="Existing worktrees" className="mt-1 p-0">
-            {existing.map(({ choice, worktree }) => {
+            {existing.map((entry) => {
+              const { choice, worktree } = entry;
               const id = `worktree:${worktree.path}`;
               return (
                 <MoveRow
                   key={worktree.path}
                   id={id}
                   lead={<WorktreeModeIcon size={14} />}
-                  label={choice.kind === "branch" ? choice.branchName : worktree.folder}
+                  label={worktree.folder}
                   mono
-                  meta={choice.kind === "branch" ? worktree.folder : choice.headShortSha}
+                  meta={worktreeDetail(entry)}
                   // A detached checkout has no branch of its own, so its move waits for a base picked in the branch step.
                   onSelect={() => {
                     if (choice.kind === "detached-worktree") ctx.open({ kind: "branch", projectId: project.id, baseFor: worktree.path });

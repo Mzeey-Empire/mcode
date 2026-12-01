@@ -67,7 +67,7 @@ export function BranchStep({ ctx, project, baseFor }: BranchStepProps) {
     query: ctx.query,
     setQuery: ctx.setQuery,
     mono: true,
-    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: newWorktree ? "Worktree" : "Base branch" }]} />,
+    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: newWorktree ? "New worktree" : "Base branch" }]} />,
     onKeyDown: (event) => { backOnEmptyBackspace(ctx, event); },
   });
   const message = sources.branches.status.kind === "failed"

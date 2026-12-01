@@ -176,9 +176,37 @@ describe("MoveThreadDialog worktree sources", () => {
   it("moves into a worktree the project already has", async () => {
     const user = await openWorktrees();
 
-    await user.click(await option(/^feat\/reconnect-retry/));
+    await user.click(await option(/^reconnect-retry/));
 
     expect(await sentTarget()).toEqual({ kind: "existing-worktree", worktreePath: RETRY_WORKTREE.path });
+  });
+
+  it("names each existing worktree by its folder with the branch or short commit beside it, and says nothing twice", async () => {
+    worktreeRows = [
+      ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE }),
+      ref("review", { worktree: REVIEW_WORKTREE }),
+      { kind: "detached-worktree", worktree: { path: "/work/gitty-wt/scratch", folder: "scratch" }, headShortSha: "abc1234" },
+    ];
+    await openWorktrees();
+
+    expect(await option("reconnect-retry feat/reconnect-retry")).toBeVisible();
+    expect(screen.getByRole("option", { name: "scratch abc1234" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "review" })).toBeVisible();
+  });
+
+  it("names the step after what it makes: New worktree for a new one, Base branch for a detached one", async () => {
+    worktreeRows = [{ kind: "detached-worktree", worktree: REVIEW_WORKTREE, headShortSha: "abc1234" }];
+    const user = await openWorktrees();
+    await openBranches(user);
+
+    expect(screen.getAllByText("New worktree").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Worktree")).toBeNull();
+
+    await user.keyboard("{Escape}");
+    await user.click(await option(/^review/));
+    await screen.findByLabelText("Search base branches");
+
+    expect(screen.getByText("Base branch")).toBeVisible();
   });
 
   it("asks for a base branch before a detached worktree's move exists, then sends the one picked", async () => {
