@@ -8,13 +8,12 @@ import { useBranchTargets, useDebouncedQuery } from "@/features/conversation/com
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
-import type { WorktreeChoice } from "./useMoveTarget";
 import { projectCrumb } from "./WhereStep";
 
 const NEW_WORKTREE_ROW = "new-worktree";
 
 interface ExistingWorktree {
-  readonly choice: WorktreeChoice;
+  readonly choice: Extract<BranchTarget, { kind: "branch" | "detached-worktree" }>;
   readonly worktree: BranchTargetWorktree;
 }
 
@@ -83,7 +82,8 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
   const message = list.status.kind === "failed"
     ? <MoveMessage tone="error" action={{ label: "Retry", onClick: list.retry }}>Couldn't list this project's worktrees.</MoveMessage>
     : null;
-  const enter = actionLabel(ctx, ctx.highlight, "Move");
+  const needsBase = existing.some(({ choice, worktree }) => choice.kind === "detached-worktree" && ctx.highlight === `worktree:${worktree.path}`);
+  const enter = needsBase ? "Choose base" : actionLabel(ctx, ctx.highlight, "Move");
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, branch: ctx.highlight === NEW_WORKTREE_ROW })}>
       <CommandList className="max-h-80">
@@ -91,7 +91,7 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
           id={NEW_WORKTREE_ROW}
           lead={<GitBranch aria-hidden className="size-[1.4rem]" />}
           label="New worktree"
-          meta={<FromBranch branch={ctx.target.branch.name} onOpen={openBranches} />}
+          meta={<FromBranch branch={ctx.target.baseLabel} onOpen={openBranches} />}
           onSelect={startNewWorktree}
         />
         {existing.length > 0 ? (
@@ -106,9 +106,11 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
                   label={choice.kind === "branch" ? choice.branchName : worktree.folder}
                   mono
                   meta={choice.kind === "branch" ? worktree.folder : choice.headShortSha}
-                  // A detached checkout is recorded against the project's branch, so it waits until that is known.
-                  disabled={ctx.target.existingWorktree(choice) === null}
-                  onSelect={() => ctx.moveInto(project, id, ctx.target.existingWorktree(choice))}
+                  // A detached checkout has no branch of its own, so its move waits for a base picked in the branch step.
+                  onSelect={() => {
+                    if (choice.kind === "detached-worktree") ctx.open({ kind: "branch", projectId: project.id, baseFor: worktree.path });
+                    else ctx.moveInto(project, id, ctx.target.existingWorktree(worktree.path));
+                  }}
                 />
               );
             })}

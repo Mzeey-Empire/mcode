@@ -6,7 +6,8 @@ export type MoveView =
   | { readonly kind: "projects" }
   | { readonly kind: "where"; readonly projectId: string }
   | { readonly kind: "worktrees"; readonly projectId: string }
-  | { readonly kind: "branch"; readonly projectId: string }
+  /** The branch a new worktree starts from, or, with `baseFor`, the base an existing detached worktree is recorded against. */
+  | { readonly kind: "branch"; readonly projectId: string; readonly baseFor?: string }
   | { readonly kind: "new" }
   | { readonly kind: "folders" };
 

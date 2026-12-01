@@ -1,0 +1,197 @@
+import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import type { DetachedWorktreeTarget, GitRef, GitRefsListParams, GitRefsListResult } from "@mcode/contracts/git";
+import type { PullRequestTarget } from "@mcode/contracts/github";
+import type { ThreadMovePreflight } from "@mcode/contracts/ws/methods";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockTransport } from "@/__tests__/mocks/transport";
+
+vi.mock("@/transport", async () => ({
+  ...(await vi.importActual("@/transport")),
+  getTransport: () => mockTransport,
+}));
+
+import { invalidateBranchTargets } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { rememberStartFromOrigin } from "@/lib/start-from-origin-preference";
+import { useWorkspaceStore } from "../../state/workspaceStore";
+import { MoveThreadDialogHost } from "../MoveThreadDialog";
+import { closeMoveThreadDialog, openMoveThreadDialog } from "../move-thread-store";
+
+const GIT = createMockWorkspace({ id: "ws-git", name: "gitty", path: "/work/gitty", is_git_repo: true });
+const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: "/home/.mcode/no-project/a", kind: "no_project", is_git_repo: false });
+const THREAD = createMockThread({ id: "t-1", title: "SQLite WAL vs rollback journal", workspace_id: HIDDEN.id });
+const RETRY_WORKTREE = { path: "/work/gitty-wt/reconnect-retry", folder: "reconnect-retry" };
+const REVIEW_WORKTREE = { path: "/work/gitty-wt/review", folder: "review" };
+
+function ref(shortName: string, overrides: Partial<GitRef> = {}): GitRef {
+  return {
+    kind: "ref", fullName: `refs/heads/${shortName}`, shortName, branchName: shortName, remote: null, twin: null,
+    isCurrent: false, isDefault: false, worktree: null, headSha: "a".repeat(40), committedAt: "2026-10-01T12:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function pullRequest(number: number, title: string, headRefName: string): PullRequestTarget {
+  return { number, title, headRefName, author: "octo", isCrossRepository: false, url: `https://github.com/acme/app/pull/${number}` };
+}
+
+function pageOf<T>(items: readonly T[]) {
+  return { ok: true as const, items: [...items], total: items.length, nextCursor: null };
+}
+
+const BRANCHES: readonly GitRef[] = [
+  ref("main", { isCurrent: true, isDefault: true }),
+  ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE }),
+  ref("origin/fix/sidebar-fade", { branchName: "fix/sidebar-fade", remote: "origin", fullName: "refs/remotes/origin/fix/sidebar-fade" }),
+];
+const RETRY_PR = pullRequest(412, "Retry the websocket reconnect with backoff", "feat/reconnect-retry");
+
+function noFiles(): ThreadMovePreflight {
+  return { hasFiles: false, otherThreadsInFolder: { count: 0, titles: [] }, deadline: new Date(2026, 11, 3, 12).toISOString() };
+}
+
+const option = (name: string | RegExp) => screen.findByRole("option", { name });
+/** The project's checked-out branch carries the check that marks what a new worktree starts from. */
+const MAIN_ROW = /^(Starts from this branch\s*)?main$/;
+
+describe("MoveThreadDialog worktree sources", () => {
+  let worktreeRows: readonly (GitRef | DetachedWorktreeTarget)[] = [];
+
+  function answerRefs(params: GitRefsListParams): GitRefsListResult {
+    return pageOf(params.purpose === "existing-worktree" ? worktreeRows : BRANCHES);
+  }
+
+  /** Opens the dialog on the git project and steps into its worktrees. */
+  async function openWorktrees(): Promise<UserEvent> {
+    const user = userEvent.setup();
+    render(<MoveThreadDialogHost />);
+    act(() => openMoveThreadDialog(THREAD.id, GIT.id));
+    await screen.findByRole("dialog", { name: "Move to project" });
+    await user.click(await option("Run in a worktree"));
+    return user;
+  }
+
+  async function openBranches(user: UserEvent): Promise<void> {
+    await waitFor(() => expect(screen.getByRole("option", { name: /^New worktree/ })).toHaveTextContent("from main"));
+    await user.keyboard("{ArrowRight}");
+    await option(MAIN_ROW);
+  }
+
+  async function sentTarget(): Promise<unknown> {
+    await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledOnce());
+    return vi.mocked(mockTransport.moveThreadToProject).mock.calls[0]?.[0].target;
+  }
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = () => {};
+    useWorkspaceStore.setState({
+      workspaces: [GIT, HIDDEN],
+      workspacesLoaded: true,
+      threads: [THREAD],
+      activeThreadId: THREAD.id,
+      activeWorkspaceId: HIDDEN.id,
+      pendingNewThread: false,
+    });
+    worktreeRows = [ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE })];
+    invalidateBranchTargets(GIT.id);
+    vi.mocked(mockTransport.listRefs).mockReset().mockImplementation(async (params) => answerRefs(params));
+    vi.mocked(mockTransport.listPullRequestTargets).mockReset().mockResolvedValue(pageOf([RETRY_PR]));
+    vi.mocked(mockTransport.moveThreadToProject).mockReset().mockResolvedValue({ status: "moved", thread: { ...THREAD, workspace_id: GIT.id } });
+    vi.mocked(mockTransport.readThreadMovePreflight).mockReset().mockResolvedValue(noFiles());
+  });
+
+  afterEach(() => {
+    cleanup();
+    closeMoveThreadDialog();
+    useWorkspaceStore.setState({ workspaces: [], threads: [], activeThreadId: null, activeWorkspaceId: null });
+  });
+
+  it("moves into a new worktree from the branch the user picked", async () => {
+    const user = await openWorktrees();
+    await openBranches(user);
+
+    await user.click(await option("feat/reconnect-retry"));
+
+    expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "branch", baseBranch: "feat/reconnect-retry", startFromOrigin: false } });
+  });
+
+  it("starts from origin once the row is switched on, without moving yet", async () => {
+    const user = await openWorktrees();
+    await openBranches(user);
+    expect(await option("Start from origin Off")).toBeVisible();
+
+    await user.click(await option("Start from origin Off"));
+    expect(await option("Start from origin On")).toBeVisible();
+    expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+    await user.click(await option(MAIN_ROW));
+
+    expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "branch", baseBranch: "main", startFromOrigin: true } });
+  });
+
+  it("starts from origin when the project's last new worktree thread did", async () => {
+    rememberStartFromOrigin(GIT.id, true);
+    try {
+      const user = await openWorktrees();
+
+      const row = await option(/^New worktree/);
+      await waitFor(() => expect(row).toHaveTextContent("from main (remote)"));
+      await user.keyboard("{Enter}");
+
+      expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "branch", baseBranch: "main", startFromOrigin: true } });
+    } finally {
+      rememberStartFromOrigin(GIT.id, false);
+    }
+  });
+
+  it("names a remote-only branch without its remote, and always starts from origin", async () => {
+    const user = await openWorktrees();
+    await openBranches(user);
+
+    await user.click(await option("origin/fix/sidebar-fade"));
+
+    expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "branch", baseBranch: "fix/sidebar-fade", startFromOrigin: true } });
+  });
+
+  it("lists pull requests after the branches, and a pull request pick sends its number and head branch", async () => {
+    const user = await openWorktrees();
+    await openBranches(user);
+
+    await user.click(await option(/^Retry the websocket reconnect with backoff/));
+
+    expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "pr", branch: "feat/reconnect-retry", pullRequestNumber: 412 } });
+  });
+
+  it("keeps listing branches when the pull request search fails", async () => {
+    vi.mocked(mockTransport.listPullRequestTargets).mockReset().mockRejectedValue(new Error("gh is not signed in"));
+    const user = await openWorktrees();
+    await openBranches(user);
+
+    expect(screen.queryByRole("option", { name: /^Retry the websocket reconnect with backoff/ })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("option", { name: "feat/reconnect-retry" })).toBeVisible();
+  });
+
+  it("moves into a worktree the project already has", async () => {
+    const user = await openWorktrees();
+
+    await user.click(await option(/^feat\/reconnect-retry/));
+
+    expect(await sentTarget()).toEqual({ kind: "existing-worktree", worktreePath: RETRY_WORKTREE.path });
+  });
+
+  it("asks for a base branch before a detached worktree's move exists, then sends the one picked", async () => {
+    worktreeRows = [{ kind: "detached-worktree", worktree: REVIEW_WORKTREE, headShortSha: "abc1234" }];
+    const user = await openWorktrees();
+
+    await user.click(await option(/^review/));
+
+    expect(await screen.findByLabelText("Search base branches")).toBeVisible();
+    expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    expect(screen.queryByRole("option", { name: /^Start from origin/ })).toBeNull();
+    await user.click(await option("feat/reconnect-retry"));
+
+    expect(await sentTarget()).toEqual({ kind: "existing-worktree", worktreePath: REVIEW_WORKTREE.path, baseBranch: "feat/reconnect-retry" });
+  });
+});

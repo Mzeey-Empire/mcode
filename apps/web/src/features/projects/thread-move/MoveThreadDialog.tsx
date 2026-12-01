@@ -144,6 +144,6 @@ function MoveStep({ view, project, ctx }: { readonly view: MoveView; readonly pr
     case "worktrees":
       return project ? <WorktreesStep ctx={ctx} project={project} /> : null;
     case "branch":
-      return project ? <BranchStep ctx={ctx} project={project} /> : null;
+      return project ? <BranchStep ctx={ctx} project={project} baseFor={view.baseFor} /> : null;
   }
 }

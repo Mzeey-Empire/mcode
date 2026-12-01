@@ -1,68 +1,197 @@
-import { Check } from "lucide-react";
+import { useEffect } from "react";
+import { Check, CloudDownload, GitPullRequest } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
-import { CommandList } from "@/components/ui/command";
-import type { BranchRefTarget, BranchTarget } from "@/features/conversation/composer/execution/targets/branch-target";
-import { useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { CommandGroup, CommandList } from "@/components/ui/command";
+import type { BranchRefTarget, BranchTarget, PullRequestBranchTarget } from "@/features/conversation/composer/execution/targets/branch-target";
+import { revalidateBranchTargets, useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { revalidatePullRequestTargets, usePullRequestTargets } from "@/features/conversation/composer/execution/targets/usePullRequestTargets";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
 import { projectCrumb } from "./WhereStep";
 
-const MORE_ROW = "more-branches";
+const MORE_BRANCHES_ROW = "more-branches";
+const MORE_PULL_REQUESTS_ROW = "more-pull-requests";
+const ORIGIN_ROW = "start-from-origin";
 
 function isBranch(target: BranchTarget): target is BranchRefTarget {
   return target.kind === "branch";
 }
 
+interface BranchStepProps {
+  readonly ctx: MoveStepContext;
+  readonly project: Workspace;
+  /** The detached worktree this step picks a base branch for. Absent when the step picks what a new worktree starts from. */
+  readonly baseFor: string | undefined;
+}
+
 /**
- * The branches a new worktree can start from. Picking one is the move, so there is nothing to confirm after it.
- * The server filters the list and sends it in pages, so the last row says how much of it is on screen.
+ * The branches, and for a new worktree the pull requests after them. The composer lists both in one search; so does
+ * this. Pull requests follow once every branch is listed, so rows never jump in above the one the user is on, and a
+ * failed pull request search drops the group instead of stopping the branch list.
  */
-export function BranchStep({ ctx, project }: { readonly ctx: MoveStepContext; readonly project: Workspace }) {
-  const filter = useDebouncedQuery(ctx.query);
-  const list = useBranchTargets({ workspaceId: project.id, purpose: "new-thread", query: filter });
-  const branches = list.items.filter(isBranch);
-  const hiddenCount = list.total === null ? 0 : Math.max(0, list.total - list.items.length);
-  const pick = (branch: BranchRefTarget, row: string) => {
-    ctx.target.selectBranch(branch);
-    ctx.moveInto(project, row, ctx.target.newWorktree(branch));
+function useWorktreeSources(projectId: string, filter: string, withPullRequests: boolean) {
+  const branches = useBranchTargets({ workspaceId: projectId, purpose: "new-thread", query: filter });
+  const pullRequests = usePullRequestTargets(withPullRequests ? { workspaceId: projectId, query: filter } : null);
+  // The lists are cached across opens, and the composer refetches when it opens, so a branch made a minute ago shows.
+  useEffect(() => {
+    revalidateBranchTargets({ workspaceId: projectId, threadId: undefined, purpose: "new-thread" });
+    if (withPullRequests) revalidatePullRequestTargets(projectId);
+  }, [projectId, withPullRequests]);
+  const exhausted = branches.total !== null && branches.items.length >= branches.total;
+  const listed = exhausted && pullRequests.status.kind !== "failed";
+  return {
+    branches,
+    pullRequests,
+    branchRows: branches.items.filter(isBranch),
+    pullRequestRows: listed ? pullRequests.items : [],
+    moreBranches: branches.total !== null && branches.total > branches.items.length,
+    morePullRequests: listed && pullRequests.total !== null && pullRequests.total > pullRequests.items.length,
   };
+}
+
+/**
+ * What a worktree starts from. For a new worktree the branches and the pull requests are one searchable list, as in
+ * the composer's picker, and the pinned row under it turns Start from origin on or off. For a detached worktree only
+ * branches are listed, and the pick is its base. Either way the pick is the move, so nothing follows it to confirm.
+ */
+export function BranchStep({ ctx, project, baseFor }: BranchStepProps) {
+  const filter = useDebouncedQuery(ctx.query);
+  const sources = useWorktreeSources(project.id, filter, baseFor === undefined);
+  const newWorktree = baseFor === undefined;
   const input = stepInput(ctx, {
-    placeholder: "Search branches",
-    inputLabel: "Search branches",
+    placeholder: newWorktree ? "Search branches and pull requests" : "Search branches",
+    inputLabel: newWorktree ? "Search branches and pull requests" : "Search base branches",
     modeLabel: "branch",
     query: ctx.query,
     setQuery: ctx.setQuery,
     mono: true,
-    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: "Worktree" }]} />,
+    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: newWorktree ? "Worktree" : "Base branch" }]} />,
     onKeyDown: (event) => { backOnEmptyBackspace(ctx, event); },
   });
-  const message = list.status.kind === "failed"
-    ? <MoveMessage tone="error" action={{ label: "Retry", onClick: list.retry }}>Couldn't list this project's branches.</MoveMessage>
+  const message = sources.branches.status.kind === "failed"
+    ? <MoveMessage tone="error" action={{ label: "Retry", onClick: sources.branches.retry }}>Couldn't list this project's branches.</MoveMessage>
     : null;
-  const enter = ctx.highlight === MORE_ROW ? "Show more" : actionLabel(ctx, ctx.highlight, "Move");
   return (
-    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter })}>
+    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter: enterLabel(ctx) })}>
       <CommandList className="max-h-80">
-        {branches.map((branch) => {
-          const id = `branch:${branch.name}`;
-          return (
-            <MoveRow
-              key={branch.name}
-              id={id}
-              lead={branch.name === ctx.target.branch.name ? <Check aria-label="Starts from this branch" className="size-[1.4rem]" /> : null}
-              label={branch.name}
-              mono
-              onSelect={() => pick(branch, id)}
-            />
-          );
-        })}
-        {branches.length === 0 && list.status.kind === "ready" ? <EmptyNote>{filter === "" ? "No branches." : `No branches match "${filter}".`}</EmptyNote> : null}
-        {hiddenCount > 0 ? (
-          <MoveRow id={MORE_ROW} lead={null} label="Show more" meta={`Showing ${list.items.length} of ${list.total}`} onSelect={list.loadMore} />
-        ) : null}
+        <SourceRows ctx={ctx} project={project} baseFor={baseFor} filter={filter} sources={sources} />
+        {newWorktree ? <StartFromOrigin ctx={ctx} /> : null}
       </CommandList>
     </MoveStepFrame>
+  );
+}
+
+interface SourceRowsProps {
+  readonly ctx: MoveStepContext;
+  readonly project: Workspace;
+  readonly baseFor: string | undefined;
+  readonly filter: string;
+  readonly sources: ReturnType<typeof useWorktreeSources>;
+}
+
+function SourceRows({ ctx, project, baseFor, filter, sources }: SourceRowsProps) {
+  const { branches, pullRequests, branchRows, pullRequestRows } = sources;
+  const { pickBranch, pickPullRequest } = useBranchPicks(ctx, project, baseFor);
+  const nothingListed = branchRows.length === 0 && pullRequestRows.length === 0 && branches.status.kind === "ready";
+  return (
+    <>
+      {branchRows.map((branch) => (
+        <BranchRow key={branch.name} branch={branch} isBase={baseFor === undefined && isPickedBranch(ctx, branch)} onPick={pickBranch} />
+      ))}
+      {sources.moreBranches ? (
+        <MoveRow id={MORE_BRANCHES_ROW} lead={null} label="Show more" meta={`Showing ${branches.items.length} of ${branches.total}`} onSelect={branches.loadMore} />
+      ) : null}
+      {pullRequestRows.length > 0 ? (
+        <CommandGroup heading="Pull requests" className="mt-1 p-0">
+          {pullRequestRows.map((pullRequest) => (
+            <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} ctx={ctx} onPick={pickPullRequest} />
+          ))}
+        </CommandGroup>
+      ) : null}
+      {sources.morePullRequests ? (
+        <MoveRow id={MORE_PULL_REQUESTS_ROW} lead={null} label="Show more pull requests" meta={`Showing ${pullRequests.items.length} of ${pullRequests.total}`} onSelect={pullRequests.loadMore} />
+      ) : null}
+      {nothingListed ? <EmptyNote>{filter === "" ? "No branches." : `No branches or pull requests match "${filter}".`}</EmptyNote> : null}
+    </>
+  );
+}
+
+/** A pick is the move. A new worktree records it first, so a retry and the New worktree row start from the same place. */
+function useBranchPicks(ctx: MoveStepContext, project: Workspace, baseFor: string | undefined) {
+  const pickBranch = (branch: BranchRefTarget, row: string) => {
+    if (baseFor !== undefined) {
+      ctx.moveInto(project, row, ctx.target.detachedWorktree(baseFor, branch));
+      return;
+    }
+    ctx.target.select(branch);
+    ctx.moveInto(project, row, ctx.target.newWorktree(branch));
+  };
+  const pickPullRequest = (pullRequest: PullRequestBranchTarget, row: string) => {
+    ctx.target.select(pullRequest);
+    ctx.moveInto(project, row, ctx.target.newWorktree(pullRequest));
+  };
+  return { pickBranch, pickPullRequest };
+}
+
+function isPickedBranch(ctx: MoveStepContext, branch: BranchRefTarget): boolean {
+  return ctx.target.source === "branch" && branch.name === ctx.target.branch.name;
+}
+
+interface BranchRowProps {
+  readonly branch: BranchRefTarget;
+  readonly isBase: boolean;
+  readonly onPick: (branch: BranchRefTarget, row: string) => void;
+}
+
+function BranchRow({ branch, isBase, onPick }: BranchRowProps) {
+  const id = `branch:${branch.name}`;
+  return <MoveRow id={id} lead={isBase ? <Check aria-label="Starts from this branch" className="size-[1.4rem]" /> : null} label={branch.name} mono onSelect={() => onPick(branch, id)} />;
+}
+
+interface PullRequestRowProps {
+  readonly pullRequest: PullRequestBranchTarget;
+  readonly ctx: MoveStepContext;
+  readonly onPick: (pullRequest: PullRequestBranchTarget, row: string) => void;
+}
+
+function PullRequestRow({ pullRequest, ctx, onPick }: PullRequestRowProps) {
+  const id = `pr:${pullRequest.number}`;
+  const isBase = ctx.target.source === "pr" && ctx.target.pullRequestNumber === pullRequest.number;
+  return (
+    <MoveRow
+      id={id}
+      lead={isBase ? <Check aria-label="Starts from this pull request" className="size-[1.4rem]" /> : <GitPullRequest aria-hidden className="size-[1.4rem]" />}
+      label={pullRequest.title}
+      meta={<span className="font-mono">{`#${pullRequest.number} · ${pullRequest.headRefName}`}</span>}
+      onSelect={() => onPick(pullRequest, id)}
+    />
+  );
+}
+
+function enterLabel(ctx: MoveStepContext): string {
+  if (ctx.highlight === ORIGIN_ROW) return ctx.target.originOn ? "Turn off" : "Turn on";
+  if (ctx.highlight === MORE_BRANCHES_ROW || ctx.highlight === MORE_PULL_REQUESTS_ROW) return "Show more";
+  return actionLabel(ctx, ctx.highlight, "Move");
+}
+
+/**
+ * Whether the new worktree starts from the fetched remote copy of the branch. It lives here, one step from the New
+ * worktree row, so the steps before it stay as short as they are; the row reads `(remote)` once it is on.
+ */
+function StartFromOrigin({ ctx }: { readonly ctx: MoveStepContext }) {
+  const { originOn, originForced } = ctx.target;
+  return (
+    <CommandGroup className="sticky bottom-0 mt-1 border-t border-border bg-panel p-0 pt-1">
+      <MoveRow
+        id={ORIGIN_ROW}
+        lead={<CloudDownload aria-hidden className="size-[1.4rem]" />}
+        label="Start from origin"
+        meta={originForced ? "On, this branch is remote only" : originOn ? "On" : "Off"}
+        disabled={originForced}
+        onSelect={() => ctx.target.setStartFromOrigin(!originOn)}
+      />
+    </CommandGroup>
   );
 }
