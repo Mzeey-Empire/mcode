@@ -1,7 +1,9 @@
 import type { ThreadMovePreflight } from "@mcode/contracts/ws/methods";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { folderHasFiles } from "../../projects/files/folder-has-files.js";
 import { suggestedNoProjectName } from "../../projects/lifecycle/no-project-folder-name.js";
+import type { WorkspaceMoveStore } from "../../projects/persistence/workspace-move-store.js";
 import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { noProjectRetentionDeadline } from "../../projects/persistence/workspace-store.js";
 import type { ThreadRepo } from "../persistence/thread-repo.js";
@@ -15,6 +17,7 @@ export class ThreadMovePreflightService {
   constructor(
     private readonly threads: Pick<ThreadRepo, "findById" | "listAllByWorkspace">,
     private readonly workspaces: Pick<WorkspaceRepo, "findById" | "listAll">,
+    private readonly moves: Pick<WorkspaceMoveStore, "findLatestCreated">,
     private readonly now = () => new Date(),
   ) {}
 
@@ -30,19 +33,29 @@ export class ThreadMovePreflightService {
       otherThreadsInFolder: { count: others.length, titles: others.map((candidate) => candidate.title) },
       deadline: noProjectRetentionDeadline(this.now().toISOString()),
       suggestedName: suggestedNoProjectName(NodePath.basename(workspace.path)),
-      defaultLocation: mostCommonProjectParent(this.workspaces.listAll()),
+      defaultLocation: await this.rememberedParent(),
     };
+  }
+
+  /**
+   * The folder the latest created project sits in, so the next project lands beside it. Only the latest
+   * is consulted: when it no longer fits, asking the user beats guessing from an older move. A parent
+   * that is now a project, or inside one, would nest projects, so it is not offered.
+   */
+  private async rememberedParent(): Promise<string | undefined> {
+    const latest = this.moves.findLatestCreated();
+    if (!latest) return undefined;
+    const parent = NodePath.dirname(latest.destinationPath);
+    // A parent the server cannot stat is not a place the dialog can offer, whatever the reason.
+    const isFolder = await NodeFSPromises.stat(parent).then((stats) => stats.isDirectory(), () => false);
+    if (!isFolder) return undefined;
+    const nested = this.workspaces.listAll().some((workspace) => workspace.kind === "project" && isSameOrInside(parent, workspace.path));
+    return nested ? undefined : parent;
   }
 }
 
-function mostCommonProjectParent(workspaces: ReturnType<WorkspaceRepo["listAll"]>): string {
-  const parents = new Map<string, { path: string; count: number }>();
-  for (const workspace of workspaces) {
-    if (workspace.kind !== "project") continue;
-    const path = NodePath.dirname(workspace.path);
-    const key = NodePath.sep === "\\" ? path.toLowerCase() : path;
-    const prior = parents.get(key);
-    parents.set(key, { path: prior?.path ?? path, count: (prior?.count ?? 0) + 1 });
-  }
-  return [...parents.values()].sort((left, right) => right.count - left.count)[0]?.path ?? "~";
+/** Compares with the platform's own path rules, so Windows treats `C:\Code` and `c:\code` as one folder. */
+function isSameOrInside(folder: string, root: string): boolean {
+  const relative = NodePath.relative(root, folder);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative));
 }

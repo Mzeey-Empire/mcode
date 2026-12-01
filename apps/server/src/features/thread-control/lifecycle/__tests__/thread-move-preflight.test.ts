@@ -1,12 +1,31 @@
 import "reflect-metadata";
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { workspaceMoves } from "../../../../runtime/persistence/sqlite/schema.js";
+import { WorkspaceMoveStore } from "../../../projects/persistence/workspace-move-store.js";
+import { createThreadPersistenceTestRuntime } from "../../testing/thread-persistence-test-runtime.js";
 import { ThreadMovePreflightService } from "../thread-move-preflight.js";
 
 const NOW = new Date("2026-11-26T12:00:00.000Z");
+
+type RecordedMove = {
+  destination: string;
+  updatedAt: string;
+  phase?: "intent" | "done";
+  result?: { status: "created"; workspaceId: string } | { status: "failed"; error: string } | null;
+};
+
+function createdMove(destination: string, updatedAt: string): RecordedMove {
+  return { destination, updatedAt, phase: "done", result: { status: "created", workspaceId: "no-project-1" } };
+}
+
+function failedMove(destination: string, updatedAt: string): RecordedMove {
+  return { destination, updatedAt, phase: "done", result: { status: "failed", error: "The folder was in use" } };
+}
 
 describe("ThreadMovePreflightService", () => {
   let folder: string;
@@ -23,16 +42,28 @@ describe("ThreadMovePreflightService", () => {
     kind?: "no_project" | "project";
     folderName?: string;
     projects?: ReturnType<typeof createMockWorkspace>[];
+    moves?: RecordedMove[];
   } = {}) {
     const path = options.folderName ? NodePath.join(folder, options.folderName) : folder;
     const workspace = createMockWorkspace({ id: "no-project-1", kind: options.kind ?? "no_project", path });
     const threads = [createMockThread({ id: "mine", workspace_id: workspace.id, title: "Mine" }), ...(options.threads ?? [])];
+    const runtime = createThreadPersistenceTestRuntime();
+    const orm = drizzle(runtime.database);
+    (options.moves ?? []).forEach((move, index) => {
+      orm.insert(workspaceMoves).values({
+        id: `move-${index}`, workspaceId: workspace.id, name: `Project${index}`,
+        sourcePath: NodePath.join(folder, `source-${index}`), destinationPath: move.destination,
+        phase: move.phase ?? "done", revision: 2, result: move.result ?? null, cleanup: "done", error: null,
+        createdAt: move.updatedAt, updatedAt: move.updatedAt,
+      }).run();
+    });
     return new ThreadMovePreflightService(
       {
         findById: (id) => threads.find((thread) => thread.id === id) ?? null,
         listAllByWorkspace: (workspaceId) => threads.filter((thread) => thread.workspace_id === workspaceId),
       },
       { findById: (id) => (id === workspace.id ? workspace : null), listAll: () => options.projects ?? [] },
+      new WorkspaceMoveStore(runtime.database),
       () => NOW,
     );
   }
@@ -79,19 +110,108 @@ describe("ThreadMovePreflightService", () => {
     ["2026-11-26-fix-order-search-9e5b8fb8-5b85-4fcb-b471-2f4f45d80543", "fix-order-search"],
     ["2026-11-26-9e5b8fb8-5b85-4fcb-b471-2f4f45d80543", "untitled"],
     ["2026-11-26--9e5b8fb8-5b85-4fcb-b471-2f4f45d80543", "untitled"],
-  ])("suggests the slug for %s and uses home without any projects", async (folderName, suggestedName) => {
-    expect(await service({ folderName }).read("mine")).toMatchObject({ suggestedName, defaultLocation: "~" });
+  ])("suggests the slug for %s", async (folderName, suggestedName) => {
+    expect((await service({ folderName }).read("mine"))?.suggestedName).toBe(suggestedName);
   });
 
-  it("suggests the parent containing the most registered projects", async () => {
-    const crowded = NodePath.join(folder, "projects");
-    const result = await service({
-      projects: [
-        createMockWorkspace({ path: NodePath.join(folder, "other", "a") }),
-        createMockWorkspace({ path: NodePath.join(crowded, "b") }),
-        createMockWorkspace({ path: NodePath.join(crowded, "c") }),
-      ],
-    }).read("mine");
-    expect(result?.defaultLocation).toBe(crowded);
+  describe("default location", () => {
+    function makeFolder(...segments: string[]): string {
+      const path = NodePath.join(folder, ...segments);
+      NodeFS.mkdirSync(path, { recursive: true });
+      return path;
+    }
+
+    it("is absent before any move has created a project", async () => {
+      expect((await service().read("mine"))?.defaultLocation).toBeUndefined();
+    });
+
+    it("is absent when the only moves failed or never finished", async () => {
+      const parent = makeFolder("projects");
+      const result = await service({
+        moves: [
+          failedMove(NodePath.join(parent, "A"), "2026-11-25T00:00:00.000Z"),
+          { destination: NodePath.join(parent, "B"), updatedAt: "2026-11-25T01:00:00.000Z", phase: "intent" },
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is the folder that held the latest created project, not that project's own folder", async () => {
+      const older = makeFolder("older");
+      const latest = makeFolder("latest");
+      const result = await service({
+        moves: [
+          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
+          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z"),
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBe(latest);
+    });
+
+    it("skips a newer move that failed and uses the latest one that created a project", async () => {
+      const parent = makeFolder("projects");
+      const result = await service({
+        moves: [
+          createdMove(NodePath.join(parent, "Good"), "2026-11-24T12:00:00.000Z"),
+          failedMove(NodePath.join(makeFolder("elsewhere"), "Broken"), "2026-11-25T12:00:00.000Z"),
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBe(parent);
+    });
+
+    it("is absent when that folder no longer exists", async () => {
+      const result = await service({
+        moves: [createdMove(NodePath.join(folder, "deleted", "Project"), "2026-11-25T12:00:00.000Z")],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is absent when that folder is now a project", async () => {
+      const parent = makeFolder("projects");
+      const result = await service({
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: parent })],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is absent when that folder is inside a project", async () => {
+      const project = makeFolder("repo");
+      const inside = makeFolder("repo", "packages");
+      const result = await service({
+        moves: [createdMove(NodePath.join(inside, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: project })],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("does not fall back to an older move when the latest one no longer qualifies", async () => {
+      const older = makeFolder("older");
+      const result = await service({
+        moves: [
+          createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
+          createdMove(NodePath.join(folder, "deleted", "Newest"), "2026-11-25T12:00:00.000Z"),
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is offered when a project only shares a name prefix with the folder", async () => {
+      const parent = makeFolder("code-old");
+      const result = await service({
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: NodePath.join(folder, "code") })],
+      }).read("mine");
+      expect(result?.defaultLocation).toBe(parent);
+    });
+
+    it.runIf(process.platform === "win32")("treats a differently cased project path as the same folder on Windows", async () => {
+      const parent = makeFolder("Projects");
+      const result = await service({
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: parent.toLowerCase() })],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
   });
 });

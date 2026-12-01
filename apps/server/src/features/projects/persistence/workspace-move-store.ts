@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import { MessageSchema } from "@mcode/contracts/models/message";
@@ -59,6 +59,13 @@ export class WorkspaceMoveStore {
 
   findUnfinished(workspaceId: string): WorkspaceMove | null {
     return this.orm.select().from(workspaceMoves).where(unfinishedWorkspaceMove(workspaceId)).get() ?? null;
+  }
+
+  /** The newest move that finished by creating a project, or null when none did. */
+  findLatestCreated(): WorkspaceMove | null {
+    return this.orm.select().from(workspaceMoves).where(sql`
+      ${workspaceMoves.phase} = 'done' AND json_extract(${workspaceMoves.result}, '$.status') = 'created'
+    `).orderBy(desc(workspaceMoves.updatedAt), desc(workspaceMoves.id)).get() ?? null;
   }
 
   listRecoverable(): WorkspaceMove[] {

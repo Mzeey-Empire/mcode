@@ -630,8 +630,9 @@ const reliabilityHarness = createReliabilityHarnessAdapter(databaseWriter);
 const jobObject = container.resolve<JobObject>("JobObject");
 
 const portPush = new PortPush();
+const workspaceMoveStore = new WorkspaceMoveStore(db);
 const workspaceMoveService = new WorkspaceMoveService(getMcodeDir(), {
-  store: new WorkspaceMoveStore(db),
+  store: workspaceMoveStore,
   writer: databaseWriter,
   workspaces: workspaceRepo,
   threads: threadRepo,
@@ -1090,7 +1091,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   threadDeletionTeardownService,
   threadCompletionService,
   threadMoveService,
-  threadMovePreflightService: new ThreadMovePreflightService(threadRepo, workspaceRepo),
+  threadMovePreflightService: new ThreadMovePreflightService(threadRepo, workspaceRepo, workspaceMoveStore),
   workspaceMoveService,
   browserAutomationBroker,
   desktopHtmlPreviewRenderer,
