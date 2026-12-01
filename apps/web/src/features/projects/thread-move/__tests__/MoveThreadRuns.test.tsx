@@ -129,6 +129,34 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
 
+    it("leaves only closing when the server could not confirm the move, and sends no second request", async () => {
+      vi.mocked(mockTransport.moveThreadToProject).mockResolvedValue({ status: "unconfirmed", error: "database is locked" });
+      const user = await openDialog(ALPHA.id);
+
+      await user.click(await option("Move to alpha"));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
+      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
+      expect(screen.queryByRole("option")).toBeNull();
+      expect(screen.getByRole("combobox")).toHaveAttribute("readonly");
+      await user.keyboard("{Enter}");
+      expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
+
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("lets the user try again when the request got no reply", async () => {
+      vi.mocked(mockTransport.moveThreadToProject).mockRejectedValueOnce(new Error("socket closed"));
+      const user = await openDialog(ALPHA.id);
+
+      await user.click(await option("Move to alpha"));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
+      await user.click(await option("Move to alpha"));
+      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(2));
+    });
+
     it("moves into a repository's own checkout, naming its branch on the row", async () => {
       const user = await openDialog(GIT.id);
 
