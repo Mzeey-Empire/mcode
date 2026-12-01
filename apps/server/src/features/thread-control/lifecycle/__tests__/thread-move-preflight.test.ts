@@ -15,6 +15,8 @@ const NOW = new Date("2026-11-26T12:00:00.000Z");
 type RecordedMove = {
   destination: string;
   updatedAt: string;
+  /** A later write to the row, such as source cleanup, that leaves its creation time alone. */
+  touchedAt?: string;
   phase?: "intent" | "done";
   result?: { status: "created"; workspaceId: string } | { status: "failed"; error: string } | null;
 };
@@ -54,7 +56,7 @@ describe("ThreadMovePreflightService", () => {
         id: `move-${index}`, workspaceId: workspace.id, name: `Project${index}`,
         sourcePath: NodePath.join(folder, `source-${index}`), destinationPath: move.destination,
         phase: move.phase ?? "done", revision: 2, result: move.result ?? null, cleanup: "done", error: null,
-        createdAt: move.updatedAt, updatedAt: move.updatedAt,
+        createdAt: move.updatedAt, updatedAt: move.touchedAt ?? move.updatedAt,
       }).run();
     });
     return new ThreadMovePreflightService(
@@ -142,6 +144,18 @@ describe("ThreadMovePreflightService", () => {
       const result = await service({
         moves: [
           createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
+          createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z"),
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBe(latest);
+    });
+
+    it("follows the newest created project even when an older move's row was written to later", async () => {
+      const older = makeFolder("older");
+      const latest = makeFolder("latest");
+      const result = await service({
+        moves: [
+          { ...createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"), touchedAt: "2026-11-26T11:00:00.000Z" },
           createdMove(NodePath.join(latest, "Newest"), "2026-11-25T12:00:00.000Z"),
         ],
       }).read("mine");

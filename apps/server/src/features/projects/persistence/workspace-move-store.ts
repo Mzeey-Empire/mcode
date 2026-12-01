@@ -61,11 +61,14 @@ export class WorkspaceMoveStore {
     return this.orm.select().from(workspaceMoves).where(unfinishedWorkspaceMove(workspaceId)).get() ?? null;
   }
 
-  /** The newest move that finished by creating a project, or null when none did. */
+  /**
+   * The newest move that finished by creating a project, or null when none did. Ordered by creation
+   * because source cleanup rewrites updatedAt days later, which would let an older move win.
+   */
   findLatestCreated(): WorkspaceMove | null {
     return this.orm.select().from(workspaceMoves).where(sql`
       ${workspaceMoves.phase} = 'done' AND json_extract(${workspaceMoves.result}, '$.status') = 'created'
-    `).orderBy(desc(workspaceMoves.updatedAt), desc(workspaceMoves.id)).get() ?? null;
+    `).orderBy(desc(workspaceMoves.createdAt), desc(workspaceMoves.id)).get() ?? null;
   }
 
   listRecoverable(): WorkspaceMove[] {
