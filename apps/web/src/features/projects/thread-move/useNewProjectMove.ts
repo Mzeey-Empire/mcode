@@ -19,7 +19,6 @@ export interface FolderSharers {
 
 export interface NewProjectMove {
   readonly values: NewProjectValues;
-  readonly initGit: boolean;
   readonly messages: FieldMessages;
   readonly run: NewProjectRun;
   /** The threads that move along, or null while nothing says there are any. */
@@ -36,9 +35,7 @@ export interface NewProjectMove {
   /** Threads in the folder, this one included. */
   readonly threadCount: number;
   readonly setValues: (values: NewProjectValues) => void;
-  readonly setInitGit: (initGit: boolean) => void;
   readonly create: () => void;
-  readonly retryGit: () => void;
   readonly reset: () => void;
 }
 
@@ -105,22 +102,20 @@ function refusedProblem(run: NewProjectRun, values: NewProjectValues): FieldProb
 
 export function useNewProjectMove(threadId: string, read: MovePreflightRead): NewProjectMove {
   const preflight = preflightOf(read);
-  const { run, lookedUp, retryLookup, create, retryGit, reset } = useNewProjectRun(threadId);
+  const { run, lookedUp, retryLookup, create, reset } = useNewProjectRun(threadId);
   const { values, setValues } = useNewProjectValues(preflight);
-  const [initGit, setInitGit] = useState(false);
   const workspaces = useWorkspaceStore((state) => state.workspaces);
   const projectNames = useMemo(() => workspaces.filter(isProjectWorkspace).map((workspace) => workspace.name), [workspaces]);
   const { live, busy } = useBusyThread(threadId, run);
   const sharers = preflight && preflight.otherThreadsInFolder.count > 0 ? preflight.otherThreadsInFolder : null;
 
   useEffect(() => {
-    if (run.kind === "created" || run.kind === "git-failed") useSidebarUiStore.getState().expandProject(run.workspaceId);
+    if (run.kind === "created") useSidebarUiStore.getState().expandProject(run.workspaceId);
     if (run.kind === "created") closeMoveThreadDialog();
   }, [run]);
 
   return {
     values,
-    initGit,
     messages: fieldMessages(values, projectNames, refusedProblem(run, values)),
     run,
     sharers,
@@ -129,9 +124,7 @@ export function useNewProjectMove(threadId: string, read: MovePreflightRead): Ne
     retryLookup,
     threadCount: 1 + (sharers?.count ?? 0),
     setValues,
-    setInitGit,
-    create: () => create(values, initGit),
-    retryGit,
+    create: () => create(values),
     reset,
   };
 }

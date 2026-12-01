@@ -56,9 +56,7 @@ export interface NewProjectRunControls {
   /** Present after the lookup fails, while creation is still disabled. */
   readonly retryLookup: (() => void) | null;
   /** Asks the server to turn the folder into a project. Also what Try again runs. */
-  readonly create: (values: NewProjectValues, initGit: boolean) => void;
-  /** Runs git init again on a project that was created without it. */
-  readonly retryGit: () => void;
+  readonly create: (values: NewProjectValues) => void;
   /** Leaves a failed attempt behind, for a user who picked another destination. */
   readonly reset: () => void;
 }
@@ -114,18 +112,9 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
     };
   }, [operationId]);
 
-  const create = (values: NewProjectValues, initGit: boolean) => {
+  const create = (values: NewProjectValues) => {
     dispatch({ type: "submitted" });
-    void requestCreation(threadId, values, initGit).then(dispatch);
-  };
-
-  const retryGit = () => {
-    if (run.kind !== "git-failed" || run.retrying) return;
-    dispatch({ type: "git-retrying" });
-    getTransport().retryWorkspaceMoveGit(run.operationId).then(
-      (result) => dispatch({ type: "git-retried", result }),
-      (error: unknown) => dispatch({ type: "git-retried", result: { status: "failed", error: rpcFailureMessage(error) } }),
-    );
+    void requestCreation(threadId, values).then(dispatch);
   };
 
   const lookupStatus = lookup?.threadId === threadId ? lookup.status : null;
@@ -134,14 +123,13 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
     lookedUp: lookupStatus === "ready",
     retryLookup: lookupStatus === "failed" ? () => { setLookup(null); retry(); } : null,
     create,
-    retryGit,
     reset: () => dispatch({ type: "reset" }),
   };
 }
 
-async function requestCreation(threadId: string, values: NewProjectValues, initGit: boolean): Promise<NewProjectRunAction> {
+async function requestCreation(threadId: string, values: NewProjectValues): Promise<NewProjectRunAction> {
   try {
-    const result = await getTransport().createProjectFromFolder({ threadId, name: values.name, parentPath: values.location.trim(), initGit });
+    const result = await getTransport().createProjectFromFolder({ threadId, name: values.name, parentPath: values.location.trim() });
     if ("operationId" in result) return { type: "started", operationId: result.operationId };
     if (result.status === "busy") return { type: "refused", refusal: { kind: "busy", threadId: result.threadId, reason: result.reason } };
     const problem = describeFieldRefusal(result.error, values);

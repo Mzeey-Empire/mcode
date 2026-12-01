@@ -16,15 +16,13 @@ import { rpcFailureMessage } from "@/transport/rpc-failure-message";
 import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isNoProjectWorkspace, isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
-import { GitFailedDialog } from "./GitFailedDialog";
 import { MoveThreadCommand } from "./MoveThreadCommand";
 import { NewProjectForm } from "./NewProjectForm";
 import { BusyNotice, MoveFailureNotice, ResultUnknownNotice, SharersNotice } from "./NewProjectNotices";
 import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
 import { MOVE_DIALOG_CLASS, MoveDialogBody } from "./MoveDialogLayout";
 import { MoveDialogFooter, MovingStatus } from "./MoveDialogFooter";
-import { destinationPath } from "./new-project-fields";
-import { endsAtClose, followsMove, isPastForm, type NewProjectRun } from "./new-project-run";
+import { endsAtClose, followsMove, isPastForm } from "./new-project-run";
 import { PreflightFailedNotice } from "./PreflightFailedNotice";
 import { useMoveTarget, type MoveTargetState } from "./useMoveTarget";
 import { preflightOf, useMovePreflight, type MovePreflightState } from "./useMovePreflight";
@@ -171,32 +169,8 @@ function MoveThreadDialog({ threadId, initialProjectId }: { threadId: string; in
   }, [stale]);
   if (stale) return null;
   const { run } = newProject;
-  if (run.kind === "git-failed" || run.kind === "git-started") return <GitFailedAlert threadTitle={thread.title} newProject={newProject} run={run} />;
   const closeOnly = endsAtClose(run) || flow.failure?.unconfirmed === true;
   return <MoveThreadDialogView title={thread.title} flow={flow} preflight={preflight} newProject={newProject} closeOnly={closeOnly} />;
-}
-
-interface GitFailedAlertProps {
-  readonly threadTitle: string;
-  readonly newProject: NewProjectMove;
-  readonly run: Extract<NewProjectRun, { kind: "git-failed" | "git-started" }>;
-}
-
-function GitFailedAlert({ threadTitle, newProject, run }: GitFailedAlertProps) {
-  const workspace = useWorkspaceStore((state) => state.workspaces.find((candidate) => candidate.id === run.workspaceId));
-  const { values } = newProject;
-  // The path the user typed is how they know the folder; a dialog opened on a finished move has only the server's.
-  const typedPath = values.name !== "" && values.location.trim() !== "" ? destinationPath(values) : null;
-  return (
-    <GitFailedDialog
-      threadTitle={threadTitle}
-      projectName={workspace?.name ?? values.name}
-      projectPath={typedPath ?? workspace?.path ?? values.name}
-      git={run.kind === "git-started" ? { kind: "started" } : { kind: "failed", error: run.error, retrying: run.retrying }}
-      onRetry={newProject.retryGit}
-      onDone={closeMoveThreadDialog}
-    />
-  );
 }
 
 interface MoveThreadDialogViewProps {
@@ -338,12 +312,10 @@ function NewProjectBody({ newProject, preflight, moving, nameFieldRef }: NewProj
       {endsAtClose(run) ? null : (
         <NewProjectForm
           values={values}
-          initGit={newProject.initGit}
           messages={newProject.messages}
           nameFieldRef={nameFieldRef}
           locked={moving}
           onChange={newProject.setValues}
-          onInitGitChange={newProject.setInitGit}
         />
       )}
       {busy ? <BusyNotice busy={busy} /> : null}

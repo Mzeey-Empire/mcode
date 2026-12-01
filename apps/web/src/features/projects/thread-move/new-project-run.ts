@@ -1,4 +1,4 @@
-import type { WorkspaceMoveFrame, WorkspaceMoveRetryGitResult } from "@mcode/contracts/ws/workspace-move";
+import type { WorkspaceMoveFrame } from "@mcode/contracts/ws/workspace-move";
 import { dirname } from "@/lib/path";
 import type { FieldProblem, NewProjectValues } from "./new-project-fields";
 import type { MoveBlock } from "./move-thread-store";
@@ -30,10 +30,6 @@ export type NewProjectRun =
    * start a second move.
    */
   | { readonly kind: "result-unknown"; readonly operationId: string; readonly revision: number }
-  /** The project exists and the threads are in it; only git setup failed. `retrying` holds the retry button while a retry runs. */
-  | { readonly kind: "git-failed"; readonly operationId: string; readonly workspaceId: string; readonly error: string; readonly retrying: boolean }
-  /** A retry started git. The project and its alert stay on screen until the user closes them. */
-  | { readonly kind: "git-started"; readonly workspaceId: string }
   | { readonly kind: "created"; readonly workspaceId: string };
 
 export const FORM_RUN: NewProjectRun = { kind: "form", refusal: null };
@@ -46,9 +42,7 @@ export type NewProjectRunAction =
   | { readonly type: "started"; readonly operationId: string }
   | { readonly type: "result-unreadable"; readonly operationId: string }
   | { readonly type: "frame"; readonly frame: WorkspaceMoveFrame }
-  | { readonly type: "adopted"; readonly frame: WorkspaceMoveFrame }
-  | { readonly type: "git-retrying" }
-  | { readonly type: "git-retried"; readonly result: WorkspaceMoveRetryGitResult };
+  | { readonly type: "adopted"; readonly frame: WorkspaceMoveFrame };
 
 function runOfFrame(frame: WorkspaceMoveFrame): NewProjectRun {
   const { result } = frame;
@@ -56,8 +50,6 @@ function runOfFrame(frame: WorkspaceMoveFrame): NewProjectRun {
   switch (result.status) {
     case "created":
       return { kind: "created", workspaceId: result.workspaceId };
-    case "git-failed":
-      return { kind: "git-failed", operationId: frame.operationId, workspaceId: result.workspaceId, error: result.error, retrying: false };
     case "failed":
       return { kind: "failed", error: result.error, outcome: "rolled-back" };
     case "rollback-pending":
@@ -94,7 +86,7 @@ export function isPastForm(run: NewProjectRun): boolean {
  * closes on a thread that left No project for any other reason, so these states must say they are the reason.
  */
 export function followsMove(run: NewProjectRun): boolean {
-  return run.kind === "moving" || run.kind === "git-failed" || run.kind === "git-started" || run.kind === "rollback-pending" || run.kind === "result-unknown";
+  return run.kind === "moving" || run.kind === "rollback-pending" || run.kind === "result-unknown";
 }
 
 /** A move ended in a state where the form no longer applies and the only way on is to close the dialog. */
@@ -109,18 +101,13 @@ function applyFrame(run: NewProjectRun, frame: WorkspaceMoveFrame): NewProjectRu
   return runOfFrame(frame);
 }
 
-function runAfterGitRetry(run: Extract<NewProjectRun, { kind: "git-failed" }>, result: WorkspaceMoveRetryGitResult): NewProjectRun {
-  if (result.status === "created") return { kind: "git-started", workspaceId: result.workspaceId };
-  return { ...run, error: result.error, retrying: false };
-}
-
 function runAfterUnreadableStatus(run: NewProjectRun, operationId: string): NewProjectRun {
   return run.kind === "moving" && run.operationId === operationId
     ? { kind: "result-unknown", operationId, revision: run.revision }
     : run;
 }
 
-type FollowUpAction =Extract<NewProjectRunAction, { type: "frame" | "adopted" | "result-unreadable" | "git-retrying" | "git-retried" }>;
+type FollowUpAction = Extract<NewProjectRunAction, { type: "frame" | "adopted" | "result-unreadable" }>;
 
 function followUp(run: NewProjectRun, action: FollowUpAction): NewProjectRun {
   switch (action.type) {
@@ -132,10 +119,6 @@ function followUp(run: NewProjectRun, action: FollowUpAction): NewProjectRun {
       // The lookup finds a move that was already running, so it is followed from whatever the run shows by now. A
       // run that already follows that operation keeps whichever frame is newer.
       return followedOperation(run) === action.frame.operationId ? applyFrame(run, action.frame) : runOfFrame(action.frame);
-    case "git-retrying":
-      return run.kind === "git-failed" ? { ...run, retrying: true } : run;
-    case "git-retried":
-      return run.kind === "git-failed" ? runAfterGitRetry(run, action.result) : run;
   }
 }
 
@@ -159,8 +142,6 @@ export function newProjectRunReducer(run: NewProjectRun, action: NewProjectRunAc
     case "frame":
     case "adopted":
     case "result-unreadable":
-    case "git-retrying":
-    case "git-retried":
       return followUp(run, action);
     default:
       return respond(run, action);

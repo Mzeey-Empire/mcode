@@ -27,14 +27,17 @@ const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: 
 const THREAD = createMockThread({ id: "t-1", title: "SQLite WAL vs rollback journal", workspace_id: HIDDEN.id });
 const SHARER = createMockThread({ id: "t-2", title: "Branch: WAL checkpoint tuning", workspace_id: HIDDEN.id });
 const OPERATION = "op-1";
+const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" };
+/** The failure notice's title, which names the project the move was heading to. */
+const MOVE_FAILED = /^Couldn't move the folder to /;
 
-function preflight(sharerTitles: readonly string[] = [SHARER.title]): ThreadMovePreflight {
+function preflight(sharerTitles: readonly string[] = [SHARER.title], defaultLocation: string | null = "~/src"): ThreadMovePreflight {
   return {
     hasFiles: true,
     otherThreadsInFolder: { count: sharerTitles.length, titles: [...sharerTitles] },
     deadline: new Date(2026, 11, 3, 12).toISOString(),
     suggestedName: "sqlite-wal-vs-rollback",
-    defaultLocation: "~/src",
+    ...(defaultLocation === null ? {} : { defaultLocation }),
   };
 }
 
@@ -68,9 +71,6 @@ async function openNewProject(): Promise<UserEvent> {
   await screen.findByRole("textbox", { name: "Name" });
   return user;
 }
-
-/** The dialog that reports a created project: it reads "Moved to <project>". */
-const GIT_DIALOG = { name: /^Moved to / } as const;
 
 const nameField = () => screen.getByRole("textbox", { name: "Name" });
 const locationField = () => screen.getByRole("textbox", { name: "Location" });
@@ -107,7 +107,6 @@ describe("New project from this folder", () => {
     vi.mocked(mockTransport.readThreadMovePreflight).mockReset().mockResolvedValue(preflight());
     vi.mocked(mockTransport.createProjectFromFolder).mockReset();
     vi.mocked(mockTransport.readWorkspaceMoveStatus).mockReset().mockResolvedValue(null);
-    vi.mocked(mockTransport.retryWorkspaceMoveGit).mockReset();
     vi.mocked(mockTransport.filesystemBrowse).mockReset();
     useThreadStore.setState({ runningThreadIds: new Set() });
     useSidebarUiStore.setState({ expandedProjects: new Set() });
@@ -122,27 +121,38 @@ describe("New project from this folder", () => {
   });
 
   describe("form", () => {
-    it("fills Name and Location from the server's suggestion and starts with git unchecked", async () => {
+    it("fills Name and Location from the server's suggestion", async () => {
       await openNewProject();
 
       expect(screen.getByRole("heading", { name: "Move to a new project" })).toBeVisible();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
       expect(locationField()).toHaveValue("~/src");
-      expect(screen.getByRole("checkbox", { name: "Start a git repo" })).not.toBeChecked();
       expect(createButton()).toBeEnabled();
       expect(screen.queryByText(/Old folder kept/)).toBeNull();
     });
 
-    it("sends the typed values and the git choice, shows the moving status, and closes once the project exists", async () => {
+    it("leaves Location empty and Create project off until a folder is chosen when the server remembers no parent", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight([SHARER.title], null));
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+
+      expect(locationField()).toHaveValue("");
+      expect(createButton()).toBeDisabled();
+
+      await user.type(locationField(), "/work/notes");
+
+      expect(createButton()).toBeEnabled();
+    });
+
+    it("sends the typed values, shows the moving status, and closes once the project exists", async () => {
       const user = await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
       await retype(user, nameField(), "wal-notes");
       await retype(user, locationField(), "  /work/notes  ");
-      await user.click(screen.getByRole("checkbox", { name: "Start a git repo" }));
 
       await startMove(user);
 
-      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes", initGit: true });
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes" });
       expect(movingStatus()).toBeVisible();
       expect(movingStatus().closest("[role='status']")).not.toBeNull();
       expect(document.activeElement).not.toBe(document.body);
@@ -154,10 +164,6 @@ describe("New project from this folder", () => {
       expect(nameField()).toBeEnabled();
       expect(locationField()).toHaveAttribute("readonly");
       expect(screen.getByRole("button", { name: "Browse…" })).toBeDisabled();
-      const git = screen.getByRole("checkbox", { name: "Start a git repo" });
-      expect(git).toBeEnabled();
-      await user.click(git);
-      expect(git).toBeChecked();
       await user.type(nameField(), "x");
       expect(nameField()).toHaveValue("wal-notes");
 
@@ -466,94 +472,16 @@ describe("New project from this folder", () => {
     });
   });
 
-  describe("git setup failed", () => {
-    const gitFailed = (error = "git: 'init' failed: Permission denied"): WorkspaceMoveResult => ({ status: "git-failed", workspaceId: HIDDEN.id, error });
-
-    async function reachGitFailure(): Promise<UserEvent> {
-      const user = await openNewProject();
-      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
-      await user.click(screen.getByRole("checkbox", { name: "Start a git repo" }));
-      await startMove(user);
-      return user;
-    }
-
-    it("alerts that the project exists, even when the converted workspace reaches the store first", async () => {
-      await reachGitFailure();
-      act(() => useWorkspaceStore.setState({ workspaces: [ALPHA, { ...HIDDEN, kind: "project", name: "sqlite-wal-vs-rollback" }] }));
-
-      push(frame(3, gitFailed()));
-
-      const alert = await screen.findByRole("alertdialog", { name: "Moved to sqlite-wal-vs-rollback" });
-      expect(alert).toHaveTextContent("SQLite WAL vs rollback journal");
-      expect(within(alert).getByText("Project created")).toBeVisible();
-      expect(within(alert).getByText("The thread now runs in it.")).toBeVisible();
-      expect(within(alert).getByRole("alert")).toHaveTextContent("Couldn't start a git repo");
-      const failure = within(alert).getByRole("alert");
-      expect(failure).toHaveTextContent("Mcode can't write to this folder:");
-      expect(failure).toHaveTextContent("~/src/sqlite-wal-vs-rollback");
-      expect(failure).toHaveTextContent("Check its permissions, then retry. The project works without git.");
-      expect(useSidebarUiStore.getState().expandedProjects.has(HIDDEN.id)).toBe(true);
-    });
-
-    it("Retry git setup retries the operation, then shows git as started and waits for Done", async () => {
-      vi.mocked(mockTransport.retryWorkspaceMoveGit).mockResolvedValueOnce({ status: "created", workspaceId: HIDDEN.id });
-      const user = await reachGitFailure();
-      act(() => useWorkspaceStore.setState({ workspaces: [ALPHA, { ...HIDDEN, kind: "project", name: "sqlite-wal-vs-rollback" }] }));
-      push(frame(3, gitFailed()));
-      const alert = await screen.findByRole("alertdialog", GIT_DIALOG);
-
-      await user.click(within(alert).getByRole("button", { name: "Retry" }));
-
-      expect(mockTransport.retryWorkspaceMoveGit).toHaveBeenCalledExactlyOnceWith(OPERATION);
-      expect(await within(alert).findByText("Git repo started")).toBeVisible();
-      expect(within(alert).getByText("Project created")).toBeVisible();
-      expect(within(alert).queryByText("Couldn't start a git repo")).toBeNull();
-      expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
-      expect(screen.getByRole("alertdialog", GIT_DIALOG)).toBeVisible();
-      expect(within(alert).getByRole("button", { name: "Done" })).toHaveFocus();
-
-      await user.click(within(alert).getByRole("button", { name: "Done" }));
-      expect(screen.queryByRole("alertdialog")).toBeNull();
-    });
-
-    it("keeps the alert, with the new reason, when the retry fails too", async () => {
-      vi.mocked(mockTransport.retryWorkspaceMoveGit).mockResolvedValueOnce({ status: "git-failed", workspaceId: HIDDEN.id, error: "git: not found" });
-      const user = await reachGitFailure();
-      push(frame(3, gitFailed()));
-      const alert = await screen.findByRole("alertdialog", GIT_DIALOG);
-
-      await user.click(within(alert).getByRole("button", { name: "Retry" }));
-
-      await waitFor(() => expect(within(alert).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-busy"));
-      await user.click(within(alert).getByRole("button", { name: "Details" }));
-      expect(within(alert).getByText("git: not found")).toBeVisible();
-      const failure = within(alert).getByRole("alert");
-      expect(failure).toHaveTextContent("Project folder:");
-      expect(failure).toHaveTextContent("~/src/sqlite-wal-vs-rollback");
-      expect(failure).toHaveTextContent("See Details for git's error. The project works without git.");
-      expect(alert).toBeVisible();
-    });
-
-    it("closes on Done", async () => {
-      const user = await reachGitFailure();
-      push(frame(3, gitFailed()));
-
-      await user.click(await screen.findByRole("button", { name: "Done" }));
-
-      expect(screen.queryByRole("alertdialog")).toBeNull();
-    });
-  });
-
   describe("following the move", () => {
     it("shows the terminal result of a move that completed between the thread lookup and the subscription", async () => {
       vi.mocked(mockTransport.readWorkspaceMoveStatus).mockImplementation(async (input) => {
         if ("threadId" in input) return frame(1);
-        return frame(4, { status: "git-failed", workspaceId: HIDDEN.id, error: "git: 'init' failed" });
+        return frame(4, FAILED_RESULT);
       });
 
       await openDialog();
 
-      expect(await screen.findByRole("alertdialog", GIT_DIALOG)).toBeVisible();
+      expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
       expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenNthCalledWith(1, { threadId: THREAD.id });
       expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenNthCalledWith(2, { operationId: OPERATION });
     });
@@ -613,8 +541,8 @@ describe("New project from this folder", () => {
         vi.useRealTimers();
       }
 
-      push(frame(2, { status: "git-failed", workspaceId: HIDDEN.id, error: "git: permission denied" }));
-      expect(await screen.findByRole("alertdialog", GIT_DIALOG)).toBeVisible();
+      push(frame(2, FAILED_RESULT));
+      expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
     });
 
@@ -679,9 +607,9 @@ describe("New project from this folder", () => {
         expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
         expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
 
-        push(frame(4, { status: "git-failed", workspaceId: HIDDEN.id, error: "git: permission denied" }));
+        push(frame(4, FAILED_RESULT));
         vi.useRealTimers();
-        expect(await screen.findByRole("alertdialog", GIT_DIALOG)).toBeVisible();
+        expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
       });
 
       it("reads the result on reconnect after all reads fail", async () => {
@@ -689,9 +617,7 @@ describe("New project from this folder", () => {
         await settle();
         expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
         const previousStatus = useConnectionStore.getState().status;
-        vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValueOnce(
-          frame(4, { status: "git-failed", workspaceId: HIDDEN.id, error: "git: permission denied" }),
-        );
+        vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValueOnce(frame(4, FAILED_RESULT));
 
         try {
           await act(async () => {
@@ -699,18 +625,18 @@ describe("New project from this folder", () => {
             useConnectionStore.setState({ status: "connected" });
           });
           vi.useRealTimers();
-          expect(await screen.findByRole("alertdialog", GIT_DIALOG)).toBeVisible();
+          expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
         } finally {
           act(() => useConnectionStore.setState({ status: previousStatus }));
         }
       });
 
       it("shows the real result when a later read succeeds", async () => {
-        await startWithFailingStatusRead([new Error("socket closed"), frame(4, { status: "git-failed", workspaceId: HIDDEN.id, error: "git: 'init' failed" })]);
+        await startWithFailingStatusRead([new Error("socket closed"), frame(4, FAILED_RESULT)]);
 
         await settle();
 
-        expect(screen.getByRole("alertdialog", GIT_DIALOG)).toBeVisible();
+        expect(screen.getByText(MOVE_FAILED)).toBeVisible();
         expect(screen.queryByText(/Couldn't get the result of the move/)).toBeNull();
       });
 

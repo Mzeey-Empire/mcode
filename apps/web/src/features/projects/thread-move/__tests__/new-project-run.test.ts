@@ -78,23 +78,16 @@ describe("newProjectRunReducer", () => {
     expect(pending).toMatchObject({ kind: "rollback-pending", error: "EPERM", folder });
   });
 
-  it("keeps a failed git retry on the alert with the new reason, and ends it on success", () => {
-    const gitFailed = run(...STARTED, { type: "frame", frame: frame(3, { status: "git-failed", workspaceId: "ws-1", error: "first" }) });
+  it("keeps the dialog on a move whose thread has left No project until the move has a result to show", () => {
+    const rollbackPending = run(...STARTED, { type: "frame", frame: frame(2, { status: "rollback-pending", error: "EPERM", markerPath: null }) });
+    const resultUnknown = run(...STARTED, { type: "result-unreadable", operationId: "op-1" });
 
-    const retrying = newProjectRunReducer(gitFailed, { type: "git-retrying" });
-    expect(retrying).toMatchObject({ kind: "git-failed", retrying: true });
-    const stillFailed = newProjectRunReducer(retrying, { type: "git-retried", result: { status: "git-failed", workspaceId: "ws-1", error: "second" } });
-    expect(stillFailed).toMatchObject({ kind: "git-failed", error: "second", retrying: false });
-    expect(newProjectRunReducer(stillFailed, { type: "git-retried", result: { status: "created", workspaceId: "ws-1" } })).toEqual({ kind: "git-started", workspaceId: "ws-1" });
-  });
-
-  it("keeps the dialog open after a git retry works, because the thread has already left No project", () => {
-    const started = newProjectRunReducer(
-      run(...STARTED, { type: "frame", frame: frame(3, { status: "git-failed", workspaceId: "ws-1", error: "first" }) }),
-      { type: "git-retried", result: { status: "created", workspaceId: "ws-1" } },
-    );
-
-    expect(followsMove(started)).toBe(true);
+    expect(followsMove(run(...STARTED))).toBe(true);
+    expect(followsMove(rollbackPending)).toBe(true);
+    expect(followsMove(resultUnknown)).toBe(true);
+    expect(followsMove(run(...STARTED, { type: "frame", frame: frame(3, { status: "created", workspaceId: "ws-1" }) }))).toBe(false);
+    expect(followsMove(run(...STARTED, { type: "frame", frame: frame(3, { status: "failed", error: "EBUSY" }) }))).toBe(false);
+    expect(followsMove(FORM_RUN)).toBe(false);
   });
 
   it("leaves a move that is running alone when the user picks another destination", () => {
