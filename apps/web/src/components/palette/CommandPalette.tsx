@@ -1,10 +1,4 @@
-import { useEffect, type KeyboardEventHandler, type MouseEvent } from "react";
-import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { Command as CommandPrimitive } from "cmdk";
-import { ArrowLeft, SearchIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Command } from "@/components/ui/command";
-import { isMac } from "@/lib/platform";
+import { useEffect } from "react";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
 import { setContext } from "@/lib/context-tracker";
 import { RootView } from "./views/RootView";
@@ -14,8 +8,7 @@ import { SelectionListView } from "./views/SelectionListView";
 import { SourcesView } from "./views/SourcesView";
 import { ThreadSearchView } from "./views/ThreadSearchView";
 import { isBrowseQuery, getPaletteMode } from "./CommandPalette.logic";
-import { cn } from "@/lib/utils";
-import { DIALOG_FADE_CLASS, POPOVER_SURFACE_CLASS } from "@/components/ui/overlay-surface";
+import { PaletteInput, PaletteShell } from "./PaletteShell";
 
 type PaletteView = ReturnType<typeof useCommandPaletteStore.getState>["viewStack"][number];
 
@@ -41,17 +34,6 @@ function consumePendingBack(event: KeyboardEvent): void {
   event.stopImmediatePropagation();
   back();
 }
-
-/**
- * Paper's 02a list styling, applied from the palette root so every view's groups and rows match
- * without changing the shared `Command` primitives other pickers use. The extra attribute in each
- * selector outranks the primitives' own `[cmdk-group-heading]` and `aria-selected` utilities.
- */
-const PALETTE_LIST_CLASS = cn(
-  "[&_[cmdk-group][data-slot]]:p-0",
-  "[&_[cmdk-group]_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group]_[cmdk-group-heading]]:pt-0.5 [&_[cmdk-group]_[cmdk-group-heading]]:pb-1 [&_[cmdk-group]_[cmdk-group-heading]]:font-normal",
-  "[&_[cmdk-item][data-slot]]:rounded-badge [&_[cmdk-item][aria-selected=true]]:bg-hover",
-);
 
 function getPaletteDetails(browseMode: boolean, top: PaletteView | undefined, query: string): { placeholder: string; inputLabel: string; modeLabel: string } {
   if (browseMode) return { placeholder: "Type a path or filter…", inputLabel: "Folder path or folder filter", modeLabel: "browse" };
@@ -112,136 +94,26 @@ export function CommandPalette() {
   const paletteDetails = getPaletteDetails(browseMode, top, query);
 
   return (
-    <DialogPrimitive.Root open={isOpen} onOpenChange={(o) => !o && close()} modal="trap-focus">
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop data-slot="palette-backdrop" className={cn("fixed inset-0 z-(--layer-modal) bg-page/60", DIALOG_FADE_CLASS)} />
-        <DialogPrimitive.Popup
-          data-testid="command-palette"
-          aria-label="Command palette"
-          className={cn("fixed left-1/2 top-20 z-(--layer-modal) w-[60rem] max-w-[calc(100vw-3.2rem)] -translate-x-1/2 outline-none", DIALOG_FADE_CLASS)}
-        >
-          <Command
-            className={cn(
-              POPOVER_SURFACE_CLASS,
-              "gap-px overflow-hidden p-1.5",
-              PALETTE_LIST_CLASS,
-            )}
-            // We do all filtering/ranking ourselves (filterCommandPaletteGroups,
-            // BrowseView's leaf prefix filter, ProjectsView's substring filter),
-            // so disable cmdk's built-in filter. Letting it run against the raw
-            // query incorrectly hides matches when the query has special prefixes
-            // like `>` or `~/` that don't appear in any item's value.
-            shouldFilter={false}
-            loop
-          >
-            <PaletteInput
-              placeholder={paletteDetails.placeholder}
-              query={query}
-              setQuery={setQuery}
-              browseMode={browseMode}
-              canAdd={pendingConfirm != null}
-              inputLabel={paletteDetails.inputLabel}
-              modeLabel={paletteDetails.modeLabel}
-              onKeyDown={(e) => {
-                // Backspace on empty input pops the view stack.
-                if (e.key === "Backspace" && query === "" && viewStack.length > 1) {
-                  e.preventDefault();
-                  pop();
-                }
-              }}
-              onAddClick={() => pendingConfirm?.()}
-              onBack={() => setQuery("")}
-            />
+    <PaletteShell open={isOpen} onOpenChange={(open) => !open && close()} label="Command palette" testId="command-palette">
+      <PaletteInput
+        placeholder={paletteDetails.placeholder}
+        query={query}
+        setQuery={setQuery}
+        mono={browseMode}
+        inputLabel={paletteDetails.inputLabel}
+        modeLabel={paletteDetails.modeLabel}
+        onKeyDown={(e) => {
+          // Backspace on empty input pops the view stack.
+          if (e.key === "Backspace" && query === "" && viewStack.length > 1) {
+            e.preventDefault();
+            pop();
+          }
+        }}
+        onBack={browseMode ? () => setQuery("") : undefined}
+        chip={browseMode ? { label: "Add", ariaLabel: "Add project", disabled: pendingConfirm == null, onClick: () => pendingConfirm?.() } : undefined}
+      />
 
-            <PaletteViewContent browseMode={browseMode} top={top} />
-          </Command>
-        </DialogPrimitive.Popup>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
-  );
-}
-
-// Clicking a path-row control must not blur the input, or cmdk drops its highlighted row.
-function keepInputFocus(event: MouseEvent): void {
-  event.preventDefault();
-}
-
-function PaletteInput({
-  placeholder,
-  query,
-  setQuery,
-  browseMode,
-  canAdd,
-  inputLabel,
-  modeLabel,
-  onKeyDown,
-  onAddClick,
-  onBack,
-}: {
-  placeholder: string;
-  query: string;
-  setQuery: (q: string) => void;
-  browseMode: boolean;
-  canAdd: boolean;
-  inputLabel: string;
-  modeLabel: string;
-  onKeyDown: KeyboardEventHandler<HTMLInputElement>;
-  onAddClick: () => void;
-  onBack: () => void;
-}) {
-  return (
-    <>
-      <div
-        data-slot="palette-input-wrapper"
-        data-palette-mode={modeLabel}
-        className={cn("flex h-[3.4rem] shrink-0 items-center", browseMode ? "gap-1 px-1" : "gap-2 px-2.5")}
-      >
-        {browseMode ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-inline-sm"
-            aria-label="Back"
-            className="rounded-badge"
-            onMouseDown={keepInputFocus}
-            onClick={onBack}
-          >
-            <ArrowLeft aria-hidden className="size-[1.4rem]" />
-          </Button>
-        ) : (
-          <SearchIcon aria-hidden className="size-[1.4rem] shrink-0 text-muted" />
-        )}
-        <CommandPrimitive.Input
-          autoFocus
-          data-slot="palette-input"
-          placeholder={placeholder}
-          value={query}
-          aria-label={inputLabel}
-          onValueChange={setQuery}
-          onKeyDownCapture={onKeyDown}
-          className={cn(
-            "min-w-0 flex-1 bg-transparent text-body-small text-ink outline-none placeholder:text-muted disabled:cursor-not-allowed disabled:opacity-50",
-            browseMode && "font-mono",
-          )}
-        />
-        {browseMode && (
-          <Button
-            type="button"
-            variant="ghost"
-            data-testid="palette-add-chip"
-            disabled={!canAdd}
-            aria-label="Add project"
-            aria-keyshortcuts={isMac ? "Meta+Enter" : "Control+Enter"}
-            onMouseDown={keepInputFocus}
-            onClick={onAddClick}
-            className="h-6 gap-1.5 rounded-badge border-border px-2 text-caption"
-          >
-            <span className="font-medium text-ink">Add</span>
-            <span className="font-normal text-muted">{isMac ? "⌘ Enter" : "Ctrl Enter"}</span>
-          </Button>
-        )}
-      </div>
-      <div aria-hidden data-slot="palette-divider" className="mx-0.5 mt-0.5 mb-1 h-px shrink-0 bg-border" />
-    </>
+      <PaletteViewContent browseMode={browseMode} top={top} />
+    </PaletteShell>
   );
 }
