@@ -6675,6 +6675,13 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {

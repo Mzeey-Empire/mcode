@@ -46,11 +46,17 @@ export class ThreadMovePreflightService {
     const latest = this.moves.findLatestCreated();
     if (!latest) return undefined;
     const parent = NodePath.dirname(latest.destinationPath);
-    // A parent the server cannot stat is not a place the dialog can offer, whatever the reason.
-    const isFolder = await NodeFSPromises.stat(parent).then((stats) => stats.isDirectory(), () => false);
+    // A directory link can make the remembered path land inside a project.
+    const canonicalParent = await NodeFSPromises.realpath(parent).catch(() => undefined);
+    if (!canonicalParent) return undefined;
+    const isFolder = await NodeFSPromises.stat(canonicalParent).then((stats) => stats.isDirectory(), () => false);
     if (!isFolder) return undefined;
-    const nested = this.workspaces.listAll().some((workspace) => workspace.kind === "project" && isSameOrInside(parent, workspace.path));
-    return nested ? undefined : parent;
+    for (const workspace of this.workspaces.listAll()) {
+      if (workspace.kind !== "project") continue;
+      const canonicalProject = await NodeFSPromises.realpath(workspace.path).catch(() => undefined);
+      if (canonicalProject && isSameOrInside(canonicalParent, canonicalProject)) return undefined;
+    }
+    return parent;
   }
 }
 

@@ -14,19 +14,20 @@ const NOW = new Date("2026-11-26T12:00:00.000Z");
 
 type RecordedMove = {
   destination: string;
-  updatedAt: string;
-  /** A later write to the row, such as source cleanup, that leaves its creation time alone. */
+  createdAt: string;
+  completedAt?: string;
+  /** A later write to the row, such as source cleanup, that leaves its completion time alone. */
   touchedAt?: string;
   phase?: "intent" | "done";
   result?: { status: "created"; workspaceId: string } | { status: "failed"; error: string } | null;
 };
 
-function createdMove(destination: string, updatedAt: string): RecordedMove {
-  return { destination, updatedAt, phase: "done", result: { status: "created", workspaceId: "no-project-1" } };
+function createdMove(destination: string, completedAt: string): RecordedMove {
+  return { destination, createdAt: completedAt, completedAt, phase: "done", result: { status: "created", workspaceId: "no-project-1" } };
 }
 
-function failedMove(destination: string, updatedAt: string): RecordedMove {
-  return { destination, updatedAt, phase: "done", result: { status: "failed", error: "The folder was in use" } };
+function failedMove(destination: string, completedAt: string): RecordedMove {
+  return { destination, createdAt: completedAt, completedAt, phase: "done", result: { status: "failed", error: "The folder was in use" } };
 }
 
 describe("ThreadMovePreflightService", () => {
@@ -56,7 +57,8 @@ describe("ThreadMovePreflightService", () => {
         id: `move-${index}`, workspaceId: workspace.id, name: `Project${index}`,
         sourcePath: NodePath.join(folder, `source-${index}`), destinationPath: move.destination,
         phase: move.phase ?? "done", revision: 2, result: move.result ?? null, cleanup: "done", error: null,
-        createdAt: move.updatedAt, updatedAt: move.touchedAt ?? move.updatedAt,
+        createdAt: move.createdAt, completedAt: move.completedAt ?? null,
+        updatedAt: move.touchedAt ?? move.completedAt ?? move.createdAt,
       }).run();
     });
     return new ThreadMovePreflightService(
@@ -132,7 +134,7 @@ describe("ThreadMovePreflightService", () => {
       const result = await service({
         moves: [
           failedMove(NodePath.join(parent, "A"), "2026-11-25T00:00:00.000Z"),
-          { destination: NodePath.join(parent, "B"), updatedAt: "2026-11-25T01:00:00.000Z", phase: "intent" },
+          { destination: NodePath.join(parent, "B"), createdAt: "2026-11-25T01:00:00.000Z", phase: "intent" },
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
@@ -148,6 +150,18 @@ describe("ThreadMovePreflightService", () => {
         ],
       }).read("mine");
       expect(result?.defaultLocation).toBe(latest);
+    });
+
+    it("remembers the move that finished last when overlapping moves finish out of order", async () => {
+      const firstStarted = makeFolder("first-started");
+      const firstFinished = makeFolder("first-finished");
+      const result = await service({
+        moves: [
+          { ...createdMove(NodePath.join(firstStarted, "Slow"), "2026-11-26T12:00:00.000Z"), createdAt: "2026-11-24T12:00:00.000Z" },
+          { ...createdMove(NodePath.join(firstFinished, "Fast"), "2026-11-25T12:01:00.000Z"), createdAt: "2026-11-25T12:00:00.000Z" },
+        ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBe(firstStarted);
     });
 
     it("follows the newest created project even when an older move's row was written to later", async () => {
@@ -206,6 +220,30 @@ describe("ThreadMovePreflightService", () => {
           createdMove(NodePath.join(older, "Oldest"), "2026-11-24T12:00:00.000Z"),
           createdMove(NodePath.join(folder, "deleted", "Newest"), "2026-11-25T12:00:00.000Z"),
         ],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is absent when the remembered folder links into a project", async () => {
+      const project = makeFolder("repo");
+      const inside = makeFolder("repo", "packages");
+      const parent = NodePath.join(folder, "remembered");
+      NodeFS.symlinkSync(inside, parent, process.platform === "win32" ? "junction" : "dir");
+      const result = await service({
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: project })],
+      }).read("mine");
+      expect(result?.defaultLocation).toBeUndefined();
+    });
+
+    it("is absent when a project path links to an ancestor of the remembered folder", async () => {
+      const project = makeFolder("repo");
+      const parent = makeFolder("repo", "packages");
+      const projectLink = NodePath.join(folder, "repo-link");
+      NodeFS.symlinkSync(project, projectLink, process.platform === "win32" ? "junction" : "dir");
+      const result = await service({
+        moves: [createdMove(NodePath.join(parent, "Project"), "2026-11-25T12:00:00.000Z")],
+        projects: [createMockWorkspace({ path: projectLink })],
       }).read("mine");
       expect(result?.defaultLocation).toBeUndefined();
     });

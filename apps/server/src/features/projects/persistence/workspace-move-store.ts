@@ -62,13 +62,13 @@ export class WorkspaceMoveStore {
   }
 
   /**
-   * The newest move that finished by creating a project, or null when none did. Ordered by creation
-   * because source cleanup rewrites updatedAt days later, which would let an older move win.
+   * The last move to finish creating a project, or null when none did. Completion order survives
+   * overlapping moves and later source cleanup.
    */
   findLatestCreated(): WorkspaceMove | null {
     return this.orm.select().from(workspaceMoves).where(sql`
       ${workspaceMoves.phase} = 'done' AND json_extract(${workspaceMoves.result}, '$.status') = 'created'
-    `).orderBy(desc(workspaceMoves.createdAt), desc(workspaceMoves.id)).get() ?? null;
+    `).orderBy(desc(workspaceMoves.completedAt), desc(workspaceMoves.id)).get() ?? null;
   }
 
   listRecoverable(): WorkspaceMove[] {
@@ -102,7 +102,8 @@ export class WorkspaceMoveStore {
     this.db.transaction(() => {
       const move = this.find(id);
       if (move?.revision !== revision) throw new Error("The workspace move changed before its checkpoint was recorded");
-      this.orm.update(workspaceMoves).set({ ...next, revision: revision + 1, updatedAt: now })
+      const completedAt = next.phase === "done" && move.phase !== "done" && move.completedAt === null ? now : undefined;
+      this.orm.update(workspaceMoves).set({ ...next, revision: revision + 1, updatedAt: now, completedAt })
         .where(eq(workspaceMoves.id, id)).run();
     }).immediate();
   }

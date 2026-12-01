@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS `workspace_moves` (
 	`cleanup` text NOT NULL,
 	`error` text,
 	`created_at` text NOT NULL,
-	`updated_at` text NOT NULL
+	`updated_at` text NOT NULL,
+	`completed_at` text
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `idx_workspace_moves_unfinished` ON `workspace_moves` (`workspace_id`) WHERE `workspace_moves`.`phase` <> 'done';

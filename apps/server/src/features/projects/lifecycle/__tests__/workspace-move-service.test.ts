@@ -105,6 +105,24 @@ async function fixture() {
   };
 }
 
+describe("workspace move receipt", () => {
+  it("records completion on the done checkpoint and preserves it through cleanup", async () => {
+    const f = await fixture();
+    const { operationId } = f.interruptedMove();
+    const completedAt = "2026-11-27T12:01:00.000Z";
+    const cleanedAt = "2026-11-27T12:02:00.000Z";
+    const failed = {
+      phase: "done", cleanup: "pending", error: "claim failed", result: { status: "failed", error: "claim failed" },
+    } satisfies Parameters<WorkspaceMoveStore["advance"]>[2];
+
+    f.storeForCrash.advance(operationId, 1, failed, completedAt);
+    expect(f.store.find(operationId)).toMatchObject({ phase: "done", completedAt, cleanup: "pending" });
+
+    f.storeForCrash.advance(operationId, 2, { ...failed, cleanup: "done" }, cleanedAt);
+    expect(f.store.find(operationId)).toMatchObject({ completedAt, updatedAt: cleanedAt, cleanup: "done" });
+  });
+});
+
 describe("same-drive project creation", () => {
   it("returns the intent before mutation, publishes revisions, and converts every sharer in place", async () => {
     const f = await fixture();
