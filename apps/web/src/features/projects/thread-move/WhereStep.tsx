@@ -4,6 +4,7 @@ import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
 import { CommandList } from "@/components/ui/command";
 import { useDefaultBranchTarget } from "@/features/conversation/composer/execution/targets/useBranchTargets";
 import { ProjectIcon } from "../icons/ProjectIcon";
+import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, MoveRow } from "./MoveRow";
 import { MoveStepFrame } from "./MoveStepFrame";
 import { backOnEmptyBackspace, actionLabel, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
@@ -42,7 +43,7 @@ export function WhereStep({ ctx, project }: { readonly ctx: MoveStepContext; rea
   });
   const enter = ctx.highlight === WORKTREE_ROW ? "Choose" : actionLabel(ctx, MOVE_ROW, "Move");
   return (
-    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={null} hints={moveHints(ctx, { enter })}>
+    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={existingFolderMessage(ctx)} hints={moveHints(ctx, { enter })}>
       <CommandList className="max-h-80">
         <MoveRow
           id={MOVE_ROW}

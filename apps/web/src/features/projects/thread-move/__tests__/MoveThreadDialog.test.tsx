@@ -175,6 +175,137 @@ describe("MoveThreadDialog", () => {
     });
   });
 
+  describe("the thread's old folder", () => {
+    const REMOVAL_NOTE = /^Old folder deleted after (3 Dec|Dec 3)$/;
+
+    it("says when the old folder is deleted once a project is chosen, and not on the list before", async () => {
+      const user = await openDialog();
+      await option("alpha");
+      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
+
+      await user.click(await option("alpha"));
+
+      expect(await screen.findByText(REMOVAL_NOTE)).toBeVisible();
+    });
+
+    it("says it is deleted once unused while another thread still works in the folder", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...preflight("~/src"), otherThreadsInFolder: { count: 1, titles: ["A fork"] } });
+      await openDialog(ALPHA.id);
+
+      expect(await screen.findByText("Old folder deleted once unused")).toBeVisible();
+    });
+
+    it("says nothing when the old folder holds no files", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...preflight("~/src"), hasFiles: false });
+      await openDialog(ALPHA.id);
+
+      await option("Move to alpha");
+      await waitFor(() => expect(mockTransport.readThreadMovePreflight).toHaveBeenCalled());
+      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
+    });
+
+    it("drops the note while the move runs and when it fails, where the failure takes its place", async () => {
+      vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "write failed" });
+      const user = await openDialog(ALPHA.id);
+      await screen.findByText(REMOVAL_NOTE);
+
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a moment.");
+      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
+    });
+  });
+
+  describe("the check of the thread's folder", () => {
+    it("starts no move while the check is pending, and the same row moves once it ends", async () => {
+      let finish: (read: ThreadMovePreflight) => void = () => {};
+      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      const user = await openDialog(ALPHA.id);
+      await option("Move to alpha");
+
+      await user.keyboard("{Enter}");
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+      await act(async () => finish(preflight("~/src")));
+      await screen.findByText(/^Old folder deleted/);
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1));
+    });
+
+    it("shows one line with Retry when the check fails, starts no move, and moves after a retry succeeds", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockRejectedValueOnce(new Error("socket closed"));
+      const user = await openDialog(ALPHA.id);
+
+      const line = await screen.findByRole("alert");
+      expect(line).toHaveTextContent("Couldn't check this thread's folder.");
+      await user.click(await option("Move to alpha"));
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+      await user.click(within(line).getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByText(/^Old folder deleted/)).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(await option("Move to alpha"));
+      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1));
+    });
+
+    it("treats a null read, which the server gives for a thread that cannot move, as a failed one", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(null);
+      const user = await openDialog(ALPHA.id);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
+      await user.click(await option("Move to alpha"));
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("keys on the controls", () => {
+    it("presses Back when Enter is pressed on it, and sends no move for the row the keyboard was on", async () => {
+      const user = await openDialog(ALPHA.id);
+      await screen.findByText(/^Old folder deleted/);
+      await option("Move to alpha");
+
+      await user.tab({ shift: true });
+      expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await option("beta");
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    });
+
+    it("presses Create here when Enter is pressed on it, instead of opening the highlighted folder", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
+      const user = await openNewProject();
+      await waitFor(() => expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME));
+      await user.click(await option("Choose a location"));
+      await screen.findByRole("option", { name: "src" });
+      await user.keyboard("{ArrowDown}");
+
+      await user.tab();
+      expect(await screen.findByRole("button", { name: "Create project here" })).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: SUGGESTED_NAME, parentPath: "/home/chuk/" }));
+    });
+  });
+
+  describe("the input's name", () => {
+    it("names the input after the field the user is in, view by view", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
+      const user = await openDialog();
+      expect(await screen.findByRole("combobox", { name: "Search projects" })).toBeVisible();
+
+      await user.click(await option("New project"));
+      expect(await screen.findByRole("combobox", { name: "Project name" })).toBeVisible();
+
+      await user.click(await option("Choose a location"));
+      expect(await screen.findByRole("combobox", { name: "Folder path" })).toBeVisible();
+      expect(screen.getByRole("dialog", { name: "Move to project" })).toBeVisible();
+    });
+  });
+
   describe("new project", () => {
     it("shows no Create row for a first-time user until a folder is chosen, then creates in that folder with Ctrl+Enter", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));

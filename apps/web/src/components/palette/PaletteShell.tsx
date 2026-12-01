@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ComponentProps, type KeyboardEventHandler, type MouseEvent, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type KeyboardEventHandler, type MouseEvent, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Command as CommandPrimitive } from "cmdk";
 import { ArrowLeft, SearchIcon } from "lucide-react";
@@ -21,6 +21,19 @@ const PALETTE_LIST_CLASS = cn(
 
 type PaletteCommandProps = Pick<ComponentProps<typeof Command>, "value" | "onValueChange">;
 
+/** How the input row tells the shell which field the user is in, so the shell can name the input after it. */
+const PaletteFieldLabelContext = createContext<(label: string | null) => void>(() => {});
+
+/**
+ * cmdk acts on the highlighted row for an Enter that bubbles to its root, from any element inside it. Enter on a
+ * button, such as Back or Create here, must only press that button, so it stops here unless it came from the input.
+ */
+function keepEnterOnControls(event: KeyboardEvent): void {
+  if (event.key !== "Enter") return;
+  if (event.target instanceof Element && event.target.closest("[cmdk-input]")) return;
+  event.stopPropagation();
+}
+
 interface PaletteShellProps {
   readonly open: boolean;
   readonly onOpenChange: DialogPrimitive.Root.Props["onOpenChange"];
@@ -38,6 +51,7 @@ interface PaletteShellProps {
  * and shrinks. Callers do their own filtering, so cmdk's is off; the list wraps at its ends.
  */
 export function PaletteShell({ open, onOpenChange, label, testId, commandProps, children }: PaletteShellProps) {
+  const [fieldLabel, setFieldLabel] = useState<string | null>(null);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange} modal="trap-focus">
       <DialogPrimitive.Portal>
@@ -52,12 +66,16 @@ export function PaletteShell({ open, onOpenChange, label, testId, commandProps, 
             // Callers rank and filter themselves: cmdk's filter would hide matches whose text is not in an item's
             // value, such as a `>` or `~/` prefix.
             shouldFilter={false}
-            // cmdk names its input by this label and ignores the input's own aria-label, so without it the input has no name.
-            label={label}
+            // cmdk names its input by this label and ignores the input's own aria-label, so the label follows the
+            // field the user is in; one fixed for every view would name a Folder path "Move to project".
+            label={fieldLabel ?? label}
             loop
             {...commandProps}
           >
-            {children}
+            <PaletteFieldLabelContext.Provider value={setFieldLabel}>
+              {/* A wrapper that adds no box, so Enter pressed on a control can be told apart before cmdk reads it. */}
+              <div className="contents" onKeyDown={keepEnterOnControls}>{children}</div>
+            </PaletteFieldLabelContext.Provider>
           </Command>
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
@@ -116,6 +134,11 @@ export function PaletteInput({
 }: PaletteInputProps) {
   const hasBack = onBack !== undefined;
   const inputRef = useRef<HTMLInputElement>(null);
+  const nameShell = useContext(PaletteFieldLabelContext);
+  useLayoutEffect(() => {
+    nameShell(inputLabel);
+    return () => nameShell(null);
+  }, [nameShell, inputLabel]);
   // A path longer than the input scrolls to its end while the user types there, so the folder they are naming stays in view.
   useLayoutEffect(() => {
     const input = inputRef.current;

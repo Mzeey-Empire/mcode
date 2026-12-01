@@ -6,6 +6,7 @@ import { CommandGroup, CommandList } from "@/components/ui/command";
 import type { BranchRefTarget, BranchTarget, PullRequestBranchTarget } from "@/features/conversation/composer/execution/targets/branch-target";
 import { revalidateBranchTargets, useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
 import { revalidatePullRequestTargets, usePullRequestTargets } from "@/features/conversation/composer/execution/targets/usePullRequestTargets";
+import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
@@ -70,9 +71,10 @@ export function BranchStep({ ctx, project, baseFor }: BranchStepProps) {
     crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: newWorktree ? "New worktree" : "Base branch" }]} />,
     onKeyDown: (event) => { backOnEmptyBackspace(ctx, event); },
   });
-  const message = sources.branches.status.kind === "failed"
+  const listFailed = sources.branches.status.kind === "failed"
     ? <MoveMessage tone="error" action={{ label: "Retry", onClick: sources.branches.retry }}>Couldn't list this project's branches.</MoveMessage>
     : null;
+  const message = existingFolderMessage(ctx, listFailed);
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter: enterLabel(ctx) })}>
       <CommandList className="max-h-80">

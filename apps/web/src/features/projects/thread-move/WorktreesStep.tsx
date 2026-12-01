@@ -1,10 +1,10 @@
-import type { KeyboardEvent } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
 import { CommandGroup, CommandList } from "@/components/ui/command";
 import type { BranchTarget, BranchTargetWorktree } from "@/features/conversation/composer/execution/targets/branch-target";
 import { useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
@@ -31,10 +31,6 @@ function worktreeDetail({ choice, worktree }: ExistingWorktree): string | undefi
   return detail === worktree.folder ? undefined : detail;
 }
 
-function keepOffRows(event: KeyboardEvent): void {
-  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-}
-
 /** The branch a new worktree starts from, as a button so a click reaches the branch list the right arrow opens. */
 function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOpen: () => void }) {
   return (
@@ -44,7 +40,6 @@ function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOp
         type="button"
         className="text-fade rounded-sm px-1 font-mono text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
         onMouseDown={(event) => event.preventDefault()}
-        onKeyDown={keepOffRows}
         onClick={(event) => {
           event.stopPropagation();
           onOpen();
@@ -85,9 +80,10 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
       }
     },
   });
-  const message = list.status.kind === "failed"
+  const listFailed = list.status.kind === "failed"
     ? <MoveMessage tone="error" action={{ label: "Retry", onClick: list.retry }}>Couldn't list this project's worktrees.</MoveMessage>
     : null;
+  const message = existingFolderMessage(ctx, listFailed);
   const needsBase = existing.some(({ choice, worktree }) => choice.kind === "detached-worktree" && ctx.highlight === `worktree:${worktree.path}`);
   const enter = needsBase ? "Choose base" : actionLabel(ctx, ctx.highlight, "Move");
   return (

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
 import { PaletteFooterHints, type PaletteHint } from "@/components/palette/PaletteFooterHints";
 import { PaletteInput, type PaletteInputProps } from "@/components/palette/PaletteShell";
@@ -20,11 +20,6 @@ function JobLine({ job, threadTitle }: { readonly job: string; readonly threadTi
       </span>
     </p>
   );
-}
-
-// Enter on a focused control would reach cmdk's root, which acts on the highlighted row.
-function keepOffRows(event: KeyboardEvent): void {
-  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
 }
 
 const TEXT_BUTTON_CLASS = "shrink-0 rounded-sm px-1 text-caption text-muted hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus";
@@ -51,7 +46,7 @@ export function MoveMessage({ tone, children, raw = null, action }: MoveMessageP
         <span className="flex size-4 shrink-0 items-center justify-center"><CircleAlert aria-hidden className="size-[1.4rem]" /></span>
         <span className="min-w-0 flex-1 select-text">{children}</span>
         {action ? (
-          <button type="button" className={TEXT_BUTTON_CLASS} onMouseDown={(event) => event.preventDefault()} onKeyDown={keepOffRows} onClick={action.onClick}>
+          <button type="button" className={TEXT_BUTTON_CLASS} onMouseDown={(event) => event.preventDefault()} onClick={action.onClick}>
             {action.label}
           </button>
         ) : null}
@@ -62,7 +57,7 @@ export function MoveMessage({ tone, children, raw = null, action }: MoveMessageP
             aria-controls={rawId}
             className={TEXT_BUTTON_CLASS}
             onMouseDown={(event) => event.preventDefault()}
-            onKeyDown={keepOffRows}
+           
             onClick={() => setOpen((value) => !value)}
           >
             Details

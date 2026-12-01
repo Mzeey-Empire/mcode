@@ -82,7 +82,8 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
     else navigate({ type: "pop" });
   };
   const moveInto = (destination: Workspace, row: string, request: MoveTarget | null) => {
-    if (locked || request === null) return;
+    // Without the folder check the move would hide what the user is agreeing to: the old folder is deleted later.
+    if (locked || request === null || preflight.read.status !== "ready") return;
     dispatch({ type: "attempt", row });
     void existing.move(destination.id, request).then((failure) => {
       // A destination that cannot be tried again is not worth staying on; the failure line stays on the list.
