@@ -300,6 +300,24 @@ describe("MoveThreadDialog worktree sources", () => {
     expect(screen.queryByText("Checking folder")).toBeNull();
   });
 
+  it("keeps Enter on Start from origin when the folder check ends under it, instead of moving the thread", async () => {
+    let finish: () => void = () => {};
+    vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = () => resolve(noFiles()); }));
+    const user = await openWorktrees();
+    const newWorktree = await option(/^New worktree/);
+    await waitFor(() => expect(newWorktree).toHaveTextContent("from main"));
+    await user.click(within(newWorktree).getByRole("button", { name: "main" }));
+    expect(await option(MAIN_ROW)).toHaveAttribute("aria-disabled", "true");
+    expect(await option("Start from origin Off")).toHaveAttribute("aria-selected", "true");
+
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getByRole("option", { name: MAIN_ROW })).not.toHaveAttribute("aria-disabled", "true"));
+    await user.keyboard("{Enter}");
+
+    expect(await option("Start from origin On")).toHaveAttribute("aria-selected", "true");
+    expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+  });
+
   it("keeps the old-folder line beside a worktree list error, because New worktree still moves", async () => {
     vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...noFiles(), hasFiles: true });
     vi.mocked(mockTransport.listRefs).mockImplementation(async (params) =>
