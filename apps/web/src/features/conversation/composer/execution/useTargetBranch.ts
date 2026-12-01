@@ -17,7 +17,7 @@ export interface TargetBranch {
 /** The parent thread fields a fork's branch comes from. */
 export type ForkSourceThread = Pick<Thread, "id" | "workspace_id" | "branch" | "base_branch">;
 
-export interface DefaultBranchContext {
+interface DefaultBranchContext {
   readonly workspaceId: string;
   readonly threadId?: string;
 }
