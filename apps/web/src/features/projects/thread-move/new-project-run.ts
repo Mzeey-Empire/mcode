@@ -25,18 +25,13 @@ export interface CopyProgress {
 export type NewProjectRun =
   | { readonly kind: "form"; readonly refusal: FormRefusal | null }
   | { readonly kind: "moving"; readonly operationId: string | null; readonly revision: number; readonly copy: CopyProgress | null }
-  /**
-   * `rolled-back`: the folder and the threads are back where they were. `copy` describes what a cross-drive move left behind.
-   */
+  /** The folder and the threads are back where they were. `copy` describes what a cross-drive move left behind. */
   | {
     readonly kind: "failed";
     readonly error: string;
-    readonly outcome: "rolled-back";
     readonly cause: WorkspaceMoveFailureCause;
     readonly copy: WorkspaceMoveCopyLeftover | null;
   }
-  /** The request never answered, so the move may still have happened and nothing says why it failed. */
-  | { readonly kind: "failed"; readonly error: string; readonly outcome: "unconfirmed" }
   /**
    * The rollback itself failed. `folder` holds the files, or is null when the server could not say where.
    */
@@ -62,8 +57,7 @@ export type NewProjectRunAction =
   | { readonly type: "submitted" }
   | { readonly type: "reset" }
   | { readonly type: "refused"; readonly refusal: FormRefusal }
-  | { readonly type: "failed"; readonly error: string; readonly outcome: "rolled-back"; readonly cause: WorkspaceMoveFailureCause }
-  | { readonly type: "failed"; readonly error: string; readonly outcome: "unconfirmed" }
+  | { readonly type: "failed"; readonly error: string; readonly cause: WorkspaceMoveFailureCause }
   | { readonly type: "started"; readonly operationId: string }
   | { readonly type: "result-unreadable"; readonly operationId: string | null }
   | { readonly type: "frame"; readonly frame: WorkspaceMoveFrame }
@@ -77,10 +71,9 @@ function copyOfFrame({ copiedBytes, totalBytes }: WorkspaceMoveFrame): CopyProgr
  * Whether a failed move is about where the user chose to put the project, so the dialog marks Location and puts the
  * notice under it. A full drive and a refused write are about the destination wherever they happen. `other` is about
  * it only for a copy to another drive, where the unknown failure came from writing there; a file in use is about the
- * folder being moved, and an unconfirmed request says nothing about any field.
+ * folder being moved.
  */
 export function failureIsAboutLocation(failure: Extract<NewProjectRun, { kind: "failed" }>): boolean {
-  if (failure.outcome === "unconfirmed") return false;
   switch (failure.cause.kind) {
     case "no-space":
     case "permission":
@@ -101,7 +94,7 @@ function runOfFrame(frame: WorkspaceMoveFrame): NewProjectRun {
     case "created":
       return { kind: "created", workspaceId: result.workspaceId };
     case "failed":
-      return { kind: "failed", error: result.error, outcome: "rolled-back", cause: result.cause, copy: result.copy };
+      return { kind: "failed", error: result.error, cause: result.cause, copy: result.copy };
     case "rollback-pending":
       // The server records where the marker file is; the files are in the folder that holds it.
       return {
@@ -164,13 +157,6 @@ function followUp(run: NewProjectRun, action: FollowUpAction): NewProjectRun {
   }
 }
 
-/** A request that failed before any frame arrived copied nothing, so `copy` is null. */
-function runOfRequestFailure(action: Extract<NewProjectRunAction, { type: "failed" }>): NewProjectRun {
-  return action.outcome === "unconfirmed"
-    ? { kind: "failed", error: action.error, outcome: "unconfirmed" }
-    : { kind: "failed", error: action.error, outcome: "rolled-back", cause: action.cause, copy: null };
-}
-
 /**
  * Leaving a step lets go of a failure, but not of a field refusal: that one holds for the name and location it was
  * given and stops applying the moment either changes, so walking to the folder list and back must not offer the same
@@ -190,7 +176,8 @@ function respond(run: NewProjectRun, action: Exclude<NewProjectRunAction, Follow
     case "refused":
       return { kind: "form", refusal: action.refusal };
     case "failed":
-      return runOfRequestFailure(action);
+      // A request that failed before any frame arrived copied nothing, so `copy` is null.
+      return { kind: "failed", error: action.error, cause: action.cause, copy: null };
     case "started":
       return run.kind === "moving" && run.operationId === null ? { ...run, operationId: action.operationId } : run;
   }

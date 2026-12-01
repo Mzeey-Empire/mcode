@@ -27,7 +27,7 @@ describe("newProjectRunReducer", () => {
     const ended = run(...STARTED, { type: "frame", frame: frame(3, { status: "failed", error: "EBUSY", cause: { kind: "other" }, copy: null }) });
     const afterOlder = newProjectRunReducer(ended, { type: "frame", frame: frame(1) });
 
-    expect(afterOlder).toEqual({ kind: "failed", error: "EBUSY", outcome: "rolled-back", cause: { kind: "other" }, copy: null });
+    expect(afterOlder).toEqual({ kind: "failed", error: "EBUSY", cause: { kind: "other" }, copy: null });
   });
 
   it("does not let a running frame replace a newer running one", () => {
@@ -62,8 +62,6 @@ describe("newProjectRunReducer", () => {
 
     expect(run({ type: "adopted", frame: created })).toEqual({ kind: "created", workspaceId: "ws-1" });
     expect(run({ type: "submitted" }, { type: "adopted", frame: frame(1) })).toEqual({ kind: "moving", operationId: "op-1", revision: 1, copy: null });
-    expect(run({ type: "submitted" }, { type: "failed", error: "unfinished", outcome: "unconfirmed" }, { type: "adopted", frame: frame(1) }))
-      .toEqual({ kind: "moving", operationId: "op-1", revision: 1, copy: null });
   });
 
   it("does not let an adopted frame replace a newer one of the operation the run follows", () => {
@@ -139,7 +137,7 @@ describe("newProjectRunReducer", () => {
     const moving = run(...STARTED);
 
     expect(newProjectRunReducer(moving, { type: "reset" })).toBe(moving);
-    expect(newProjectRunReducer(run({ type: "failed", error: "x", outcome: "rolled-back", cause: { kind: "other" } }), { type: "reset" })).toBe(FORM_RUN);
+    expect(newProjectRunReducer(run({ type: "failed", error: "x", cause: { kind: "other" } }), { type: "reset" })).toBe(FORM_RUN);
   });
 
   it("keeps a refusal of one field through a reset, since it already stops applying when its values change, and drops a busy one", () => {
@@ -168,13 +166,6 @@ describe("failureIsAboutLocation", () => {
     ["a file in use during a copy", { status: "failed", error: "x", cause: { kind: "in-use" }, copy: { kind: "removed" } }, false],
   ] satisfies [string, Extract<WorkspaceMoveResult, { status: "failed" }>, boolean][])("tells %s", (_name, result, aboutLocation) => {
     expect(failureIsAboutLocation(failed(result))).toBe(aboutLocation);
-  });
-
-  it("says nothing about a field when the request never answered", () => {
-    const unconfirmed = run({ type: "failed", error: "socket closed", outcome: "unconfirmed" });
-
-    expect(unconfirmed).toEqual({ kind: "failed", error: "socket closed", outcome: "unconfirmed" });
-    expect(unconfirmed.kind === "failed" && failureIsAboutLocation(unconfirmed)).toBe(false);
   });
 });
 

@@ -4,12 +4,12 @@ import { FORM_RUN, type NewProjectRun } from "../new-project-run";
 
 const NO_EXISTING_MOVE = { moving: false, failure: null } as const;
 const FAILED_COPY: NewProjectRun = {
-  kind: "failed", error: "ENOSPC", outcome: "rolled-back", cause: { kind: "no-space", drive: "D:" }, copy: null,
+  kind: "failed", error: "ENOSPC", cause: { kind: "no-space", drive: "D:" }, copy: null,
 };
 const FOLLOWED: NewProjectRun = { kind: "moving", operationId: "op-1", revision: 1, copy: null };
 
 function newProject(run: NewProjectRun, onItsSteps: boolean) {
-  return { run, onItsSteps, location: "~/src", threadCount: 1 };
+  return { run, onItsSteps, location: "~/src" };
 }
 
 describe("moveRunOf", () => {

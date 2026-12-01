@@ -93,7 +93,7 @@ export function describeException(error: unknown): ExistingMoveFailure {
 }
 
 type FailedRun = Extract<NewProjectRun, { kind: "failed" | "rollback-pending" | "result-unknown" }>;
-type RolledBackRun = Extract<NewProjectRun, { kind: "failed"; outcome: "rolled-back" }>;
+type RolledBackRun = Extract<NewProjectRun, { kind: "failed" }>;
 
 /** What a cross-drive copy left behind, as the ending of the failure's line. */
 function leftoverText(lead: string, copy: WorkspaceMoveCopyLeftover | null): FailureText {
@@ -143,13 +143,9 @@ function rollbackPendingCopy({ folder, copyPath, error }: Extract<FailedRun, { k
  * The words for a new-project move that did not finish. A failure about the destination names the destination; any
  * other says the files are still where they were.
  */
-export function describeRunFailure(run: FailedRun, threadCount: number): FailureCopy {
+export function describeRunFailure(run: FailedRun): FailureCopy {
   if (run.kind === "result-unknown") return { line: { lead: "Couldn't get the result of the move" }, body: { lead: "Check the sidebar to see where the thread is." }, raw: null };
   if (run.kind === "rollback-pending") return rollbackPendingCopy(run);
-  if (run.outcome === "unconfirmed") {
-    const stays = threadCount > 1 ? "The threads stay" : "The thread stays";
-    return plain(`Mcode could not confirm the move. ${stays} in No project here until Mcode hears how the move ended.`, run.error);
-  }
   return { line: failureIsAboutLocation(run) ? locationLine(run) : folderLine(run), raw: run.error };
 }
 

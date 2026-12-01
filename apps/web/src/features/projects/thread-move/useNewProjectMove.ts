@@ -39,8 +39,6 @@ export interface NewProjectMove {
    */
   readonly retryable: boolean;
   readonly retryLookup: (() => void) | null;
-  /** Threads in the folder, this one included. */
-  readonly threadCount: number;
   readonly setValues: (values: NewProjectValues) => void;
   /** Asks the server to create the project. A location given here also becomes the Location, so a retry keeps it. */
   readonly create: (location?: string) => void;
@@ -147,7 +145,6 @@ export function useNewProjectMove(threadId: string, read: MovePreflightRead): Ne
     canCreateAt,
     retryable: run.kind === "failed" || (run.kind === "form" && run.refusal?.kind === "busy"),
     retryLookup,
-    threadCount: 1 + (sharers?.count ?? 0),
     setValues: editValues,
     create: (location) => {
       const target = location === undefined ? values : { ...values, location };

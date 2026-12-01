@@ -70,7 +70,7 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
   }, [followingNewProject, hasProjects]);
   if (!thread || stale) return null;
 
-  const run = moveRunOf(existing, { run: newProject.run, onItsSteps: isNewProjectFlow(state), location: newProject.values.location, threadCount: newProject.threadCount });
+  const run = moveRunOf(existing, { run: newProject.run, onItsSteps: isNewProjectFlow(state), location: newProject.values.location });
   const locked = isLocked(run);
   const running = run.kind === "moving" || run.kind === "copying";
   const atRoot = isAtRoot(state);

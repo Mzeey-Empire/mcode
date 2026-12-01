@@ -30,10 +30,9 @@ interface NewProjectMoveRun {
   /** Whether the dialog is on the new project's steps, where its failure is shown. */
   readonly onItsSteps: boolean;
   readonly location: string;
-  readonly threadCount: number;
 }
 
-function runOfNewProject({ run, location, threadCount }: NewProjectMoveRun): MoveRun {
+function runOfNewProject({ run, location }: NewProjectMoveRun): MoveRun {
   switch (run.kind) {
     case "form":
     case "created":
@@ -45,10 +44,10 @@ function runOfNewProject({ run, location, threadCount }: NewProjectMoveRun): Mov
       return percent === 100 ? { kind: "moving" } : { kind: "copying", percent, drive: windowsDriveOf(location) };
     }
     case "failed":
-      return { kind: "failed", copy: describeRunFailure(run, threadCount), closeOnly: false };
+      return { kind: "failed", copy: describeRunFailure(run), closeOnly: false };
     case "rollback-pending":
     case "result-unknown":
-      return { kind: "failed", copy: describeRunFailure(run, threadCount), closeOnly: true };
+      return { kind: "failed", copy: describeRunFailure(run), closeOnly: true };
   }
 }
 

@@ -372,14 +372,17 @@ describe("MoveThreadDialog following a new-project move", () => {
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
     });
 
-    it("says it could not confirm the move, and offers Try again, once the thread has no move running", async () => {
+    it("leaves only closing when the thread has no move yet, because the first request may still be starting one", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
 
       await user.click(await option(/^Create /));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
-      expect(screen.getByText("Try again")).toBeVisible();
+      expect(await screen.findByRole("alert")).toHaveTextContent(RESULT_UNKNOWN);
+      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
+      expect(screen.queryByRole("option")).toBeNull();
+      expect(screen.queryByText("Try again")).toBeNull();
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
       // One look when the dialog opened, one for the lost reply.
       expect(threadLookups()).toHaveLength(2);
     });
