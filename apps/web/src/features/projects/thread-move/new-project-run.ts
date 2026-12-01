@@ -128,21 +128,12 @@ export function followedOperation(run: NewProjectRun): string | null {
   return followed(run)?.operationId ?? null;
 }
 
-export function isPastForm(run: NewProjectRun): boolean {
-  return run.kind !== "form";
-}
-
 /**
  * Whether the thread has left No project, or is about to, while the dialog still has a result to show. The dialog
  * closes on a thread that left No project for any other reason, so these states must say they are the reason.
  */
 export function followsMove(run: NewProjectRun): boolean {
   return run.kind === "moving" || run.kind === "rollback-pending" || run.kind === "result-unknown";
-}
-
-/** A move ended in a state where the form no longer applies and the only way on is to close the dialog. */
-export function endsAtClose(run: NewProjectRun): boolean {
-  return run.kind === "rollback-pending" || run.kind === "result-unknown";
 }
 
 function applyFrame(run: NewProjectRun, frame: WorkspaceMoveFrame): NewProjectRun {

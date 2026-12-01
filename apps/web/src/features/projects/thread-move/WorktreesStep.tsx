@@ -1,0 +1,121 @@
+import type { KeyboardEvent } from "react";
+import { GitBranch } from "lucide-react";
+import type { Workspace } from "@mcode/contracts/models/workspace";
+import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
+import { CommandGroup, CommandList } from "@/components/ui/command";
+import type { BranchTarget, BranchTargetWorktree } from "@/features/conversation/composer/execution/targets/branch-target";
+import { useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
+import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
+import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import type { WorktreeChoice } from "./useMoveTarget";
+import { projectCrumb } from "./WhereStep";
+
+const NEW_WORKTREE_ROW = "new-worktree";
+
+interface ExistingWorktree {
+  readonly choice: WorktreeChoice;
+  readonly worktree: BranchTargetWorktree;
+}
+
+/** The checkouts the project already has: a branch another checkout holds, or a detached checkout. */
+function existingWorktrees(items: readonly BranchTarget[]): readonly ExistingWorktree[] {
+  return items.flatMap((item): ExistingWorktree[] => {
+    if (item.kind === "detached-worktree") return [{ choice: item, worktree: item.worktree }];
+    return item.kind === "branch" && item.worktree ? [{ choice: item, worktree: item.worktree }] : [];
+  });
+}
+
+function keepOffRows(event: KeyboardEvent): void {
+  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+}
+
+/** The branch a new worktree starts from, as a button so a click reaches the branch list the right arrow opens. */
+function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOpen: () => void }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      from{" "}
+      <button
+        type="button"
+        className="text-fade rounded-sm px-1 font-mono text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+        onMouseDown={(event) => event.preventDefault()}
+        onKeyDown={keepOffRows}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen();
+        }}
+      >
+        {branch === "" ? "Choose a branch" : branch}
+      </button>
+    </span>
+  );
+}
+
+/**
+ * Where in the project's repository the thread works: a new worktree from a branch, or one the project already has.
+ * A new worktree is the first row and moves on its own when the base branch is known.
+ */
+export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext; readonly project: Workspace }) {
+  const filter = useDebouncedQuery(ctx.query);
+  const list = useBranchTargets({ workspaceId: project.id, purpose: "existing-worktree", query: filter });
+  const existing = existingWorktrees(list.items);
+  const openBranches = () => ctx.open({ kind: "branch", projectId: project.id });
+  const startNewWorktree = () => {
+    const target = ctx.target.newWorktree();
+    if (target) ctx.moveInto(project, NEW_WORKTREE_ROW, target);
+    else openBranches();
+  };
+  const input = stepInput(ctx, {
+    placeholder: "Search worktrees",
+    inputLabel: "Search worktrees",
+    modeLabel: "worktrees",
+    query: ctx.query,
+    setQuery: ctx.setQuery,
+    crumbs: <Crumbs trail={[projectCrumb(project), { key: "worktree", lead: <WorktreeModeIcon size={14} />, label: "Worktree" }]} />,
+    onKeyDown: (event) => {
+      if (backOnEmptyBackspace(ctx, event)) return;
+      if (event.key === "ArrowRight" && ctx.highlight === NEW_WORKTREE_ROW && event.currentTarget.selectionStart === ctx.query.length) {
+        event.preventDefault();
+        openBranches();
+      }
+    },
+  });
+  const message = list.status.kind === "failed"
+    ? <MoveMessage tone="error" action={{ label: "Retry", onClick: list.retry }}>Couldn't list this project's worktrees.</MoveMessage>
+    : null;
+  const enter = actionLabel(ctx, ctx.highlight, "Move");
+  return (
+    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, branch: ctx.highlight === NEW_WORKTREE_ROW })}>
+      <CommandList className="max-h-80">
+        <MoveRow
+          id={NEW_WORKTREE_ROW}
+          lead={<GitBranch aria-hidden className="size-[1.4rem]" />}
+          label="New worktree"
+          meta={<FromBranch branch={ctx.target.branch.name} onOpen={openBranches} />}
+          onSelect={startNewWorktree}
+        />
+        {existing.length > 0 ? (
+          <CommandGroup heading="Existing worktrees" className="mt-1 p-0">
+            {existing.map(({ choice, worktree }) => {
+              const id = `worktree:${worktree.path}`;
+              return (
+                <MoveRow
+                  key={worktree.path}
+                  id={id}
+                  lead={<WorktreeModeIcon size={14} />}
+                  label={choice.kind === "branch" ? choice.branchName : worktree.folder}
+                  mono
+                  meta={choice.kind === "branch" ? worktree.folder : choice.headShortSha}
+                  // A detached checkout is recorded against the project's branch, so it waits until that is known.
+                  disabled={ctx.target.existingWorktree(choice) === null}
+                  onSelect={() => ctx.moveInto(project, id, ctx.target.existingWorktree(choice))}
+                />
+              );
+            })}
+          </CommandGroup>
+        ) : null}
+        {filter !== "" && existing.length === 0 && list.status.kind === "ready" ? <EmptyNote>{`No worktrees match "${filter}".`}</EmptyNote> : null}
+      </CommandList>
+    </MoveStepFrame>
+  );
+}
