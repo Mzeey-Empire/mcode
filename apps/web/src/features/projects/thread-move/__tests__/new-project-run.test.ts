@@ -124,14 +124,14 @@ describe("newProjectRunReducer", () => {
   });
 
   it("keeps the dialog on a move whose thread has left No project until the move has a result to show", () => {
-    const rollbackPending = run(...STARTED, { type: "frame", frame: frame(2, { status: "rollback-pending", error: "EPERM", markerPath: null }) });
+    const rollbackPending = run(...STARTED, { type: "frame", frame: frame(2, { status: "rollback-pending", error: "EPERM", markerPath: null, cause: { kind: "permission" }, copyPath: null }) });
     const resultUnknown = run(...STARTED, { type: "result-unreadable", operationId: "op-1" });
 
     expect(followsMove(run(...STARTED))).toBe(true);
     expect(followsMove(rollbackPending)).toBe(true);
     expect(followsMove(resultUnknown)).toBe(true);
     expect(followsMove(run(...STARTED, { type: "frame", frame: frame(3, { status: "created", workspaceId: "ws-1" }) }))).toBe(false);
-    expect(followsMove(run(...STARTED, { type: "frame", frame: frame(3, { status: "failed", error: "EBUSY" }) }))).toBe(false);
+    expect(followsMove(run(...STARTED, { type: "frame", frame: frame(3, { status: "failed", error: "EBUSY", cause: { kind: "in-use" }, copy: null }) }))).toBe(false);
     expect(followsMove(FORM_RUN)).toBe(false);
   });
 

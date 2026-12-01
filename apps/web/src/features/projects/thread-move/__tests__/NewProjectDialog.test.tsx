@@ -27,7 +27,7 @@ const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: 
 const THREAD = createMockThread({ id: "t-1", title: "SQLite WAL vs rollback journal", workspace_id: HIDDEN.id });
 const SHARER = createMockThread({ id: "t-2", title: "Branch: WAL checkpoint tuning", workspace_id: HIDDEN.id });
 const OPERATION = "op-1";
-const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" };
+const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null };
 /** The failure notice's title, which names the project the move was heading to. */
 const MOVE_FAILED = /^Couldn't move the folder to /;
 
