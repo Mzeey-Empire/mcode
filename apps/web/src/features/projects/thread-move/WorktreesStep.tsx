@@ -54,6 +54,14 @@ function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOp
   );
 }
 
+/** What Enter does on the row the keyboard is on. A new worktree opens the branch list until its base branch is known. */
+function enterLabel(ctx: MoveStepContext, { needsBase, baseUnknown }: { readonly needsBase: boolean; readonly baseUnknown: boolean }): string {
+  if (needsBase) return "Choose base";
+  if (ctx.highlight === MORE_WORKTREES_ROW) return "Show more";
+  if (ctx.highlight === NEW_WORKTREE_ROW && baseUnknown) return "Choose";
+  return actionLabel(ctx, ctx.highlight, "Move");
+}
+
 /**
  * Where in the project's repository the thread works: a new worktree from a branch, or one the project already has.
  * A new worktree is the first row and moves on its own when the base branch is known.
@@ -94,9 +102,9 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
     : null;
   const message = existingFolderMessage(ctx, listFailed);
   const needsBase = existing.some(({ choice, worktree }) => choice.kind === "detached-worktree" && ctx.highlight === `worktree:${worktree.path}`);
-  const enter = needsBase ? "Choose base" : ctx.highlight === MORE_WORKTREES_ROW ? "Show more" : actionLabel(ctx, ctx.highlight, "Move");
+  const enter = enterLabel(ctx, { needsBase, baseUnknown: ctx.target.newWorktree() === null });
   return (
-    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, branch: ctx.highlight === NEW_WORKTREE_ROW })}>
+    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, right: ctx.highlight === NEW_WORKTREE_ROW ? "Branch" : undefined })}>
       <CommandList className="max-h-80">
         <MoveRow
           id={NEW_WORKTREE_ROW}

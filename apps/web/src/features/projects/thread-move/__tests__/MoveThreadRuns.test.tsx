@@ -167,6 +167,19 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, workspaceId: GIT.id, target: { kind: "local" } }));
     });
 
+    it("hints the right arrow on the worktree row, which opens the worktrees", async () => {
+      const user = await openDialog(GIT.id);
+      const footer = () => Array.from(document.querySelector('[data-slot="palette-footer"]')?.children ?? []).map((hint) => hint.textContent);
+      await option("Run in a worktree");
+      expect(footer()).not.toContain("→Worktrees");
+
+      await user.keyboard("{ArrowDown}");
+      expect(footer()).toContain("→Worktrees");
+
+      await user.keyboard("{ArrowRight}");
+      expect(await option(/^New worktree/)).toBeVisible();
+    });
+
     it("offers a worktree only for a repository", async () => {
       await openDialog(ALPHA.id);
 

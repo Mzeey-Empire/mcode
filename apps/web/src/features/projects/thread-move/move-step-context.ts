@@ -45,19 +45,19 @@ const NAVIGATE: PaletteHint = { keys: ["↑", "↓"], label: "Navigate" };
 interface HintOptions {
   /** What Enter does on the highlighted row, or null when there is no row. */
   readonly enter: string | null;
-  /** The row also opens a branch list with the right arrow. */
-  readonly branch?: boolean;
+  /** What the right arrow does on the highlighted row, when the row opens a step of its own. */
+  readonly right?: string;
   readonly parent?: boolean;
   /** What Ctrl+Enter does, when it does anything here. */
   readonly confirm?: string;
 }
 
 /** The key hints under the list. Esc says Close at the root and Back everywhere else. */
-export function moveHints(ctx: Pick<MoveStepContext, "atRoot">, { enter, branch = false, parent = false, confirm }: HintOptions): readonly PaletteHint[] {
+export function moveHints(ctx: Pick<MoveStepContext, "atRoot">, { enter, right, parent = false, confirm }: HintOptions): readonly PaletteHint[] {
   return [
     NAVIGATE,
     ...(enter ? [{ keys: ["Enter"], label: enter }] : []),
-    ...(branch ? [{ keys: ["→"], label: "Branch" }] : []),
+    ...(right ? [{ keys: ["→"], label: right }] : []),
     ...(parent ? [{ keys: ["Alt", "↑"], label: "Parent" }] : []),
     ...(confirm ? [{ keys: [isMac ? "⌘" : "Ctrl", "Enter"], label: confirm }] : []),
     { keys: ["Esc"], label: ctx.atRoot ? "Close" : "Back" },

@@ -107,6 +107,25 @@ describe("MoveThreadDialog worktree sources", () => {
     useWorkspaceStore.setState({ workspaces: [], threads: [], activeThreadId: null, activeWorkspaceId: null });
   });
 
+  describe("the hints under the list", () => {
+    const hints = () => Array.from(document.querySelector('[data-slot="palette-footer"]')?.children ?? []).map((hint) => hint.textContent);
+
+    it("says Choose on New worktree until its base branch is known, because Enter opens the branch list", async () => {
+      let answerBranches: (result: GitRefsListResult) => void = () => {};
+      vi.mocked(mockTransport.listRefs).mockImplementation((params) =>
+        params.purpose === "existing-worktree" ? Promise.resolve(answerRefs(params)) : new Promise((resolve) => { answerBranches = resolve; }));
+      await openWorktrees();
+      await option(/^New worktree/);
+
+      expect(hints()).toContain("EnterChoose");
+      expect(hints()).toContain("→Branch");
+
+      await act(async () => answerBranches(pageOf(BRANCHES)));
+
+      await waitFor(() => expect(hints()).toContain("EnterMove"));
+    });
+  });
+
   it("moves into a new worktree from the branch the user picked", async () => {
     const user = await openWorktrees();
     await openBranches(user);
