@@ -2,7 +2,7 @@ import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing"
 import type { DetachedWorktreeTarget, GitRef, GitRefsListParams, GitRefsListResult } from "@mcode/contracts/git";
 import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadMovePreflight } from "@mcode/contracts/ws/methods";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -221,5 +221,109 @@ describe("MoveThreadDialog worktree sources", () => {
     await user.click(await option("feat/reconnect-retry"));
 
     expect(await sentTarget()).toEqual({ kind: "existing-worktree", worktreePath: REVIEW_WORKTREE.path, baseBranch: "feat/reconnect-retry" });
+  });
+
+  it("pages the project's worktrees with a Show more row, as the branch list does", async () => {
+    const SECOND_WORKTREE = { path: "/work/gitty-wt/review", folder: "review" };
+    vi.mocked(mockTransport.listRefs).mockImplementation(async (params) => {
+      if (params.purpose !== "existing-worktree") return pageOf(BRANCHES);
+      return params.cursor === undefined
+        ? { ok: true, items: [ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE })], total: 2, nextCursor: "page-2" }
+        : { ok: true, items: [ref("review", { worktree: SECOND_WORKTREE })], total: 2, nextCursor: null };
+    });
+    const user = await openWorktrees();
+
+    const more = await option("Show more Showing 1 of 2");
+    expect(screen.queryByRole("option", { name: "review" })).toBeNull();
+    await user.click(more);
+
+    expect(await option("review")).toBeVisible();
+    expect(screen.queryByRole("option", { name: /^Show more/ })).toBeNull();
+  });
+
+  it("lists a worktree made outside Mcode after the step was open once with none", async () => {
+    worktreeRows = [];
+    const user = await openWorktrees();
+    await option(/^New worktree/);
+    expect(screen.queryByRole("option", { name: /^reconnect-retry/ })).toBeNull();
+    await user.keyboard("{Escape}");
+    await option("Run in a worktree");
+
+    worktreeRows = [ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE })];
+    await user.click(await option("Run in a worktree"));
+
+    expect(await option(/^reconnect-retry/)).toBeVisible();
+  });
+
+  describe("while a search is still typed", () => {
+    const RELEASE = ref("release/1.2");
+
+    beforeEach(() => {
+      vi.mocked(mockTransport.listRefs).mockImplementation(async (params) => {
+        if (params.purpose === "existing-worktree") {
+          return pageOf(params.query === "rev" ? [ref("review", { worktree: REVIEW_WORKTREE })] : [ref("feat/reconnect-retry", { worktree: RETRY_WORKTREE })]);
+        }
+        return pageOf(params.query === "release" ? [RELEASE] : BRANCHES);
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Opens the worktree list, then fakes the debounce's timers: the dialog's own mount timers must run on the real clock. */
+    async function openWorktreeSearch(): Promise<HTMLElement> {
+      const user = userEvent.setup();
+      render(<MoveThreadDialogHost />);
+      act(() => openMoveThreadDialog(THREAD.id, GIT.id));
+      await user.click(await option("Run in a worktree"));
+      await option(/^reconnect-retry/);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      return screen.getByLabelText("Search worktrees");
+    }
+
+    /** Opens the branch list, then fakes the debounce's timers: the dialog's own mount timers must run on the real clock. */
+    async function openBranchSearch(): Promise<HTMLElement> {
+      const user = userEvent.setup();
+      render(<MoveThreadDialogHost />);
+      act(() => openMoveThreadDialog(THREAD.id, GIT.id));
+      await user.click(await option("Run in a worktree"));
+      await waitFor(() => expect(screen.getByRole("option", { name: /^New worktree/ })).toHaveTextContent("from main"));
+      await user.keyboard("{ArrowRight}");
+      await option(MAIN_ROW);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      return screen.getByLabelText("Search branches and pull requests");
+    }
+
+    it("moves nowhere on Enter or a click until the rows are the ones the input names", async () => {
+      const input = await openBranchSearch();
+
+      fireEvent.change(input, { target: { value: "release" } });
+      // The debounce has not fired, so the rows are still the empty search's.
+      const stale = screen.getByRole("option", { name: MAIN_ROW });
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.click(stale);
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      fireEvent.click(screen.getByRole("option", { name: "release/1.2" }));
+
+      vi.useRealTimers();
+      expect(await sentTarget()).toEqual({ kind: "new-worktree", source: { kind: "branch", baseBranch: "release/1.2", startFromOrigin: false } });
+    });
+
+    it("does the same for the worktree list", async () => {
+      const input = await openWorktreeSearch();
+
+      fireEvent.change(input, { target: { value: "rev" } });
+      fireEvent.click(screen.getByRole("option", { name: /^reconnect-retry/ }));
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      fireEvent.click(screen.getByRole("option", { name: "review" }));
+
+      vi.useRealTimers();
+      expect(await sentTarget()).toEqual({ kind: "existing-worktree", worktreePath: REVIEW_WORKTREE.path });
+    });
   });
 });

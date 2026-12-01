@@ -10,6 +10,7 @@ import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { rowsAnswerQuery } from "./search-rows";
 import { projectCrumb } from "./WhereStep";
 
 const MORE_BRANCHES_ROW = "more-branches";
@@ -96,11 +97,14 @@ interface SourceRowsProps {
 function SourceRows({ ctx, project, baseFor, filter, sources }: SourceRowsProps) {
   const { branches, pullRequests, branchRows, pullRequestRows } = sources;
   const { pickBranch, pickPullRequest } = useBranchPicks(ctx, project, baseFor);
+  // A pick on rows kept from the previous search would move the thread somewhere the input no longer names.
+  const branchesAnswer = rowsAnswerQuery(ctx.query, filter, branches);
+  const pullRequestsAnswer = rowsAnswerQuery(ctx.query, filter, pullRequests);
   const nothingListed = branchRows.length === 0 && pullRequestRows.length === 0 && branches.status.kind === "ready";
   return (
     <>
       {branchRows.map((branch) => (
-        <BranchRow key={branch.name} branch={branch} isBase={baseFor === undefined && isPickedBranch(ctx, branch)} onPick={pickBranch} />
+        <BranchRow key={branch.name} branch={branch} isBase={baseFor === undefined && isPickedBranch(ctx, branch)} onPick={branchesAnswer ? pickBranch : ignorePick} />
       ))}
       {sources.moreBranches ? (
         <MoveRow id={MORE_BRANCHES_ROW} lead={null} label="Show more" meta={`Showing ${branches.items.length} of ${branches.total}`} onSelect={branches.loadMore} />
@@ -108,7 +112,7 @@ function SourceRows({ ctx, project, baseFor, filter, sources }: SourceRowsProps)
       {pullRequestRows.length > 0 ? (
         <CommandGroup heading="Pull requests" className="mt-1 p-0">
           {pullRequestRows.map((pullRequest) => (
-            <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} ctx={ctx} onPick={pickPullRequest} />
+            <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} ctx={ctx} onPick={pullRequestsAnswer ? pickPullRequest : ignorePick} />
           ))}
         </CommandGroup>
       ) : null}
@@ -136,6 +140,8 @@ function useBranchPicks(ctx: MoveStepContext, project: Workspace, baseFor: strin
   };
   return { pickBranch, pickPullRequest };
 }
+
+function ignorePick(): void {}
 
 function isPickedBranch(ctx: MoveStepContext, branch: BranchRefTarget): boolean {
   return ctx.target.source === "branch" && branch.name === ctx.target.branch.name;

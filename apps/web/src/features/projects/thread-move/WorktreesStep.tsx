@@ -1,16 +1,19 @@
+import { useEffect } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
 import { CommandGroup, CommandList } from "@/components/ui/command";
 import type { BranchTarget, BranchTargetWorktree } from "@/features/conversation/composer/execution/targets/branch-target";
-import { useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { revalidateBranchTargets, useBranchTargets, useDebouncedQuery } from "@/features/conversation/composer/execution/targets/useBranchTargets";
 import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { actionLabel, backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { rowsAnswerQuery } from "./search-rows";
 import { projectCrumb } from "./WhereStep";
 
 const NEW_WORKTREE_ROW = "new-worktree";
+const MORE_WORKTREES_ROW = "more-worktrees";
 
 interface ExistingWorktree {
   readonly choice: Extract<BranchTarget, { kind: "branch" | "detached-worktree" }>;
@@ -58,7 +61,13 @@ function FromBranch({ branch, onOpen }: { readonly branch: string; readonly onOp
 export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext; readonly project: Workspace }) {
   const filter = useDebouncedQuery(ctx.query);
   const list = useBranchTargets({ workspaceId: project.id, purpose: "existing-worktree", query: filter });
+  // The list is cached across opens, and a worktree made outside Mcode pushes no event, so it is read again on entry.
+  useEffect(() => {
+    revalidateBranchTargets({ workspaceId: project.id, threadId: undefined, purpose: "existing-worktree" });
+  }, [project.id]);
   const existing = existingWorktrees(list.items);
+  const answersQuery = rowsAnswerQuery(ctx.query, filter, list);
+  const moreWorktrees = list.total !== null && list.total > list.items.length;
   const openBranches = () => ctx.open({ kind: "branch", projectId: project.id });
   const startNewWorktree = () => {
     const target = ctx.target.newWorktree();
@@ -85,7 +94,7 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
     : null;
   const message = existingFolderMessage(ctx, listFailed);
   const needsBase = existing.some(({ choice, worktree }) => choice.kind === "detached-worktree" && ctx.highlight === `worktree:${worktree.path}`);
-  const enter = needsBase ? "Choose base" : actionLabel(ctx, ctx.highlight, "Move");
+  const enter = needsBase ? "Choose base" : ctx.highlight === MORE_WORKTREES_ROW ? "Show more" : actionLabel(ctx, ctx.highlight, "Move");
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, branch: ctx.highlight === NEW_WORKTREE_ROW })}>
       <CommandList className="max-h-80">
@@ -111,6 +120,8 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
                   meta={worktreeDetail(entry)}
                   // A detached checkout has no branch of its own, so its move waits for a base picked in the branch step.
                   onSelect={() => {
+                    // Rows kept from the previous search must not act on a search the user has already changed.
+                    if (!answersQuery) return;
                     if (choice.kind === "detached-worktree") ctx.open({ kind: "branch", projectId: project.id, baseFor: worktree.path });
                     else ctx.moveInto(project, id, ctx.target.existingWorktree(worktree.path));
                   }}
@@ -118,6 +129,9 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
               );
             })}
           </CommandGroup>
+        ) : null}
+        {moreWorktrees ? (
+          <MoveRow id={MORE_WORKTREES_ROW} lead={null} label="Show more" meta={`Showing ${list.items.length} of ${list.total}`} onSelect={list.loadMore} />
         ) : null}
         {filter !== "" && existing.length === 0 && list.status.kind === "ready" ? <EmptyNote>{`No worktrees match "${filter}".`}</EmptyNote> : null}
       </CommandList>
