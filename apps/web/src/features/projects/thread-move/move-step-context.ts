@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, type KeyboardEvent } from "react";
 import type { PaletteHint } from "@/components/palette/PaletteFooterHints";
 import type { PaletteInputProps } from "@/components/palette/PaletteShell";
 import type { Workspace } from "@mcode/contracts/models/workspace";
@@ -79,23 +79,16 @@ export function actionLabel(ctx: Pick<MoveStepContext, "attempt" | "run" | "pref
 }
 
 /**
- * cmdk picks the highlighted row when the rows mount and skips disabled ones, so a step opened during the folder check
- * has the keyboard on a row that only opens another step. When the check ends, the keyboard goes to the step's first
- * row that moves, which is where it lands when the step opens after the check.
+ * A step whose rows all wait for the folder check opens with nothing highlighted, because cmdk skips disabled rows.
+ * When the check ends, such a step gets its first move row. A row the keyboard is already on keeps it: the check can
+ * end between the user's arrow key and Enter, and moving the highlight then would turn that Enter into a different move.
  */
-export function useHighlightWhenReady(ctx: Pick<MoveStepContext, "preflight" | "setHighlight">, firstMoveRow: string | null): void {
+export function useHighlightWhenReady(ctx: Pick<MoveStepContext, "preflight" | "highlight" | "setHighlight">, firstMoveRow: string | null): void {
   const ready = moveReady(ctx);
-  const wasReady = useRef(ready);
-  const { setHighlight } = ctx;
+  const { highlight, setHighlight } = ctx;
   useEffect(() => {
-    if (!ready) {
-      wasReady.current = false;
-      return;
-    }
-    if (wasReady.current || firstMoveRow === null) return;
-    wasReady.current = true;
-    setHighlight(firstMoveRow);
-  }, [ready, firstMoveRow, setHighlight]);
+    if (ready && highlight === "" && firstMoveRow !== null) setHighlight(firstMoveRow);
+  }, [ready, highlight, firstMoveRow, setHighlight]);
 }
 
 /** The input row every step shares: the back arrow, the lead, and the keys. A step adds its own placeholder and fields. */

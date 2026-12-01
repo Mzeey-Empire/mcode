@@ -184,6 +184,22 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       expect(await option(/^New worktree/)).toBeVisible();
     });
 
+    it("keeps the keyboard on the row the user chose while the folder check ran, so Enter opens it and moves nothing", async () => {
+      let finish: (read: ThreadMovePreflight) => void = () => {};
+      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      const user = await openDialog(GIT.id);
+      expect(await option(/^Move to /)).toHaveAttribute("aria-selected", "true");
+
+      await user.keyboard("{ArrowDown}");
+      expect(await option("Run in a worktree")).toHaveAttribute("aria-selected", "true");
+      await act(async () => finish(preflight("D:\\src")));
+      await screen.findByText(/^Old folder deleted/);
+      await user.keyboard("{Enter}");
+
+      expect(await option(/^New worktree/)).toBeVisible();
+      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    });
+
     it("offers a worktree only for a repository", async () => {
       await openDialog(ALPHA.id);
 

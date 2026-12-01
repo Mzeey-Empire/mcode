@@ -8,11 +8,11 @@ import { revalidateBranchTargets, useBranchTargets, useDebouncedQuery } from "@/
 import { existingFolderMessage } from "./existing-folder-message";
 import { Crumbs, EmptyNote, MoveRow } from "./MoveRow";
 import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
-import { actionLabel, backOnEmptyBackspace, moveHints, moveReady, stepInput, useHighlightWhenReady, type MoveStepContext } from "./move-step-context";
+import { NEW_WORKTREE_ROW } from "./move-dialog-state";
+import { actionLabel, backOnEmptyBackspace, moveHints, moveReady, stepInput, type MoveStepContext } from "./move-step-context";
 import { rowsAnswerQuery } from "./search-rows";
 import { projectCrumb } from "./WhereStep";
 
-const NEW_WORKTREE_ROW = "new-worktree";
 const MORE_WORKTREES_ROW = "more-worktrees";
 
 interface ExistingWorktree {
@@ -105,7 +105,6 @@ export function WorktreesStep({ ctx, project }: { readonly ctx: MoveStepContext;
   const baseUnknown = ctx.target.newWorktree() === null;
   const enter = enterLabel(ctx, { needsBase, baseUnknown });
   const ready = moveReady(ctx);
-  useHighlightWhenReady(ctx, NEW_WORKTREE_ROW);
   return (
     <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={message} hints={moveHints(ctx, { enter, right: ctx.highlight === NEW_WORKTREE_ROW ? "Branch" : undefined })}>
       <CommandList className="max-h-80">

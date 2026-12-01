@@ -42,8 +42,20 @@ export type MoveDialogAction =
   /** A new-project move is already running, so the dialog shows it where it belongs. */
   | { readonly type: "follow-new-project"; readonly hasProjects: boolean };
 
+/** The where step's row that moves the thread into the project's own checkout. */
+export const WHERE_MOVE_ROW = "move";
+/** The worktrees step's row that starts a new worktree. */
+export const NEW_WORKTREE_ROW = "new-worktree";
+
+/**
+ * A step starts on its first row that moves, even while the folder check holds that row disabled. cmdk picks the
+ * first enabled row only when nothing is highlighted, so without this the keyboard would start on a later row, and
+ * the check ending could not move it back without changing what an Enter pressed at that moment does. A step whose
+ * rows come from a list starts empty, and cmdk picks its first row.
+ */
 function step(view: MoveView): Step {
-  return { view, highlight: "" };
+  const highlight = view.kind === "where" ? WHERE_MOVE_ROW : view.kind === "worktrees" ? NEW_WORKTREE_ROW : "";
+  return { view, highlight };
 }
 
 /**
