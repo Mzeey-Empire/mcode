@@ -77,6 +77,8 @@ export interface PullRequestMutationErrorProps {
   onRetry?: () => void;
   onRefresh?: () => void;
   busy?: boolean;
+  /** What the failure applies to, said before GitHub's reason, such as the pull request that stopped a stack. */
+  prefix?: string;
 }
 
 /** Typed inline failure with the only safe next action for its conflict class. */
@@ -85,6 +87,7 @@ export function PullRequestMutationError({
   onRetry,
   onRefresh,
   busy = false,
+  prefix,
 }: PullRequestMutationErrorProps) {
   const errorRef = useRef<HTMLDivElement>(null);
 
@@ -107,6 +110,7 @@ export function PullRequestMutationError({
         className="mt-0.5 shrink-0 text-destructive"
       />
       <p className="min-w-0 flex-1 leading-5 text-ink/85">
+        {prefix ? `${prefix} ` : ""}
         {errorMessage(error)}
       </p>
       {retry ? (

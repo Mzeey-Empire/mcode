@@ -802,6 +802,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
       <PullRequestMergeBar
         detail={detail}
         identityKey={props.identityKey}
+        threadId={props.threadId}
         capabilities={props.capabilities}
         stale={isStaleLane(props.detailLane)}
         isNarrow={isNarrow}
