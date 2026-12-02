@@ -193,7 +193,11 @@ export class PullRequestAttachmentStaging {
 
   /** Other processes share this root, so preserve folders within the staging lifetime. */
   private purgeOrphans(): Promise<void> {
-    this.purgePromise ??= this.removeStaleFolders();
+    // A failed cleanup must not refuse every later upload until restart, so the next upload retries it.
+    this.purgePromise ??= this.removeStaleFolders().catch((error: unknown) => {
+      this.purgePromise = null;
+      throw error;
+    });
     return this.purgePromise;
   }
 
@@ -203,8 +207,9 @@ export class PullRequestAttachmentStaging {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const directory = NodePath.join(this.options.root, entry.name);
-      const stat = await NodeFSPromises.stat(directory);
-      if (this.now() - stat.mtimeMs > STAGED_TTL_MS) await NodeFSPromises.rm(directory, { recursive: true, force: true });
+      // Another build sharing this root may remove a folder between the listing and this read.
+      const stat = await NodeFSPromises.stat(directory).catch(() => null);
+      if (stat && this.now() - stat.mtimeMs > STAGED_TTL_MS) await NodeFSPromises.rm(directory, { recursive: true, force: true });
     }
   }
 

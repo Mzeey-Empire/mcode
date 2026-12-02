@@ -87,6 +87,20 @@ describe("PullRequestAttachmentStaging", () => {
     expect(staging.resolve([UPLOAD_ID, "22222222-2222-4222-8222-222222222222"])?.length).toBe(2);
   });
 
+  it("retries a failed startup cleanup on the next upload instead of refusing every upload", async () => {
+    clock = Date.now();
+    const stale = NodePath.join(root, "stale");
+    await NodeFSPromises.mkdir(stale);
+    const old = new Date(clock - 3 * 60 * 60_000);
+    await NodeFSPromises.utimes(stale, old, old);
+    vi.mocked(NodeFSPromises.rm).mockRejectedValueOnce(new Error("EBUSY"));
+    const [refused] = await upload("one.png", PNG_HEAD);
+    expect(refused?.ok).toBe(false);
+    const [accepted] = await upload("two.png", PNG_HEAD, { uploadId: "22222222-2222-4222-8222-222222222222" });
+    expect(accepted?.ok).toBe(true);
+    expect(await NodeFSPromises.readdir(root)).toEqual(["22222222-2222-4222-8222-222222222222"]);
+  });
+
   /** Upload a whole file as the client does, one frame per chunk, returning each frame's answer. */
   async function upload(
     fileName: string,
