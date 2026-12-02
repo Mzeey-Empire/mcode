@@ -140,7 +140,7 @@ describe("PullRequestTimeline events", () => {
       expect(screen.queryByText("Rename this")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Open apps/web/src/Panel.tsx in Code" }));
 
-      expect(onShowInCode).toHaveBeenCalledExactlyOnceWith({ path: "apps/web/src/Panel.tsx", threadId: "THREAD" });
+      expect(onShowInCode).toHaveBeenCalledExactlyOnceWith({ path: "apps/web/src/Panel.tsx", providerNodeId: "THREAD" });
     });
 
     it("has no file button when nothing can open Code", () => {

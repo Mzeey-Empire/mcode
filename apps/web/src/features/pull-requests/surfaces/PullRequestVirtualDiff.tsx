@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, MessageSquare, Plus } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -10,9 +10,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { HunkSeparator } from "@/components/diff/HunkSeparator";
+import { Checkbox } from "@/components/ui/checkbox";
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePullRequestDiffHighlighter } from "@/features/pull-requests/hooks/usePullRequestDiffHighlighter";
@@ -29,10 +28,29 @@ import {
 } from "@/features/pull-requests/lib/pull-request-diff-row-model";
 import { cn } from "@/lib/utils";
 import type { PullRequestReviewThread } from "@mcode/contracts/pull-requests";
+import {
+  HunkScrollSyncProvider,
+  hunkKeyOf,
+  HunkScroller,
+  useHunkScrollSync,
+} from "./PullRequestHunkScroller";
 import { PullRequestInlineThread } from "./PullRequestInlineThread";
 
 const DIFF_ROW_ESTIMATE_PX = 28;
 const DIFF_ROW_OVERSCAN = 3;
+/** A file header's height. It stays pinned while its file scrolls, and a jump lands below it. */
+const FILE_HEADER_PX = 36;
+/** Code columns past the longest line of a hunk, so the last character is not flush with the fade. */
+const HUNK_TAIL_CH = 4;
+
+/** Where the diff should scroll to: a file's header, or a review thread boxed under its line. */
+export interface PullRequestDiffTarget {
+  /** Distinguishes two requests for the same place, so asking again scrolls again. */
+  nonce: number;
+  path: string;
+  /** When set, the review thread to reveal below the pinned bars. */
+  threadId?: string;
+}
 
 /** Props for the single row-major pull request diff virtualizer. */
 export interface PullRequestVirtualDiffProps {
@@ -42,14 +60,23 @@ export interface PullRequestVirtualDiffProps {
   activePath: string | null;
   onToggleFile: (fileRow: PullRequestDiffFileRow) => void;
   onActivePathChange: (path: string) => void;
-  onCreateDraft: (
+  /** Absent in a single-commit comparison, where a line cannot take a new review comment. */
+  onCreateDraft?: (
     row: PullRequestDiffLineRow,
     cell: PullRequestDiffCell,
   ) => void;
-  onCreateReply: (
-    thread: PullRequestReviewThread,
-    originLineKey: string | null,
-  ) => void;
+  /** Paths the viewer marked Viewed. */
+  viewedPaths: Readonly<Record<string, true>>;
+  /** Paths whose Viewed write is still in flight; their checkbox waits. */
+  viewedPending: Readonly<Record<string, true>>;
+  /** Why the last Viewed write for a path did not save. */
+  viewedErrors: Readonly<Record<string, string>>;
+  /** No pull request snapshot to write against yet: every Viewed checkbox waits. */
+  viewedLocked: boolean;
+  onViewedChange: (path: string, viewed: boolean) => void;
+  /** Scroll request from the file tree or from Show in Code. */
+  target: PullRequestDiffTarget | null;
+  onTargetSettled: (nonce: number) => void;
   onUpdateDraft: (localId: string, body: string) => boolean;
   onRemoveDraft: (localId: string) => void;
   onTokenBytesChange: (path: string, bytes: number) => boolean;
@@ -83,89 +110,136 @@ function cellTone(cell: PullRequestDiffCell): string {
     return "bg-[var(--diff-remove-bg)] text-[var(--diff-remove-text)]";
   }
   if (cell.type === "empty") return "bg-hover/[0.04] text-muted";
-  if (cell.type === "metadata") return "bg-page/75 text-muted dark:bg-hover";
+  if (cell.type === "metadata") return "bg-[var(--diff-band)] text-muted";
   return "text-ink/75 hover:bg-hover/[0.08]";
 }
 
-function FileRow({
+function splitPath(path: string): { name: string; folder: string } {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? { name: path, folder: "" } : { name: path.slice(slash + 1), folder: path.slice(0, slash + 1) };
+}
+
+/** A file's Viewed checkbox. It waits while its write is in flight, and says so when the write did not save. */
+function ViewedControl({
+  path,
+  viewed,
+  pending,
+  error,
+  onChange,
+}: {
+  path: string;
+  viewed: boolean;
+  pending: boolean;
+  error: string | undefined;
+  onChange: (path: string, viewed: boolean) => void;
+}) {
+  return (
+    <>
+      {error ? (
+        <span role="alert" className="max-w-56 shrink-0 text-fade text-caption text-destructive">
+          Not saved: {error}
+        </span>
+      ) : null}
+      <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs text-muted hover:text-ink">
+        <Checkbox
+          aria-label={`Viewed ${path}`}
+          checked={viewed}
+          disabled={pending}
+          onCheckedChange={(next) => onChange(path, next === true)}
+        />
+        <span aria-hidden>Viewed</span>
+      </label>
+    </>
+  );
+}
+
+function FileHeader({
   row,
   active,
   focusActive,
+  viewed,
+  viewedPending,
+  viewedError,
   onToggle,
+  onViewedChange,
   onFocusActive,
   onMoveFocus,
 }: {
   row: PullRequestDiffFileRow;
   active: boolean;
   focusActive: boolean;
+  viewed: boolean;
+  viewedPending: boolean;
+  viewedError: string | undefined;
   onToggle: (row: PullRequestDiffFileRow) => void;
+  onViewedChange: (path: string, viewed: boolean) => void;
   onFocusActive: (key: string) => void;
   onMoveFocus: (key: string, delta: -1 | 1) => void;
 }) {
+  const { name, folder } = splitPath(row.file.path);
+  const threads = row.threadCount + row.draftCount;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      aria-expanded={row.expanded}
-      data-diff-focus-key={row.key}
-      tabIndex={focusActive ? 0 : -1}
+    <div
+      data-file-header={row.file.path}
       className={cn(
-        "h-10 w-full justify-start rounded-none border-y border-border/35 bg-background/75 px-3 text-left font-normal hover:bg-hover/30",
+        "flex items-center gap-2.5 border-y border-border/35 bg-background pr-3 text-xs hover:bg-hover/30",
         active && "bg-hover/50",
       )}
-      onFocus={() => onFocusActive(row.key)}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-        event.preventDefault();
-        onMoveFocus(row.key, event.key === "ArrowDown" ? 1 : -1);
-      }}
-      onClick={() => onToggle(row)}
+      style={{ height: FILE_HEADER_PX }}
     >
-      {row.expanded ? (
-        <ChevronDown
-          size={13}
-          aria-hidden
-          className="shrink-0 text-muted"
-        />
-      ) : (
-        <ChevronRight
-          size={13}
-          aria-hidden
-          className="shrink-0 text-muted"
-        />
-      )}
-      <FileTypeIcon filePath={row.file.path} size={14} className="shrink-0" />
-      <span className="min-w-0 flex-1 text-fade font-mono text-xs text-ink/90">
-        {row.file.path}
-      </span>
-      {row.file.previousPath && (
-        <span className="hidden max-w-56 text-fade font-mono text-xs text-muted lg:inline">
-          from {row.file.previousPath}
-        </span>
-      )}
-      <Badge
+      <Button
+        type="button"
         variant="ghost"
-        size="compact"
-        className="shrink-0 capitalize text-muted"
+        aria-expanded={row.expanded}
+        aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.file.path}`}
+        data-diff-focus-key={row.key}
+        tabIndex={focusActive ? 0 : -1}
+        className="h-full min-w-0 flex-1 justify-start gap-2 rounded-none bg-transparent px-3 text-left text-xs font-normal hover:bg-transparent"
+        onFocus={() => onFocusActive(row.key)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          onMoveFocus(row.key, event.key === "ArrowDown" ? 1 : -1);
+        }}
+        onClick={() => onToggle(row)}
       >
-        {row.file.changeType}
-      </Badge>
-      {row.file.additions > 0 ? (
-        <span className="shrink-0 font-mono text-xs tabular-nums text-[var(--diff-add-strong)]">
-          +{row.file.additions}
+        {row.expanded ? (
+          <ChevronDown size={14} aria-hidden className="shrink-0 text-muted" />
+        ) : (
+          <ChevronRight size={14} aria-hidden className="shrink-0 text-muted" />
+        )}
+        <FileTypeIcon filePath={row.file.path} size={14} className="shrink-0" />
+        <span className="min-w-0 shrink-0 font-mono font-medium text-ink">{name}</span>
+        <span className="min-w-0 flex-1 text-fade font-mono text-caption text-muted">
+          {folder}
+          {row.file.previousPath ? ` (from ${row.file.previousPath})` : ""}
+        </span>
+      </Button>
+      {threads > 0 ? (
+        <span
+          aria-label={`${threads} review ${threads === 1 ? "thread" : "threads"}`}
+          className="inline-flex shrink-0 items-center gap-1 font-mono text-caption tabular-nums text-muted"
+        >
+          <MessageSquare size={12} aria-hidden />
+          {threads}
         </span>
       ) : null}
-      {row.file.deletions > 0 ? (
-        <span className="shrink-0 font-mono text-xs tabular-nums text-[var(--diff-remove-strong)]">
-          −{row.file.deletions}
-        </span>
-      ) : null}
-      {(row.threadCount > 0 || row.draftCount > 0) && (
-        <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
-          {row.threadCount + row.draftCount} notes
-        </span>
-      )}
-    </Button>
+      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-caption tabular-nums">
+        {row.file.deletions > 0 ? (
+          <span className="text-[var(--diff-remove-strong)]">−{row.file.deletions}</span>
+        ) : null}
+        {row.file.additions > 0 ? (
+          <span className="text-[var(--diff-add-strong)]">+{row.file.additions}</span>
+        ) : null}
+      </span>
+      <ViewedControl
+        path={row.file.path}
+        viewed={viewed}
+        pending={viewedPending}
+        error={viewedError}
+        onChange={onViewedChange}
+      />
+    </div>
   );
 }
 
@@ -177,13 +251,15 @@ interface DiffCellProps {
   semanticRole: "gridcell" | "group";
   tokens: ReturnType<typeof usePullRequestDiffHighlighter>["getLineTokens"];
   truncated: boolean;
+  /** Columns of the longest line in this cell's hunk, so every row of the hunk scrolls the same distance. */
+  hunkChars: number;
   onActivate: (row: PullRequestDiffLineRow, cell: PullRequestDiffCell) => void;
   onKeyDown: (
     event: KeyboardEvent<HTMLDivElement>,
     row: PullRequestDiffLineRow,
     cell: PullRequestDiffCell,
   ) => void;
-  onCreateDraft: (
+  onCreateDraft?: (
     row: PullRequestDiffLineRow,
     cell: PullRequestDiffCell,
   ) => void;
@@ -213,7 +289,7 @@ function DiffCellDraftAction({
 }: Pick<DiffCellProps, "row" | "cell" | "active" | "onCreateDraft"> & {
   lineLabel: string;
 }) {
-  if (cell.lineNumber === null || cell.type === "metadata") return null;
+  if (!onCreateDraft || cell.lineNumber === null || cell.type === "metadata") return null;
 
   return (
     <Button
@@ -240,22 +316,37 @@ function DiffCellContent({
   cell,
   tokenSpans,
   trailingText,
-}: Pick<DiffCellProps, "cell"> & {
+  hunkKey,
+  hunkChars,
+}: Pick<DiffCellProps, "cell" | "hunkChars"> & {
   tokenSpans: ReturnType<DiffCellProps["tokens"]>;
   trailingText: string;
+  hunkKey: string;
 }) {
   return (
-    <code className="min-w-0 flex-1 whitespace-pre px-2 py-1 leading-5">
-      {tokenSpans
-        ? tokenSpans.map((token, index) => (
-            <span key={`${token.content}:${index}`} style={{ color: token.color }}>
-              {token.content}
-            </span>
-          ))
-        : cell.content}
-      {trailingText}
-    </code>
+    <HunkScroller hunkKey={hunkKey}>
+      <code
+        className="block whitespace-pre px-2 py-1 leading-5"
+        style={{ width: `${hunkChars + HUNK_TAIL_CH}ch`, minWidth: "100%" }}
+      >
+        {tokenSpans
+          ? tokenSpans.map((token, index) => (
+              <span key={`${token.content}:${index}`} style={{ color: token.color }}>
+                {token.content}
+              </span>
+            ))
+          : cell.content}
+        {trailingText}
+      </code>
+    </HunkScroller>
   );
+}
+
+/** A bar at the gutter edge marks which side of the change a color band belongs to. */
+function cellEdge(cell: PullRequestDiffCell): string {
+  if (cell.type === "add") return "shadow-[inset_3px_0_var(--diff-add-gutter)]";
+  if (cell.type === "remove") return "shadow-[inset_3px_0_var(--diff-remove-gutter)]";
+  return "";
 }
 
 const DiffCell = memo(function DiffCell({
@@ -266,6 +357,7 @@ const DiffCell = memo(function DiffCell({
   semanticRole,
   tokens: getTokens,
   truncated,
+  hunkChars,
   onActivate,
   onKeyDown,
   onCreateDraft,
@@ -282,7 +374,7 @@ const DiffCell = memo(function DiffCell({
     <div
       role={semanticRole}
       aria-label={`${change.label ? `${change.label} ` : ""}${lineLabel}: ${cell.content}`}
-      aria-keyshortcuts="C"
+      aria-keyshortcuts={onCreateDraft ? "C" : undefined}
       data-line-key={cell.key}
       data-diff-focus-key={cell.key}
       data-line-side={cell.side}
@@ -290,6 +382,7 @@ const DiffCell = memo(function DiffCell({
       className={cn(
         "group/cell relative flex min-h-7 min-w-0 items-stretch font-code text-xs outline-none",
         cellTone(cell),
+        cellEdge(cell),
         split && "min-w-0 flex-1",
         active && "ring-1 ring-inset ring-primary/70",
       )}
@@ -316,6 +409,8 @@ const DiffCell = memo(function DiffCell({
         cell={cell}
         tokenSpans={tokenSpans}
         trailingText={trailingText}
+        hunkKey={hunkKeyOf(row)}
+        hunkChars={hunkChars}
       />
     </div>
   );
@@ -350,7 +445,7 @@ function estimateDiffRowSize(
   if (!row) return DIFF_ROW_ESTIMATE_PX;
   switch (row.kind) {
     case "file":
-      return 40;
+      return FILE_HEADER_PX;
     case "inline":
       return 160;
     case "notice":
@@ -368,7 +463,7 @@ function draftCommentShortcut(
   cell: PullRequestDiffCell,
   onCreateDraft: DiffCellProps["onCreateDraft"],
 ): boolean {
-  if (event.key.toLowerCase() !== "c") return false;
+  if (!onCreateDraft || event.key.toLowerCase() !== "c") return false;
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
   event.preventDefault();
   onCreateDraft(row, cell);
@@ -397,6 +492,101 @@ function hunkFocusTarget(
   return null;
 }
 
+/** The longest line, in characters, of each hunk, so every row of a hunk is the same scrollable width. */
+function longestLinePerHunk(rows: readonly PullRequestDiffRow[]): Map<string, number> {
+  const longest = new Map<string, number>();
+  for (const row of rows) {
+    if (row.kind !== "line") continue;
+    const key = hunkKeyOf(row);
+    const length = Math.max(row.leftContent.length, row.rightContent.length);
+    if (length > (longest.get(key) ?? 0)) longest.set(key, length);
+  }
+  return longest;
+}
+
+function rightLineKey(path: string, lineNumber: number): string {
+  return `${path}\u0000${lineNumber}`;
+}
+
+/** The new-file text of every changed or context line in the loaded rows, to show what a suggestion replaces. */
+function rightSideLines(rows: readonly PullRequestDiffRow[]): Map<string, string> {
+  const lines = new Map<string, string>();
+  for (const row of rows) {
+    if (row.kind !== "line" || row.rightLineNumber === null) continue;
+    if (row.rightType !== "add" && row.rightType !== "context") continue;
+    lines.set(rightLineKey(row.path, row.rightLineNumber), row.rightContent);
+  }
+  return lines;
+}
+
+/** The lines a thread's suggested change replaces, or null when the diff does not hold every one of them. */
+function removedLinesOf(
+  thread: PullRequestReviewThread,
+  lines: ReadonlyMap<string, string>,
+): readonly string[] | null {
+  if (thread.side !== "right" || thread.line === null) return null;
+  const first = thread.startLine ?? thread.line;
+  const removed: string[] = [];
+  for (let number = first; number <= thread.line; number += 1) {
+    const text = lines.get(rightLineKey(thread.path, number));
+    if (text === undefined) return null;
+    removed.push(text);
+  }
+  return removed;
+}
+
+function threadRowIndex(rows: readonly PullRequestDiffRow[], threadId: string): number {
+  return rows.findIndex(
+    (row) => row.kind === "inline" && row.threads.some((thread) => thread.providerNodeId === threadId),
+  );
+}
+
+function fileRowIndex(rows: readonly PullRequestDiffRow[], path: string): number {
+  return rows.findIndex((row) => row.kind === "file" && row.file.path === path);
+}
+
+/** The file's patch is still on its way, so a thread under its lines cannot be placed yet. */
+function patchPending(row: PullRequestDiffRow | undefined): boolean {
+  return row?.kind === "file" && (row.patchState === "idle" || row.patchState === "loading");
+}
+
+function HunkBand({ hiddenLineCount }: { hiddenLineCount: number }) {
+  if (hiddenLineCount <= 0) return <div aria-hidden className="h-0 overflow-hidden" />;
+  return (
+    <div className="flex select-none items-center bg-[var(--diff-band)] px-3 py-1 font-mono text-caption tabular-nums text-muted">
+      {hiddenLineCount} unchanged line{hiddenLineCount === 1 ? "" : "s"}
+    </div>
+  );
+}
+
+function PatchNotice({
+  row,
+  onReloadPatch,
+}: {
+  row: Extract<PullRequestDiffRow, { kind: "notice" }>;
+  onReloadPatch: (path: string) => void;
+}) {
+  const reloadable = row.state === "evicted" || row.state === "error";
+  return (
+    <div className="flex items-center gap-2 bg-background/45 px-4 py-2 text-xs text-muted">
+      <p role="status" className="min-w-0 flex-1">
+        {row.message}
+      </p>
+      {reloadable && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          className="shrink-0 rounded-none"
+          onClick={() => onReloadPatch(row.path)}
+        >
+          {row.state === "error" ? "Retry patch" : "Load patch again"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function PullRequestVirtualDiffComponent({
   rows,
   mode,
@@ -405,7 +595,13 @@ function PullRequestVirtualDiffComponent({
   onToggleFile,
   onActivePathChange,
   onCreateDraft,
-  onCreateReply,
+  viewedPaths,
+  viewedPending,
+  viewedErrors,
+  viewedLocked,
+  onViewedChange,
+  target,
+  onTargetSettled,
   onUpdateDraft,
   onRemoveDraft,
   onTokenBytesChange,
@@ -413,7 +609,33 @@ function PullRequestVirtualDiffComponent({
   onVisiblePathsChange,
 }: PullRequestVirtualDiffProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const hunkScrollSync = useHunkScrollSync(viewportRef);
   const effectiveMode = isNarrow ? "unified" : mode;
+  const stickyIndexes = useMemo(
+    () => rows.flatMap((row, index) => (row.kind === "file" ? [index] : [])),
+    [rows],
+  );
+  const hunkChars = useMemo(() => longestLinePerHunk(rows), [rows]);
+  const removedLines = useMemo(() => rightSideLines(rows), [rows]);
+  const getRemovedLines = useCallback(
+    (thread: PullRequestReviewThread) => removedLinesOf(thread, removedLines),
+    [removedLines],
+  );
+  const activeStickyRef = useRef(-1);
+  const rangeExtractor = useCallback(
+    (range: { startIndex: number; endIndex: number; overscan: number; count: number }): number[] => {
+      // The file whose header is pinned must stay mounted however far its rows have scrolled out of range.
+      const pinned = [...stickyIndexes].reverse().find((index) => range.startIndex >= index) ?? -1;
+      activeStickyRef.current = pinned;
+      const indexes = new Set<number>();
+      const first = Math.max(range.startIndex - range.overscan, 0);
+      const last = Math.min(range.endIndex + range.overscan, range.count - 1);
+      for (let index = first; index <= last; index += 1) indexes.add(index);
+      if (pinned >= 0) indexes.add(pinned);
+      return [...indexes].sort((left, right) => left - right);
+    },
+    [stickyIndexes],
+  );
   const focusableKeys = useMemo(() => {
     const keys: string[] = [];
     for (const row of rows) {
@@ -432,6 +654,9 @@ function PullRequestVirtualDiffComponent({
     estimateSize: (index) => estimateDiffRowSize(rows[index], effectiveMode),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: DIFF_ROW_OVERSCAN,
+    // A jump to a thread or a header lands below the pinned file header, not under it.
+    scrollPaddingStart: FILE_HEADER_PX,
+    rangeExtractor,
     useFlushSync: false,
   });
   const virtualItems = virtualizer.getVirtualItems();
@@ -550,6 +775,45 @@ function PullRequestVirtualDiffComponent({
     [cellRowIndex, rows, virtualizer],
   );
 
+  const scrollToFile = useCallback(
+    (index: number): void => {
+      // A header scrolls to the very top, where it pins; the padding above is for what sits under a header.
+      const offset = virtualizer.getOffsetForIndex(index, "start");
+      if (offset) virtualizer.scrollToOffset(offset[0] + FILE_HEADER_PX);
+      else virtualizer.scrollToIndex(index, { align: "start" });
+    },
+    [virtualizer],
+  );
+
+  useEffect(() => {
+    if (!target) return;
+    const fileIndex = fileRowIndex(rows, target.path);
+    if (fileIndex < 0) return;
+    if (!target.threadId) {
+      scrollToFile(fileIndex);
+      onTargetSettled(target.nonce);
+      return;
+    }
+    const fileRow = rows[fileIndex];
+    if (fileRow?.kind !== "file" || !fileRow.expanded) return;
+    const threadIndex = threadRowIndex(rows, target.threadId);
+    if (threadIndex < 0 && patchPending(fileRow)) return;
+    if (threadIndex < 0) {
+      scrollToFile(fileIndex);
+      onTargetSettled(target.nonce);
+      return;
+    }
+    virtualizer.scrollToIndex(threadIndex, { align: "start" });
+    onTargetSettled(target.nonce);
+    const threadId = target.threadId;
+    requestAnimationFrame(() => {
+      const nodes = viewportRef.current?.querySelectorAll<HTMLElement>("[data-provider-node-id]");
+      const node = nodes ? [...nodes].find((candidate) => candidate.dataset.providerNodeId === threadId) : undefined;
+      node?.setAttribute("tabindex", "-1");
+      node?.focus({ preventScroll: true });
+    });
+  }, [onTargetSettled, rows, scrollToFile, target, virtualizer]);
+
   const moveFocus = useCallback(
     (focusKey: string, delta: -1 | 1): void => {
       const currentIndex = focusableKeys.indexOf(focusKey);
@@ -597,56 +861,36 @@ function PullRequestVirtualDiffComponent({
   const renderRow = (row: PullRequestDiffRow): ReactNode => {
     if (row.kind === "file") {
       return gridCell(
-        <FileRow
+        <FileHeader
           row={row}
           active={row.file.path === activePath}
           focusActive={activeFocusKey === row.key}
+          viewed={Boolean(viewedPaths[row.file.path])}
+          viewedPending={viewedLocked || Boolean(viewedPending[row.file.path])}
+          viewedError={viewedErrors[row.file.path]}
           onToggle={onToggleFile}
+          onViewedChange={onViewedChange}
           onFocusActive={setActiveFocusKey}
           onMoveFocus={moveFocus}
         />,
       );
     }
-    if (row.kind === "hunk") {
-      return gridCell(
-        row.hiddenLineCount > 0 ? (
-          <HunkSeparator hiddenLineCount={row.hiddenLineCount} />
-        ) : (
-          <div aria-hidden className="h-0 overflow-hidden" />
-        ),
-      );
-    }
+    if (row.kind === "hunk") return gridCell(<HunkBand hiddenLineCount={row.hiddenLineCount} />);
     if (row.kind === "notice") {
-      return gridCell(
-        <div className="flex items-center gap-2 bg-background/45 px-4 py-2 text-xs text-muted">
-          <p role="status" className="min-w-0 flex-1">
-            {row.message}
-          </p>
-          {(row.state === "evicted" || row.state === "error") && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="compact"
-              className="shrink-0 rounded-none"
-              onClick={() => onReloadPatch(row.path)}
-            >
-              {row.state === "error" ? "Retry patch" : "Load patch again"}
-            </Button>
-          )}
-        </div>,
-      );
+      return gridCell(<PatchNotice row={row} onReloadPatch={onReloadPatch} />);
     }
     if (row.kind === "inline") {
       return gridCell(
         <PullRequestInlineThread
           row={row}
-          onCreateReply={onCreateReply}
+          getRemovedLines={getRemovedLines}
           onUpdateDraft={onUpdateDraft}
           onRemoveDraft={onRemoveDraft}
           onRestoreFocus={focusItem}
         />,
       );
     }
+    const rowHunkChars = hunkChars.get(hunkKeyOf(row)) ?? 0;
     if (effectiveMode === "split") {
       const left = getPullRequestDiffCell(row, "left");
       const right = getPullRequestDiffCell(row, "right");
@@ -660,6 +904,7 @@ function PullRequestVirtualDiffComponent({
             semanticRole="gridcell"
             tokens={highlighted.getLineTokens}
             truncated={highlighted.truncatedLineKeys.has(left.key)}
+            hunkChars={rowHunkChars}
             onActivate={activateCell}
             onKeyDown={handleLineKeyDown}
             onCreateDraft={onCreateDraft}
@@ -672,6 +917,7 @@ function PullRequestVirtualDiffComponent({
             semanticRole="gridcell"
             tokens={highlighted.getLineTokens}
             truncated={highlighted.truncatedLineKeys.has(right.key)}
+            hunkChars={rowHunkChars}
             onActivate={activateCell}
             onKeyDown={handleLineKeyDown}
             onCreateDraft={onCreateDraft}
@@ -691,6 +937,7 @@ function PullRequestVirtualDiffComponent({
             semanticRole="group"
             tokens={highlighted.getLineTokens}
             truncated={highlighted.truncatedLineKeys.has(cell.key)}
+            hunkChars={rowHunkChars}
             onActivate={activateCell}
             onKeyDown={handleLineKeyDown}
             onCreateDraft={onCreateDraft}
@@ -713,6 +960,7 @@ function PullRequestVirtualDiffComponent({
           Split view needs a wider pane. Showing unified diff.
         </p>
       )}
+      <HunkScrollSyncProvider value={hunkScrollSync}>
       <ScrollArea
         className="min-h-0 flex-1"
         viewportRef={viewportRef}
@@ -743,7 +991,7 @@ function PullRequestVirtualDiffComponent({
             aria-label="Pull request diff"
             aria-rowcount={rows.length}
             aria-colcount={effectiveMode === "split" ? 2 : 1}
-            className="relative min-w-full w-max"
+            className="relative w-full"
             style={{
               height: virtualizer.getTotalSize(),
               contain: "layout paint style",
@@ -752,6 +1000,7 @@ function PullRequestVirtualDiffComponent({
             {virtualItems.map((virtualItem) => {
               const row = rows[virtualItem.index];
               if (!row) return null;
+              const pinned = virtualItem.index === activeStickyRef.current;
               return (
                 <div
                   key={virtualItem.key}
@@ -764,11 +1013,13 @@ function PullRequestVirtualDiffComponent({
                   aria-rowindex={virtualItem.index + 1}
                   data-index={virtualItem.index}
                   data-row-key={row.key}
+                  data-pinned={pinned ? "true" : undefined}
                   className={cn(
-                    "absolute left-0 top-0 min-w-full",
+                    "left-0 top-0 w-full",
+                    pinned ? "sticky z-(--layer-sticky)" : "absolute",
                     effectiveMode === "split" && row.kind === "line" && "flex",
                   )}
-                  style={{ transform: `translateY(${virtualItem.start}px)` }}
+                  style={pinned ? undefined : { transform: `translateY(${virtualItem.start}px)` }}
                 >
                   {renderRow(row)}
                 </div>
@@ -777,6 +1028,7 @@ function PullRequestVirtualDiffComponent({
           </div>
         )}
       </ScrollArea>
+      </HunkScrollSyncProvider>
     </div>
   );
 }

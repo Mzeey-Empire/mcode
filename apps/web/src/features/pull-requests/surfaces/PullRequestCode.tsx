@@ -1,4 +1,11 @@
-import type { PullRequestBoundedDataMarker, PullRequestDetail, PullRequestIdentity, PullRequestReviewThread } from "@mcode/contracts/pull-requests";
+import type {
+  PullRequestBoundedDataMarker,
+  PullRequestCommit,
+  PullRequestDetail,
+  PullRequestFile,
+  PullRequestIdentity,
+  PullRequestReviewThread,
+} from "@mcode/contracts/pull-requests";
 import {
   useCallback,
   useEffect,
@@ -6,52 +13,42 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type ReactNode,
-  type RefObject,
   type SetStateAction,
 } from "react";
-import {
-  TextAlignJustify,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Columns2,
-  Files,
-  GitBranch,
-} from "lucide-react";
-import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { PanelLeft } from "lucide-react";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useElementWidth } from "@/hooks/useElementWidth";
 import {
   selectPullRequestCodeCore,
   selectPullRequestCodeView,
 } from "@/features/pull-requests/state/pull-request-code-selectors";
 import {
-  getPullRequestCodeSnapshotKey,
-  getPullRequestPatchKey,
   usePullRequestCodeStore,
-  type PullRequestCodeStoreState,
 } from "@/features/pull-requests/state/pullRequestCodeStore";
+import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
+import {
+  usePullRequestCommitsStore,
+} from "@/features/pull-requests/state/pullRequestCommitsStore";
 import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { usePullRequestFileTreeStore } from "@/features/pull-requests/state/pullRequestFileTreeStore";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
+import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { cn } from "@/lib/utils";
-import { SHEET_MOUNT_FADE_CLASS, SHEET_SURFACE_CLASS } from "@/components/ui/overlay-surface";
 import { useShallow } from "zustand/shallow";
-import { PullRequestChangedFilesPane } from "./PullRequestChangedFilesPane";
+import { PullRequestCodeFileTree } from "./PullRequestCodeFileTree";
+import { PullRequestCommitPicker } from "./PullRequestCommitPicker";
 import { PullRequestDiffViewport } from "./PullRequestDiffViewport";
-import { type PullRequestCodeRevealRequest, usePullRequestCodeReveal } from "./usePullRequestCodeReveal";
-
-const FILES_PANEL_MIN_WIDTH = 280;
-const FILES_PANEL_DEFAULT_WIDTH = 360;
-const FILES_PANEL_WIDE_WIDTH = 520;
-const DIFF_VIEWPORT_MIN_WIDTH = 520;
-const DOCKED_FILES_MIN_WIDTH = FILES_PANEL_MIN_WIDTH + DIFF_VIEWPORT_MIN_WIDTH;
-const FLOATING_FILES_PANEL_EDGE_GAP = 48;
-const FLOATING_FILES_PANEL_FLOOR = 220;
+import type { PullRequestDetailPlacement } from "./PullRequestDetailToolbar";
+import { pullRequestMutationExpected } from "./PullRequestMutationError";
+import type { PullRequestDiffTarget } from "./PullRequestVirtualDiff";
+import {
+  PullRequestCodeThreadProvider,
+  type PullRequestCodeThreadContextValue,
+} from "./pullRequestCodeThreadContext";
 
 interface ReviewThreadPaginationRun {
   generation: number | null;
@@ -213,8 +210,11 @@ export interface PullRequestCodeProps {
   isNarrow: boolean;
   transport?: PullRequestTransport;
   detail: PullRequestDetail;
-  /** A file another tab asked Code to show, such as a Timeline line comment's file. */
-  reveal?: PullRequestCodeRevealRequest;
+  /** Where the pull request is shown. The file tree starts shown on the screen and hidden in the panel. */
+  placement?: PullRequestDetailPlacement;
+  mutationTransport?: PullRequestMutationTransport;
+  onRefresh?: () => Promise<boolean> | boolean;
+  onSendToAgent?: PullRequestCodeThreadContextValue["onSendToAgent"];
 }
 
 function boundedFilesMessage(marker: PullRequestBoundedDataMarker): string {
@@ -234,118 +234,68 @@ function boundedFilesMessage(marker: PullRequestBoundedDataMarker): string {
 }
 
 type PullRequestCodeState = ReturnType<typeof selectPullRequestCodeCore>;
-type PullRequestCodeView = ReturnType<typeof selectPullRequestCodeView>;
 
-interface PullRequestCodeToolbarProps {
-  detail: PullRequestDetail;
-  code: PullRequestCodeState;
-  view: PullRequestCodeView;
-  filesDocked: boolean;
-  allFilesExpanded: boolean;
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function PullRequestCodeToolbar({
-  detail,
-  code,
-  view,
-  filesDocked,
-  allFilesExpanded,
-}: PullRequestCodeToolbarProps) {
-  const toggleTree = (): void => {
-    usePullRequestCodeStore
-      .getState()
-      .setFileTreeVisible(!view.fileTreeVisible);
-  };
-  const toggleViewMode = (): void => {
-    usePullRequestCodeStore
-      .getState()
-      .setViewMode(view.viewMode === "unified" ? "split" : "unified");
-  };
-  const toggleExpanded = (): void => {
-    const store = usePullRequestCodeStore.getState();
-    if (allFilesExpanded) {
-      store.collapseAll();
-      return;
-    }
-    store.expandAll(code.files.map((file) => file.path));
-  };
+interface PullRequestCodeBarProps {
+  placement: PullRequestDetailPlacement;
+  treeVisible: boolean;
+  selectedOid: string | null;
+  selectedCommit: PullRequestCommit | null;
+  changedFiles: number;
+  viewedCount: number;
+  totalFiles: number;
+  onSelectCommit: (commitOid: string | null) => void;
+}
 
+/**
+ * The bar pinned above the diff: the file-tree toggle, the comparison picker, what the picked commit changes, and how
+ * much of the pull request the viewer has marked Viewed. All commits has no stat of its own, because the pull request
+ * header already states it.
+ */
+function PullRequestCodeBar({
+  placement,
+  treeVisible,
+  selectedOid,
+  selectedCommit,
+  changedFiles,
+  viewedCount,
+  totalFiles,
+  onSelectCommit,
+}: PullRequestCodeBarProps) {
+  const commitFiles = selectedCommit?.changedFiles ?? null;
   return (
     <div
-      data-testid="pull-request-code-toolbar"
-      data-layout={filesDocked ? "wide" : "compact"}
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-border/35 bg-page px-3"
+      data-testid="pull-request-code-bar"
+      className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border/35 bg-background px-3"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-xs text-muted">
-        <GitBranch size={14} aria-hidden className="shrink-0" />
-        <span className="min-w-0 text-fade text-ink/80">
-          {detail.head.name}
-        </span>
-        <ChevronRight
-          size={13}
-          aria-hidden
-          className="shrink-0 text-muted/55"
-        />
-        <span className="min-w-0 text-fade">{detail.base.name}</span>
-      </div>
-
-      <div
-        data-testid={!filesDocked ? "pull-request-code-actions-row" : undefined}
-        className="ml-auto flex shrink-0 items-center justify-end gap-1"
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-compact"
+        className={cn("rounded-md text-muted", treeVisible && "bg-hover/60 text-ink")}
+        aria-label={treeVisible ? "Hide file tree" : "Show file tree"}
+        aria-pressed={treeVisible}
+        onClick={() => usePullRequestFileTreeStore.getState().toggle(placement)}
       >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-compact"
-          className={cn(
-            "rounded-md text-muted",
-            view.fileTreeVisible && "bg-hover/60 text-ink",
-          )}
-          aria-label={
-            view.fileTreeVisible ? "Hide changed files" : "Show changed files"
-          }
-          aria-pressed={view.fileTreeVisible}
-          onClick={toggleTree}
+        <PanelLeft size={14} aria-hidden />
+      </Button>
+      <PullRequestCommitPicker selectedOid={selectedOid} changedFiles={changedFiles} onSelect={onSelectCommit} />
+      {selectedCommit ? (
+        <span
+          data-testid="pull-request-code-commit-stat"
+          className="inline-flex shrink-0 items-center gap-1.5 font-mono text-caption tabular-nums text-muted"
         >
-          <Files size={13} aria-hidden />
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-compact"
-          aria-label={
-            view.viewMode === "unified"
-              ? "Use split diff layout"
-              : "Use unified diff layout"
-          }
-          className="rounded-md text-muted"
-          onClick={toggleViewMode}
-        >
-          {view.viewMode === "unified" ? (
-            <Columns2 size={13} aria-hidden />
-          ) : (
-            <TextAlignJustify size={13} aria-hidden />
-          )}
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-compact"
-          className="rounded-md text-muted"
-          aria-label={
-            allFilesExpanded ? "Collapse all file diffs" : "Expand all file diffs"
-          }
-          onClick={toggleExpanded}
-        >
-          {allFilesExpanded ? (
-            <ChevronsDownUp size={13} aria-hidden />
-          ) : (
-            <ChevronsUpDown size={13} aria-hidden />
-          )}
-        </Button>
-      </div>
+          {commitFiles === null ? null : plural(commitFiles, "file")}
+          <span className="text-[var(--diff-add-strong)]">+{selectedCommit.additions}</span>
+          <span className="text-[var(--diff-remove-strong)]">−{selectedCommit.deletions}</span>
+        </span>
+      ) : null}
+      <span className="ml-auto shrink-0 text-caption tabular-nums text-muted">
+        {viewedCount} of {totalFiles} viewed
+      </span>
     </div>
   );
 }
@@ -354,11 +304,7 @@ function PullRequestFilesErrorNotice({
   error,
   transport,
 }: {
-  error: PullRequestCodeState["filesLane"] extends infer Lane
-    ? Lane extends { error: infer Error }
-      ? Error
-      : never
-    : never;
+  error: NonNullable<PullRequestCodeState["filesLane"]>["error"] | null;
   transport?: PullRequestTransport;
 }) {
   if (!error) return null;
@@ -398,103 +344,6 @@ function PullRequestCommentsPaginationNotice({ stalled }: { stalled: boolean }) 
   );
 }
 
-interface PullRequestCodeDiffBodyProps {
-  code: PullRequestCodeState;
-  view: PullRequestCodeView;
-  snapshotIdentity: PullRequestIdentity;
-  identityKey: string;
-  baseOid: string;
-  headOid: string;
-  reviewThreads: readonly PullRequestReviewThread[];
-  commentsComplete: boolean;
-  commentsBounded: PullRequestBoundedDataMarker | null;
-  isNarrow: boolean;
-  transport?: PullRequestTransport;
-  readyEmptyFileView: boolean;
-  hasOrphanContext: boolean;
-}
-
-function PullRequestCodeDiffBody({
-  code,
-  view,
-  snapshotIdentity,
-  identityKey,
-  baseOid,
-  headOid,
-  reviewThreads,
-  commentsComplete,
-  commentsBounded,
-  isNarrow,
-  transport,
-  readyEmptyFileView,
-  hasOrphanContext,
-}: PullRequestCodeDiffBodyProps) {
-  const initialLoading =
-    !code.entry ||
-    (code.filesLane?.status === "loading" && code.filesLane.fetchedAt === null);
-  if (initialLoading) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-muted">
-        <Spinner size={12} aria-hidden />
-        <span role="status">Loading changed files</span>
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {readyEmptyFileView && (
-        <div
-          className={cn(
-            "flex items-center justify-center px-6 text-center",
-            hasOrphanContext ? "shrink-0 py-4" : "min-h-0 flex-1",
-          )}
-        >
-          <div>
-            <span
-              aria-hidden
-              className="font-mono text-xl text-muted/40"
-            >
-              ∅
-            </span>
-            <p role="status" className="mt-1 text-xs text-muted">
-              No changed files match this view.
-            </p>
-          </div>
-        </div>
-      )}
-      {(!readyEmptyFileView || hasOrphanContext) && (
-        <PullRequestDiffViewport
-          identity={snapshotIdentity}
-          identityKey={identityKey}
-          baseOid={baseOid}
-          headOid={headOid}
-          files={code.files}
-          reviewThreads={reviewThreads}
-          commentsComplete={commentsComplete}
-          commentsBounded={commentsBounded}
-          activePath={view.activePath}
-          isNarrow={isNarrow}
-          transport={transport}
-          onActivePathChange={(path) =>
-            usePullRequestCodeStore.getState().setActivePath(path)
-          }
-        />
-      )}
-    </>
-  );
-}
-
-interface PullRequestCodeFilesFooterProps {
-  code: PullRequestCodeState;
-  view: PullRequestCodeView;
-  filesDocked: boolean;
-  filesPanelWidth: number;
-  floatingFilesPanelMaxWidth: number;
-  filtersActive: boolean;
-  transport?: PullRequestTransport;
-}
-
 function PullRequestFilesBoundedNotice({
   boundedData,
 }: {
@@ -513,203 +362,129 @@ function PullRequestFilesBoundedNotice({
 }
 
 function PullRequestFilesMoreControl({
-  code,
-  view,
+  loaded,
   lane,
-  filesDocked,
-  filesPanelWidth,
-  floatingFilesPanelMaxWidth,
-  filtersActive,
   transport,
-}: PullRequestCodeFilesFooterProps & {
+}: {
+  loaded: number;
   lane: NonNullable<PullRequestCodeState["filesLane"]>;
+  transport?: PullRequestTransport;
 }) {
   if (!lane.nextCursor) return null;
-  const floatingPanelOpen = !filesDocked && view.fileTreeVisible;
-  const marginRight = floatingPanelOpen
-    ? Math.min(filesPanelWidth, floatingFilesPanelMaxWidth)
-    : undefined;
-  const message = filtersActive
-    ? `${code.files.length} matching files loaded. More results remain.`
-    : `${code.files.length} changed files loaded.`;
-  const label = filtersActive ? "Search remaining files" : "Load more files";
-  const loadNextPage = (): void => {
-    const store = usePullRequestCodeStore.getState();
-    if (filtersActive) {
-      void store.loadAllFiles(transport);
-      return;
-    }
-    void store.loadFiles({ append: true, transport });
-  };
-
   return (
-    <div
-      className="flex min-h-8 shrink-0 items-center gap-2 bg-background px-3 text-xs text-muted"
-      style={marginRight === undefined ? undefined : { marginRight }}
-    >
-      <span className="min-w-0 flex-1 text-fade">{message}</span>
+    <div className="flex min-h-8 shrink-0 items-center gap-2 bg-background px-3 text-xs text-muted">
+      <span className="min-w-0 flex-1 text-fade">{plural(loaded, "changed file")} loaded.</span>
       <Button
         type="button"
         variant="ghost"
         size="compact"
         className="h-7 rounded-none text-xs"
         disabled={lane.status === "loading"}
-        onClick={loadNextPage}
+        onClick={() => void usePullRequestCodeStore.getState().loadFiles({ append: true, transport })}
       >
-        {label}
+        Load more files
       </Button>
     </div>
   );
 }
 
-function PullRequestCodeFilesFooter({
-  code,
-  view,
-  filesDocked,
-  filesPanelWidth,
-  floatingFilesPanelMaxWidth,
-  filtersActive,
-  transport,
-}: PullRequestCodeFilesFooterProps) {
-  const lane = code.filesLane;
+interface PullRequestCodeDiffBodyProps {
+  code: PullRequestCodeState;
+  activePath: string | null;
+  snapshotIdentity: PullRequestIdentity;
+  identityKey: string;
+  baseOid: string;
+  headOid: string;
+  commitOid: string | null;
+  reviewThreads: readonly PullRequestReviewThread[];
+  commentsComplete: boolean;
+  commentsBounded: PullRequestBoundedDataMarker | null;
+  isNarrow: boolean;
+  transport?: PullRequestTransport;
+  hasOrphanContext: boolean;
+  target: PullRequestDiffTarget | null;
+  onTargetSettled: (nonce: number) => void;
+}
 
+function isInitialFilesLoad(code: PullRequestCodeState): boolean {
+  return !code.entry || (code.filesLane?.status === "loading" && code.filesLane.fetchedAt === null);
+}
+
+function PullRequestCodeEmptyView({ compact }: { compact: boolean }) {
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-center px-6 text-center",
+        compact ? "shrink-0 py-4" : "min-h-0 flex-1",
+      )}
+    >
+      <div>
+        <span aria-hidden className="font-mono text-xl text-muted/40">
+          ∅
+        </span>
+        <p role="status" className="mt-1 text-xs text-muted">
+          No changed files match this view.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function PullRequestCodeDiffBody({
+  code,
+  activePath,
+  snapshotIdentity,
+  identityKey,
+  baseOid,
+  headOid,
+  commitOid,
+  reviewThreads,
+  commentsComplete,
+  commentsBounded,
+  isNarrow,
+  transport,
+  hasOrphanContext,
+  target,
+  onTargetSettled,
+}: PullRequestCodeDiffBodyProps) {
+  if (isInitialFilesLoad(code)) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-muted">
+        <Spinner size={12} aria-hidden />
+        <span role="status">Loading changed files</span>
+      </div>
+    );
+  }
+  const readyEmptyFileView = code.files.length === 0 && code.filesLane?.status === "ready";
   return (
     <>
-      <PullRequestFilesBoundedNotice boundedData={lane?.boundedData} />
-      {lane && (
-        <PullRequestFilesMoreControl
-          code={code}
-          view={view}
-          lane={lane}
-          filesDocked={filesDocked}
-          filesPanelWidth={filesPanelWidth}
-          floatingFilesPanelMaxWidth={floatingFilesPanelMaxWidth}
-          filtersActive={filtersActive}
+      {readyEmptyFileView && <PullRequestCodeEmptyView compact={hasOrphanContext} />}
+      {(!readyEmptyFileView || hasOrphanContext) && (
+        <PullRequestDiffViewport
+          identity={snapshotIdentity}
+          identityKey={identityKey}
+          baseOid={baseOid}
+          headOid={headOid}
+          commitOid={commitOid}
+          files={code.files}
+          reviewThreads={reviewThreads}
+          commentsComplete={commentsComplete}
+          commentsBounded={commentsBounded}
+          activePath={activePath}
+          isNarrow={isNarrow}
           transport={transport}
+          target={target}
+          onTargetSettled={onTargetSettled}
+          onActivePathChange={(path) => usePullRequestCodeStore.getState().setActivePath(path)}
         />
       )}
     </>
   );
 }
 
-interface PullRequestCodeFilesPaneProps {
-  displayedFiles: PullRequestCodeState["files"];
-  view: PullRequestCodeView;
-  filesDocked: boolean;
-  filesPanelWidth: number;
-  floatingFilesPanelMaxWidth: number;
-  floatingFilesPanelMinWidth: number;
-  getFilesPanelMaxWidth: (panel: HTMLDivElement | null) => number;
-  getFloatingFilesPanelMaxWidth: (panel: HTMLDivElement | null) => number;
-  onWidthChange: (width: number) => void;
-  onActivate: (path: string) => void;
-  onQueryChange: (query: PullRequestCodeView["query"]) => void;
-  /** Code area the floating sheet docks into, so it covers the diff and not the toolbar. */
-  sheetHostRef: RefObject<HTMLDivElement | null>;
-}
-
-function PullRequestCodeFilesPane({
-  displayedFiles,
-  view,
-  filesDocked,
-  filesPanelWidth,
-  floatingFilesPanelMaxWidth,
-  floatingFilesPanelMinWidth,
-  getFilesPanelMaxWidth,
-  getFloatingFilesPanelMaxWidth,
-  onWidthChange,
-  onActivate,
-  onQueryChange,
-  sheetHostRef,
-}: PullRequestCodeFilesPaneProps) {
-  if (!view.fileTreeVisible) return null;
-
-  if (filesDocked) {
-    return (
-      <PullRequestChangedFilesPane
-        files={displayedFiles}
-        activePath={view.activePath}
-        query={view.query}
-        width={filesPanelWidth}
-        minWidth={FILES_PANEL_MIN_WIDTH}
-        maxWidth={`calc(100% - ${DIFF_VIEWPORT_MIN_WIDTH}px)`}
-        defaultWidth={FILES_PANEL_DEFAULT_WIDTH}
-        wideWidth={FILES_PANEL_WIDE_WIDTH}
-        getMaxWidth={getFilesPanelMaxWidth}
-        onWidthChange={onWidthChange}
-        onActivate={onActivate}
-        onQueryChange={onQueryChange}
-      />
-    );
-  }
-
-  return (
-    <FloatingFilesSheet hostRef={sheetHostRef}>
-      <PullRequestChangedFilesPane
-        files={displayedFiles}
-        activePath={view.activePath}
-        query={view.query}
-        width={Math.min(filesPanelWidth, floatingFilesPanelMaxWidth)}
-        minWidth={floatingFilesPanelMinWidth}
-        maxWidth={`calc(100% - ${FLOATING_FILES_PANEL_EDGE_GAP}px)`}
-        defaultWidth={FILES_PANEL_DEFAULT_WIDTH}
-        wideWidth={FILES_PANEL_WIDE_WIDTH}
-        getMaxWidth={getFloatingFilesPanelMaxWidth}
-        onWidthChange={onWidthChange}
-        className="h-full"
-        onActivate={onActivate}
-        onQueryChange={onQueryChange}
-      />
-    </FloatingFilesSheet>
-  );
-}
-
-/**
- * Non-modal sheet over the right edge of the diff. The user keeps reading and scrolling the
- * diff beside it, so it neither takes focus nor closes on outside presses. Escape closes it
- * only while focus is inside it, so Escape in a diff comment editor stays with that editor.
- */
-function FloatingFilesSheet({
-  hostRef,
-  children,
-}: {
-  hostRef: RefObject<HTMLDivElement | null>;
-  children: ReactNode;
-}) {
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const handleOpenChange = (open: boolean, details: DialogPrimitive.Root.ChangeEventDetails): void => {
-    if (open) return;
-    if (details.reason === "escape-key" && !sheetRef.current?.contains(document.activeElement)) {
-      details.cancel();
-      return;
-    }
-    usePullRequestCodeStore.getState().setFileTreeVisible(false);
-  };
-
-  return (
-    <DialogPrimitive.Root open modal={false} disablePointerDismissal onOpenChange={handleOpenChange}>
-      <DialogPrimitive.Portal container={hostRef}>
-        <DialogPrimitive.Popup
-          ref={sheetRef}
-          aria-label="Changed files"
-          initialFocus={false}
-          finalFocus={false}
-          className={cn("absolute inset-y-0 right-0 z-(--layer-floating-panel) flex outline-none", SHEET_SURFACE_CLASS, SHEET_MOUNT_FADE_CLASS)}
-        >
-          {children}
-        </DialogPrimitive.Popup>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
-  );
-}
-
 function usePullRequestCodeReviewContext(
   code: PullRequestCodeState,
   comments: PullRequestCodeComments,
-  patchPresentationSnapshot: {
-    readonly revision: number;
-    readonly patches: PullRequestCodeStoreState["patches"];
-  },
 ) {
   const reviewThreads = useMemo(
     () =>
@@ -718,23 +493,6 @@ function usePullRequestCodeReviewContext(
       ),
     [comments.items],
   );
-  const displayedFiles = useMemo(() => {
-    const entry = code.entry;
-    if (!entry) return code.files;
-    return code.files.map((file) => {
-      const patchKey = getPullRequestPatchKey(
-        entry.viewerNodeId,
-        entry.identity,
-        entry.baseOid,
-        entry.headOid,
-        file.locator,
-      );
-      const patchStatus = patchPresentationSnapshot.patches[patchKey]?.result?.status;
-      return patchStatus && patchStatus !== file.patchStatus
-        ? { ...file, patchStatus }
-        : file;
-    });
-  }, [code.entry, code.files, patchPresentationSnapshot]);
   const activeDraftIdentityKey = code.entry?.identityKey ?? null;
   const hasOutdatedDrafts = usePullRequestReviewDraftStore((state) => {
     if (activeDraftIdentityKey === null) return false;
@@ -746,7 +504,6 @@ function usePullRequestCodeReviewContext(
 
   return {
     reviewThreads,
-    displayedFiles,
     hasOrphanContext:
       hasOutdatedDrafts || reviewThreads.some((thread) => thread.isOutdated),
     commentsComplete:
@@ -757,78 +514,267 @@ function usePullRequestCodeReviewContext(
   };
 }
 
-function codeDisplayState(
+/** The commit the viewer picked, once the commit list has loaded it. */
+function useSelectedCommit(identityKey: string): {
+  selectedOid: string | null;
+  commit: PullRequestCommit | null;
+  /** A commit was picked and the list that names its parent has not arrived. */
+  resolving: boolean;
+} {
+  const selectedOid = usePullRequestCommitsStore((state) => state.selected[identityKey] ?? null);
+  const commits = usePullRequestCommitsStore((state) => state.commits);
+  const complete = usePullRequestCommitsStore((state) => state.complete);
+  const commit = useMemo(
+    () => (selectedOid ? (commits.find((item) => item.oid === selectedOid) ?? null) : null),
+    [commits, selectedOid],
+  );
+  useEffect(() => {
+    // The commit left the pull request (a force-push): fall back to All commits instead of waiting for it forever.
+    if (selectedOid && !commit && complete) usePullRequestCommitsStore.getState().select(identityKey, null);
+  }, [commit, complete, identityKey, selectedOid]);
+  return { selectedOid, commit, resolving: selectedOid !== null && commit === null };
+}
+
+/**
+ * Keep the Viewed marks and the commit list pointed at this pull request's head, and read them. Viewed marks belong to
+ * the head whatever comparison is on screen.
+ */
+function usePullRequestCodeReads(
+  viewerNodeId: string | null,
+  identity: PullRequestIdentity,
+  headOid: string,
+): void {
+  useEffect(() => {
+    if (!viewerNodeId) return;
+    usePullRequestCommitsStore.getState().activate({ viewerNodeId, identity, headOid });
+    void usePullRequestCommitsStore.getState().loadMore();
+    usePullRequestViewedStore.getState().activate({ viewerNodeId, identity, headOid });
+    void usePullRequestViewedStore.getState().load();
+  }, [headOid, identity, viewerNodeId]);
+}
+
+/**
+ * Fold the files already marked Viewed, once each: a file the viewer reopens afterwards stays open. Files that page in
+ * later fold when they arrive.
+ */
+function useFoldViewedFiles(snapshotKey: string | null, files: readonly PullRequestFile[]): void {
+  const loaded = usePullRequestViewedStore((state) => state.loaded);
+  const viewed = usePullRequestViewedStore((state) => state.viewed);
+  const foldedRef = useRef<{ snapshotKey: string | null; paths: Set<string> }>({
+    snapshotKey: null,
+    paths: new Set(),
+  });
+  useEffect(() => {
+    if (!loaded || !snapshotKey) return;
+    if (foldedRef.current.snapshotKey !== snapshotKey) foldedRef.current = { snapshotKey, paths: new Set() };
+    const fresh = files.map((file) => file.path).filter((path) => viewed[path] && !foldedRef.current.paths.has(path));
+    if (fresh.length === 0) return;
+    for (const path of fresh) foldedRef.current.paths.add(path);
+    usePullRequestCodeStore.getState().collapsePaths(fresh);
+  }, [files, loaded, snapshotKey, viewed]);
+}
+
+function countViewedFiles(
+  files: readonly PullRequestFile[],
+  viewed: Readonly<Record<string, true>>,
+  wholePullRequest: boolean,
+): number {
+  // All commits: every mark counts, even for files that have not paged in yet.
+  if (wholePullRequest) return Object.keys(viewed).length;
+  return files.filter((file) => viewed[file.path]).length;
+}
+
+/** "N of M viewed": M is the comparison's own file count, N the marks that fall inside it. */
+function viewedProgress(
+  commit: PullRequestCommit | null,
+  pullRequestFiles: number,
+  files: readonly PullRequestFile[],
+  viewed: Readonly<Record<string, true>>,
+): { totalFiles: number; viewedCount: number } {
+  const totalFiles = commit ? (commit.changedFiles ?? files.length) : pullRequestFiles;
+  return { totalFiles, viewedCount: Math.min(totalFiles, countViewedFiles(files, viewed, commit === null)) };
+}
+
+function threadCountsByPath(threads: readonly PullRequestReviewThread[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const thread of threads) counts[thread.path] = (counts[thread.path] ?? 0) + 1;
+  return counts;
+}
+
+interface RevealParts {
+  target: PullRequestDiffTarget | null;
+  onTargetSettled: (nonce: number) => void;
+  selectFile: (path: string) => void;
+}
+
+/**
+ * File-tree picks and Show in Code requests, as one scroll target for the diff. A Show in Code request first needs the
+ * All commits snapshot with the file loaded and open; it waits for the thread to arrive before asking for the thread.
+ */
+function usePullRequestCodeTarget(
+  identityKey: string,
   code: PullRequestCodeState,
-  view: PullRequestCodeView,
-  codeWidth: number,
-  isNarrow: boolean,
-) {
+  reviewThreads: readonly PullRequestReviewThread[],
+  commentsComplete: boolean,
+  transport: PullRequestTransport | undefined,
+): RevealParts {
+  const request = usePullRequestCodeRevealStore((state) => state.request);
+  const [picked, setPicked] = useState<PullRequestDiffTarget | null>(null);
+  const pending = request && request.identityKey === identityKey ? request : null;
+  const entry = code.entry;
+  const wholePullRequest = entry !== null && entry.commitOid === null;
+
+  useEffect(() => {
+    if (!pending || !wholePullRequest) return;
+    const file = code.files.find((item) => item.path === pending.path);
+    if (!file) {
+      if (code.filesLane?.nextCursor && code.filesLane.status !== "loading") {
+        void usePullRequestCodeStore.getState().loadAllFiles(transport);
+      } else if (code.filesLane?.status === "ready" && !code.filesLane.nextCursor) {
+        usePullRequestCodeRevealStore.getState().settle(pending.nonce);
+      }
+      return;
+    }
+    usePullRequestCodeStore.getState().revealPath(file.path);
+    void usePullRequestCodeStore.getState().ensurePatch(file, transport);
+  }, [code.files, code.filesLane, pending, transport, wholePullRequest]);
+
+  const target = useMemo<PullRequestDiffTarget | null>(() => {
+    if (pending && wholePullRequest) {
+      const known = reviewThreads.some((thread) => thread.providerNodeId === pending.threadId);
+      if (known) return { nonce: pending.nonce, path: pending.path, threadId: pending.threadId };
+      // The thread may still be on its way; once every thread has loaded, settle for the file.
+      return commentsComplete ? { nonce: pending.nonce, path: pending.path } : null;
+    }
+    return picked;
+  }, [commentsComplete, pending, picked, reviewThreads, wholePullRequest]);
+
+  const onTargetSettled = useCallback((nonce: number): void => {
+    usePullRequestCodeRevealStore.getState().settle(nonce);
+    setPicked((current) => (current?.nonce === nonce ? null : current));
+  }, []);
+
+  const nonceRef = useRef(0);
+  const selectFile = useCallback(
+    (path: string): void => {
+      const file = usePullRequestCodeStore.getState().entries[usePullRequestCodeStore.getState().activeSnapshotKey ?? ""]
+        ?.files.find((item) => item.path === path);
+      if (!file) return;
+      usePullRequestCodeStore.getState().revealPath(path);
+      void usePullRequestCodeStore.getState().ensurePatch(file, transport);
+      nonceRef.current += 1;
+      setPicked({ nonce: -nonceRef.current, path });
+    },
+    [transport],
+  );
+  return { target, onTargetSettled, selectFile };
+}
+
+interface CodeSnapshotInput {
+  viewerNodeId: string | null;
+  identity: PullRequestIdentity;
+  baseOid: string;
+  headOid: string;
+  commitOid: string | null;
+  /** A commit was picked and the list that names its parent has not arrived. */
+  waiting: boolean;
+  code: PullRequestCodeState;
+  transport: PullRequestTransport | undefined;
+}
+
+/** Point the code store at the comparison on screen and load its first page of files. */
+function usePullRequestCodeSnapshot({
+  viewerNodeId,
+  identity,
+  baseOid,
+  headOid,
+  commitOid,
+  waiting,
+  code,
+  transport,
+}: CodeSnapshotInput): void {
+  useEffect(() => {
+    if (viewerNodeId) return;
+    void usePullRequestStore.getState().loadCapabilities(transport);
+  }, [transport, viewerNodeId]);
+
+  useEffect(() => {
+    // A picked commit waits for the commit list: its parent is the base of the comparison.
+    if (!viewerNodeId || waiting) return;
+    usePullRequestCodeStore
+      .getState()
+      .activateSnapshot({ viewerNodeId, identity, baseOid, headOid, commitOid }, transport);
+    return () => {
+      void usePullRequestCodeStore.getState().cancelActive(transport);
+    };
+  }, [baseOid, commitOid, headOid, identity, transport, viewerNodeId, waiting]);
+
+  useEffect(() => {
+    if (!code.entry || code.filesLane?.status !== "idle" || code.filesLane.fetchedAt !== null) return;
+    void usePullRequestCodeStore.getState().loadFiles({ transport });
+  }, [code.entry, code.filesLane, transport]);
+}
+
+interface CodeLayoutProps {
+  placement: PullRequestDetailPlacement;
+  treeVisible: boolean;
+  code: PullRequestCodeState;
+  activePath: string | null;
+  viewed: Readonly<Record<string, true>>;
+  threadCounts: Readonly<Record<string, number>>;
+  onSelectFile: (path: string) => void;
+  onLoadRemainingFiles: () => void;
+  transport: PullRequestTransport | undefined;
+  diffBody: PullRequestCodeDiffBodyProps;
+}
+
+/** The tree beside the diff, with the notices that belong under the diff. */
+function PullRequestCodeLayout({
+  placement,
+  treeVisible,
+  code,
+  activePath,
+  viewed,
+  threadCounts,
+  onSelectFile,
+  onLoadRemainingFiles,
+  transport,
+  diffBody,
+}: CodeLayoutProps) {
   const filesLane = code.filesLane;
-  return {
-    filesLane,
-    filtersActive:
-      view.query.search.length > 0 || view.query.changeTypes.length > 0,
-    readyEmptyFileView:
-      code.files.length === 0 && filesLane?.status === "ready",
-    filesDocked:
-      codeWidth === 0 ? !isNarrow : codeWidth >= DOCKED_FILES_MIN_WIDTH,
-    allFilesExpanded:
-      code.files.length > 0 &&
-      code.files.every((file) => Boolean(view.expandedPaths[file.path])),
-  };
+  return (
+    <div className="flex min-h-0 flex-1">
+      {treeVisible ? (
+        <aside
+          data-testid="pull-request-code-tree"
+          className={cn(
+            "flex min-h-0 shrink-0 flex-col border-r border-border/35 bg-background",
+            placement === "panel" ? "w-[200px]" : "w-[240px]",
+          )}
+        >
+          <PullRequestCodeFileTree
+            files={code.files}
+            activePath={activePath}
+            viewedPaths={viewed}
+            threadCounts={threadCounts}
+            hasMoreFiles={Boolean(filesLane?.nextCursor)}
+            onFilterActive={onLoadRemainingFiles}
+            onSelect={onSelectFile}
+          />
+        </aside>
+      ) : null}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-page">
+        <PullRequestCodeDiffBody {...diffBody} />
+        <PullRequestFilesBoundedNotice boundedData={filesLane?.boundedData} />
+        {filesLane ? (
+          <PullRequestFilesMoreControl loaded={code.files.length} lane={filesLane} transport={transport} />
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
-function usePullRequestFilesPanelLayout(
-  codeWidth: number,
-  isNarrow: boolean,
-) {
-  const [filesPanelWidth, setFilesPanelWidth] = useState(
-    FILES_PANEL_DEFAULT_WIDTH,
-  );
-  const filesDocked =
-    codeWidth === 0 ? !isNarrow : codeWidth >= DOCKED_FILES_MIN_WIDTH;
-  const floatingFilesPanelMaxWidth =
-    codeWidth > 0
-      ? Math.max(
-          FLOATING_FILES_PANEL_FLOOR,
-          codeWidth - FLOATING_FILES_PANEL_EDGE_GAP,
-        )
-      : FILES_PANEL_DEFAULT_WIDTH;
-  const floatingFilesPanelMinWidth = Math.min(
-    FILES_PANEL_MIN_WIDTH,
-    floatingFilesPanelMaxWidth,
-  );
-  const getFilesPanelMaxWidth = useCallback(
-    (panel: HTMLDivElement | null): number =>
-      Math.max(
-        FILES_PANEL_MIN_WIDTH,
-        (panel?.parentElement?.clientWidth ?? window.innerWidth) -
-          DIFF_VIEWPORT_MIN_WIDTH,
-      ),
-    [],
-  );
-  const getFloatingFilesPanelMaxWidth = useCallback(
-    (panel: HTMLDivElement | null): number =>
-      Math.max(
-        floatingFilesPanelMinWidth,
-        (panel?.parentElement?.clientWidth ?? window.innerWidth) -
-          FLOATING_FILES_PANEL_EDGE_GAP,
-      ),
-    [floatingFilesPanelMinWidth],
-  );
-
-  return {
-    filesPanelWidth,
-    setFilesPanelWidth,
-    floatingFilesPanelMaxWidth,
-    floatingFilesPanelMinWidth,
-    getFilesPanelMaxWidth,
-    getFloatingFilesPanelMaxWidth,
-    filesDocked,
-  };
-}
-
-/** Read-only Code shell for one immutable pull request base and head snapshot. */
+/** Read-only Code shell for one pull request: All commits, or a single commit's own diff. */
 export function PullRequestCode({
   identity,
   identityKey,
@@ -837,7 +783,10 @@ export function PullRequestCode({
   isNarrow,
   transport,
   detail,
-  reveal,
+  placement = "screen",
+  mutationTransport,
+  onRefresh,
+  onSendToAgent,
 }: PullRequestCodeProps) {
   const viewerNodeId = usePullRequestStore(
     (state) => state.viewer?.providerNodeId ?? null,
@@ -848,23 +797,12 @@ export function PullRequestCode({
   );
   const code = usePullRequestCodeStore(useShallow(selectPullRequestCodeCore));
   const view = usePullRequestCodeStore(useShallow(selectPullRequestCodeView));
-  const patchPresentationRevision = usePullRequestCodeStore(
-    (state) => state.patchPresentationRevision,
-  );
-  const patchPresentationSnapshot = useMemo(
-    () => ({
-      revision: patchPresentationRevision,
-      patches: usePullRequestCodeStore.getState().patches,
-    }),
-    [patchPresentationRevision],
-  );
   const comments = usePullRequestDetailStore(
     useShallow(selectPullRequestCodeComments(identityKey)),
   );
-  const codeRootRef = useRef<HTMLElement>(null);
-  const filesSheetHostRef = useRef<HTMLDivElement>(null);
-  const codeWidth = useElementWidth(codeRootRef, identityKey);
-  const filesPanelLayout = usePullRequestFilesPanelLayout(codeWidth, isNarrow);
+  const treeVisible = usePullRequestFileTreeStore((state) => state.visible[placement]);
+  const viewed = usePullRequestViewedStore((state) => state.viewed);
+  const { selectedOid, commit, resolving } = useSelectedCommit(identityKey);
   const commentsPaginationStalled = useReviewThreadPagination(
     identityKey,
     baseOid,
@@ -872,67 +810,49 @@ export function PullRequestCode({
     comments,
     transport,
   );
-  const reviewContext = usePullRequestCodeReviewContext(
+  const reviewContext = usePullRequestCodeReviewContext(code, comments);
+  const { reviewThreads, hasOrphanContext, commentsComplete } = reviewContext;
+  const expected = useMemo(() => pullRequestMutationExpected(detail), [detail]);
+  const threadContext = useMemo<PullRequestCodeThreadContextValue>(
+    () => ({ identity, expected, mutationTransport, readTransport: transport, onRefresh, onSendToAgent }),
+    [expected, identity, mutationTransport, onRefresh, onSendToAgent, transport],
+  );
+  const { target, onTargetSettled, selectFile } = usePullRequestCodeTarget(
+    identityKey,
     code,
-    comments,
-    patchPresentationSnapshot,
+    reviewThreads,
+    commentsComplete,
+    transport,
   );
 
-  useEffect(() => {
-    if (viewerNodeId) return;
-    void usePullRequestStore.getState().loadCapabilities(transport);
-  }, [transport, viewerNodeId]);
+  const comparisonBaseOid = commit ? commit.parentOid : baseOid;
+  const comparisonHeadOid = commit ? commit.oid : headOid;
+  const commitOid = commit ? commit.oid : null;
 
-  useEffect(() => {
-    if (!viewerNodeId) return;
-    usePullRequestCodeStore
-      .getState()
-      .activateSnapshot(
-        { viewerNodeId, identity: snapshotIdentity, baseOid, headOid },
-        transport,
-      );
-    return () => {
-      void usePullRequestCodeStore.getState().cancelActive(transport);
-    };
-  }, [baseOid, headOid, snapshotIdentity, transport, viewerNodeId]);
-
-  useEffect(() => {
-    if (
-      !code.entry ||
-      code.filesLane?.status !== "idle" ||
-      code.filesLane.fetchedAt !== null
-    ) {
-      return;
-    }
-    void usePullRequestCodeStore.getState().loadFiles({ transport });
-  }, [code.entry, code.filesLane, transport]);
-
-  const activateFile = (path: string): void => {
-    const file = code.files.find((item) => item.path === path);
-    if (!file) return;
-    if (!view.expandedPaths[path]) {
-      usePullRequestCodeStore.getState().toggleFileExpanded(path);
-    } else {
-      usePullRequestCodeStore.getState().setActivePath(path);
-    }
-    void usePullRequestCodeStore.getState().ensurePatch(file, transport);
-  };
-
-  usePullRequestCodeReveal({
-    request: reveal,
-    snapshotReady:
-      viewerNodeId !== null &&
-      code.snapshotKey === getPullRequestCodeSnapshotKey(viewerNodeId, snapshotIdentity, baseOid, headOid),
-    filePaths: useMemo(() => code.files.map((file) => file.path), [code.files]),
-    filesSettled: code.filesLane?.status === "ready" || code.filesLane?.status === "error",
-    activateFile,
+  usePullRequestCodeReads(viewerNodeId, snapshotIdentity, headOid);
+  useFoldViewedFiles(code.snapshotKey, code.files);
+  usePullRequestCodeSnapshot({
+    viewerNodeId,
+    identity: snapshotIdentity,
+    baseOid: comparisonBaseOid,
+    headOid: comparisonHeadOid,
+    commitOid,
+    waiting: resolving,
+    code,
+    transport,
   });
 
-  const updateFileQuery = useCallback(
-    (query: typeof view.query): void => {
-      usePullRequestCodeStore.getState().setFileQuery(query, transport);
-    },
-    [transport],
+  const loadRemainingFiles = useCallback((): void => {
+    void usePullRequestCodeStore.getState().loadAllFiles(transport);
+  }, [transport]);
+  const selectCommit = useCallback(
+    (commitOidPicked: string | null): void =>
+      usePullRequestCommitsStore.getState().select(identityKey, commitOidPicked),
+    [identityKey],
+  );
+  const threadCounts = useMemo(
+    () => (commit ? {} : threadCountsByPath(reviewThreads)),
+    [commit, reviewThreads],
   );
 
   if (!viewerNodeId) {
@@ -944,91 +864,59 @@ export function PullRequestCode({
     );
   }
 
-  const {
-    filesLane,
-    filtersActive,
-    readyEmptyFileView,
-    allFilesExpanded,
-  } = codeDisplayState(code, view, codeWidth, isNarrow);
-  const {
-    filesPanelWidth,
-    setFilesPanelWidth,
-    floatingFilesPanelMaxWidth,
-    floatingFilesPanelMinWidth,
-    getFilesPanelMaxWidth,
-    getFloatingFilesPanelMaxWidth,
-    filesDocked,
-  } = filesPanelLayout;
-  const { reviewThreads, displayedFiles, hasOrphanContext, commentsComplete } =
-    reviewContext;
+  const filesLane = code.filesLane;
+  const { totalFiles, viewedCount } = viewedProgress(commit, detail.changedFiles, code.files, viewed);
 
   return (
-    <>
+    <PullRequestCodeThreadProvider value={threadContext}>
       <section
-        ref={codeRootRef}
         data-testid="pull-request-code-root"
         aria-label="Pull request Code"
         className="flex min-h-0 flex-1 flex-col bg-page"
       >
-        <PullRequestCodeToolbar
-          detail={detail}
+        <PullRequestCodeBar
+          placement={placement}
+          treeVisible={treeVisible}
+          selectedOid={selectedOid}
+          selectedCommit={commit}
+          changedFiles={detail.changedFiles}
+          viewedCount={viewedCount}
+          totalFiles={totalFiles}
+          onSelectCommit={selectCommit}
+        />
+        <PullRequestFilesErrorNotice error={filesLane?.error ?? null} transport={transport} />
+        <PullRequestCommentsPaginationNotice stalled={commentsPaginationStalled} />
+
+        <PullRequestCodeLayout
+          placement={placement}
+          treeVisible={treeVisible}
           code={code}
-          view={view}
-          filesDocked={filesDocked}
-          allFilesExpanded={allFilesExpanded}
-        />
-        <PullRequestFilesErrorNotice
-          error={filesLane?.error ?? null}
+          activePath={view.activePath}
+          viewed={viewed}
+          threadCounts={threadCounts}
+          onSelectFile={selectFile}
+          onLoadRemainingFiles={loadRemainingFiles}
           transport={transport}
+          diffBody={{
+            code,
+            activePath: view.activePath,
+            snapshotIdentity,
+            identityKey,
+            baseOid: comparisonBaseOid,
+            headOid: comparisonHeadOid,
+            commitOid,
+            reviewThreads,
+            commentsComplete,
+            commentsBounded: comments.boundedData,
+            isNarrow,
+            transport,
+            // A commit's own diff has no threads or drafts, so nothing is left orphaned.
+            hasOrphanContext: hasOrphanContext && commit === null,
+            target,
+            onTargetSettled,
+          }}
         />
-        <PullRequestCommentsPaginationNotice
-          stalled={commentsPaginationStalled}
-        />
-
-        <div ref={filesSheetHostRef} className="relative flex min-h-0 flex-1">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-page">
-            <PullRequestCodeDiffBody
-              code={code}
-              view={view}
-              snapshotIdentity={snapshotIdentity}
-              identityKey={identityKey}
-              baseOid={baseOid}
-              headOid={headOid}
-              reviewThreads={reviewThreads}
-              commentsComplete={commentsComplete}
-              commentsBounded={comments.boundedData}
-              isNarrow={isNarrow}
-              transport={transport}
-              readyEmptyFileView={readyEmptyFileView}
-              hasOrphanContext={hasOrphanContext}
-            />
-            <PullRequestCodeFilesFooter
-              code={code}
-              view={view}
-              filesDocked={filesDocked}
-              filesPanelWidth={filesPanelWidth}
-              floatingFilesPanelMaxWidth={floatingFilesPanelMaxWidth}
-              filtersActive={filtersActive}
-              transport={transport}
-            />
-          </div>
-
-          <PullRequestCodeFilesPane
-            displayedFiles={displayedFiles}
-            view={view}
-            filesDocked={filesDocked}
-            filesPanelWidth={filesPanelWidth}
-            floatingFilesPanelMaxWidth={floatingFilesPanelMaxWidth}
-            floatingFilesPanelMinWidth={floatingFilesPanelMinWidth}
-            getFilesPanelMaxWidth={getFilesPanelMaxWidth}
-            getFloatingFilesPanelMaxWidth={getFloatingFilesPanelMaxWidth}
-            onWidthChange={setFilesPanelWidth}
-            onActivate={activateFile}
-            onQueryChange={updateFileQuery}
-            sheetHostRef={filesSheetHostRef}
-          />
-        </div>
       </section>
-    </>
+    </PullRequestCodeThreadProvider>
   );
 }

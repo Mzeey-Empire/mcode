@@ -1,5 +1,6 @@
 import type { PullRequestFile, PullRequestIdentity, PullRequestReviewThread } from "@mcode/contracts/pull-requests";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getPullRequestPatchKey,
@@ -11,17 +12,40 @@ import type { PullRequestDiffRow } from "@/features/pull-requests/lib/pull-reque
 const viewportProbe = vi.hoisted(() => ({
   rows: [] as PullRequestDiffRow[],
   renders: 0,
-}));
-
-vi.mock("../PullRequestVirtualDiff", () => ({
-  PullRequestVirtualDiff: ({ rows }: { rows: PullRequestDiffRow[] }) => {
-    viewportProbe.rows = rows;
-    viewportProbe.renders += 1;
-    return <div data-testid="virtual-diff">{rows.map((row) => row.kind).join(",")}</div>;
+  viewed: null as null | {
+    viewedPaths: Record<string, true>;
+    viewedErrors: Record<string, string>;
+    viewedLocked: boolean;
+    onViewedChange: (path: string, viewed: boolean) => void;
   },
 }));
 
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
+}));
+
+vi.mock("../PullRequestVirtualDiff", () => ({
+  PullRequestVirtualDiff: (props: {
+    rows: PullRequestDiffRow[];
+    viewedPaths: Record<string, true>;
+    viewedErrors: Record<string, string>;
+    viewedLocked: boolean;
+    onViewedChange: (path: string, viewed: boolean) => void;
+  }) => {
+    viewportProbe.rows = props.rows;
+    viewportProbe.viewed = props;
+    viewportProbe.renders += 1;
+    return <div data-testid="virtual-diff">{props.rows.map((row) => row.kind).join(",")}</div>;
+  },
+}));
+
+import { mockTransport } from "@/__tests__/mocks/transport";
+import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
+import { createPullRequestDetail } from "../../__tests__/fixtures";
 import { PullRequestDiffViewport } from "../PullRequestDiffViewport";
+import { pullRequestMutationExpected } from "../PullRequestMutationError";
+import { PullRequestCodeThreadProvider } from "../pullRequestCodeThreadContext";
 
 const identity: PullRequestIdentity = {
   provider: "github",
@@ -41,6 +65,12 @@ const file: PullRequestFile = {
   blobOid: "a".repeat(40),
   patchStatus: "available",
 };
+function renderViewport(viewport: ReactElement) {
+  return render(
+    <PullRequestCodeThreadProvider value={{ identity, expected: null }}>{viewport}</PullRequestCodeThreadProvider>,
+  );
+}
+
 const baseOid = "b".repeat(40);
 const headOid = "c".repeat(40);
 const originalReportPatchDerivedBytes =
@@ -122,7 +152,7 @@ describe("PullRequestDiffViewport", () => {
       clearPatchDerivedBytes: vi.fn(),
     }));
 
-    render(
+    renderViewport(
       <PullRequestDiffViewport
         identity={identity}
         identityKey="github:repository-node:42"
@@ -196,7 +226,7 @@ describe("PullRequestDiffViewport", () => {
       comments: [],
     };
 
-    render(
+    renderViewport(
       <PullRequestDiffViewport
         identity={identity}
         identityKey="github:repository-node:42"
@@ -298,7 +328,7 @@ describe("PullRequestDiffViewport", () => {
     });
     expect(draft.ok).toBe(true);
 
-    render(
+    renderViewport(
       <PullRequestDiffViewport
         identity={identity}
         identityKey="github:repository-node:42"
@@ -335,5 +365,123 @@ describe("PullRequestDiffViewport", () => {
 
     expect(viewportProbe.renders).toBe(renders);
     expect(viewportProbe.rows.find((row) => row.kind === "line")).toBe(lineRow);
+  });
+
+  describe("Viewed", () => {
+    const detail = createPullRequestDetail();
+
+    function savedAs(request: { path: string; viewed: boolean }) {
+      return { ok: true as const, effect: "fileViewed" as const, idempotencyKey: "key", ...request };
+    }
+
+    function openFileSnapshot(): string {
+      const snapshotKey = usePullRequestCodeStore.getState().activateSnapshot({
+        viewerNodeId: "viewer-node",
+        identity,
+        baseOid,
+        headOid,
+      });
+      usePullRequestCodeStore.setState((state) => ({
+        entries: {
+          ...state.entries,
+          [snapshotKey]: {
+            ...state.entries[snapshotKey]!,
+            files: [file],
+            expandedPaths: { [file.path]: true },
+            activePath: file.path,
+          },
+        },
+      }));
+      usePullRequestViewedStore.getState().reset();
+      usePullRequestViewedStore.getState().activate({ viewerNodeId: "viewer-node", identity, headOid });
+      return snapshotKey;
+    }
+
+    function renderOpenFile(expected = pullRequestMutationExpected(detail)) {
+      return render(
+        <PullRequestCodeThreadProvider value={{ identity, expected }}>
+          <PullRequestDiffViewport
+            identity={identity}
+            identityKey="github:repository-node:42"
+            baseOid={baseOid}
+            headOid={headOid}
+            files={[file]}
+            reviewThreads={[]}
+            commentsComplete
+            commentsBounded={null}
+            activePath={file.path}
+            isNarrow={false}
+            onActivePathChange={vi.fn()}
+          />
+        </PullRequestCodeThreadProvider>,
+      );
+    }
+
+    function isOpen(snapshotKey: string): boolean {
+      return Boolean(usePullRequestCodeStore.getState().entries[snapshotKey]?.expandedPaths[file.path]);
+    }
+
+    beforeEach(() => {
+      viewportProbe.viewed = null;
+      vi.mocked(mockTransport.setPullRequestFileViewed).mockReset();
+    });
+
+    it("folds the file at once, writes to GitHub, and keeps the mark once GitHub confirms", async () => {
+      const snapshotKey = openFileSnapshot();
+      vi.mocked(mockTransport.setPullRequestFileViewed).mockImplementation(async (request) => savedAs(request));
+      renderOpenFile();
+
+      act(() => viewportProbe.viewed?.onViewedChange(file.path, true));
+
+      expect(isOpen(snapshotKey)).toBe(false);
+      await waitFor(() => expect(viewportProbe.viewed?.viewedPaths[file.path]).toBe(true));
+      expect(mockTransport.setPullRequestFileViewed).toHaveBeenCalledWith(
+        expect.objectContaining({ path: file.path, viewed: true, expected: pullRequestMutationExpected(detail) }),
+      );
+      expect(isOpen(snapshotKey)).toBe(false);
+    });
+
+    it("sends the clear to GitHub when the mark is removed, without folding anything", async () => {
+      const snapshotKey = openFileSnapshot();
+      vi.mocked(mockTransport.setPullRequestFileViewed).mockImplementation(async (request) => savedAs(request));
+      renderOpenFile();
+      act(() => viewportProbe.viewed?.onViewedChange(file.path, true));
+      await waitFor(() => expect(viewportProbe.viewed?.viewedPaths[file.path]).toBe(true));
+      act(() => usePullRequestCodeStore.getState().revealPath(file.path));
+
+      act(() => viewportProbe.viewed?.onViewedChange(file.path, false));
+
+      await waitFor(() => expect(viewportProbe.viewed?.viewedPaths[file.path]).toBeUndefined());
+      expect(mockTransport.setPullRequestFileViewed).toHaveBeenLastCalledWith(
+        expect.objectContaining({ path: file.path, viewed: false }),
+      );
+      expect(isOpen(snapshotKey)).toBe(true);
+    });
+
+    it("opens the file again and reports the failure when GitHub refuses the mark", async () => {
+      const snapshotKey = openFileSnapshot();
+      vi.mocked(mockTransport.setPullRequestFileViewed).mockResolvedValue({
+        ok: false,
+        error: { code: "remote_unavailable", message: "GitHub refused" },
+      });
+      renderOpenFile();
+
+      act(() => viewportProbe.viewed?.onViewedChange(file.path, true));
+
+      await waitFor(() => expect(viewportProbe.viewed?.viewedErrors[file.path]).toBe("GitHub refused"));
+      expect(viewportProbe.viewed?.viewedPaths[file.path]).toBeUndefined();
+      expect(isOpen(snapshotKey)).toBe(true);
+    });
+
+    it("writes nothing while the pull request has no snapshot to write against", () => {
+      const snapshotKey = openFileSnapshot();
+      renderOpenFile(null);
+
+      expect(viewportProbe.viewed?.viewedLocked).toBe(true);
+      act(() => viewportProbe.viewed?.onViewedChange(file.path, true));
+
+      expect(mockTransport.setPullRequestFileViewed).not.toHaveBeenCalled();
+      expect(isOpen(snapshotKey)).toBe(true);
+    });
   });
 });
