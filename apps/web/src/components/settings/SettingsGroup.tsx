@@ -43,7 +43,7 @@ export function SettingsGroup({
   return (
     <section aria-labelledby={title ? headingId : undefined}>
       {(title || description) && (
-        <div className="mb-2 px-1">
+        <div className="mb-3">
           {title && <GroupHeading id={headingId} title={title} aside={aside} />}
           {description && (
             <p className="mt-0.5 max-w-[56rem] text-caption text-muted">
