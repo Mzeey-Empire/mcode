@@ -108,7 +108,7 @@ function Tail({
 }) {
   if (tail === "loading") {
     return (
-      <Note icon={<Spinner size={12} />}>
+      <Note icon={<Spinner size={14} className="text-warning" />}>
         {repository ? <>Searching <Repository name={repository} /></> : "Searching pull requests"}
       </Note>
     );
