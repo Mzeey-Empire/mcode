@@ -809,6 +809,42 @@ export const PullRequestReviewerSchema = lazySchema(() =>
 /** Current reviewer and review state shown in pull request Summary. */
 export type PullRequestReviewer = z.infer<ReturnType<typeof PullRequestReviewerSchema>>;
 
+/**
+ * GitHub's own verdict on whether a pull request can merge now, as `mergeStateStatus` reports it. `draft`
+ * is not here: GitHub no longer reports it, and readiness already says so.
+ */
+export const PullRequestMergeStateStatusSchema = lazySchema(() =>
+  z.enum(["clean", "has_hooks", "unstable", "blocked", "behind", "dirty", "unknown"]),
+);
+
+/** GitHub's own verdict on whether a pull request can merge now. */
+export type PullRequestMergeStateStatus = z.infer<
+  ReturnType<typeof PullRequestMergeStateStatusSchema>
+>;
+
+/**
+ * What GitHub says about merging this pull request now and what the viewer may do about it: the merge bar
+ * picks its action from this. Absent from older servers, where the bar offers no merge action.
+ */
+export const PullRequestMergeStateSchema = lazySchema(() =>
+  z.object({
+    status: PullRequestMergeStateStatusSchema(),
+    /** The viewer has write access, or can merge as an administrator. */
+    viewerCanMerge: z.boolean(),
+    viewerCanEnableAutoMerge: z.boolean(),
+    viewerCanDisableAutoMerge: z.boolean(),
+    /** The repository setting that allows auto-merge at all. */
+    autoMergeAllowed: z.boolean(),
+    /** The scheduled auto-merge and the method it will use, or null when none is scheduled. */
+    autoMerge: z.object({ method: PullRequestMergeMethodSchema() }).nullable(),
+    /** The base branch merges through a merge queue, which a direct merge cannot use. */
+    queueRequired: z.boolean(),
+  }),
+);
+
+/** What GitHub says about merging this pull request now and what the viewer may do about it. */
+export type PullRequestMergeState = z.infer<ReturnType<typeof PullRequestMergeStateSchema>>;
+
 /** Bounded provider-neutral pull request detail used by the persistent header and Summary. */
 export const PullRequestDetailSchema = lazySchema(() =>
   z.object({
@@ -847,6 +883,7 @@ export const PullRequestDetailSchema = lazySchema(() =>
       .default(["merge"]),
     defaultMergeMethod: PullRequestMergeMethodSchema().default("merge"),
     viewerCanBypassMergeRequirements: z.boolean().optional(),
+    mergeState: PullRequestMergeStateSchema().optional(),
     reviewDecision: PullRequestReviewDecisionSchema(),
     reviewers: z.array(PullRequestReviewerSchema()).max(PULL_REQUEST_REVIEWERS_MAX),
     checks: PullRequestChecksSummarySchema(),
@@ -1979,3 +2016,61 @@ export const PullRequestMergeResultSchema = lazySchema(() =>
 
 /** Result of explicitly merging one pull request. */
 export type PullRequestMergeResult = z.infer<ReturnType<typeof PullRequestMergeResultSchema>>;
+
+/** Request to schedule a merge that GitHub performs once its required checks and reviews pass. */
+export const PullRequestEnableAutoMergeRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    method: PullRequestMergeMethodSchema(),
+  }),
+);
+
+/** Request to schedule a merge that GitHub performs once its required checks and reviews pass. */
+export type PullRequestEnableAutoMergeRequest = z.infer<
+  ReturnType<typeof PullRequestEnableAutoMergeRequestSchema>
+>;
+
+/** Result of scheduling an auto-merge. */
+export const PullRequestEnableAutoMergeResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("enableAutoMerge"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      method: PullRequestMergeMethodSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of scheduling an auto-merge. */
+export type PullRequestEnableAutoMergeResult = z.infer<
+  ReturnType<typeof PullRequestEnableAutoMergeResultSchema>
+>;
+
+/** Request to cancel a scheduled auto-merge. */
+export const PullRequestDisableAutoMergeRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase }),
+);
+
+/** Request to cancel a scheduled auto-merge. */
+export type PullRequestDisableAutoMergeRequest = z.infer<
+  ReturnType<typeof PullRequestDisableAutoMergeRequestSchema>
+>;
+
+/** Result of cancelling an auto-merge. */
+export const PullRequestDisableAutoMergeResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("disableAutoMerge"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of cancelling an auto-merge. */
+export type PullRequestDisableAutoMergeResult = z.infer<
+  ReturnType<typeof PullRequestDisableAutoMergeResultSchema>
+>;
