@@ -444,6 +444,32 @@ function detailNode(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function failedCheckRun(id: string, name: string, completedAt: string) {
+  return {
+    __typename: "CheckRun",
+    id,
+    name,
+    status: "COMPLETED",
+    conclusion: "FAILURE",
+    detailsUrl: `https://ci.example.test/${name}`,
+    startedAt: "2026-07-11T10:00:00.000Z",
+    completedAt,
+  };
+}
+
+function runningCheckRun(id: string, name: string, startedAt: string) {
+  return {
+    __typename: "CheckRun",
+    id,
+    name,
+    status: "IN_PROGRESS",
+    conclusion: null,
+    detailsUrl: `https://ci.example.test/${name}`,
+    startedAt,
+    completedAt: null,
+  };
+}
+
 function repositoryNode(
   pullRequest: unknown,
   overrides: Record<string, unknown> = {},
@@ -1915,8 +1941,11 @@ describe("GithubPullRequestClient", () => {
                   oid: "a".repeat(40),
                   committedDate: "2026-07-11T12:00:00.000Z",
                   statusCheckRollup: {
-                    state: "SUCCESS",
-                    contexts: { totalCount: 4 },
+                    state: "FAILURE",
+                    contexts: {
+                      totalCount: 1,
+                      nodes: [failedCheckRun("CR_lint", "lint", "2026-07-11T11:59:00.000Z")],
+                    },
                   },
                 },
               }],
@@ -1943,6 +1972,228 @@ describe("GithubPullRequestClient", () => {
     expect(args).toContain("limit=28");
     expect(args.join(" ")).toContain("last: $limit, before: $cursor");
     expect(args.join(" ")).not.toMatch(/\bmutation\b/i);
+  });
+
+  describe("Timeline events", () => {
+    function timelineCommit(id: string, oid: string, rollup: unknown) {
+      return {
+        __typename: "PullRequestCommit",
+        commit: {
+          id,
+          oid,
+          messageHeadline: `commit ${id}`,
+          committedDate: "2026-07-11T10:30:00.000Z",
+          url: `https://github.com/Mzeey-Empire/mcode/commit/${oid}`,
+          author: { user: actor() },
+          statusCheckRollup: rollup,
+        },
+      };
+    }
+
+    async function readTimeline(
+      nodes: readonly unknown[],
+      options: { lane?: "initial" | "newer" | "older"; headRollup?: unknown } = {},
+    ) {
+      const headOid = "b".repeat(40);
+      const run = vi.fn(async (_args: readonly string[]) => ({
+        stdout: JSON.stringify({
+          data: {
+            repositoryNode: repositoryNode({
+              id: "PR_node",
+              number: 42,
+              url: "https://github.com/Mzeey-Empire/mcode/pull/42",
+              createdAt: "2026-07-11T09:00:00.000Z",
+              updatedAt: "2026-07-11T13:00:00.000Z",
+              author: actor(),
+              headRefOid: headOid,
+              timelineItems: {
+                nodes,
+                pageInfo: {
+                  startCursor: "timeline-start",
+                  endCursor: "timeline-end",
+                  hasPreviousPage: false,
+                  hasNextPage: false,
+                },
+              },
+              commits: {
+                nodes: [{ commit: { oid: headOid, statusCheckRollup: options.headRollup ?? null } }],
+              },
+            }),
+          },
+        }),
+        stderr: "",
+      }));
+      return new GithubPullRequestClient({ run }).listTimeline({
+        viewer: viewer(),
+        identity: identity(),
+        lane: options.lane ?? "initial",
+        limit: 30,
+        signal: new AbortController().signal,
+      });
+    }
+
+    it("keeps a force-push with no recoverable commits and names the commits when present", async () => {
+      const result = await readTimeline([
+        {
+          __typename: "HeadRefForcePushedEvent",
+          id: "FP_known",
+          createdAt: "2026-07-11T11:00:00.000Z",
+          actor: actor(),
+          beforeCommit: { oid: "a".repeat(40) },
+          afterCommit: { oid: "b".repeat(40) },
+        },
+        {
+          __typename: "HeadRefForcePushedEvent",
+          id: "FP_gone",
+          createdAt: "2026-07-11T11:05:00.000Z",
+          actor: actor(),
+          beforeCommit: null,
+          afterCommit: { oid: "c".repeat(40) },
+        },
+      ]);
+
+      expect(result.items.filter((item) => item.kind === "force_push")).toMatchObject([
+        { providerNodeId: "FP_known", beforeOid: "a".repeat(40), afterOid: "b".repeat(40) },
+        { providerNodeId: "FP_gone", beforeOid: null, afterOid: "c".repeat(40) },
+      ]);
+    });
+
+    it("reads label, unlabel and rename events as minor-event items", async () => {
+      const result = await readTimeline([
+        { __typename: "LabeledEvent", id: "L1", createdAt: "2026-07-11T11:00:00.000Z", actor: actor(), label: { name: "ui" } },
+        { __typename: "UnlabeledEvent", id: "L2", createdAt: "2026-07-11T11:01:00.000Z", actor: actor(), label: { name: "wip" } },
+        {
+          __typename: "RenamedTitleEvent",
+          id: "RN1",
+          createdAt: "2026-07-11T11:02:00.000Z",
+          actor: actor(),
+          previousTitle: "Old title",
+          currentTitle: "New title",
+        },
+      ]);
+
+      expect(result.items.map((item) => item.kind)).toEqual(
+        expect.arrayContaining(["labeled", "unlabeled", "renamed"]),
+      );
+      expect(result.items.find((item) => item.kind === "labeled")).toMatchObject({ label: "ui" });
+      expect(result.items.find((item) => item.kind === "renamed")).toMatchObject({
+        previousTitle: "Old title",
+        currentTitle: "New title",
+      });
+    });
+
+    it("reads the hidden flag and reason on Timeline comments, and no reason when not hidden", async () => {
+      const comment = (id: string, minimized: Record<string, unknown>) => ({
+        __typename: "IssueComment",
+        id,
+        author: actor(),
+        body: "text",
+        bodyHTML: "<p>text</p>",
+        createdAt: "2026-07-11T11:00:00.000Z",
+        updatedAt: "2026-07-11T11:00:00.000Z",
+        url: `https://github.com/Mzeey-Empire/mcode/pull/42#issuecomment-${id}`,
+        ...minimized,
+      });
+      const result = await readTimeline([
+        comment("IC_hidden", { isMinimized: true, minimizedReason: "OFF_TOPIC" }),
+        comment("IC_visible", { isMinimized: false, minimizedReason: "SPAM" }),
+      ]);
+
+      const [hidden, visible] = ["IC_hidden", "IC_visible"].map((id) =>
+        result.items.find((item) => item.providerNodeId === id),
+      );
+      expect(hidden).toMatchObject({ isMinimized: true, minimizedReason: "OFF_TOPIC", bodyHtml: "<p>text</p>" });
+      expect(visible).toMatchObject({ isMinimized: false, minimizedReason: null });
+    });
+
+    it("gives each commit at most one checks row, timed at the failure or start and not the commit date", async () => {
+      const olderOid = "a".repeat(40);
+      const headOid = "b".repeat(40);
+      const result = await readTimeline(
+        [
+          timelineCommit("C_old", olderOid, {
+            state: "FAILURE",
+            contexts: {
+              totalCount: 3,
+              nodes: [
+                failedCheckRun("CR_a", "unit", "2026-07-11T11:20:00.000Z"),
+                failedCheckRun("CR_b", "lint", "2026-07-11T11:45:00.000Z"),
+                runningCheckRun("CR_c", "e2e", "2026-07-11T11:46:00.000Z"),
+              ],
+            },
+          }),
+          timelineCommit("C_head", headOid, {
+            state: "PENDING",
+            contexts: {
+              totalCount: 1,
+              nodes: [runningCheckRun("CR_d", "build", "2026-07-11T12:30:00.000Z")],
+            },
+          }),
+        ],
+        {
+          headRollup: {
+            state: "PENDING",
+            contexts: {
+              totalCount: 1,
+              nodes: [runningCheckRun("CR_d", "build", "2026-07-11T12:30:00.000Z")],
+            },
+          },
+        },
+      );
+
+      const rows = result.items.filter((item) => item.kind === "checks");
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            providerNodeId: `checks:${olderOid}`,
+            outcome: "failed",
+            count: 2,
+            name: null,
+            occurredAt: "2026-07-11T11:45:00.000Z",
+          }),
+          expect.objectContaining({
+            providerNodeId: `checks:${headOid}`,
+            outcome: "started",
+            count: 1,
+            name: "build",
+            occurredAt: "2026-07-11T12:30:00.000Z",
+          }),
+        ]),
+      );
+      expect(rows.map((row) => row.occurredAt)).not.toContain("2026-07-11T10:30:00.000Z");
+    });
+
+    it("refreshes the head commit's checks row on a newer page without any new events", async () => {
+      const headOid = "b".repeat(40);
+      const result = await readTimeline([], {
+        lane: "newer",
+        headRollup: {
+          state: "FAILURE",
+          contexts: {
+            totalCount: 1,
+            nodes: [failedCheckRun("CR_late", "deploy", "2026-07-11T12:55:00.000Z")],
+          },
+        },
+      });
+
+      expect(result.items).toMatchObject([
+        { kind: "checks", providerNodeId: `checks:${headOid}`, outcome: "failed", occurredAt: "2026-07-11T12:55:00.000Z" },
+      ]);
+    });
+
+    it("gives a fully passing commit no checks row", async () => {
+      const passing = {
+        state: "SUCCESS",
+        contexts: {
+          totalCount: 1,
+          nodes: [{ ...failedCheckRun("CR_ok", "unit", "2026-07-11T11:00:00.000Z"), conclusion: "SUCCESS" }],
+        },
+      };
+      const result = await readTimeline([timelineCommit("C_head", "b".repeat(40), passing)], { headRollup: passing });
+
+      expect(result.items.some((item) => item.kind === "checks")).toBe(false);
+    });
   });
 
   it("marks every truncated Timeline prose shape as byte-bounded", async () => {
