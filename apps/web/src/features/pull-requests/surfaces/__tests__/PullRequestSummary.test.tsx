@@ -257,7 +257,9 @@ describe("PullRequestSummary", () => {
     expect(
       within(summary).queryByLabelText("Base branch main"),
     ).not.toBeInTheDocument();
-    expect(within(summary).queryByText("reviewer")).not.toBeInTheDocument();
+    expect(
+      within(within(summary).getByRole("list", { name: "Reviewers" })).getByText("reviewer"),
+    ).toBeVisible();
     expect(
       within(summary).queryByText(/Passing, 4 checks/),
     ).not.toBeInTheDocument();

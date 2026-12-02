@@ -88,6 +88,9 @@ function mutationTransport(merge = vi.fn()): PullRequestMutationTransport {
     merge,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
   };
 }
 

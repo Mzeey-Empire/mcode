@@ -91,6 +91,9 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
       effect: "disableAutoMerge",
       idempotencyKey: request.idempotencyKey,
     })),
+    requestReview: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
     ...overrides,
   };
   return transport;
