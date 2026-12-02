@@ -4,6 +4,7 @@ import type {
   PullRequestIdentity,
   PullRequestResolveResult,
 } from "@mcode/contracts/pull-requests";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 /** The default pull request identity used across the pull request tests. */
 export const FIXTURE_IDENTITY: PullRequestIdentity = {
@@ -42,7 +43,7 @@ export function createPullRequestDetail(overrides: Partial<PullRequestDetail> = 
     defaultMergeMethod: "squash",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     checkCount: 4,
     commentCount: 3,
     reviewThreadCount: 1,

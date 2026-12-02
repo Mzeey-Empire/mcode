@@ -1,3 +1,4 @@
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 import type { PullRequestCapabilities, PullRequestCapabilitiesResult, PullRequestDetail, PullRequestGetResult } from "@mcode/contracts/pull-requests";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -176,7 +177,7 @@ describe("PullRequestDetailPane in the right panel", () => {
       state: "merged",
       mergedAt: "2026-07-11T11:54:00.000Z",
       closedAt: "2026-07-11T11:54:00.000Z",
-      checks: { state: "failing" },
+      checks: createMockPullRequestChecks("failing"),
       checkCount: 4,
     });
     renderPanePane(detail, readTransport(createDetailGetResult(detail)));
@@ -188,7 +189,7 @@ describe("PullRequestDetailPane in the right panel", () => {
   });
 
   it("keeps Summary's Checks and Comments open for an open pull request", async () => {
-    const detail = createPullRequestDetail({ checks: { state: "failing" }, checkCount: 4 });
+    const detail = createPullRequestDetail({ checks: createMockPullRequestChecks("failing"), checkCount: 4 });
     renderPanePane(detail, readTransport(createDetailGetResult(detail)));
 
     expect(await screen.findByRole("button", { name: /^Checks, \d+ loaded of 4$/ })).toHaveAttribute("aria-expanded", "true");
@@ -196,7 +197,7 @@ describe("PullRequestDetailPane in the right panel", () => {
   });
 
   it("drops the tab row's check status for a closed pull request too", async () => {
-    const detail = createPullRequestDetail({ state: "closed", closedAt: "2026-07-11T11:54:00.000Z", checks: { state: "failing" }, checkCount: 4 });
+    const detail = createPullRequestDetail({ state: "closed", closedAt: "2026-07-11T11:54:00.000Z", checks: createMockPullRequestChecks("failing"), checkCount: 4 });
     renderPanePane(detail, readTransport(createDetailGetResult(detail)));
 
     await screen.findByRole("tablist", { name: "Pull request detail views" });
@@ -209,7 +210,7 @@ describe("PullRequestDetailPane in the right panel", () => {
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
-      const detail = createPullRequestDetail({ checks: { state: "passing" }, checkCount: 4 });
+      const detail = createPullRequestDetail({ checks: createMockPullRequestChecks("passing"), checkCount: 4 });
       renderPanePane(detail, readTransport(createDetailGetResult(detail)));
       const checks = await screen.findByRole("button", { name: /^Checks, \d+ loaded of 4$/ });
       await user.click(checks);

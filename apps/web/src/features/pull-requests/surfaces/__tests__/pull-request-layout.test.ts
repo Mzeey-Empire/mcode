@@ -1,3 +1,4 @@
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 import { describe, expect, it } from "vitest";
 import { pullRequestChecksStatus } from "../PullRequestDetailTabsRow";
 import { shouldHideOwnRepository } from "../pull-request-identity-fit";
@@ -44,31 +45,27 @@ describe("shouldHideOwnRepository", () => {
 });
 
 describe("pullRequestChecksStatus", () => {
-  const checks = [{ state: "failing" as const }, { state: "passing" as const }, { state: "pending" as const }, { state: "pending" as const }];
-
   it("says No checks for a pull request without any", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "passing" }, checkCount: 0 }, [], true)).toEqual({ kind: "none", label: "No checks" });
+    expect(pullRequestChecksStatus({ checks: createMockPullRequestChecks("passing", { passing: 0 }), checkCount: 0 })).toEqual({ kind: "none", label: "No checks" });
   });
 
-  it("counts failing checks once every page is loaded", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "failing" }, checkCount: 4 }, checks, true)).toEqual({ kind: "failing", label: "1 of 4 failing" });
+  it("reads the failing count from the summary before any check page has loaded", () => {
+    const checks = createMockPullRequestChecks("failing", { failing: 1, running: 3, passing: 9 });
+    expect(pullRequestChecksStatus({ checks, checkCount: 13 })).toEqual({ kind: "failing", label: "1 of 13 failing" });
   });
 
-  it("counts running checks once every page is loaded", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "pending" }, checkCount: 4 }, checks, true)).toEqual({ kind: "running", label: "2 of 4 running" });
+  it("reads the running count from the summary when nothing fails", () => {
+    const checks = createMockPullRequestChecks("pending", { failing: 0, running: 2, passing: 11 });
+    expect(pullRequestChecksStatus({ checks, checkCount: 13 })).toEqual({ kind: "running", label: "2 of 13 running" });
   });
 
-  it("names the state without a count while pages are still loading, because a partial count would be wrong", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "failing" }, checkCount: 13 }, [], false)).toEqual({ kind: "failing", label: "Checks failing" });
-    expect(pullRequestChecksStatus({ checks: { state: "pending" }, checkCount: 13 }, [], false)).toEqual({ kind: "running", label: "Checks running" });
+  it("says All N passed when none fail or run", () => {
+    const checks = createMockPullRequestChecks("passing", { passing: 13 });
+    expect(pullRequestChecksStatus({ checks, checkCount: 13 })).toEqual({ kind: "passed", label: "All 13 passed" });
   });
 
-  it("says All N passed for passing checks", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "passing" }, checkCount: 13 }, [], false)).toEqual({ kind: "passed", label: "All 13 passed" });
-  });
-
-  it("falls back to the plain count for any other state", () => {
-    expect(pullRequestChecksStatus({ checks: { state: "neutral" }, checkCount: 1 }, [], true)).toEqual({ kind: "other", label: "1 check" });
-    expect(pullRequestChecksStatus({ checks: { state: "neutral" }, checkCount: 3 }, [], true)).toEqual({ kind: "other", label: "3 checks" });
+  it("falls back to the plain count for a neutral or unknown rollup with nothing failing or running", () => {
+    expect(pullRequestChecksStatus({ checks: createMockPullRequestChecks("neutral"), checkCount: 1 })).toEqual({ kind: "other", label: "1 check" });
+    expect(pullRequestChecksStatus({ checks: createMockPullRequestChecks("unknown"), checkCount: 3 })).toEqual({ kind: "other", label: "3 checks" });
   });
 });
