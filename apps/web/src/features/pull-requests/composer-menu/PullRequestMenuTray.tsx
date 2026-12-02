@@ -124,9 +124,9 @@ function Tail({
           // Same pattern as the slash menu's Retry: keep editor focus on press, act on click for keyboard access.
           onMouseDown={(event) => event.preventDefault()}
           onClick={onRetry}
-          className="ml-auto h-6 shrink-0 gap-2 px-2 text-body-small font-medium text-ink hover:bg-selected"
+          className="ml-auto h-6 shrink-0 gap-2 border-0 px-2 text-body-small font-medium text-ink hover:bg-selected"
         >
-          <RefreshCw aria-hidden className="size-3.5" />
+          <RefreshCw aria-hidden />
           Retry
         </Button>
       </Note>
