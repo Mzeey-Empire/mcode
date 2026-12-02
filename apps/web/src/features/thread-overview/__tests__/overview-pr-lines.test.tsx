@@ -13,7 +13,10 @@ import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useThreadStore } from "@/stores/threadStore";
 import { pushEmitter } from "@/transport/ws-transport";
 import { startPushListeners, stopPushListeners } from "@/transport/ws-events";
-import { act, cleanup, render, within } from "@testing-library/react";
+import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
+import { useDiffStore } from "@/stores/diffStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/transport", async (importOriginal) => ({
@@ -121,5 +124,70 @@ describe("thread overview pull request lines", () => {
     act(() => pushEmitter.emit("thread.pullRequests", { threadId: thread.id, pullRequests: thread.pull_requests.filter((pr) => pr.number !== 130) }));
 
     expect(useWorkspaceStore.getState().linkChecks[thread.id]).toBeUndefined();
+  });
+  describe("clicking a pull request", () => {
+    const openExternalUrl = vi.fn();
+    const resolveNavigation = vi.fn(() => new Promise<never>(() => {}));
+    const url = (number: number) => `https://github.com/o/r/pull/${number}`;
+    const openedTab = () => useDiffStore.getState().getRightPanel(thread.workspace_id, thread.id).activeTabId;
+    const useLinks = (pullRequest: Settings["links"]["pullRequest"]) => {
+      const defaults = getDefaultSettings();
+      useSettingsStore.setState({ settings: { ...defaults, links: { ...defaults.links, pullRequest } } });
+    };
+    const openLine = (number: number, init: { ctrlKey?: boolean } = {}) => {
+      fireEvent.click(within(line(number)).getByTestId("workspace-menu-open-pr"), init);
+    };
+    const expectOpenedAt = async (destination: "panel" | "browser" | "system", number: number) => {
+      if (destination === "browser") await waitFor(() => expect(resolveNavigation).toHaveBeenCalledWith(url(number), expect.anything()));
+      else expect(resolveNavigation).not.toHaveBeenCalled();
+      expect(openExternalUrl.mock.calls.map(([address]) => address)).toEqual(destination === "system" ? [url(number)] : []);
+      expect(openedTab() === `pull-request:o/r#${number}`).toBe(destination === "panel");
+    };
+
+    beforeEach(() => {
+      Object.assign(window, { desktopBridge: { openExternalUrl, preview: { resolveNavigation } } });
+      useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+      useSettingsStore.setState({ settings: getDefaultSettings() });
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(window, "desktopBridge");
+    });
+
+    it("opens that pull request's tab in the right panel on a plain click, by default", async () => {
+      await renderOverview();
+
+      openLine(130);
+
+      await expectOpenedAt("panel", 130);
+      expect(useDiffStore.getState().getRightPanelVisible(thread.workspace_id, thread.id)).toBe(true);
+    });
+
+    it("opens that pull request on GitHub in the in-app Browser on Ctrl+click, by default", async () => {
+      await renderOverview();
+
+      openLine(124, { ctrlKey: true });
+
+      await expectOpenedAt("browser", 124);
+      expect(openedTab()).not.toBe("pull-request:o/r#124");
+    });
+
+    it.each(["panel", "browser", "system"] as const)("sends a plain click to %s when the Click setting says so", async (click) => {
+      useLinks({ click, modifiedClick: click === "system" ? "panel" : "system" });
+      await renderOverview();
+
+      openLine(124);
+
+      await expectOpenedAt(click, 124);
+    });
+
+    it.each(["panel", "browser", "system"] as const)("sends a Ctrl+click to %s when the modified-click setting says so", async (modifiedClick) => {
+      useLinks({ click: modifiedClick === "system" ? "panel" : "system", modifiedClick });
+      await renderOverview();
+
+      openLine(124, { ctrlKey: true });
+
+      await expectOpenedAt(modifiedClick, 124);
+    });
   });
 });

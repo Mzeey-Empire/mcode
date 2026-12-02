@@ -25,8 +25,8 @@ vi.mock("@/features/projects/state/workspaceStore", () => {
   return { useWorkspaceStore: store };
 });
 
-vi.mock("@/features/preview/navigation/open-url-in-preview", () => ({
-  openGitHubUrl: vi.fn(),
+vi.mock("@/features/links/open-link", () => ({
+  openLink: vi.fn(),
 }));
 
 import { useThreadGitActions } from "./useThreadGitActions";
