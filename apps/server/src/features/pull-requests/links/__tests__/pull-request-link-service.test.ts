@@ -70,6 +70,8 @@ describe("intentional PR links", () => {
     if (!session) throw new Error("Missing session");
     authority.activate({ sessionId: "session", sourceThreadId: f.thread.id, sourceTurnId: "turn", sourceProviderId: "codex", permissionMode: "full" });
     const toolkit = createPullRequestsToolkit({ authority, service: () => f.service }).bind(session);
+    // Unregistered watch names are refused by the MCP dispatcher, for every grant, until ticket 13.
+    expect(toolkit?.tools.map((entry) => entry.name)).toEqual(["link_pull_request", "list_thread_pull_requests", "unlink_pull_request"]);
     const tool = toolkit?.tools.find((entry) => entry.name === "link_pull_request");
     if (!tool) throw new Error("Missing tool");
     const call = { toolCallId: "call", signal: new AbortController().signal };

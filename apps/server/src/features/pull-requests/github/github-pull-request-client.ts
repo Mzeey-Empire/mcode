@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import { z } from "zod";
+import { readGithubWatchObservation } from "./github-watch-observation.js";
 import { parseResolvedPullRequest, resolvePullRequestQuery, ResolvePullRequestNotFoundError } from "./github-pull-request-resolve.js";
 import {
   repositoryPullRequestTargetsQuery, searchPullRequestTargetsQuery, parsePullRequestTargetPage,
@@ -2277,6 +2278,14 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
     };
+  }
+
+  /** Read a complete watch observation; any failed page fails this PR without advancing its baseline. */
+  async getWatchObservation(repository: string, number: number, signal: AbortSignal) {
+    const viewer = await this.getViewer(signal);
+    return readGithubWatchObservation({ repository, number, viewer: viewer.actor.login },
+      (path) => this.runJsonApi(["api", path], signal),
+      (query, variables) => this.runGraphql(query, variables, signal));
   }
 
   /** Load all requested relationship buckets through one GraphQL subprocess. */
