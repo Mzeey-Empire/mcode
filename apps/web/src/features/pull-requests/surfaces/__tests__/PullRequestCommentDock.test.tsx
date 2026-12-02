@@ -57,6 +57,7 @@ function mutations(postComment: PullRequestMutationTransport["postComment"]): Pu
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    mergeStack: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,
