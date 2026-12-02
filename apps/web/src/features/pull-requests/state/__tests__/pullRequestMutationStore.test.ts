@@ -1,5 +1,6 @@
-import type { PullRequestIdentity, PullRequestMutationExpected, PullRequestPostCommentResult, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestDetail, PullRequestIdentity, PullRequestMutationExpected, PullRequestPostCommentResult, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDetailGetResult, createPullRequestDetail } from "../../__tests__/fixtures";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import {
@@ -60,6 +61,9 @@ function mutationTransport(
     merge: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
     ...overrides,
   };
 }
@@ -622,6 +626,131 @@ describe("pullRequestMutationStore", () => {
 
       const shown = usePullRequestDetailStore.getState().entries[key]?.comments[0];
       expect(shown).toMatchObject({ providerNodeId: "PRRT_a", isResolved: true });
+    });
+  });
+
+  describe("reviewer and label effects", () => {
+    const ada = { kind: "user" as const, actor: { providerNodeId: "U_ada", login: "ada", avatarUrl: null, profileUrl: null } };
+    const grace = { kind: "user" as const, actor: { providerNodeId: "U_grace", login: "grace", avatarUrl: null, profileUrl: null } };
+    const ui = { providerNodeId: "LA_ui", name: "ui" };
+    const bug = { providerNodeId: "LA_bug", name: "bug" };
+    const detailKey = getPullRequestDetailKey(identity);
+
+    async function openDetail(overrides: Partial<PullRequestDetail> = {}) {
+      const detail = createPullRequestDetail({ identity, providerNodeId: "PR_42", ...overrides });
+      const reads = { ...readTransport(), get: vi.fn().mockResolvedValue(createDetailGetResult(detail)) };
+      usePullRequestDetailStore.getState().open("screen", identity, reads);
+      await usePullRequestDetailStore.getState().loadDetail(detailKey, reads);
+      vi.spyOn(usePullRequestDetailStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+      vi.spyOn(usePullRequestStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+      vi.spyOn(usePullRequestCodeStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+      return reads;
+    }
+    const shown = () => usePullRequestDetailStore.getState().entries[detailKey]?.detail;
+    const accepted = (effect: string, extra: object) => vi.fn().mockImplementation(async (request) => ({
+      ok: true, effect, idempotencyKey: request.idempotencyKey, ...extra,
+    }));
+
+    beforeEach(() => {
+      usePullRequestDetailStore.getState().reset(readTransport());
+    });
+
+    it("shows a confirmed review request at once, and asking someone who reviewed again resets their state", async () => {
+      const reads = await openDetail({
+        reviewers: [{ target: grace, state: "approved", submittedAt: "2026-07-11T12:00:00.000Z" }],
+      });
+      const dependencies = (requestReview: PullRequestMutationTransport["requestReview"]) =>
+        ({ mutationTransport: mutationTransport({ requestReview }), readTransport: reads });
+
+      await usePullRequestMutationStore.getState().requestReview(
+        { identity, expected, reviewer: ada }, dependencies(accepted("requestReview", { reviewer: ada })),
+      );
+      await usePullRequestMutationStore.getState().requestReview(
+        { identity, expected, reviewer: grace }, dependencies(accepted("requestReview", { reviewer: grace })),
+      );
+
+      expect(shown()?.reviewers).toEqual([
+        { target: ada, state: "requested", submittedAt: null },
+        { target: grace, state: "requested", submittedAt: null },
+      ]);
+    });
+
+    it("leaves the reviewers alone when GitHub refuses the request", async () => {
+      const reads = await openDetail();
+
+      const result = await usePullRequestMutationStore.getState().requestReview(
+        { identity, expected, reviewer: ada },
+        { mutationTransport: mutationTransport(), readTransport: reads },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(shown()?.reviewers).toEqual([]);
+      expect(usePullRequestMutationStore.getState().lanes[getPullRequestMutationLaneKey(identity, "requestReview", "U_ada")])
+        .toMatchObject({ status: "error" });
+    });
+
+    it("keeps one lane per target so a second pick is not swallowed while the first is in flight", async () => {
+      const reads = await openDetail();
+      let finishFirst!: (result: unknown) => void;
+      const requestReview = vi.fn()
+        .mockReturnValueOnce(new Promise((done) => { finishFirst = done; }))
+        .mockImplementation(async (request) => ({
+          ok: true, effect: "requestReview", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer,
+        }));
+      const dependencies = { mutationTransport: mutationTransport({ requestReview }), readTransport: reads };
+
+      const first = usePullRequestMutationStore.getState().requestReview({ identity, expected, reviewer: ada }, dependencies);
+      await usePullRequestMutationStore.getState().requestReview({ identity, expected, reviewer: grace }, dependencies);
+      finishFirst({ ok: true, effect: "requestReview", idempotencyKey: "k", reviewer: ada });
+      await first;
+
+      expect(requestReview).toHaveBeenCalledTimes(2);
+      expect(shown()?.reviewers.map((reviewer) => reviewer.state)).toEqual(["requested", "requested"]);
+    });
+
+    it("adds and removes a label in the shown detail", async () => {
+      const reads = await openDetail({ labels: [ui] });
+      const dependencies = {
+        mutationTransport: mutationTransport({
+          addLabel: accepted("addLabel", { label: bug }),
+          removeLabel: accepted("removeLabel", { label: ui }),
+        }),
+        readTransport: reads,
+      };
+
+      await usePullRequestMutationStore.getState().addLabel({ identity, expected, label: bug }, dependencies);
+      expect(shown()?.labels).toEqual([ui, bug]);
+      await usePullRequestMutationStore.getState().removeLabel({ identity, expected, label: ui }, dependencies);
+      expect(shown()?.labels).toEqual([bug]);
+    });
+
+    it("does not invent a label list for a detail from a server that omits labels", async () => {
+      const reads = await openDetail();
+      await usePullRequestMutationStore.getState().removeLabel(
+        { identity, expected, label: ui },
+        { mutationTransport: mutationTransport({ removeLabel: accepted("removeLabel", { label: ui }) }), readTransport: reads },
+      );
+
+      expect(shown()?.labels).toBeUndefined();
+    });
+
+    it("retries a rate-limited label write with its original key on its own target lane", async () => {
+      const reads = await openDetail({ labels: [] });
+      const keys: string[] = [];
+      const addLabel = vi.fn().mockImplementation(async (request) => {
+        keys.push(request.idempotencyKey);
+        return keys.length === 1
+          ? { ok: false, error: { code: "rate_limited", message: "Slow down", retryAfterSeconds: 1 } }
+          : { ok: true, effect: "addLabel", idempotencyKey: request.idempotencyKey, label: ui };
+      });
+      const dependencies = { mutationTransport: mutationTransport({ addLabel }), readTransport: reads };
+
+      await usePullRequestMutationStore.getState().addLabel({ identity, expected, label: ui }, dependencies);
+      const retried = await usePullRequestMutationStore.getState().retry(identity, "addLabel", dependencies, "LA_ui");
+
+      expect(retried).toMatchObject({ ok: true, effect: "addLabel" });
+      expect(keys[1]).toBe(keys[0]);
+      expect(shown()?.labels).toEqual([ui]);
     });
   });
 });
