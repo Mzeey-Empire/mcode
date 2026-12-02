@@ -18,9 +18,16 @@ function transportFor(
 ): PullRequestCommitTransport {
   return {
     commits,
+    sinceReview: vi.fn(),
     viewedFiles: vi.fn(),
     setFileViewed: vi.fn(),
   };
+}
+
+const BASELINE = { oid: "9".repeat(40), commitCount: 3, changedFiles: 2 };
+
+function sinceTransport(sinceReview: PullRequestCommitTransport["sinceReview"]): PullRequestCommitTransport {
+  return { ...transportFor(vi.fn()), sinceReview };
 }
 
 function activate(headOid = HEAD) {
@@ -115,12 +122,71 @@ describe("pullRequestCommitsStore", () => {
     expect(usePullRequestCommitsStore.getState().status).toBe("ready");
   });
 
-  it("remembers the picked commit per pull request and clears it back to All commits", () => {
+  it("remembers the picked comparison per pull request and clears it back to All commits", () => {
     const store = usePullRequestCommitsStore.getState();
     store.select("pr-1", "f".repeat(40));
-    expect(usePullRequestCommitsStore.getState().selected["pr-1"]).toBe("f".repeat(40));
+    expect(usePullRequestCommitsStore.getState().selected["pr-1"]).toEqual({ kind: "commit", oid: "f".repeat(40) });
+    store.selectSinceReview("pr-1");
+    expect(usePullRequestCommitsStore.getState().selected["pr-1"]).toEqual({ kind: "since_review" });
     store.select("pr-1", null);
-    expect(usePullRequestCommitsStore.getState().selected["pr-1"]).toBeNull();
+    expect(usePullRequestCommitsStore.getState().selected["pr-1"]).toBeUndefined();
+  });
+
+  describe("Since your last review", () => {
+    it("offers the baseline GitHub reports for the head the list points at", async () => {
+      const sinceReview = vi.fn(async () => ({ ok: true as const, headOid: HEAD, baseline: BASELINE }));
+      activate();
+      await usePullRequestCommitsStore.getState().loadSinceReview(sinceTransport(sinceReview));
+
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({
+        status: "ready",
+        baseline: BASELINE,
+        operationId: null,
+      });
+      expect(sinceReview).toHaveBeenCalledWith(expect.objectContaining({ headOid: HEAD, identity: FIXTURE_IDENTITY }));
+    });
+
+    it("reads once per head, and again for a new head", async () => {
+      const sinceReview = vi.fn<PullRequestCommitTransport["sinceReview"]>(async () => ({
+        ok: true,
+        headOid: HEAD,
+        baseline: null,
+      }));
+      const transport = sinceTransport(sinceReview);
+      activate();
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+      expect(sinceReview).toHaveBeenCalledTimes(1);
+
+      activate("c".repeat(40));
+      sinceReview.mockResolvedValueOnce({ ok: true as const, headOid: "c".repeat(40), baseline: BASELINE });
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+      expect(sinceReview).toHaveBeenCalledTimes(2);
+      expect(usePullRequestCommitsStore.getState().sinceReview.baseline).toEqual(BASELINE);
+    });
+
+    it("never paints a baseline that arrives after the head changed", async () => {
+      let release: (result: Awaited<ReturnType<PullRequestCommitTransport["sinceReview"]>>) => void = () => undefined;
+      const slow = sinceTransport(() => new Promise((resolve) => (release = resolve)));
+      activate();
+      const loading = usePullRequestCommitsStore.getState().loadSinceReview(slow);
+      activate("c".repeat(40));
+      release({ ok: true, headOid: HEAD, baseline: BASELINE });
+      await loading;
+
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "idle", baseline: null, operationId: null });
+    });
+
+    it.each([
+      ["a failed read", async () => ({ ok: false as const, error: { code: "remote_unavailable" as const, message: "down" } })],
+      ["a read for another head", async () => ({ ok: true as const, headOid: "d".repeat(40), baseline: BASELINE })],
+      ["a transport that throws", async () => { throw new Error("socket closed"); }],
+    ])("offers no baseline after %s", async (_name, answer) => {
+      activate();
+      await usePullRequestCommitsStore.getState().loadSinceReview(sinceTransport(answer));
+
+      expect(usePullRequestCommitsStore.getState().sinceReview).toMatchObject({ status: "error", baseline: null });
+    });
   });
 });
 
