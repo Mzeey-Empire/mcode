@@ -89,7 +89,7 @@ describe("classifyLedger", () => {
       byWhen: new Map(oldEntries.map((entry) => [entry.when, entry])), newestWhen: storage.when };
     const inspection = present(receiptsUpTo(119), { floor: { floorWhen: marker.when, raisedBy: "cutover" } });
     expect(classifyLedger(inspection, oldCatalogue)).toMatchObject({ kind: "ahead", raisedBy: "cutover" });
-    expect(classifyLedger(inspection, catalogue)).toEqual({ kind: "current" });
+    expect(classifyLedger(inspection, catalogue)).toEqual({ kind: "behind", pending: ["0120_pr_links_cutover"] });
   });
   it("treats a missing file and an empty database as fresh", () => {
     expect(classifyLedger({ kind: "missing" }, catalogue)).toEqual({ kind: "fresh" });

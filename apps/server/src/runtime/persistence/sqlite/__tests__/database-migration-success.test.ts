@@ -162,7 +162,8 @@ describe("successful database migration recovery", () => {
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
     const upgraded = openDatabase({ dbPath: databasePath });
     try {
-      expect(upgraded.query("SELECT hash FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1").get())
+      expect(upgraded.query("SELECT hash FROM __drizzle_migrations WHERE hash = ?")
+        .get(migrationHash(current, "0119_pr_links_expand_settled")))
         .toEqual({ hash: migrationHash(current, "0119_pr_links_expand_settled") });
     } finally {
       upgraded.close(true);
@@ -238,7 +239,8 @@ describe("successful database migration recovery", () => {
   });
 
   it("expands link identity while preserving older builds' delete-and-insert writes", () => {
-    const current = NodePath.join(process.cwd(), "drizzle");
+    const current = NodePath.join(directory, "drizzle-expand-release");
+    copyMigrationsThrough(NodePath.join(process.cwd(), "drizzle"), current, "0119_pr_links_expand_settled");
     const previous = NodePath.join(directory, "drizzle-through-0112");
     copyMigrationsThrough(current, previous, "0112_eminent_millenium_guard");
     const db = new Database(databasePath, { strict: true });
