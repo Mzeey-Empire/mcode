@@ -119,6 +119,7 @@ import { isSnapshotRpcMethod, routeSnapshotRpc } from "../../features/projects/d
 import { isTurnRevertRpcMethod, routeTurnRevertRpc } from "../../features/projects/diffs/transport/turn-revert-rpc.js";
 import type { TurnRevertService } from "../../features/projects/diffs/revert/turn-revert-service.js";
 import { TurnRevertValidationError } from "../../features/projects/diffs/revert/turn-revert-model.js";
+import { PullRequestPickError } from "../../features/agents/turns/pull-request-pick.js";
 import type { TurnRevertStore } from "../../features/agents/turns/persistence/turn-revert-store.js";
 import { isTurnDiffRpcMethod, routeTurnDiffRpc } from "../../features/projects/diffs/transport/turn-diff-rpc.js";
 import type { TurnDiffService } from "../../features/agents/turns/turn-diff-service.js";
@@ -505,6 +506,7 @@ const CODED_ROUTE_ERRORS = [
   ProjectIconError,
   SequenceAheadError,
   TurnRevertValidationError,
+  PullRequestPickError,
 ] as const;
 
 function codedRouteErrorCode(error: unknown): string | undefined {
