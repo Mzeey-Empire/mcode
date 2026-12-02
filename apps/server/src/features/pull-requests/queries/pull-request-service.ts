@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import type { PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
 import { GithubPullRequestClientError } from "../github/github-pull-request-client.js";
 import type {
@@ -1045,6 +1045,30 @@ export class PullRequestService {
           fetchedAtMs + CACHE_TTL_MS,
         );
         return result;
+      } catch (error) {
+        return { ok: false as const, error: safeError(error, signal) };
+      }
+    });
+  }
+
+  /**
+   * Look up one pull request by owner, name, and number. Detail reads need the repository node id that
+   * links and chat URLs lack. Never cached: a hover card or a retry must see the current title and state.
+   */
+  async resolve(
+    request: PullRequestResolveRequest,
+    connection: object = DEFAULT_CONNECTION,
+  ): Promise<PullRequestResolveResult> {
+    return this.runOperation(connection, request.operationId, async (signal) => {
+      try {
+        const viewer = await this.getViewer(signal);
+        const resolved = await this.client.resolvePullRequest({
+          viewer, owner: request.owner, repository: request.repository, number: request.number, signal,
+        });
+        if (signal.aborted) {
+          return { ok: false as const, error: { code: "cancelled" as const, message: "The pull request request was cancelled." } };
+        }
+        return resolved;
       } catch (error) {
         return { ok: false as const, error: safeError(error, signal) };
       }

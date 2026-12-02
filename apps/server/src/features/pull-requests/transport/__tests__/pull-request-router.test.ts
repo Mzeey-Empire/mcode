@@ -371,6 +371,74 @@ describe("pull request WebSocket routing", () => {
     expect(postComment.mock.calls[0]).toHaveLength(1);
   });
 
+  it("routes resolve through the requesting connection and returns the failed lookup as data", async () => {
+    const connection = {} as WebSocket;
+    const resolve = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: "not_found", message: "The pull request was not found." },
+    });
+    const deps = { pullRequestService: { resolve } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "resolve",
+      method: "pullRequest.resolve",
+      params: { operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+    }), deps, { client: connection });
+
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ number: 42 }), connection);
+    expect(response).toMatchObject({ result: { ok: false, error: { code: "not_found" } } });
+  });
+
+  describe("reopen", () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+    const params = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "closed", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadId: "thread-1",
+    };
+    const closedLink = { number: 42, state: "closed", repository: "mzeey-empire/mcode", linkVersion: "7", title: "Inbox", url: "https://github.com/Mzeey-Empire/mcode/pull/42" };
+
+    function reopenDeps(reopen: ReturnType<typeof vi.fn>, refresh: ReturnType<typeof vi.fn>) {
+      return {
+        pullRequestMutationService: { reopen },
+        pullRequestLinkFunnel: { refresh },
+        threadRepo: { findById: vi.fn().mockReturnValue({ pull_requests: [closedLink] }) },
+      } as unknown as RouterDeps;
+    }
+
+    it("shows the reopened state on the thread's link at once, without a poll", async () => {
+      const reopen = vi.fn().mockResolvedValue({ ok: true, effect: "reopen", idempotencyKey: params.idempotencyKey, state: "open" });
+      const refresh = vi.fn().mockResolvedValue(true);
+
+      await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(refresh).toHaveBeenCalledWith("thread-1", expect.objectContaining({ number: 42, state: "open" }), "7");
+    });
+
+    it("leaves the link alone when GitHub refuses the reopen", async () => {
+      const reopen = vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "conflict", message: "Only closed pull requests can be reopened.", conflictReason: "state_changed" },
+      });
+      const refresh = vi.fn();
+
+      const response = await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(response).toMatchObject({ result: { ok: false } });
+    });
+
+    it("still reports success when the link write fails after GitHub reopened the pull request", async () => {
+      const reopen = vi.fn().mockResolvedValue({ ok: true, effect: "reopen", idempotencyKey: params.idempotencyKey, state: "open" });
+      const refresh = vi.fn().mockRejectedValue(new Error("database is locked"));
+
+      const response = await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(response).toMatchObject({ result: { ok: true, state: "open" } });
+    });
+  });
+
   it("routes linked Review pushes through the persisted explicit target", async () => {
     const pushPullRequestReviewBranch = vi.fn().mockResolvedValue(undefined);
     const push = vi.fn();

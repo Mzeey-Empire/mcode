@@ -50,6 +50,12 @@ const githubDetailSchema = z.object({
   changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
+  closedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  mergedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  mergeCommit: z
+    .object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i), url: z.string().max(4_096) })
+    .nullable()
+    .optional(),
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   viewerCanMergeAsAdmin: z.boolean().optional().default(false),
   reviewDecision: z
@@ -324,6 +330,15 @@ function normalizeDetailReviewDecision(
   return reviewDecision === "REVIEW_REQUIRED" ? "review_required" : "unknown";
 }
 
+function githubLifecycleTimes(node: GithubPullRequestDetailNode) {
+  const url = normalizeGithubHttpUrl(node.mergeCommit?.url);
+  return {
+    closedAt: node.closedAt ?? null,
+    mergedAt: node.mergedAt ?? null,
+    mergeCommit: node.mergeCommit && url ? { oid: node.mergeCommit.oid, url } : null,
+  };
+}
+
 function githubPullRequestDetailCandidate(
   node: GithubPullRequestDetailNode,
   identity: PullRequestIdentity,
@@ -358,6 +373,7 @@ function githubPullRequestDetailCandidate(
     changedFiles: node.changedFiles,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
+    ...githubLifecycleTimes(node),
     mergeability: normalizeDetailMergeability(node.mergeable),
     mergeMethods,
     defaultMergeMethod: selectedMergeMethod,
@@ -375,10 +391,11 @@ function githubPullRequestDetailCandidate(
 export function normalizeGithubPullRequestDetail(
   node: GithubPullRequestDetailNode,
   identity: PullRequestIdentity,
-): { item: PullRequestDetail; headRepositoryNodeId: string; snapshotMarker: string; boundedData: PullRequestBoundedDataMarker | null } | null {
+): { item: PullRequestDetail; headRepositoryNodeId: string | null; snapshotMarker: string; boundedData: PullRequestBoundedDataMarker | null } | null {
   const url = normalizeGithubHttpUrl(node.url);
   const latestCommit = node.commits.nodes.at(0)?.commit;
-  if (!url || !latestCommit || !node.headRepository) return null;
+  // GitHub nulls the head repository once a fork is deleted; a merged pull request must stay readable.
+  if (!url || !latestCommit) return null;
   const bodyWasBounded = node.body.length > PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH;
   const mergeMethods = availableMergeMethods(node);
   const selectedMergeMethod = defaultMergeMethod(node, mergeMethods);
@@ -395,7 +412,7 @@ export function normalizeGithubPullRequestDetail(
   return validated.success
     ? {
         item: validated.data,
-        headRepositoryNodeId: node.headRepository.id,
+        headRepositoryNodeId: node.headRepository?.id ?? null,
         snapshotMarker: latestCommit.oid,
         boundedData: bodyWasBounded ? { reason: "byte_limit" } : null,
       }

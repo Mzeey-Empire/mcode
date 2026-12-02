@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import { z } from "zod";
+import { parseResolvedPullRequest, resolvePullRequestQuery, ResolvePullRequestNotFoundError } from "./github-pull-request-resolve.js";
 import {
   repositoryPullRequestTargetsQuery, searchPullRequestTargetsQuery, parsePullRequestTargetPage,
   exactPullRequestTargetQuery, parseExactPullRequestTarget,
@@ -41,6 +42,8 @@ import type {
   PullRequestRemoteFilesRequest,
   PullRequestRemoteListRequest,
   PullRequestRemotePage,
+  PullRequestRemoteResolveRequest,
+  PullRequestRemoteResolveResult,
   PullRequestRemotePatchRequest,
   PullRequestRemotePatchResult,
   PullRequestRemoteTimelinePage,
@@ -350,6 +353,9 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         changedFiles
         createdAt
         updatedAt
+        closedAt
+        mergedAt
+        mergeCommit { oid url }
         mergeable
         viewerCanMergeAsAdmin
         reviewDecision
@@ -644,6 +650,7 @@ const githubMutationPreflightSchema = z.object({
           mergeStateStatus: z.string().min(1).max(64),
           viewerCanUpdate: z.boolean(),
           viewerCanClose: z.boolean(),
+          viewerCanReopen: z.boolean(),
           viewerCanMergeAsAdmin: z.boolean(),
           viewerDidAuthor: z.boolean(),
         })
@@ -739,6 +746,7 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
         mergeStateStatus
         viewerCanUpdate
         viewerCanClose
+        viewerCanReopen
         viewerCanMergeAsAdmin
         viewerDidAuthor
       }
@@ -778,6 +786,9 @@ const GITHUB_DRAFT_MUTATION = `mutation ConvertPullRequestToDraft($input: Conver
 }`;
 const GITHUB_CLOSE_MUTATION = `mutation ClosePullRequest($input: ClosePullRequestInput!) {
   closePullRequest(input: $input) { pullRequest { id state isDraft } }
+}`;
+const GITHUB_REOPEN_MUTATION = `mutation ReopenPullRequest($input: ReopenPullRequestInput!) {
+  reopenPullRequest(input: $input) { pullRequest { id state isDraft } }
 }`;
 const GITHUB_MERGE_MUTATION = `mutation MergePullRequest($input: MergePullRequestInput!) {
   mergePullRequest(input: $input) {
@@ -1801,6 +1812,7 @@ function githubMutationPreflightContract(
     allowedMergeMethods: githubMutationMergeMethods(repository),
     viewerCanUpdate: pullRequest.viewerCanUpdate,
     viewerCanClose: pullRequest.viewerCanClose,
+    viewerCanReopen: pullRequest.viewerCanReopen,
     viewerCanMergeAsAdmin: pullRequest.viewerCanMergeAsAdmin,
     viewerDidAuthor: pullRequest.viewerDidAuthor,
     mergeability: githubMutationMergeability(pullRequest.mergeable),
@@ -2255,6 +2267,23 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return normalized;
+  }
+
+  /** Look up one pull request by owner, name, and number, returning its full stable identity. */
+  async resolvePullRequest(request: PullRequestRemoteResolveRequest): Promise<PullRequestRemoteResolveResult> {
+    const data = await this.runGraphql(
+      resolvePullRequestQuery,
+      { owner: request.owner, name: request.repository, number: request.number },
+      request.signal,
+    );
+    try {
+      return parseResolvedPullRequest(data);
+    } catch (error) {
+      if (error instanceof ResolvePullRequestNotFoundError) {
+        throw new GithubPullRequestClientError("not_found", "The pull request was not found.");
+      }
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request data.");
+    }
   }
 
   /** Load one provider page of checks for one stable pull request identity. */
@@ -2737,6 +2766,36 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return "closed";
+  }
+
+  /** Reopen one closed, unmerged pull request after fresh state and permission preflight. */
+  async reopen(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<"open"> {
+    const payload = await this.runMutationPayload(
+      GITHUB_REOPEN_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      "reopenPullRequest",
+      githubLifecycleMutationSchema,
+      input.signal,
+    );
+    if (
+      payload.pullRequest.id !== input.pullRequestProviderNodeId
+      || payload.pullRequest.state !== "OPEN"
+    ) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return "open";
   }
 
   /** Merge one pull request with GitHub's atomic expected-head guard. */

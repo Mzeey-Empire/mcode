@@ -169,6 +169,10 @@ import {
   PullRequestSetReadinessResultSchema,
   PullRequestCloseRequestSchema,
   PullRequestCloseResultSchema,
+  PullRequestReopenRequestSchema,
+  PullRequestReopenResultSchema,
+  PullRequestResolveRequestSchema,
+  PullRequestResolveResultSchema,
   PullRequestMergeRequestSchema,
   PullRequestMergeResultSchema,
 } from "../pull-requests.js";
@@ -1363,6 +1367,10 @@ export const WS_METHODS = lazySchema(() => ({
     params: PullRequestGetRequestSchema(),
     result: PullRequestGetResultSchema(),
   },
+  "pullRequest.resolve": {
+    params: PullRequestResolveRequestSchema(),
+    result: PullRequestResolveResultSchema(),
+  },
   "pullRequest.timeline": {
     params: PullRequestTimelineRequestSchema(),
     result: PullRequestTimelineResultSchema(),
@@ -1402,6 +1410,10 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.close": {
     params: PullRequestCloseRequestSchema(),
     result: PullRequestCloseResultSchema(),
+  },
+  "pullRequest.reopen": {
+    params: PullRequestReopenRequestSchema(),
+    result: PullRequestReopenResultSchema(),
   },
   "pullRequest.merge": {
     params: PullRequestMergeRequestSchema(),
