@@ -190,7 +190,7 @@ export function GeneralSection() {
         <Setting def={GENERAL.webClick} />
         <Setting def={GENERAL.webModifiedClick} />
         {hasInAppBrowser() ? null : (
-          <p className="min-h-13 px-4 py-4 text-body-small text-muted">Other web links open in a new browser tab.</p>
+          <p className="flex min-h-18 items-center pt-3 pr-4 pb-2.5 pl-4 text-body-small text-muted">Other web links open in a new browser tab.</p>
         )}
       </SettingsGroup>
     </div>
