@@ -1,5 +1,6 @@
 import type { DetachedWorktreeTarget, GitRef } from "@mcode/contracts/git";
 import type { PullRequestTarget } from "@mcode/contracts/github";
+import { repositoryOfPullRequestUrl } from "../pull-request-pick";
 
 /** A checkout location, as the picker shows and the store records it. */
 export interface BranchTargetWorktree {
@@ -25,7 +26,14 @@ export type BranchTarget =
       readonly worktree: BranchTargetWorktree | null;
     }
   | { readonly kind: "detached-worktree"; readonly worktree: BranchTargetWorktree; readonly headShortSha: string }
-  | { readonly kind: "pull-request"; readonly number: number; readonly title: string; readonly headRefName: string };
+  | {
+      readonly kind: "pull-request";
+      readonly number: number;
+      readonly title: string;
+      readonly headRefName: string;
+      /** `owner/name` the pull request lives in, from its URL; null if the URL is not a GitHub pull request. */
+      readonly repository: string | null;
+    };
 
 /** A branch row. */
 export type BranchRefTarget = Extract<BranchTarget, { kind: "branch" }>;
@@ -57,7 +65,13 @@ export function toBranchTarget(ref: GitRef | DetachedWorktreeTarget): BranchTarg
 
 /** Maps one `github.pullRequestTargets.list` item. */
 export function toPullRequestTarget(pr: PullRequestTarget): PullRequestBranchTarget {
-  return { kind: "pull-request", number: pr.number, title: pr.title, headRefName: pr.headRefName };
+  return {
+    kind: "pull-request",
+    number: pr.number,
+    title: pr.title,
+    headRefName: pr.headRefName,
+    repository: repositoryOfPullRequestUrl(pr.url),
+  };
 }
 
 /**

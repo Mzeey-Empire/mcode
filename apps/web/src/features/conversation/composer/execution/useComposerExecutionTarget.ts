@@ -5,7 +5,9 @@ import { worktreePresence } from "@/features/projects/state/worktree-listing";
 import { isDetachedWorktree, normalizeWorktreePath } from "@/lib/worktree";
 import type { ComposerMode } from "./composer-mode";
 import { newThreadComposerMode, selectNewThreadMode } from "./new-thread-mode";
+import { pullRequestPickProblem, type NewThreadPullRequestPick, type PullRequestPickProblem } from "./pull-request-pick";
 import { useForkTargetBranch, useNewThreadTargetBranch, type TargetBranch } from "./useTargetBranch";
+import { useWorkspaceRepository } from "./useWorkspaceRepository";
 
 /** The selected execution target for the current Composer session. */
 export type ComposerExecutionTarget =
@@ -16,7 +18,8 @@ export type ComposerExecutionTarget =
     branchSource: "branch" | "pr";
     /** Remote of a remote-only branch pick, such as `origin`; null for a local branch. */
     branchRemote: string | null;
-    pullRequestNumber?: number;
+    /** The picked pull request, present only while the branch source is a pull request. */
+    pullRequest?: NewThreadPullRequestPick;
     hasWorktree: boolean;
   }
   | {
@@ -62,11 +65,13 @@ export interface ComposerExecutionTargetController {
    * instead of guessing.
    */
   targetPending: boolean;
+  /** Why the picked pull request cannot start a thread; Send waits until it is picked again. */
+  pullRequestProblem: PullRequestPickProblem | null;
   setMode(mode: ComposerMode): void;
   setBranchMode(mode: ComposerMode): void;
   setNewThreadMode(mode: ComposerMode): void;
   setNewThreadBranch(branch: string, remote: string | null): void;
-  setNewThreadBranchFromPullRequest(branch: string, pullRequestNumber: number): void;
+  setNewThreadBranchFromPullRequest(branch: string, pullRequest: { number: number; repository?: string }): void;
 }
 
 /** A new thread needs a workspace picked first, unless it goes to No project, which makes its own. */
@@ -87,7 +92,6 @@ export function useComposerExecutionTarget({
   );
   const newThreadMode = useWorkspaceStore((state) => state.newThreadMode);
   const newThreadBranchSource = useWorkspaceStore((state) => state.newThreadBranchSource);
-  const newThreadPullRequestNumber = useWorkspaceStore((state) => state.newThreadPullRequestNumber);
   const selectedWorktree = useWorkspaceStore((state) => state.selectedWorktree);
   const branchExecMode = useWorkspaceStore((state) => state.branchExecMode);
   const branchWorktreePath = useWorkspaceStore((state) => state.branchWorktreePath);
@@ -120,6 +124,8 @@ export function useComposerExecutionTarget({
     loadWorktrees(workspaceId);
   }, [activeThread, branchFromMessageId, initBranchMode, loadWorktrees, workspaceId]);
 
+  const { pullRequest, pullRequestProblem } = useNewThreadPullRequest(isNewThread, workspaceId);
+
   const target = useMemo<ComposerExecutionTarget>(() => {
     if (isNewThread) {
       return {
@@ -128,7 +134,7 @@ export function useComposerExecutionTarget({
         branch: newThreadBranch.name,
         branchSource: newThreadBranchSource,
         branchRemote: newThreadBranch.remote,
-        pullRequestNumber: newThreadPullRequestNumber,
+        pullRequest,
         hasWorktree: selectedWorktree !== null,
       };
     }
@@ -142,8 +148,8 @@ export function useComposerExecutionTarget({
       };
     }
     return { kind: "existing-thread", mode: composerMode };
-  }, [branchExecMode, branchFromMessageId, forkBranch.name, branchWorktreeIsDetached, branchWorktreePath, composerMode, isNewThread, newThreadBranch.name, newThreadBranch.remote, newThreadBranchSource, newThreadPullRequestNumber, selectedWorktree]);
-  const targetPending = isTargetBranchPending({
+  }, [branchExecMode, branchFromMessageId, forkBranch.name, branchWorktreeIsDetached, branchWorktreePath, composerMode, isNewThread, newThreadBranch.name, newThreadBranch.remote, newThreadBranchSource, pullRequest, selectedWorktree]);
+  const targetPending = pullRequestProblem !== null || isTargetBranchPending({
     isGitRepo,
     target,
     newThreadWorktreeIsDetached: isDetachedWorktree(selectedWorktree),
@@ -165,11 +171,31 @@ export function useComposerExecutionTarget({
     branchWorktreePath,
     branchWorktreeIsDetached,
     targetPending,
+    pullRequestProblem,
     setMode,
     setBranchMode: setBranchExecMode,
     setNewThreadMode,
     setNewThreadBranch,
     setNewThreadBranchFromPullRequest: setNewThreadBranchFromPr,
+  };
+}
+
+/** The pull request a new thread is set to start from, and why it cannot start one if it cannot. */
+function useNewThreadPullRequest(isNewThread: boolean, workspaceId: string | undefined): {
+  pullRequest: NewThreadPullRequestPick | undefined;
+  pullRequestProblem: PullRequestPickProblem | null;
+} {
+  const branchSource = useWorkspaceStore((state) => state.newThreadBranchSource);
+  const number = useWorkspaceStore((state) => state.newThreadPullRequestNumber);
+  const repository = useWorkspaceStore((state) => state.newThreadPullRequestRepository);
+  const rejected = useWorkspaceStore((state) => state.newThreadPullRequestRejected);
+  const pullRequest = useMemo<NewThreadPullRequestPick | undefined>(() => (
+    isNewThread && branchSource === "pr" && number !== undefined ? { number, repository, rejected } : undefined
+  ), [isNewThread, branchSource, number, repository, rejected]);
+  const workspaceRepository = useWorkspaceRepository(workspaceId, pullRequest !== undefined);
+  return {
+    pullRequest,
+    pullRequestProblem: pullRequest ? pullRequestPickProblem(pullRequest, workspaceRepository) : null,
   };
 }
 
