@@ -102,7 +102,6 @@ describe("PullRequestLifecycleActions in the right panel", () => {
       "Open in Pull requests",
       "Open in in-app Browser",
       "Convert to draft",
-      "Merge",
       "Close pull request",
       "Refresh",
     ]);
@@ -260,12 +259,12 @@ describe("PullRequestLifecycleActions while the view is stale", () => {
     cleanup();
   });
 
-  it("disables Convert to draft, Merge, and Close with the reason, and a click or Enter opens nothing", async () => {
+  it("disables Convert to draft and Close with the reason, and a click or Enter opens nothing", async () => {
     const user = userEvent.setup();
     renderActions(createPullRequestDetail(), { placement: "panel", threadId: THREAD_ID, stale: true });
     await openMenu(user);
 
-    for (const name of ["Convert to draft", "Merge", "Close pull request"]) {
+    for (const name of ["Convert to draft", "Close pull request"]) {
       const item = screen.getByRole("menuitem", { name });
       expect(item).toHaveAttribute("aria-disabled", "true");
       expect(item).toHaveAccessibleDescription(STALE_ACTION_REASON);
@@ -305,14 +304,13 @@ describe("PullRequestLifecycleActions while the view is stale", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
-  it("enables the entries again once a Retry lands, and then merges at the refreshed head", async () => {
+  it("enables the entries again once a Retry lands, and then closes at the refreshed head", async () => {
     const user = userEvent.setup();
-    const merge = vi.fn().mockImplementation(async (request) => ({
+    const close = vi.fn().mockImplementation(async (request) => ({
       ok: true,
-      effect: "merge",
+      effect: "close",
       idempotencyKey: request.idempotencyKey,
-      state: "merged",
-      mergeCommit: null,
+      state: "closed",
     }));
     const staleDetail = createPullRequestDetail();
     const refreshedHead = "f".repeat(40);
@@ -321,16 +319,15 @@ describe("PullRequestLifecycleActions while the view is stale", () => {
       placement: "panel",
       threadId: THREAD_ID,
       stale: true,
-      mutationTransport: mutationTransport({ merge }),
+      mutationTransport: mutationTransport({ close }),
     });
 
-    await act(async () => view.rerenderWith({ detail: refreshed, stale: false, mutationTransport: mutationTransport({ merge }) }));
+    await act(async () => view.rerenderWith({ detail: refreshed, stale: false, mutationTransport: mutationTransport({ close }) }));
     await openMenu(user);
-    await user.hover(await screen.findByRole("menuitem", { name: "Merge" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Squash and merge" }));
-    const dialog = await screen.findByRole("dialog", { name: "Merge pull request" });
-    await user.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Close pull request" }));
+    const dialog = await screen.findByRole("dialog", { name: "Close pull request" });
+    await user.click(within(dialog).getByRole("button", { name: "Close pull request" }));
 
-    expect(merge).toHaveBeenCalledWith(expect.objectContaining({ expected: expect.objectContaining({ headOid: refreshedHead }) }));
+    expect(close).toHaveBeenCalledWith(expect.objectContaining({ expected: expect.objectContaining({ headOid: refreshedHead }) }));
   });
 });
