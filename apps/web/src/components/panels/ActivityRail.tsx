@@ -350,6 +350,14 @@ function RailEntryLabel({
   );
 }
 
+function railEntryClass(expanded: boolean, active: boolean): string {
+  return cn(
+    RAIL_ENTRY_CLASS,
+    expanded ? "flex-row justify-start gap-2" : "flex-col gap-0",
+    active ? RAIL_ACTIVE_CLASS : RAIL_IDLE_CLASS,
+  );
+}
+
 /** One rail entry: a select glyph, plus a hover-revealed exit: × to close, or − when the tool only hides. */
 function RailEntry({
   instanceId,
@@ -402,11 +410,7 @@ function RailEntry({
           tabIndex={focusable ? 0 : -1}
           aria-label={accessibleLabel}
           onClick={onSelect}
-          className={cn(
-            RAIL_ENTRY_CLASS,
-            expanded ? "flex-row justify-start gap-2" : "flex-col gap-0",
-            active ? RAIL_ACTIVE_CLASS : RAIL_IDLE_CLASS,
-          )}
+          className={railEntryClass(expanded, active)}
         >
           {icon}
           <RailEntryLabel label={label} status={status} expanded={expanded} active={active} />
