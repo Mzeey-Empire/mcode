@@ -7,6 +7,7 @@ import {
   summaryFromChecks,
 } from "@/features/pull-requests/checks/PullRequestCheckSummary";
 import { paintedChecks, threadLinkChecks } from "@/features/pull-requests/checks/link-checks";
+import { OverviewWatchStatus } from "@/features/pull-requests/watch/PullRequestWatchStatus";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import type { OverviewSubject } from "@/features/thread-overview/overview-subject";
 import { useOverviewContext } from "@/features/thread-overview/overview-state";
@@ -109,6 +110,12 @@ function PullRequestLine({
           {label}
         </Button>
       )}
+      {entry.link?.watch ? (
+        // The checks button brings its own left padding, so the status only needs room of its own when none follows.
+        <span className={cn("flex shrink-0 items-center gap-1.5", showChecks ? "-mr-0.5" : "pr-2")}>
+          <OverviewWatchStatus watch={entry.link.watch} />
+        </span>
+      ) : null}
       {showChecks && (
         <ChecksPopover checks={checks} open={checksOpen} onOpenChange={onChecksOpenChange} className="w-auto shrink-0">
           <Button

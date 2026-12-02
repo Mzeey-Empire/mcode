@@ -1,3 +1,4 @@
+import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import type { PullRequestGetResult, PullRequestResolveResult } from "@mcode/contracts/pull-requests";
 import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -7,6 +8,7 @@ import { mockTransport } from "@/__tests__/mocks/transport";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { PULL_REQUEST_LIST_TAB_ID, useDiffStore } from "@/stores/diffStore";
+import { useToastStore } from "@/stores/toastStore";
 import { createDetailGetResult, createPullRequestDetail, createResolveResult } from "../../__tests__/fixtures";
 import { getPullRequestDetailKey, usePullRequestDetailStore } from "../../state/pullRequestDetailStore";
 import { usePullRequestStore } from "../../state/pullRequestStore";
@@ -284,6 +286,201 @@ describe("PullRequestTabPanel", () => {
       await user.click(screen.getByRole("button", { name: "Pull request actions" }));
       await screen.findByRole("menuitem", { name: "Copy link" });
       expect(screen.queryByRole("menuitem", { name: /this thread/ })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("watching from the tab", () => {
+    const watchThreadPullRequest = vi.mocked(mockTransport.watchThreadPullRequest);
+    const unwatchThreadPullRequest = vi.mocked(mockTransport.unwatchThreadPullRequest);
+    const WATCHING: NonNullable<ThreadPullRequest["watch"]> = {
+      until: "checks", startedAt: "2026-12-01T10:00:00.000Z", endedReason: null, terminalNoticePending: false,
+    };
+    const ENDED_PENDING: NonNullable<ThreadPullRequest["watch"]> = { ...WATCHING, endedReason: "until-reached", terminalNoticePending: true };
+    const eye = () => screen.queryByRole("button", { name: "Stop watching" });
+    const heldLinkNumbers = () => useWorkspaceStore.getState().threads[0]?.pull_requests.map((link) => link.number);
+
+    function holdLinks(links: ThreadPullRequest[]): void {
+      useWorkspaceStore.setState({ threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, pull_requests: links })] });
+    }
+
+    /** The thread's links as they stand when the tab opens, for example after a reconnect. */
+    function publishInitial(overrides: Partial<ThreadPullRequest>): void {
+      holdLinks([createMockThreadPullRequest({ number: 42, repository: "Mzeey-Empire/mcode", ...overrides })]);
+    }
+
+    /** The server publishing the thread's links, as it does whenever a watch starts, ends, is delivered or cancelled. */
+    function publish(overrides: Partial<ThreadPullRequest>): void {
+      act(() => {
+        useWorkspaceStore.getState().applyThreadPullRequests(THREAD_ID, [
+          createMockThreadPullRequest({ number: 42, repository: "Mzeey-Empire/mcode", ...overrides }),
+        ]);
+      });
+    }
+
+    async function openMenu(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+      await user.click(await screen.findByRole("button", { name: "Pull request actions" }));
+    }
+
+    beforeEach(() => {
+      watchThreadPullRequest.mockResolvedValue({ outcome: "watching" });
+      unwatchThreadPullRequest.mockResolvedValue({ outcome: "wasWatching" });
+      useToastStore.setState({ toasts: [] });
+    });
+
+    it("starts a watch from More, then shows the eye once the server publishes it, and the eye cancels it", async () => {
+      const user = userEvent.setup();
+      renderTab();
+      await openMenu(user);
+
+      await user.click(await screen.findByRole("menuitem", { name: "Watch with agent" }));
+
+      expect(watchThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+      expect(eye()).not.toBeInTheDocument();
+      publish({ watch: WATCHING });
+      const stop = await screen.findByRole("button", { name: "Stop watching" });
+      await user.hover(stop);
+      expect(await screen.findByText("Watching: checks and reviews wake the agent. Click to stop")).toBeVisible();
+
+      await user.click(stop);
+
+      expect(unwatchThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+      publish({ watch: { ...WATCHING, endedReason: "unwatched" } });
+      await waitFor(() => expect(eye()).not.toBeInTheDocument());
+      expect(heldLinkNumbers()).toEqual([42]);
+    });
+
+    it("offers Stop watching in More, not Watch with agent, while the eye is on", async () => {
+      const user = userEvent.setup();
+      publishInitial({ watch: WATCHING });
+      renderTab();
+      await openMenu(user);
+
+      expect(await screen.findByRole("menuitem", { name: "Stop watching" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "Watch with agent" })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("menuitem", { name: "Stop watching" }));
+
+      expect(unwatchThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+    });
+
+    it.each([
+      ["open", "open" as const],
+      ["draft", "draft" as const],
+    ])("offers Watch with agent on a %s pull request whose watch ended, with no eye", async (_label, state) => {
+      const user = userEvent.setup();
+      publishInitial({ state, watch: { ...WATCHING, endedReason: "checks-stalled" } });
+      renderTab();
+      await openMenu(user);
+
+      expect(await screen.findByRole("menuitem", { name: "Watch with agent" })).toBeVisible();
+      expect(eye()).not.toBeInTheDocument();
+    });
+
+    it("keeps the eye on for a completed watch whose notice is still pending, even after the pull request closed, and cancels it", async () => {
+      const user = userEvent.setup();
+      publishInitial({ state: "closed", watch: ENDED_PENDING });
+      renderTab();
+
+      const stop = await screen.findByRole("button", { name: "Stop watching" });
+      await openMenu(user);
+      expect(await screen.findByRole("menuitem", { name: "Stop watching" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "Watch with agent" })).not.toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      await user.click(stop);
+
+      expect(unwatchThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+      publish({ state: "closed", watch: { ...ENDED_PENDING, terminalNoticePending: false } });
+      await waitFor(() => expect(eye()).not.toBeInTheDocument());
+      expect(heldLinkNumbers()).toEqual([42]);
+    });
+
+    it("turns the eye off once the pending notice is delivered, and then offers Watch with agent again", async () => {
+      const user = userEvent.setup();
+      publishInitial({ state: "open", watch: ENDED_PENDING });
+      renderTab();
+      expect(await screen.findByRole("button", { name: "Stop watching" })).toBeVisible();
+
+      publish({ state: "open", watch: { ...ENDED_PENDING, terminalNoticePending: false } });
+
+      await waitFor(() => expect(eye()).not.toBeInTheDocument());
+      await openMenu(user);
+      expect(await screen.findByRole("menuitem", { name: "Watch with agent" })).toBeVisible();
+    });
+
+    it("keeps the eye on while a second notice stays pending after the first is delivered", async () => {
+      publishInitial({ state: "open", watch: ENDED_PENDING });
+      renderTab();
+      await screen.findByRole("button", { name: "Stop watching" });
+
+      // The server derives the flag from every pending notice of the link, so delivering one leaves it true.
+      publish({ state: "open", watch: { ...ENDED_PENDING, startedAt: "2026-12-01T11:00:00.000Z" } });
+      expect(eye()).toBeVisible();
+
+      publish({ state: "open", watch: { ...ENDED_PENDING, terminalNoticePending: false } });
+      await waitFor(() => expect(eye()).not.toBeInTheDocument());
+    });
+
+    it("shows no eye and offers no watch once a merge ended the watch", async () => {
+      const user = userEvent.setup();
+      publishInitial({ state: "merged", watch: { ...WATCHING, endedReason: "merged" } });
+      renderTab();
+      await openMenu(user);
+
+      await screen.findByRole("menuitem", { name: "Unlink from this thread" });
+      expect(eye()).not.toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /watch/i })).not.toBeInTheDocument();
+    });
+
+    it("offers no watch for a pull request the thread does not link or one in another repository", async () => {
+      const user = userEvent.setup();
+      holdLinks([]);
+      const { unmount } = renderTab();
+      await openMenu(user);
+      await screen.findByRole("menuitem", { name: "Link to this thread" });
+      expect(screen.queryByRole("menuitem", { name: /watch/i })).not.toBeInTheDocument();
+      unmount();
+
+      holdLinks([createMockThreadPullRequest({ number: 7, repository: "acme/app", watch: WATCHING })]);
+      renderTab();
+      await openMenu(user);
+      await screen.findByRole("menuitem", { name: "Copy link" });
+      expect(screen.queryByRole("menuitem", { name: /watch/i })).not.toBeInTheDocument();
+      expect(eye()).not.toBeInTheDocument();
+    });
+
+    it("says why a start began no watch, and says when the link is gone or the server failed", async () => {
+      const user = userEvent.setup();
+      renderTab();
+      const titles = () => useToastStore.getState().toasts.map((toast) => [toast.kind, toast.title, toast.meta]);
+
+      watchThreadPullRequest.mockResolvedValueOnce({ outcome: "until-reached" });
+      await openMenu(user);
+      await user.click(await screen.findByRole("menuitem", { name: "Watch with agent" }));
+      await waitFor(() => expect(titles()).toEqual([["info", "Not watching #42", "Its checks already finished."]]));
+
+      useToastStore.setState({ toasts: [] });
+      watchThreadPullRequest.mockResolvedValueOnce({ outcome: "notLinked" });
+      await openMenu(user);
+      await user.click(await screen.findByRole("menuitem", { name: "Watch with agent" }));
+      await waitFor(() => expect(titles()).toEqual([["failed", "Couldn’t watch #42", "It is no longer linked to this thread."]]));
+
+      useToastStore.setState({ toasts: [] });
+      watchThreadPullRequest.mockRejectedValueOnce(new Error("Socket closed."));
+      await openMenu(user);
+      await user.click(await screen.findByRole("menuitem", { name: "Watch with agent" }));
+      await waitFor(() => expect(titles()).toEqual([["failed", "Couldn’t watch #42", "Socket closed."]]));
+    });
+
+    it("keeps the eye when cancelling fails, and says so", async () => {
+      const user = userEvent.setup();
+      publishInitial({ watch: WATCHING });
+      unwatchThreadPullRequest.mockRejectedValueOnce(new Error("Socket closed."));
+      renderTab();
+
+      await user.click(await screen.findByRole("button", { name: "Stop watching" }));
+
+      await waitFor(() => expect(useToastStore.getState().toasts.map((toast) => toast.title)).toEqual(["Couldn’t stop watching #42"]));
+      expect(eye()).toBeVisible();
     });
   });
 });
