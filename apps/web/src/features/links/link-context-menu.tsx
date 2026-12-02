@@ -82,11 +82,19 @@ function copyLink(url: string): void {
   );
 }
 
+/** No rows beyond the standard ones; a stable value so a host that adds none never changes its props. */
+const NO_EXTRA_ITEMS: readonly ContextMenuItem[] = [];
+
 /**
  * The rows of a web link's context menu: every place the link can open, each marked with the click that
- * already opens it there, then Copy link.
+ * already opens it there, then Copy link, then any `extraItems` the link's own kind adds.
  */
-export function linkMenuItems(url: string, threadId: string | null | undefined, links: LinkSettings): ContextMenuItem[] {
+export function linkMenuItems(
+  url: string,
+  threadId: string | null | undefined,
+  links: LinkSettings,
+  extraItems: readonly ContextMenuItem[] = NO_EXTRA_ITEMS,
+): ContextMenuItem[] {
   const opens = menuDestinations(linkKindOf(url), links, hasInAppBrowser()).map(
     ({ destination, label, clicks }): ContextMenuItem => ({
       label,
@@ -99,6 +107,7 @@ export function linkMenuItems(url: string, threadId: string | null | undefined, 
     ...opens,
     { label: "", onClick: () => undefined, divider: true },
     { label: "Copy link", icon: <LinkIcon />, onClick: () => copyLink(url) },
+    ...extraItems,
   ];
 }
 
@@ -113,7 +122,7 @@ export interface LinkMenu {
  * that is not an http(s) link keeps the browser's own menu. Render `menu` next to the links; it draws in a
  * portal, so it is never clipped.
  */
-export function useLinkMenu(threadId: string | null | undefined): LinkMenu {
+export function useLinkMenu(threadId: string | null | undefined, extraItems: readonly ContextMenuItem[] = NO_EXTRA_ITEMS): LinkMenu {
   const links = useSettingsStore((state) => state.settings.links);
   const [open, setOpen] = useState<{ url: string; x: number; y: number; anchor: Element } | null>(null);
   const close = useCallback(() => setOpen(null), []);
@@ -124,7 +133,7 @@ export function useLinkMenu(threadId: string | null | undefined): LinkMenu {
     setOpen({ url, x: event.clientX, y: event.clientY, anchor: event.currentTarget });
   }, []);
   const menu = open ? (
-    <ContextMenu x={open.x} y={open.y} anchor={open.anchor} items={linkMenuItems(open.url, threadId, links)} onClose={close} />
+    <ContextMenu x={open.x} y={open.y} anchor={open.anchor} items={linkMenuItems(open.url, threadId, links, extraItems)} onClose={close} />
   ) : null;
   return { openMenu, menu };
 }
@@ -136,8 +145,12 @@ export interface LinkContextMenu {
 }
 
 /** {@link useLinkMenu} for a host that is one link, such as a pull request row. */
-export function useLinkContextMenu(url: string | null | undefined, threadId: string | null | undefined): LinkContextMenu {
-  const { openMenu, menu } = useLinkMenu(threadId);
+export function useLinkContextMenu(
+  url: string | null | undefined,
+  threadId: string | null | undefined,
+  extraItems: readonly ContextMenuItem[] = NO_EXTRA_ITEMS,
+): LinkContextMenu {
+  const { openMenu, menu } = useLinkMenu(threadId, extraItems);
   const onContextMenu = useCallback((event: MouseEvent) => {
     if (url) openMenu(url, event);
   }, [openMenu, url]);
