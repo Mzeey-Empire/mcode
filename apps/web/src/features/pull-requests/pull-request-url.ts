@@ -17,8 +17,3 @@ export function pullRequestOfUrl(url: string): PullRequestUrlTarget | null {
   const number = Number(match[2]);
   return Number.isSafeInteger(number) && number > 0 ? { repository: match[1]!, number } : null;
 }
-
-/** The web address of one pull request. */
-export function pullRequestWebUrl(repository: string, number: number): string {
-  return `https://github.com/${repository}/pull/${number}`;
-}

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Keycaps } from "../Keycaps";
 import { SettingsGroup } from "../SettingsGroup";
 import { Setting, SettingRowFrame } from "../Setting";
 import { settingsPage, type SettingRowProps } from "../setting-def";
@@ -82,22 +83,6 @@ export const KEYBOARD = settingsPage("keyboard", {
     Row: CustomKeybindingsRow,
   },
 });
-
-/** One keycap per key, in the monospace face so a column of shortcuts lines up. */
-function Keycaps({ keys }: { readonly keys: readonly string[] }) {
-  return (
-    <span className="flex shrink-0 gap-1">
-      {keys.map((key, index) => (
-        <kbd
-          key={`${index}-${key}`}
-          className="inline-grid h-6 min-w-6 place-items-center rounded-sm bg-ink/9 px-[0.7rem] font-mono text-compact leading-[1.6rem] text-ink/88 [font-variant-ligatures:none]"
-        >
-          {key}
-        </kbd>
-      ))}
-    </span>
-  );
-}
 
 /** Settings section showing keyboard shortcuts and the path to the user override file. */
 export function KeyboardShortcutsSection() {
