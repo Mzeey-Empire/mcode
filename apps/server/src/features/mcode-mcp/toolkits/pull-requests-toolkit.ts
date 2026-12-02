@@ -10,6 +10,10 @@ const unlinkInput = z.union([
   z.object({ url: z.string().max(2048) }).strict(),
   z.object({ number: z.number().int().positive().safe() }).strict(),
 ]);
+const watchInput = z.union([
+  z.object({ url: z.string().max(2048), until: z.enum(["checks", "merged"]).optional() }).strict(),
+  z.object({ number: z.number().int().positive().safe(), until: z.enum(["checks", "merged"]).optional() }).strict(),
+]);
 
 /** Attach intentional PR link tools to the same sessions as delegation. */
 export function createPullRequestsToolkit(options: {
@@ -52,6 +56,23 @@ export function createPullRequestsToolkit(options: {
       options.authority.authorizeThreadControl(session, call.toolCallId);
       return structuredResult(await options.service().unlink(session.threadId, input));
     }),
-  }];
+  }, ...(["watch", "unwatch"] as const).map((action): McodeTool<McodeSession> => ({
+    name: `${action}_pull_request`,
+    description: `${action === "watch" ? "Watch" : "Stop watching"} a linked PR. Watches wake this idle thread on checks, reviews and comments. Requires a live turn; delegated children are refused.`,
+    inputSchema: { type: "object", properties: { url: { type: "string", maxLength: 2048 }, number: { type: "integer", minimum: 1 }, ...(action === "watch" ? { until: { type: "string", enum: ["checks", "merged"] } } : {}) }, oneOf: [{ required: ["url"] }, { required: ["number"] }], additionalProperties: false },
+    call: (args, session, call) => toToolResult(async () => {
+      options.authority.authorizeThreadControl(session, call.toolCallId);
+      call.signal.throwIfAborted();
+      options.authority.authorizeThreadControl(session, call.toolCallId);
+      if (action === "watch") {
+        const input = await parseInput("watch_pull_request", watchInput, args);
+        options.authority.authorizeThreadControl(session, call.toolCallId);
+        return structuredResult(await options.service().watch(session.threadId, input, input.until));
+      }
+      const input = await parseInput("unwatch_pull_request", unlinkInput, args);
+      options.authority.authorizeThreadControl(session, call.toolCallId);
+      return structuredResult(await options.service().unwatch(session.threadId, input));
+    }),
+  }))];
   return defineToolkit({ name: "pull-requests", grant: (session) => session.threadControl ? session : null, tools });
 }
