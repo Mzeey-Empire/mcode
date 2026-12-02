@@ -1,7 +1,7 @@
 import type { PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestTimeline } from "../PullRequestTimeline";
 
 const virtualizerProbe = vi.hoisted(() => ({
@@ -416,5 +416,60 @@ describe("PullRequestTimeline", () => {
 
     expect(formatProbe.calls.get(first.occurredAt)).toBe(firstBefore + 1);
     expect(formatProbe.calls.get(second.occurredAt)).toBe(secondBefore);
+  });
+
+  describe("scroll to the newest row after a comment is posted", () => {
+    // A spy on a prototype accessor is shared, so its recorded calls must not leak into the next test.
+    afterEach(() => vi.restoreAllMocks());
+
+    function commentItem(providerNodeId: string, occurredAt: string): PullRequestTimelineItem {
+      return {
+        kind: "issue_comment",
+        providerNodeId,
+        occurredAt,
+        updatedAt: occurredAt,
+        actor: null,
+        url: null,
+        body: "Posted from the dock",
+      };
+    }
+
+    function spyOnScrolling() {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(500);
+      return vi.spyOn(Element.prototype, "scrollTop", "set");
+    }
+
+    it("keeps scrolling to the end until the new comment's row arrives, then reports the request handled", () => {
+      const setScrollTop = spyOnScrolling();
+      const onHandled = vi.fn();
+      const request = { requested: true, onHandled };
+      const before = [opened("node-a", "2026-07-11T12:00:00.000Z")];
+      const view = render(<PullRequestTimeline items={before} scrollToEnd={request} />);
+
+      expect(setScrollTop).toHaveBeenCalledWith(500);
+      expect(onHandled).not.toHaveBeenCalled();
+
+      view.rerender(
+        <PullRequestTimeline
+          items={[...before, commentItem("node-b", "2026-07-11T12:05:00.000Z")]}
+          scrollToEnd={request}
+        />,
+      );
+
+      expect(onHandled).toHaveBeenCalledOnce();
+    });
+
+    it("does not move the viewport when nothing was requested", () => {
+      const setScrollTop = spyOnScrolling();
+
+      render(
+        <PullRequestTimeline
+          items={[opened("node-a", "2026-07-11T12:00:00.000Z")]}
+          scrollToEnd={{ requested: false, onHandled: vi.fn() }}
+        />,
+      );
+
+      expect(setScrollTop).not.toHaveBeenCalledWith(500);
+    });
   });
 });
