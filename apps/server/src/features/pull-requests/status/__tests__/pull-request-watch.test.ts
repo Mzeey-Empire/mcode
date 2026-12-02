@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { z } from "zod";
@@ -11,6 +12,9 @@ import { activeWatch, watchWriteOperations } from "../pull-request-watch-store.j
 import { pendingWatchNoticesSchema, type WatchObservation } from "../pull-request-watch-state.js";
 import { openReadOnlyDatabase } from "../../../../runtime/persistence/sqlite/read-only-database.js";
 import { CiWatcherService } from "../ci-watcher.js";
+import { PullRequestWakeService } from "../pull-request-wake-service.js";
+import { CanonicalParentTurnWrite } from "../../../agents/canonical/canonical-parent-turn-write.js";
+import { MessageStore } from "../../../agents/conversation/persistence/message-store.js";
 
 afterEach(() => vi.useRealTimers());
 const noticesRowSchema = z.object({ pending_notices: z.string() });
@@ -50,6 +54,121 @@ async function setup() {
 }
 
 describe("durable PR watches", () => {
+  function wakeSource(f: Awaited<ReturnType<typeof setup>>) {
+    return new PullRequestWakeService(f.reader, f.writer, f.funnel);
+  }
+
+  function admit(f: Awaited<ReturnType<typeof setup>>, wakeId: string, batch: Awaited<ReturnType<PullRequestWakeService["claim"]>>) {
+    return new CanonicalParentTurnWrite(f.database, () => {}).start({
+      thread: { id: f.thread.id, workspaceId: f.thread.workspace_id, providerId: "codex", createdAt: f.thread.created_at },
+      turnId: NodeCrypto.randomUUID(), executionId: NodeCrypto.randomUUID(), permissionMode: "supervised", providerIdentities: [],
+      userMessage: { kind: "create", messageId: wakeId, content: batch.content, sequence: 1,
+        systemNotice: { kind: "delegated-task", presentation: "timeline" }, pullRequestWake: batch.entries },
+    });
+  }
+
+  it.each(["unwatch", "unlink", "close", "merge"])("fences %s committed after payload construction inside canonical admission", async (cancel) => {
+    const f = await setup();
+    await f.watch("merged");
+    f.change({ remarks: [{ id: "comment", kind: "comment", author: "reviewer", url: "https://github.com/o/r/pull/42#comment" }] });
+    await f.poll();
+    const source = wakeSource(f);
+    const batch = await source.claim(f.thread.id, "wake");
+    expect(batch.entries.map((entry) => entry.changeKind)).toEqual(["comment"]);
+    if (cancel === "unwatch") await f.service.unwatch(f.thread.id, { number: 42 });
+    if (cancel === "unlink") await f.funnel.unlink(f.thread.id, 42);
+    if (cancel === "close") f.database.query("UPDATE threads SET user_completed_at = 'closed' WHERE id = ?").run(f.thread.id);
+    if (cancel === "merge") { f.change({ state: "merged" }); await f.poll(); }
+    expect(() => admit(f, "wake", batch)).toThrow();
+    expect(new MessageStore(f.database).findById("wake")).toBeUndefined();
+    await source.finish("wake", false);
+    expect((await source.claim(f.thread.id, "retry")).entries).toEqual([]);
+  });
+
+  it("splits 33 persisted notices across restart without losing provenance or settling the remainder", async () => {
+    const f = await setup();
+    await f.watch("merged");
+    f.change({ remarks: Array.from({ length: 33 }, (_, index) => ({ id: String(index), kind: "comment", author: `author-${index}`, url: `https://github.com/o/r/pull/42#${index}` })) });
+    await f.poll();
+    const source = wakeSource(f);
+    const first = await source.claim(f.thread.id, "first");
+    expect(first.entries).toHaveLength(32);
+    expect(first.hasMore).toBe(true);
+    admit(f, "first", first);
+    const restarted = wakeSource(f);
+    expect(restarted.receipts()).toEqual([{ threadId: f.thread.id, wakeId: "first" }]);
+    await restarted.finish("first", true);
+    await restarted.finish("first", true);
+    const last = await restarted.claim(f.thread.id, "last");
+    expect(last.entries).toEqual([{ number: 42, repository: "o/r", watchInstance: first.entries[0]?.watchInstance,
+      changeKind: "comment", failedCheckCount: 0, failedCheckNames: [], endReason: null }]);
+    expect(last.content).toContain("author-32");
+    expect(last.content).toContain("https://github.com/o/r/pull/42#32");
+    expect(new MessageStore(f.database).findById("first")).toMatchObject({ content: first.content, pullRequestWake: first.entries,
+      systemNotice: { kind: "delegated-task", presentation: "timeline" } });
+    await restarted.finish("last", false);
+    const returned = await wakeSource(f).claim(f.thread.id, "returned");
+    expect(returned.entries).toEqual(last.entries);
+    admit(f, "returned", returned);
+    await restarted.finish("returned", true);
+    expect(restarted.receipts()).toEqual([]);
+  });
+
+  it("rewatch preserves only the completed instance's terminal entry and rejects a stale combined claim", async () => {
+    const f = await setup();
+    await f.watch();
+    f.change({ checks: "passed", checkFingerprint: "passed", remarks: [{ id: "comment", kind: "comment", author: "reviewer", url: "https://github.com/o/r/pull/42#1" }] });
+    await f.poll();
+    const source = wakeSource(f);
+    const old = await source.claim(f.thread.id, "old");
+    expect(old.entries.map((entry) => entry.changeKind)).toEqual(["checks-passed", "comment"]);
+    f.change({ checks: "pending", checkFingerprint: "new" });
+    await f.watch();
+    expect(() => admit(f, "old", old)).toThrow();
+    await source.finish("old", false);
+    const fresh = await source.claim(f.thread.id, "fresh");
+    expect(fresh.entries.map((entry) => [entry.changeKind, entry.endReason])).toEqual([["comment", "until-reached"]]);
+    admit(f, "fresh", fresh);
+    await source.finish("fresh", true);
+    expect(f.current()?.terminalNoticePending).toBe(false);
+  });
+
+  it("an older terminal claim cannot settle a newer instance and publishes pending until both settle", async () => {
+    const f = await setup();
+    await f.watch();
+    f.change({ checks: "passed", checkFingerprint: "passed" });
+    await f.poll();
+    const source = wakeSource(f);
+    const old = await source.claim(f.thread.id, "old");
+    f.change({ checks: "pending", checkFingerprint: "new" });
+    await f.watch();
+    f.change({ checks: "failed", checkFingerprint: "failed", failedNames: ["lint"] });
+    await f.poll();
+    admit(f, "old", old);
+    await source.finish("old", true);
+    expect(f.current()?.terminalNoticePending).toBe(true);
+    expect(f.published.at(-1)).toMatchObject([{ watch: { terminalNoticePending: true } }]);
+    const next = await wakeSource(f).claim(f.thread.id, "next");
+    expect(next.entries.map((entry) => entry.changeKind)).toEqual(["checks-failed"]);
+    await source.finish("old", true);
+    expect(f.notices().map((entry) => entry.changeKind)).toEqual(["checks-failed"]);
+    await source.finish("next", true);
+    expect(f.published.at(-1)).toMatchObject([{ watch: { terminalNoticePending: false } }]);
+  });
+
+  it("rolls back the wake message if canonical turn admission fails", async () => {
+    const f = await setup();
+    await f.watch();
+    f.change({ checks: "failed", checkFingerprint: "failed", failedNames: ["lint"] });
+    await f.poll();
+    const source = wakeSource(f);
+    const batch = await source.claim(f.thread.id, "atomic");
+    f.database.exec("CREATE TRIGGER reject_turn BEFORE INSERT ON canonical_agent_turns BEGIN SELECT RAISE(ABORT, 'injected crash'); END");
+    expect(() => admit(f, "atomic", batch)).toThrow();
+    expect(new MessageStore(f.database).findById("atomic")).toBeUndefined();
+    await source.finish("atomic", false);
+    expect((await source.claim(f.thread.id, "retry")).entries).toEqual(batch.entries);
+  });
   it("uses the existing CI polling loop to commit durable watch changes", async () => {
     const f = await setup();
     await f.watch();

@@ -70,8 +70,7 @@ describe("intentional PR links", () => {
     if (!session) throw new Error("Missing session");
     authority.activate({ sessionId: "session", sourceThreadId: f.thread.id, sourceTurnId: "turn", sourceProviderId: "codex", permissionMode: "full" });
     const toolkit = createPullRequestsToolkit({ authority, service: () => f.service }).bind(session);
-    // Unregistered watch names are refused by the MCP dispatcher, for every grant, until ticket 13.
-    expect(toolkit?.tools.map((entry) => entry.name)).toEqual(["link_pull_request", "list_thread_pull_requests", "unlink_pull_request"]);
+    expect(toolkit?.tools.map((entry) => entry.name)).toEqual(["link_pull_request", "list_thread_pull_requests", "unlink_pull_request", "watch_pull_request", "unwatch_pull_request"]);
     const tool = toolkit?.tools.find((entry) => entry.name === "link_pull_request");
     if (!tool) throw new Error("Missing tool");
     const call = { toolCallId: "call", signal: new AbortController().signal };
@@ -93,5 +92,23 @@ describe("intentional PR links", () => {
     expect(await tool.call({ urls: ["https://github.com/owner/repo/pull/5"] }, call)).toMatchObject({ isError: true });
     expect(await unlink.call({ number: 2 }, call)).toMatchObject({ isError: true });
     expect(await list.call({}, call)).toMatchObject({ structuredContent: { pullRequests: [{ number: 3 }, { number: 2 }] } });
+  });
+
+  it("refuses both watch tools at call time for a delegated child", async () => {
+    const f = await setup();
+    const authority = new McodeSessionAuthority();
+    const { token } = authority.attach({ providerId: "codex", sessionId: "child", threadId: f.thread.id, threadControl: true });
+    const session = authority.resolve(token);
+    if (!session) throw new Error("Missing child session");
+    authority.activate({ sessionId: "child", sourceThreadId: f.thread.id, sourceTurnId: "turn", sourceProviderId: "codex", permissionMode: "full" });
+    const toolkit = createPullRequestsToolkit({ authority, service: () => f.service }).bind(session);
+    const call = { toolCallId: "call", signal: new AbortController().signal };
+    const parent = await f.threads.create(f.thread.workspace_id, "Parent", "direct", "main");
+    f.database.query("UPDATE threads SET delegation_coordinator_thread_id = ? WHERE id = ?").run(parent.id, f.thread.id);
+    for (const name of ["watch_pull_request", "unwatch_pull_request"]) {
+      const watchTool = toolkit?.tools.find((entry) => entry.name === name);
+      if (!watchTool) throw new Error("Missing watch tool");
+      expect(await watchTool.call({ number: 2 }, call)).toMatchObject({ isError: true });
+    }
   });
 });

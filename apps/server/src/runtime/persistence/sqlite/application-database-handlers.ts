@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { buildPullRequestWakeWriteHandlers } from "../../../features/pull-requests/status/pull-request-wake-store.js";
 import { turnFileEvidenceWriteHandlers } from "../../../features/agents/turns/persistence/turn-file-evidence-store.js";
 import { buildThreadPullRequestWriteHandlers } from "../../../features/pull-requests/links/pull-request-link-funnel.js";
 import { buildPullRequestWatchWriteHandlers } from "../../../features/pull-requests/status/pull-request-watch-store.js";
@@ -47,6 +48,7 @@ export function applicationDatabaseHandlers(db: Database): ReadonlyMap<string, (
     ...turnFileEvidenceWriteHandlers(db),
     ...buildThreadPullRequestWriteHandlers(db),
     ...buildPullRequestWatchWriteHandlers(db),
+    ...buildPullRequestWakeWriteHandlers(db),
     ...delegatedTaskWriteHandlers(db),
     ...turnResumeScheduleWriteHandlers(db),
     ...sqliteMaintenanceWriteHandlers(db),
