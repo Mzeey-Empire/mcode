@@ -310,10 +310,15 @@ export class PullRequestLinkFunnel {
     return result;
   }
 
-  /** Refresh a captured generation, or repair legacy identity before a poll when the snapshot is null. */
-  async refresh(threadId: string, pr: ThreadPullRequest | null, version: string | null): Promise<void> {
+  /**
+   * Refresh a captured generation, or repair legacy identity before a poll when the snapshot is null.
+   * Resolves to false when the link no longer carries `version`, so a caller holding data read for that
+   * generation drops it instead of publishing it for a link that was unlinked or relinked meanwhile.
+   */
+  async refresh(threadId: string, pr: ThreadPullRequest | null, version: string | null): Promise<boolean> {
     const changed = await this.writer.execute(threadPullRequestWriteOperations.refresh, [threadId, pr, version]);
     if (changed) this.publishCommitted(threadId, changed);
+    return pr === null || version === null || changed !== null;
   }
 
   /** Remove a link and its watches in one committed write. */
