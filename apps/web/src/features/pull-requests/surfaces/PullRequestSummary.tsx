@@ -1199,7 +1199,7 @@ function PullRequestSummaryContent({
       aria-label="Pull request summary"
       className="mx-auto min-w-0 w-full max-w-5xl space-y-10 px-4 pb-12 sm:px-6"
     >
-      <dl className="m-0 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-y-1.5 text-caption">
+      <dl className="m-0 grid grid-cols-[10.4rem_minmax(0,1fr)] gap-y-1.5 text-caption">
         <PullRequestReviewers
           detail={detail}
           expected={expected}
