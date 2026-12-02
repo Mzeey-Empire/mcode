@@ -114,7 +114,7 @@ export function PullRequestDetailTabsRow({
     <div
       data-pr-tabs=""
       className={cn(
-        "flex h-12 shrink-0 items-center gap-2 border-y border-border bg-background text-caption",
+        "flex h-12.5 shrink-0 items-center gap-2 border-y border-border bg-background text-caption",
         isNarrow ? "px-4" : "px-6",
       )}
     >
