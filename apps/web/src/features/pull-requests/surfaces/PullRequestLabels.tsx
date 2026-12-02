@@ -79,14 +79,14 @@ export function PullRequestLabels({ detail, expected, mutationTransport, readTra
 
   return (
     <>
-      <dt className="flex min-h-6 items-center gap-2 text-muted">
+      <dt className="flex min-h-6 items-center gap-2 self-start text-muted">
         <Tag size={14} aria-hidden className="shrink-0" />
         Labels
       </dt>
-      <dd className="m-0 flex min-h-6 min-w-0 flex-wrap items-center gap-1.5">
+      <dd className="m-0 flex min-h-6 min-w-0 flex-wrap items-start gap-1.5">
         {labels.length > 0 ? (
           labels.map((label) => (
-            <Badge key={label.providerNodeId} variant="secondary" size="compact">
+            <Badge key={label.providerNodeId} variant="secondary" size="compact" className="border-0">
               {label.name}
             </Badge>
           ))

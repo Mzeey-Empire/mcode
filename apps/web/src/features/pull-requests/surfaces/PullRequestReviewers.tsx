@@ -164,7 +164,7 @@ export function PullRequestReviewers({ detail, expected, mutationTransport, read
 
   return (
     <>
-      <dt className="flex min-h-6 items-center gap-2 text-muted">
+      <dt className="flex min-h-6 items-center gap-2 self-start text-muted">
         <Users size={14} aria-hidden className="shrink-0" />
         Reviewers
       </dt>
