@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
@@ -43,6 +43,12 @@ function renderView(content: string, options: { path?: string; mode?: "rendered"
 function toastTitles(): string[] {
   return useToastStore.getState().toasts.map((toast) => toast.title);
 }
+
+// The rendered view loads its Markdown renderer lazily. Load it once here so the first test does not race a cold
+// module transform against findByRole's timeout on a busy machine.
+beforeAll(async () => {
+  await import("@/components/diff/DiffPreviewMarkdown");
+});
 
 beforeEach(() => {
   useToastStore.setState({ toasts: [] });
