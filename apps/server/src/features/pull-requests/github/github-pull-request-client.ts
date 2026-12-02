@@ -97,6 +97,10 @@ import {
 
 const MAX_GITHUB_RESPONSE_BYTES = 8 * 1024 * 1024;
 const GITHUB_REQUEST_TIMEOUT_MS = 20_000;
+/** A 100 MB video upload through `gh pr comment --attach` outlasts an ordinary API request. */
+const GITHUB_ATTACHMENT_TIMEOUT_MS = 5 * 60_000;
+/** `gh pr comment --attach` first shipped in this GitHub CLI release. */
+const GH_ATTACH_MIN_VERSION: readonly [number, number, number] = [2, 99, 0];
 const MAX_VIEWER_ORGANIZATIONS = 50;
 const MAX_VIEWER_TEAMS_PER_ORGANIZATION = 50;
 const GITHUB_FILES_PER_PAGE = 100;
@@ -134,6 +138,69 @@ const githubViewerSchema = z.object({
   avatar_url: z.string().url().max(2_048).nullable(),
   html_url: z.string().url().max(2_048).nullable(),
 });
+
+const githubPlanSchema = z.object({
+  login: z.string().default(""),
+  plan: z.object({ name: z.string().optional() }).optional(),
+});
+
+const githubIssueCommentSchema = z.object({
+  node_id: z.string().min(1).max(256),
+  html_url: z.string().url().max(2_048),
+  created_at: z.string().datetime({ offset: true }),
+});
+
+function unknownCommentOutcome(): GithubPullRequestMutationClientError {
+  return new GithubPullRequestMutationClientError(
+    "remote_unavailable",
+    "The outcome of the GitHub pull request action is unknown.",
+    "unknown",
+    "other",
+  );
+}
+
+/**
+ * A failed `gh pr comment` may have uploaded files or even posted before it failed, so only GitHub's own
+ * refusals count as a definite failure; anything else leaves the outcome unknown.
+ */
+function attachCommandError(error: unknown, signal: AbortSignal): GithubPullRequestMutationClientError {
+  const normalized = normalizeCommandError(error, signal);
+  const refusal: Partial<Record<PullRequestErrorCode, GithubPullRequestMutationFailureKind>> = {
+    unauthenticated: "other",
+    forbidden: "permission",
+    not_found: "other",
+    rate_limited: "rate_limited",
+  };
+  const kind = refusal[normalized.code];
+  if (!kind) return unknownCommentOutcome();
+  return new GithubPullRequestMutationClientError(
+    normalized.code,
+    safeMutationErrorMessage(normalized.code, kind),
+    "definite",
+    kind,
+    normalized.retryAfterSeconds,
+    normalized.resetAt,
+  );
+}
+
+function planTier(name: string | undefined): "free" | "paid" {
+  return name && name.toLowerCase() !== "free" ? "paid" : "free";
+}
+
+/** GitHub Enterprise Server stamps every API response with its version; github.com never does. */
+function isEnterpriseResponse(headers: string): boolean {
+  return /^x-github-enterprise-version:/im.test(headers);
+}
+
+function ghVersionAtLeast(output: string, minimum: readonly [number, number, number]): boolean {
+  const match = /gh version (\d+)\.(\d+)\.(\d+)/.exec(output);
+  if (!match) return false;
+  const found = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let index = 0; index < 3; index += 1) {
+    if (found[index]! !== minimum[index]!) return found[index]! > minimum[index]!;
+  }
+  return true;
+}
 
 const githubGraphqlEnvelopeSchema = z.object({
   data: z.record(z.unknown()).optional(),
@@ -2460,7 +2527,33 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       },
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
+      canAttachFiles: !isEnterpriseResponse(parsedResponse.headers) && (await this.ghSupportsAttach(signal)),
     };
+  }
+
+  /** Whether the installed CLI has `gh pr comment --attach`. An unreadable version reads as unsupported. */
+  private async ghSupportsAttach(signal: AbortSignal): Promise<boolean> {
+    try {
+      const result = await this.runner.run(["--version"], { signal, timeoutMs: GITHUB_REQUEST_TIMEOUT_MS, maxBuffer: 16 * 1024 });
+      return ghVersionAtLeast(result.stdout, GH_ATTACH_MIN_VERSION);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Read the plan tier of a repository owner: the viewer's own plan, or the organisation's when it shows one. */
+  async getAccountPlan(owner: string, signal: AbortSignal): Promise<"free" | "paid"> {
+    try {
+      const viewer = githubPlanSchema.safeParse(await this.runJsonApi(["api", "user"], signal));
+      if (viewer.success && viewer.data.login.toLowerCase() === owner.toLowerCase()) return planTier(viewer.data.plan?.name);
+      const organization = githubPlanSchema.safeParse(
+        await this.runJsonApi(["api", `orgs/${encodeURIComponent(owner)}`], signal),
+      );
+      return organization.success ? planTier(organization.data.plan?.name) : "free";
+    } catch {
+      // The plan only decides which video limit applies; failing to read it keeps the lower, safe one.
+      return "free";
+    }
   }
 
   /** Read a complete watch observation; any failed page fails this PR without advancing its baseline. */
@@ -2851,10 +2944,13 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
   /** Post one issue comment with all prose carried through stdin variables. */
   async postComment(input: {
     pullRequestProviderNodeId: string;
+    pullRequest: { owner: string; repository: string; number: number };
     body: string;
+    attachments?: readonly { path: string; alt: string }[];
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<PullRequestRemoteCommentReceipt> {
+    if (input.attachments?.length) return this.postCommentWithFiles({ ...input, attachments: input.attachments });
     const payload = await this.runMutationPayload(
       GITHUB_POST_COMMENT_MUTATION,
       { input: {
@@ -2880,6 +2976,55 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       url,
       createdAt: payload.commentEdge.node.createdAt,
     };
+  }
+
+  /**
+   * Post a comment with files through `gh pr comment --attach`: GitHub has no REST or GraphQL upload for comment
+   * attachments, so the CLI uploads them and writes the comment. The body goes through stdin, never an argument.
+   */
+  private async postCommentWithFiles(input: {
+    pullRequest: { owner: string; repository: string; number: number };
+    body: string;
+    attachments: readonly { path: string; alt: string }[];
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteCommentReceipt> {
+    const { owner, repository, number } = input.pullRequest;
+    const files = input.attachments.flatMap((file) => ["--attach", `${file.path}#${file.alt}`]);
+    let stdout: string;
+    try {
+      ({ stdout } = await this.runner.run(
+        ["pr", "comment", String(number), "-R", `${owner}/${repository}`, "--body-file", "-", ...files],
+        { signal: input.signal, timeoutMs: GITHUB_ATTACHMENT_TIMEOUT_MS, maxBuffer: 256 * 1024, stdin: input.body },
+      ));
+    } catch (error) {
+      throw attachCommandError(error, input.signal);
+    }
+    const commentId = /#issuecomment-(\d+)\s*$/m.exec(stdout)?.[1];
+    if (!commentId) throw unknownCommentOutcome();
+    return this.readIssueComment(owner, repository, commentId, input.signal);
+  }
+
+  /** Read back the comment the CLI created, because the CLI prints only its URL. */
+  private async readIssueComment(
+    owner: string,
+    repository: string,
+    commentId: string,
+    signal: AbortSignal,
+  ): Promise<PullRequestRemoteCommentReceipt> {
+    let body: unknown;
+    try {
+      body = await this.runJsonApi(
+        ["api", `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/comments/${commentId}`],
+        signal,
+      );
+    } catch {
+      // The comment exists but could not be read back, so the caller must treat the outcome as unknown.
+      throw unknownCommentOutcome();
+    }
+    const parsed = githubIssueCommentSchema.safeParse(body);
+    const url = parsed.success ? normalizeGithubHttpUrl(parsed.data.html_url) : null;
+    if (!parsed.success || !url) throw unknownCommentOutcome();
+    return { providerNodeId: parsed.data.node_id, url, createdAt: parsed.data.created_at };
   }
 
   /** Create the pending review that owns a bounded draft submission. */

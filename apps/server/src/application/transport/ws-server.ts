@@ -537,11 +537,34 @@ async function handleBinaryWsMessage(bytes: Buffer, context: WsMessageContext): 
     logger.warn("Received binary frame with no pending upload header");
     return;
   }
-  sendWsJson(context.ws, await fileUploadResponse(pending.header, bytes), undefined, pending.launchRpc);
+  sendWsJson(context.ws, await fileUploadResponse(pending.header, bytes, context.deps), undefined, pending.launchRpc);
+}
+
+/** Hands one frame of a comment attachment to the pull request mutation service, which validates and stages it. */
+async function stagedAttachmentResponse(
+  header: BinaryUploadHeader,
+  bytes: Buffer,
+  deps: WsServerDeps,
+): Promise<WebSocketResponse> {
+  const meta = WS_METHODS()["pullRequest.stageAttachment"].params.safeParse(header.meta);
+  if (!meta.success) {
+    return { id: header.id, error: { code: "INVALID_UPLOAD", message: "The attachment upload header is invalid." } };
+  }
+  try {
+    return { id: header.id, result: await deps.pullRequestMutationService.stageAttachment(meta.data, bytes) };
+  } catch (error) {
+    logger.error("Attachment staging failed", { error: describeError(error) });
+    return { id: header.id, error: { code: "UPLOAD_FAILED", message: "The attachment could not be saved." } };
+  }
 }
 
 /** Saves a clipboard file-upload frame after its text header and returns the response for its client. */
-async function fileUploadResponse(header: BinaryUploadHeader, bytes: Buffer): Promise<WebSocketResponse> {
+async function fileUploadResponse(
+  header: BinaryUploadHeader,
+  bytes: Buffer,
+  deps: WsServerDeps,
+): Promise<WebSocketResponse> {
+  if (header.method === "pullRequest.stageAttachment") return stagedAttachmentResponse(header, bytes, deps);
   if (header.method !== "clipboard.saveFile") {
     logger.warn("Unsupported binary upload method", { method: header.method });
     return {
