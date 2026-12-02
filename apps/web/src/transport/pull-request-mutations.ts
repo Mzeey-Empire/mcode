@@ -1,4 +1,4 @@
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
 import { getTransport } from "./index";
 
 /** Explicit, non-cancellable remote pull request mutation transport. */
@@ -22,6 +22,7 @@ export interface PullRequestMutationTransport {
     request: PullRequestDisableAutoMergeRequest,
   ): Promise<PullRequestDisableAutoMergeResult>;
   requestReview(request: PullRequestRequestReviewRequest): Promise<PullRequestRequestReviewResult>;
+  removeReviewRequest(request: PullRequestRemoveReviewRequestRequest): Promise<PullRequestRemoveReviewRequestResult>;
   addLabel(request: PullRequestAddLabelRequest): Promise<PullRequestAddLabelResult>;
   removeLabel(request: PullRequestRemoveLabelRequest): Promise<PullRequestRemoveLabelResult>;
 }
@@ -41,6 +42,7 @@ export function getPullRequestMutationTransport(): PullRequestMutationTransport 
     enableAutoMerge: (request) => transport.enableAutoMergePullRequest(request),
     disableAutoMerge: (request) => transport.disableAutoMergePullRequest(request),
     requestReview: (request) => transport.requestPullRequestReview(request),
+    removeReviewRequest: (request) => transport.removePullRequestReviewRequest(request),
     addLabel: (request) => transport.addPullRequestLabel(request),
     removeLabel: (request) => transport.removePullRequestLabel(request),
   };

@@ -158,6 +158,7 @@ const transportDefaults: Partial<McodeTransport> = {
   enableAutoMergePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   disableAutoMergePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   requestPullRequestReview: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
+  removePullRequestReviewRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   addPullRequestLabel: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   removePullRequestLabel: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   getPullRequestReviewerCandidates: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),

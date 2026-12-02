@@ -42,6 +42,7 @@ function mutationTransport(overrides: Partial<PullRequestMutationTransport> = {}
     enableAutoMerge: unavailable(),
     disableAutoMerge: unavailable(),
     requestReview: unavailable(),
+    removeReviewRequest: unavailable(),
     addLabel: unavailable(),
     removeLabel: unavailable(),
     ...overrides,
