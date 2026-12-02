@@ -295,7 +295,7 @@ function defaultWorkspaceState(overrides: Partial<{
     startFromOrigin: false,
     selectedWorktree: null,
     worktreeListing: emptyWorktreeListing(null),
-    checksById: {},
+    linkChecks: {},
     error: null,
   };
 }

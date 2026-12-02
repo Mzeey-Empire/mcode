@@ -120,7 +120,7 @@ function resetTransport(): void {
 export function resetThreadOverviewState(): void {
   mockWorkspaceState.threads = [branchlessThread()];
   mockWorkspaceState.prUrlsByThreadId = {};
-  mockWorkspaceState.checksById = {};
+  mockWorkspaceState.linkChecks = {};
   mockWorkspaceState.loadWorktrees.mockClear();
   resetTransport();
   mockGetRightPanelVisible.mockReset().mockReturnValue(false);
