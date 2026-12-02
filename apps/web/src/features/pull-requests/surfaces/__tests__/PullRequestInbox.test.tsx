@@ -242,6 +242,20 @@ describe("PullRequestInbox", () => {
     expect(screen.queryByText("−0")).toBeNull();
   });
 
+  it("draws each row's checks with the shared summary, and none for a merged or closed pull request", () => {
+    seedItems([
+      { ...summary(1), checks: { state: "failing" } },
+      { ...summary(2), checks: { state: "passing" } },
+      { ...summary(3), state: "merged", checks: { state: "failing" } },
+      { ...summary(4), state: "closed", checks: { state: "pending" } },
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    expect(screen.getAllByTestId("pull-request-check-summary").map((node) => node.getAttribute("aria-label")))
+      .toEqual(["Checks failing", "Checks passing"]);
+  });
+
   it("shows the pull request number in each row", () => {
     seedItems([{ ...summary(1_339), title: "Target change" }]);
 
