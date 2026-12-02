@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { WatchObservation } from "../status/pull-request-watch-state.js";
+import type { RemarkMarks, WatchObservation } from "../status/pull-request-watch-state.js";
 
 const remarkSchema = z.object({ id: z.number().int(), user: z.object({ login: z.string() }).nullable(),
-  html_url: z.string().url(), state: z.string().optional() });
+  html_url: z.string().url(), state: z.string().optional(), updated_at: z.string().optional() });
 const remarksPageSchema = z.array(remarkSchema);
 const pullSchema = z.object({ state: z.enum(["open", "closed"]), draft: z.boolean(), merged_at: z.string().nullable(),
   head: z.object({ sha: z.string() }), mergeable_state: z.string() });
@@ -25,16 +25,16 @@ const checksQuery = `query($owner:String!, $name:String!, $number:Int!, $cursor:
 }`;
 
 /** Complete watch reader using the existing GitHub client's command boundary and page-size precedent. */
-export async function readGithubWatchObservation(input: { repository: string; number: number; viewer: string },
+export async function readGithubWatchObservation(input: { repository: string; number: number; viewer: string; marks?: RemarkMarks },
   api: ApiRead, graphql: GraphqlRead): Promise<WatchObservation> {
   const root = `repos/${input.repository}`;
   const pullPath = `${root}/pulls/${input.number}`;
   const pull = pullSchema.parse(await api(pullPath));
-  const remarks = await readRemarks(root, pullPath, input.number, api);
+  const { remarks, remarkMarks } = await readRemarks(root, pullPath, input.number, api, input.marks);
   const normalized = (await readChecks(input, pull.head.sha, graphql)).map(normalizeCheck);
   const failedNames = normalized.filter((check) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(check.state)).map((check) => check.name);
   return { state: pull.merged_at ? "merged" : pull.state === "closed" ? "closed" : pull.draft ? "draft" : "open",
-    head: pull.head.sha, conflicted: pull.mergeable_state === "dirty", viewer: input.viewer, remarks,
+    head: pull.head.sha, conflicted: pull.mergeable_state === "dirty", viewer: input.viewer, remarks, remarkMarks,
     checks: checksState(normalized, failedNames.length),
     checkFingerprint: JSON.stringify(normalized.sort((a, b) => a.name.localeCompare(b.name))), failedNames };
 }
@@ -47,20 +47,39 @@ function remark(entry: z.infer<typeof remarkSchema>, bucket: "reviews" | "commen
     kind: bucket !== "reviews" ? "comment" : entry.state === "CHANGES_REQUESTED" ? "changes-requested" : "review" };
 }
 
-async function readRemarks(root: string, pullPath: string, number: number, api: ApiRead) {
+async function readRemarks(root: string, pullPath: string, number: number, api: ApiRead, previous?: RemarkMarks) {
   const remarks: WatchObservation["remarks"] = [];
-  for (const bucket of ["reviews", "comments", "issue-comments"] as const) {
-    const path = bucket === "issue-comments" ? `${root}/issues/${number}/comments` : `${pullPath}/${bucket}`;
-    for (let page = 1; ; page++) {
-      const entries = remarksPageSchema.parse(await api(`${path}?per_page=100&page=${page}`));
-      for (const entry of entries) {
-        if (entry.state === "PENDING") continue;
-        remarks.push(remark(entry, bucket));
-      }
-      if (entries.length < 100) break;
+  const remarkMarks: RemarkMarks = previous ? structuredClone(previous)
+    : { reviews: 0, comments: { highestId: 0, updatedAt: null }, issueComments: { highestId: 0, updatedAt: null } };
+  remarkMarks.reviews = await readReviews(`${pullPath}/reviews`, api, remarkMarks.reviews, remarks);
+  await readComments(`${pullPath}/comments`, "comments", api, remarkMarks.comments, remarks, previous !== undefined);
+  await readComments(`${root}/issues/${number}/comments`, "issue-comments", api, remarkMarks.issueComments, remarks, previous !== undefined);
+  return { remarks, remarkMarks };
+}
+
+async function readReviews(path: string, api: ApiRead, seen: number, remarks: WatchObservation["remarks"]) {
+  for (let page = Math.floor(seen / 100) + 1; ; page++) {
+    const entries = remarksPageSchema.parse(await api(`${path}?per_page=100&page=${page}`));
+    for (const [index, entry] of entries.entries()) {
+      if ((page - 1) * 100 + index >= seen && entry.state !== "PENDING") remarks.push(remark(entry, "reviews"));
     }
+    if (entries.length < 100) return (page - 1) * 100 + entries.length;
   }
-  return remarks;
+}
+
+async function readComments(path: string, bucket: "comments" | "issue-comments", api: ApiRead,
+  mark: RemarkMarks["comments"], remarks: WatchObservation["remarks"], incremental: boolean) {
+  const since = mark.updatedAt ? `&since=${encodeURIComponent(mark.updatedAt)}` : "";
+  const highestId = mark.highestId;
+  for (let page = 1; ; page++) {
+    const entries = remarksPageSchema.parse(await api(`${path}?per_page=100${since}&page=${page}`));
+    for (const entry of entries) {
+      if (!incremental || entry.id > highestId) remarks.push(remark(entry, bucket));
+      mark.highestId = Math.max(mark.highestId, entry.id);
+      if (entry.updated_at && (!mark.updatedAt || entry.updated_at > mark.updatedAt)) mark.updatedAt = entry.updated_at;
+    }
+    if (entries.length < 100) return;
+  }
 }
 
 async function readChecks(input: { repository: string; number: number }, head: string, graphql: GraphqlRead) {

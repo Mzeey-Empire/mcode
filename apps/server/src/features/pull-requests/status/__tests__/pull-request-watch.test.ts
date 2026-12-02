@@ -29,7 +29,12 @@ async function setup() {
     checkFingerprint: "pending", failedNames: [], remarks: [] };
   let fail = false;
   const service = new PullRequestWatchService(runtime.reader, runtime.writer, {
-    getWatchObservation: async () => { if (fail) throw new Error("unavailable"); return observation; },
+    getWatchObservation: async () => {
+      if (fail) throw new Error("unavailable");
+      const result = observation;
+      observation = { ...observation, remarks: [] };
+      return result;
+    },
   }, funnel);
   const link = readLinks(runtime.reader, thread.id)[0];
   if (!link?.linkVersion) throw new Error("Missing link");
@@ -55,6 +60,7 @@ describe("durable PR watches", () => {
       watcher.watch(f.thread.id, 42, "/fixture", f.entry, { skipInitialFetch: true });
       f.change({ checks: "passed", checkFingerprint: "passed" });
       await watcher.bump(f.thread.id);
+      await vi.waitFor(() => expect(f.current()?.endedReason).toBe("until-reached"));
       expect(f.current()?.endedReason).toBe("until-reached");
       expect(f.notices().map((notice) => notice.changeKind)).toEqual(["checks-passed"]);
     } finally {
