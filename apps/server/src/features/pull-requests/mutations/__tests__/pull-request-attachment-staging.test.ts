@@ -13,6 +13,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestAttachmentStaging, safeFileName } from "../pull-request-attachment-staging.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...original, rm: vi.fn(original.rm) };
+});
+
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MP4_HEAD = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from("ftypisom")]);
 const UPLOAD_ID = "11111111-1111-4111-8111-111111111111";
@@ -37,7 +42,49 @@ describe("PullRequestAttachmentStaging", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await NodeFSPromises.rm(root, { recursive: true, force: true });
+  });
+
+  it("admits exactly 64 of 80 simultaneous uploads", async () => {
+    const results = await Promise.all(Array.from({ length: 80 }, (_, i) => upload("image.png", PNG_HEAD, { uploadId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` })));
+    expect(results.filter(([result]) => result?.ok)).toHaveLength(64);
+    expect((await NodeFSPromises.readdir(root)).length).toBe(64);
+  });
+
+  it("refuses a duplicate first frame without changing the declared file size", async () => {
+    const results = await Promise.all([upload("image.png", PNG_HEAD), upload("image.png", PNG_HEAD)]);
+    expect(results.map(([result]) => result?.ok)).toEqual([true, false]);
+    const file = staging.resolve([UPLOAD_ID])?.[0];
+    expect(await NodeFSPromises.readFile(file!.path)).toEqual(PNG_HEAD);
+  });
+
+  it("waits for the shared purge and preserves another process's fresh folder", async () => {
+    clock = Date.now();
+    const stale = NodePath.join(root, "stale");
+    const fresh = NodePath.join(root, "fresh");
+    await NodeFSPromises.mkdir(stale);
+    await NodeFSPromises.mkdir(fresh);
+    await NodeFSPromises.writeFile(NodePath.join(fresh, "live.png"), PNG_HEAD);
+    const old = new Date(clock - 3 * 60 * 60_000);
+    await NodeFSPromises.utimes(stale, old, old);
+    const remove = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let resume = () => {};
+    let entered = () => {};
+    const purging = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    vi.mocked(NodeFSPromises.rm).mockImplementation(async (path, options) => {
+      if (path === stale) { entered(); await gate; }
+      return remove.rm(path, options);
+    });
+    const first = upload("one.png", PNG_HEAD);
+    await purging;
+    const second = upload("two.png", PNG_HEAD, { uploadId: "22222222-2222-4222-8222-222222222222" });
+    resume();
+    expect((await Promise.all([first, second])).map(([result]) => result?.ok)).toEqual([true, true]);
+    expect((await NodeFSPromises.readdir(root)).sort()).toEqual([UPLOAD_ID, "22222222-2222-4222-8222-222222222222", "fresh"].sort());
+    expect(await NodeFSPromises.readFile(NodePath.join(fresh, "live.png"))).toEqual(PNG_HEAD);
+    expect(staging.resolve([UPLOAD_ID, "22222222-2222-4222-8222-222222222222"])?.length).toBe(2);
   });
 
   /** Upload a whole file as the client does, one frame per chunk, returning each frame's answer. */
@@ -210,9 +257,12 @@ describe("PullRequestAttachmentStaging", () => {
     expect(await NodeFSPromises.readdir(root)).toEqual(["55555555-5555-4555-8555-555555555555"]);
   });
 
-  it("removes uploads a previous server process left behind", async () => {
+  it("removes stale uploads a previous server process left behind", async () => {
     await NodeFSPromises.mkdir(NodePath.join(root, "old-upload"), { recursive: true });
     await NodeFSPromises.writeFile(NodePath.join(root, "old-upload", "x.png"), "x");
+    clock = Date.now();
+    const old = new Date(clock - 3 * 60 * 60_000);
+    await NodeFSPromises.utimes(NodePath.join(root, "old-upload"), old, old);
 
     await upload("a.png", fileOf(PNG_HEAD, 64));
 

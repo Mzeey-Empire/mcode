@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 import { z } from "zod";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
 import type { RemarkMarks } from "../status/pull-request-watch-state.js";
@@ -1014,6 +1015,7 @@ export interface GithubPullRequestCommandRunner {
       timeoutMs: number;
       maxBuffer: number;
       stdin?: string;
+      cwd?: string;
     },
   ): Promise<GithubPullRequestCommandResult>;
 }
@@ -1127,6 +1129,7 @@ class ExecFileGithubCommandRunner implements GithubPullRequestCommandRunner {
       timeoutMs: number;
       maxBuffer: number;
       stdin?: string;
+      cwd?: string;
     },
   ): Promise<GithubPullRequestCommandResult> {
     return new Promise((resolve, reject) => {
@@ -1139,6 +1142,7 @@ class ExecFileGithubCommandRunner implements GithubPullRequestCommandRunner {
           timeout: options.timeoutMs,
           maxBuffer: options.maxBuffer,
           signal: options.signal,
+          cwd: options.cwd,
         },
         (error, stdout, stderr) => {
           if (error) {
@@ -2266,6 +2270,7 @@ function buildGithubReviewDraftMutation(
 export class GithubPullRequestClient
 implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequestRemoteCandidateClient {
   private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
+  private attachSupport: Promise<boolean> | null = null;
   constructor(
     private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
   ) {}
@@ -2532,7 +2537,12 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
   }
 
   /** Whether the installed CLI has `gh pr comment --attach`. An unreadable version reads as unsupported. */
-  private async ghSupportsAttach(signal: AbortSignal): Promise<boolean> {
+  private ghSupportsAttach(signal: AbortSignal): Promise<boolean> {
+    this.attachSupport ??= this.readAttachSupport(signal);
+    return this.attachSupport;
+  }
+
+  private async readAttachSupport(signal: AbortSignal): Promise<boolean> {
     try {
       const result = await this.runner.run(["--version"], { signal, timeoutMs: GITHUB_REQUEST_TIMEOUT_MS, maxBuffer: 16 * 1024 });
       return ghVersionAtLeast(result.stdout, GH_ATTACH_MIN_VERSION);
@@ -2989,12 +2999,15 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
     signal: AbortSignal;
   }): Promise<PullRequestRemoteCommentReceipt> {
     const { owner, repository, number } = input.pullRequest;
-    const files = input.attachments.flatMap((file) => ["--attach", `${file.path}#${file.alt}`]);
+    const first = input.attachments[0];
+    if (!first) throw new Error("Missing comment attachment");
+    const cwd = NodePath.dirname(NodePath.dirname(first.path));
+    const files = input.attachments.flatMap((file) => ["--attach", `${NodePath.relative(cwd, file.path)}#${file.alt}`]);
     let stdout: string;
     try {
       ({ stdout } = await this.runner.run(
         ["pr", "comment", String(number), "-R", `${owner}/${repository}`, "--body-file", "-", ...files],
-        { signal: input.signal, timeoutMs: GITHUB_ATTACHMENT_TIMEOUT_MS, maxBuffer: 256 * 1024, stdin: input.body },
+        { signal: input.signal, timeoutMs: GITHUB_ATTACHMENT_TIMEOUT_MS, maxBuffer: 256 * 1024, stdin: input.body, cwd },
       ));
     } catch (error) {
       throw attachCommandError(error, input.signal);
