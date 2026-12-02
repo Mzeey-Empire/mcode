@@ -539,6 +539,28 @@ function assertCommitComparison(request: { commitOid?: string; range?: true; hea
   }
 }
 
+type FixedComparisonRequest = { baseOid: string; headOid: string; commitOid?: string; range?: true };
+
+/** How the client reads a comparison that is not the pull request's own: one commit, or a net range. */
+function fixedComparisonScope(request: FixedComparisonRequest) {
+  const pair = { baseOid: request.baseOid, headOid: request.headOid };
+  if (request.commitOid) return { commit: pair };
+  return request.range ? { range: pair } : {};
+}
+
+function patchComparisonScope(request: FixedComparisonRequest) {
+  if (request.commitOid) return { commitScoped: true };
+  return request.range ? { rangeScoped: true } : {};
+}
+
+/**
+ * Only a read of the pull request's own base and head may record its snapshot: a commit's or a range's oids are not
+ * the pull request's, so recording them would look like a force-push and drop every cache of the pull request.
+ */
+function readsPullRequestSnapshot(request: { commitOid?: string; range?: true }): boolean {
+  return !request.commitOid && !request.range;
+}
+
 function decodeFilesCursor(request: PullRequestFilesRequest) {
   if (!request.cursor) return { page: 1, offset: 0 };
   try {
@@ -1334,8 +1356,7 @@ export class PullRequestService {
         identity: request.identity,
         page: state.page,
         signal,
-        ...(request.commitOid ? { commit: { baseOid: request.baseOid, headOid: request.headOid } } : {}),
-        ...(request.range ? { range: { baseOid: request.baseOid, headOid: request.headOid } } : {}),
+        ...fixedComparisonScope(request),
       });
       this.assertFileScanSnapshot(request, remote, signal);
       if (appendMatchingFiles(state, remote, request)) break;
@@ -1363,7 +1384,7 @@ export class PullRequestService {
     if (signal.aborted) throw new GithubPullRequestClientError("cancelled", "The pull request request was cancelled.");
     // A commit's oids are not the pull request's, so recording them would look like a force-push and
     // drop every cache of the pull request. The same holds for a range that starts at an earlier commit.
-    if (!request.commitOid && !request.range) {
+    if (readsPullRequestSnapshot(request)) {
       this.recordIdentitySnapshot(request.identity, snapshotVersion(remote.headOid), snapshotVersion(remote.baseOid));
     }
     if (remote.baseOid !== request.baseOid || remote.headOid !== request.headOid) {
@@ -1488,8 +1509,7 @@ export class PullRequestService {
             headOid: request.headOid,
             position: locator.position,
             fingerprint: locator.fingerprint,
-            ...(request.commitOid ? { commitScoped: true } : {}),
-            ...(request.range ? { rangeScoped: true } : {}),
+            ...patchComparisonScope(request),
           },
           signal,
         );
@@ -1513,7 +1533,7 @@ export class PullRequestService {
             "GitHub returned a mismatched pull request patch snapshot.",
           );
         }
-        if (!request.commitOid && !request.range) {
+        if (readsPullRequestSnapshot(request)) {
           this.recordIdentitySnapshot(
             request.identity,
             snapshotVersion(remote.headOid),
