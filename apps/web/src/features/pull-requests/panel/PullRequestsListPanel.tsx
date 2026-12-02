@@ -15,7 +15,13 @@ import { PullRequestCheckSummary, summaryFromChecks } from "../checks/PullReques
 import { PullRequestStaleStrip } from "../surfaces/PullRequestStaleStrip";
 import { isWatchEyeVisible } from "../watch/pull-request-watch";
 import { WatchingMark } from "../watch/PullRequestWatchStatus";
-import { orderPullRequestList, rowBaseBranch, type PullRequestListEntry } from "./pull-request-list-model";
+import { usePullRequestStackMemberships } from "../stacks/pullRequestStackStore";
+import {
+  arrangePullRequestList,
+  orderPullRequestList,
+  rowBaseBranch,
+  type PullRequestListRow,
+} from "./pull-request-list-model";
 import { PullRequestLinkRow } from "./PullRequestLinkRow";
 import { linkTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
@@ -27,15 +33,34 @@ export interface PullRequestsListPanelProps {
   readonly threadId: string;
 }
 
-function RowMeta({ link, threadBaseBranch, watchTooltip }: { link: ThreadPullRequest; threadBaseBranch: string | null; watchTooltip: TooltipHandle<string> }) {
+/**
+ * Where the row's pull request points: the pull request it is stacked on, which ties it to the row above, or
+ * otherwise a base branch that is not the thread's own. A watched pull request also shows its eye.
+ */
+function RowMeta({
+  link,
+  parent,
+  threadBaseBranch,
+  watchTooltip,
+}: {
+  link: ThreadPullRequest;
+  parent: number | null;
+  threadBaseBranch: string | null;
+  watchTooltip: TooltipHandle<string>;
+}) {
   const base = rowBaseBranch(link, threadBaseBranch);
   const watched = isWatchEyeVisible(link.watch);
-  if (!watched && !link.headBranch && !base) return null;
+  if (!watched && !link.headBranch && !base && parent === null) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-caption text-muted">
       {watched ? <WatchingMark tooltip={watchTooltip} /> : null}
       {link.headBranch ? <span className="text-fade min-w-0 font-mono">{link.headBranch}</span> : null}
-      {base ? (
+      {parent !== null ? (
+        <span className="flex shrink-0 items-center gap-1" aria-label={`Stacked on #${parent}`}>
+          <ArrowRight aria-hidden className="size-3" />
+          <span className="font-mono">#{parent}</span>
+        </span>
+      ) : base ? (
         <span className="flex shrink-0 items-center gap-1" aria-label={`Base branch ${base}`}>
           <ArrowRight aria-hidden className="size-3" />
           <span className="font-mono">{base}</span>
@@ -46,19 +71,19 @@ function RowMeta({ link, threadBaseBranch, watchTooltip }: { link: ThreadPullReq
 }
 
 function PullRequestRow({
-  entry,
+  row,
   threadBaseBranch,
   watchTooltip,
   onOpen,
   onUnlink,
 }: {
-  entry: PullRequestListEntry;
+  row: PullRequestListRow;
   threadBaseBranch: string | null;
   watchTooltip: TooltipHandle<string>;
   onOpen: (entryId: string) => void;
   onUnlink: (number: number) => void;
 }) {
-  const { link, checks } = entry;
+  const { link, checks } = row.entry;
   const entryId = linkTabEntryId(link);
   const { Icon, color } = getPullRequestStateVisual(link.state);
   if (entryId === null) return <NumberOnlyRow number={link.number} onUnlink={onUnlink} />;
@@ -69,6 +94,7 @@ function PullRequestRow({
         variant="ghost"
         data-pull-request-row={entryId}
         onClick={() => onOpen(entryId)}
+        style={row.depth > 0 ? { paddingInlineStart: `calc(var(--spacing) * 2.5 + ${row.depth * 2}rem)` } : undefined}
         className="h-auto min-h-13 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 py-2 text-left"
       >
         <span className="grid size-5 shrink-0 place-items-center self-start">
@@ -79,7 +105,7 @@ function PullRequestRow({
             <span className="shrink-0 font-mono text-caption font-normal text-muted">#{link.number}</span>
             <span className="text-fade min-w-0">{link.title ?? "Untitled pull request"}</span>
           </span>
-          <RowMeta link={link} threadBaseBranch={threadBaseBranch} watchTooltip={watchTooltip} />
+          <RowMeta link={link} parent={row.parent} threadBaseBranch={threadBaseBranch} watchTooltip={watchTooltip} />
         </span>
         {checks ? <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={link.state} /> : null}
       </Button>
@@ -158,14 +184,18 @@ function ListSkeleton() {
 
 const NO_LINKS: readonly ThreadPullRequest[] = [];
 
-function useListEntries(threadId: string) {
+function useListRows(threadId: string) {
   const links = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.pull_requests) ?? NO_LINKS;
   const linkChecks = useWorkspaceStore((state) => state.linkChecks);
-  const entries = useMemo(
-    () => orderPullRequestList(links.map((link) => ({ link, checks: paintedChecksFor(linkChecks, threadId, link) }))),
-    [links, linkChecks, threadId],
+  const memberships = usePullRequestStackMemberships(threadId, links);
+  const rows = useMemo(
+    () => arrangePullRequestList(
+      orderPullRequestList(links.map((link) => ({ link, checks: paintedChecksFor(linkChecks, threadId, link) }))),
+      memberships,
+    ),
+    [links, linkChecks, memberships, threadId],
   );
-  return { links, entries };
+  return { links, rows };
 }
 
 /**
@@ -174,7 +204,7 @@ function useListEntries(threadId: string) {
  * Couldn't refresh states never depend on how any pull request tab is doing.
  */
 export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsListPanelProps) {
-  const { links, entries } = useListEntries(threadId);
+  const { links, rows } = useListRows(threadId);
   const [watchTooltip] = useState(() => createTooltipHandle<string>());
   const ownRepository = threadOwnRepository(links);
   const threadBaseBranch = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.base_branch ?? null);
@@ -197,16 +227,16 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
       {loading ? <ListSkeleton /> : null}
       {!loading ? (
         <ScrollArea className="min-h-0 flex-1">
-          {entries.length === 0 ? (
+          {rows.length === 0 ? (
             <p data-testid="pull-requests-empty" className="px-4 pt-6 pb-2 text-body-small text-muted">
               No pull requests are linked to this thread.
             </p>
           ) : null}
           <ul className="flex flex-col gap-0.5 px-2 pt-1 pb-2">
-            {entries.map((entry) => (
+            {rows.map((row) => (
               <PullRequestRow
-                key={entry.link.number}
-                entry={entry}
+                key={row.entry.link.number}
+                row={row}
                 threadBaseBranch={threadBaseBranch}
                 watchTooltip={watchTooltip}
                 onOpen={open}

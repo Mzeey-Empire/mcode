@@ -3,6 +3,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import {
   createMockChecksStatus,
   createMockLinkChecks,
+  createMockPullRequestStackMembership,
   createMockThread,
   createMockThreadPullRequest,
 } from "@mcode/contracts/testing";
@@ -13,6 +14,7 @@ import { mockTransport } from "@/__tests__/mocks/transport";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useDiffStore } from "@/stores/diffStore";
+import { usePullRequestStackStore } from "../../stacks/pullRequestStackStore";
 import { PullRequestsListPanel } from "../PullRequestsListPanel";
 import { usePullRequestPanelStore } from "../pullRequestPanelStore";
 
@@ -24,6 +26,7 @@ vi.mock("@/transport", async (importOriginal) => ({
 const WORKSPACE_ID = "ws-1";
 const THREAD_ID = "thread-1";
 const checkStatus = vi.mocked(mockTransport.checkStatus);
+const readStacks = vi.mocked(mockTransport.readPullRequestStacks);
 
 const link = (overrides: Partial<ThreadPullRequest>): ThreadPullRequest =>
   createMockThreadPullRequest({ repository: "acme/app", linkVersion: "g1", baseBranch: "main", ...overrides });
@@ -61,6 +64,8 @@ describe("PullRequestsListPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     usePullRequestPanelStore.setState({ resolutions: {}, lists: {} });
+    usePullRequestStackStore.setState({ byThread: {}, asked: {} });
+    readStacks.mockResolvedValue({ ok: true, stacks: [] });
     useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
     useWorkspaceStore.setState({
       linkChecks: {},
@@ -181,5 +186,69 @@ describe("PullRequestsListPanel", () => {
     await act(async () => {});
 
     expect(screen.getByTestId("pull-requests-empty")).toHaveTextContent("No pull requests are linked to this thread.");
+  });
+  describe("stacks", () => {
+    function setLinks(links: ThreadPullRequest[]): void {
+      useWorkspaceStore.setState({
+        threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, base_branch: "main", pull_requests: links })],
+      });
+    }
+
+    function rowFor(number: number): HTMLElement {
+      return document.querySelector(`[data-pull-request-row="acme/app#${number}"]`) as HTMLElement;
+    }
+
+    it("nests a GitHub stack bottom first and names the pull request each row sits on", async () => {
+      setLinks([link({ number: 42, title: "Top" }), link({ number: 43, title: "Bottom" })]);
+      readStacks.mockResolvedValue({
+        ok: true,
+        stacks: [{ owner: "acme", repository: "app", stack: createMockPullRequestStackMembership([43, 42]) }],
+      });
+      renderList();
+
+      expect(await within(await screen.findByRole("button", { name: /Top/ })).findByLabelText("Stacked on #43")).toBeVisible();
+      expect(rowIds()).toEqual(["acme/app#43", "acme/app#42"]);
+      expect(within(rowFor(43)).queryByLabelText(/Stacked on/)).not.toBeInTheDocument();
+      expect(rowFor(42).style.paddingInlineStart).toContain("2rem");
+      expect(rowFor(43).style.paddingInlineStart).toBe("");
+    });
+
+    it("names an unlinked member below without adding a row or a link for it", async () => {
+      setLinks([link({ number: 42, title: "Top" })]);
+      readStacks.mockResolvedValue({
+        ok: true,
+        stacks: [{ owner: "acme", repository: "app", stack: createMockPullRequestStackMembership([41, 42]) }],
+      });
+      renderList();
+
+      expect(await screen.findByLabelText("Stacked on #41")).toBeVisible();
+      expect(rowIds()).toEqual(["acme/app#42"]);
+      expect(useWorkspaceStore.getState().threads[0]?.pull_requests).toHaveLength(1);
+    });
+
+    it("derives the chain from complete refs when GitHub reports no stack", async () => {
+      setLinks([
+        link({ number: 51, title: "Second", headRepository: "acme/app", headBranch: "feat/b", baseBranch: "feat/a" }),
+        link({ number: 50, title: "First", headRepository: "acme/app", headBranch: "feat/a", baseBranch: "main" }),
+      ]);
+      renderList();
+
+      expect(await screen.findByLabelText("Stacked on #50")).toBeVisible();
+      expect(rowIds()).toEqual(["acme/app#50", "acme/app#51"]);
+    });
+
+    it("does not chain pull requests whose refs are incomplete or ambiguous", async () => {
+      setLinks([
+        link({ number: 60, title: "A", headRepository: "acme/app", headBranch: "feat/a", baseBranch: "main" }),
+        link({ number: 61, title: "B", headRepository: "acme/app", headBranch: "feat/b", baseBranch: "feat/a" }),
+        link({ number: 62, title: "C", headRepository: "acme/app", headBranch: "feat/c", baseBranch: "feat/a" }),
+        link({ number: 63, title: "D", headRepository: null, headBranch: "feat/d", baseBranch: "feat/c" }),
+      ]);
+      renderList();
+      await act(async () => {});
+
+      expect(screen.queryByLabelText(/Stacked on/)).not.toBeInTheDocument();
+      expect(rowIds()).toEqual(["acme/app#63", "acme/app#62", "acme/app#61", "acme/app#60"]);
+    });
   });
 });
