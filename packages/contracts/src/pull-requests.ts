@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { PULL_REQUEST_ATTACHMENT_MAX_FILES, PullRequestCommentAttachmentSchema } from "./pull-request-attachments.js";
 import { lazySchema } from "./utils/lazySchema.js";
+import { PullRequestStackMembershipSchema } from "./models/pull-request-stack.js";
 
 /** Default number of pull requests requested per inbox page. */
 export const PULL_REQUEST_LIST_DEFAULT_LIMIT = 30;
@@ -47,6 +48,8 @@ export const PULL_REQUEST_LABELS_MAX = 100;
 
 /** Maximum number of reviewer candidates (users and teams together) in one picker list. */
 export const PULL_REQUEST_REVIEWER_CANDIDATES_MAX = 200;
+/** Most pull requests one stacks read may ask about, matching the inbox page limit. */
+export const PULL_REQUEST_STACKS_READ_MAX = 50;
 
 /** Maximum number of comments embedded in one review-thread record. */
 export const PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX = 20;
@@ -2227,6 +2230,89 @@ export const PullRequestMergeResultSchema = lazySchema(() =>
 
 /** Result of explicitly merging one pull request. */
 export type PullRequestMergeResult = z.infer<ReturnType<typeof PullRequestMergeResultSchema>>;
+
+/**
+ * Request to merge a stack of pull requests, all or nothing. `identity` is the highest pull request to merge:
+ * GitHub merges that one and every unmerged pull request below it. `members` is what the user confirmed,
+ * bottom first and ending with `identity.number`; the server refuses when the live stack no longer matches.
+ */
+export const PullRequestMergeStackRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    method: PullRequestMergeMethodSchema(),
+    members: z.array(PullRequestIdentitySchema().shape.number).min(1).max(100),
+    /** Thread whose stored links should show the merge at once instead of after the next poll. */
+    threadId: z.string().min(1).max(128).optional(),
+  }).refine((request) => request.members.at(-1) === request.identity.number, {
+    path: ["members"],
+    message: "The confirmed members must end with the pull request being merged",
+  }),
+);
+
+/** Request to merge a stack of pull requests, all or nothing. */
+export type PullRequestMergeStackRequest = z.infer<ReturnType<typeof PullRequestMergeStackRequestSchema>>;
+
+/**
+ * Result of merging a stack. `merged` means every member merged; `enqueued` means GitHub's merge queue took
+ * the whole group. A failure leaves every member unmerged and names the blocking pull request when known.
+ */
+export const PullRequestMergeStackResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("mergeStack"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      outcome: z.enum(["merged", "enqueued"]),
+      members: z.array(PullRequestIdentitySchema().shape.number).min(1).max(100),
+    }),
+    pullRequestMutationFailureSchema.extend({
+      blockingNumber: PullRequestIdentitySchema().shape.number.optional(),
+    }),
+  ]),
+);
+
+/** Result of merging a stack. */
+export type PullRequestMergeStackResult = z.infer<ReturnType<typeof PullRequestMergeStackResultSchema>>;
+
+/** Request for the stack GitHub reports for each of several pull requests. Read-only. */
+export const PullRequestStacksRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    provider: PullRequestProviderSchema(),
+    pullRequests: z
+      .array(z.object({
+        owner: PullRequestIdentitySchema().shape.owner,
+        repository: PullRequestIdentitySchema().shape.repository,
+        number: PullRequestIdentitySchema().shape.number,
+      }))
+      .min(1)
+      .max(PULL_REQUEST_STACKS_READ_MAX),
+  }),
+);
+
+/** Request for the stack GitHub reports for each of several pull requests. */
+export type PullRequestStacksRequest = z.infer<ReturnType<typeof PullRequestStacksRequestSchema>>;
+
+/**
+ * The GitHub stack of each requested pull request that is in one. A pull request GitHub does not put in a
+ * stack, or that the viewer cannot read, has no entry.
+ */
+export const PullRequestStacksResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      stacks: z.array(z.object({
+        owner: PullRequestIdentitySchema().shape.owner,
+        repository: PullRequestIdentitySchema().shape.repository,
+        stack: PullRequestStackMembershipSchema(),
+      })).max(PULL_REQUEST_STACKS_READ_MAX),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** The GitHub stack of each requested pull request that is in one. */
+export type PullRequestStacksResult = z.infer<ReturnType<typeof PullRequestStacksResultSchema>>;
 
 /** Request to schedule a merge that GitHub performs once its required checks and reviews pass. */
 export const PullRequestEnableAutoMergeRequestSchema = lazySchema(() =>
