@@ -24,7 +24,7 @@ import type { PaginatedMessages } from "@mcode/contracts/models/message";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
 import type { GitRefsListParams, GitRefsListResult, BranchComparison, WorktreeInfo, GitRemoteUrl } from "@mcode/contracts/git";
 import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
-import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
+import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { ProviderCatalogRequest,ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
 import type { PermissionMode, InteractionMode, OrchestrationMode, DevinMode } from "@mcode/contracts/models/enums";
 import type { ReasoningLevel, Settings, PartialSettings } from "@mcode/contracts/models/settings";
@@ -341,6 +341,10 @@ export interface McodeTransport {
   linkThreadPullRequest(threadId: string, url: string): Promise<ThreadPullRequestLinkResult>;
   /** Remove a thread's link by number, which also clears a link made by number alone. */
   unlinkThreadPullRequest(threadId: string, number: number): Promise<{ outcome: "wasLinked" | "notLinked" }>;
+  /** Start a watch of one of the thread's linked pull requests; a merged, closed or finished one starts none and says so. */
+  watchThreadPullRequest(threadId: string, number: number): Promise<ThreadPullRequestWatchResult>;
+  /** Cancel a pull request's watch and every notice still pending for it; the link stays. */
+  unwatchThreadPullRequest(threadId: string, number: number): Promise<ThreadPullRequestWatchResult>;
   getCurrentBranch(workspaceId: string): Promise<string | null>;
   checkoutBranch(workspaceId: string, branch: string): Promise<void>;
   createBranch(workspaceId: string, name: string, threadId?: string): Promise<{ branch: string }>;

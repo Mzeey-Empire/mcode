@@ -1,10 +1,13 @@
-import { Info, Link, Unlink } from "lucide-react";
+import { Eye, EyeOff, Info, Link, Unlink } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuGroup, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { watchMenuAction, type WatchMenuAction } from "../watch/pull-request-watch";
+import { WatchingEyeButton } from "../watch/PullRequestWatchStatus";
+import { unwatchThreadPullRequest, watchThreadPullRequest } from "../watch/thread-watch-actions";
 import { linkTabEntryId, parsePullRequestTabEntryId } from "./pull-request-tab-id";
 import { showLinkRefusal, tryLinkPullRequest, unlinkPullRequestFromThread, type LinkRefusal } from "./thread-link-actions";
 
@@ -46,25 +49,38 @@ function LinkToThreadButton({ threadId, repository, number }: { threadId: string
   );
 }
 
+/** Watch with agent or Stop watching, whichever the link's watch allows; Stop does what the eye's click does. */
+function WatchMenuItem({ threadId, number, action }: { threadId: string; number: number; action: "start" | "stop" }) {
+  if (action === "stop") {
+    return <DropdownMenuItem label="Stop watching" icon={<EyeOff />} onClick={() => void unwatchThreadPullRequest(threadId, number)} />;
+  }
+  return <DropdownMenuItem label="Watch with agent" icon={<Eye />} onClick={() => void watchThreadPullRequest(threadId, number)} />;
+}
+
 function ThreadLinkMenuItems({
   threadId,
   linkedNumber,
+  watchAction,
   repository,
   number,
 }: {
   threadId: string;
   /** The number the thread's link holds, or null when the thread does not link this pull request. */
   linkedNumber: number | null;
+  watchAction: WatchMenuAction;
   repository: string;
   number: number;
 }) {
   if (linkedNumber !== null) {
     return (
-      <DropdownMenuItem
-        label="Unlink from this thread"
-        icon={<Unlink />}
-        onClick={() => void unlinkPullRequestFromThread(threadId, linkedNumber)}
-      />
+      <>
+        <DropdownMenuItem
+          label="Unlink from this thread"
+          icon={<Unlink />}
+          onClick={() => void unlinkPullRequestFromThread(threadId, linkedNumber)}
+        />
+        {watchAction ? <WatchMenuItem threadId={threadId} number={linkedNumber} action={watchAction} /> : null}
+      </>
     );
   }
   return (
@@ -98,6 +114,8 @@ function UnlinkWhenUnavailable({ threadId, number }: { threadId: string; number:
 /** What a pull request tab adds for linking: the toolbar's Link to thread, its menu entry, and the unavailable state's Unlink. */
 export interface ThreadLinkSlots {
   readonly threadLinkSlot: ReactNode;
+  /** The watching eye: present while the link's watch is active or a completed watch's terminal notice is pending. */
+  readonly watchSlot: ReactNode;
   readonly moreExtra: ReactNode;
   readonly unavailableActions: ReactNode;
 }
@@ -110,21 +128,23 @@ export interface ThreadLinkSlots {
 export function useThreadLinkSlots(threadId: string, entryId: string, ownRepository: string | null): ThreadLinkSlots {
   const stored = useStoredLink(threadId, entryId);
   const storedNumber = stored?.number ?? null;
+  // Reduced to one word so a push that leaves the watch's meaning alone does not rebuild the slots.
+  const watchAction = watchMenuAction(stored);
   return useMemo(() => {
     const target = parsePullRequestTabEntryId(entryId);
-    if (!target) return { threadLinkSlot: null, moreExtra: null, unavailableActions: null };
+    if (!target) return { threadLinkSlot: null, watchSlot: null, moreExtra: null, unavailableActions: null };
     const repository = `${target.owner}/${target.repository}`;
     const canLink = ownRepository === null || repository.toLowerCase() === ownRepository;
     return {
       threadLinkSlot: storedNumber === null && canLink ? <LinkToThreadButton threadId={threadId} repository={repository} number={target.number} /> : null,
-
+      watchSlot: storedNumber !== null && watchAction === "stop" ? <WatchingEyeButton threadId={threadId} number={storedNumber} /> : null,
       moreExtra:
         storedNumber === null && !canLink ? null : (
           <DropdownMenuGroup>
-            <ThreadLinkMenuItems threadId={threadId} linkedNumber={storedNumber} repository={repository} number={target.number} />
+            <ThreadLinkMenuItems threadId={threadId} linkedNumber={storedNumber} watchAction={watchAction} repository={repository} number={target.number} />
           </DropdownMenuGroup>
         ),
       unavailableActions: storedNumber === null ? null : <UnlinkWhenUnavailable threadId={threadId} number={storedNumber} />,
     };
-  }, [threadId, entryId, ownRepository, storedNumber]);
+  }, [threadId, entryId, ownRepository, storedNumber, watchAction]);
 }

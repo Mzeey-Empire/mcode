@@ -31,3 +31,5 @@ export const ThreadPullRequestWatchParamsSchema = lazySchema(() => ThreadPullReq
 export const ThreadPullRequestWatchResultSchema = lazySchema(() => z.object({
   outcome: z.enum(["watching", "wasWatching", "notLinked", "merged", "closed", "until-reached"]),
 }));
+/** Immediate answer to a watch or unwatch request. */
+export type ThreadPullRequestWatchResult = z.infer<ReturnType<typeof ThreadPullRequestWatchResultSchema>>;

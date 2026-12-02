@@ -5,6 +5,7 @@ import {
   createMockThreadPullRequest,
   createMockWorkspace,
 } from "@mcode/contracts/testing";
+import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { ThreadOverview } from "@/components/chat/ThreadOverview";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -125,6 +126,78 @@ describe("thread overview pull request lines", () => {
 
     expect(useWorkspaceStore.getState().linkChecks[thread.id]).toBeUndefined();
   });
+  describe("watch status", () => {
+    type Watch = NonNullable<ThreadPullRequest["watch"]>;
+    const active: Watch = { until: "checks", startedAt: "2026-12-01T10:00:00.000Z", endedReason: null, terminalNoticePending: false };
+    const publishWatch = (number: number, watch: Watch | null) =>
+      act(() => pushEmitter.emit("thread.pullRequests", {
+        threadId: thread.id,
+        pullRequests: (useWorkspaceStore.getState().threads[0]?.pull_requests ?? []).map((pr) => (pr.number === number ? { ...pr, watch } : pr)),
+      }));
+    const eyeOn = (number: number) => within(line(number)).queryByRole("img", { name: "Watching" });
+    const endedOn = (number: number) => within(line(number)).queryByRole("status");
+
+    /** The app hands the overview the thread from the store, so a push to the store reaches its lines. */
+    function LiveOverview() {
+      const live = useWorkspaceStore((state) => state.threads.find((candidate) => candidate.id === thread.id)) ?? thread;
+      return <ThreadOverview thread={live} threadPaneWidth={1400} />;
+    }
+    const renderLiveOverview = async () => {
+      startPushListeners();
+      render(<LiveOverview />);
+      await act(async () => {});
+    };
+
+    it("shows a neutral eye only while the watch is active, beside the PR's checks", async () => {
+      useWorkspaceStore.getState().applyLinkChecks(thread.id, createMockLinkChecks({ prNumber: 124, linkVersion: "g124", checks: createMockChecksStatus({ running: 2 }) }));
+      await renderLiveOverview();
+      expect(eyeOn(124)).toBeNull();
+      expect(endedOn(124)).toBeNull();
+
+      publishWatch(124, active);
+
+      expect(eyeOn(124)).toBeVisible();
+      expect(endedOn(124)).toBeNull();
+      expect(summaryOf(124)).toHaveAccessibleName("2 running");
+      expect(eyeOn(130)).toBeNull();
+    });
+
+    it.each([
+      ["checks-stalled", "Watch ended: checks stalled"],
+      ["unwatched", "Watch ended: stopped"],
+      ["read-failures", "Watch ended: pull request could not be read"],
+    ] as const)("replaces the eye with Watch ended and the reason when the watch ends on %s", async (endedReason, name) => {
+      await renderLiveOverview();
+      publishWatch(124, active);
+
+      publishWatch(124, { ...active, endedReason });
+
+      expect(eyeOn(124)).toBeNull();
+      expect(endedOn(124)).toHaveAccessibleName(name);
+      expect(endedOn(124)).toHaveTextContent("Watch ended");
+    });
+
+    it("shows Watch ended, not the eye, while a completed watch's notice is still pending, and after a merge", async () => {
+      await renderLiveOverview();
+
+      publishWatch(130, { ...active, endedReason: "until-reached", terminalNoticePending: true });
+      publishWatch(99, { ...active, endedReason: "merged" });
+
+      expect(eyeOn(130)).toBeNull();
+      expect(endedOn(130)).toHaveAccessibleName("Watch ended: checks finished");
+      expect(eyeOn(99)).toBeNull();
+      expect(endedOn(99)).toHaveAccessibleName("Watch ended: merged");
+    });
+
+    it("offers no watch control on a line", async () => {
+      await renderLiveOverview();
+      publishWatch(124, active);
+
+      expect(eyeOn(124)).toBeVisible();
+      expect(within(line(124)).queryByRole("button", { name: /watch/i })).toBeNull();
+    });
+  });
+
   describe("clicking a pull request", () => {
     const openExternalUrl = vi.fn();
     const resolveNavigation = vi.fn(() => new Promise<never>(() => {}));
