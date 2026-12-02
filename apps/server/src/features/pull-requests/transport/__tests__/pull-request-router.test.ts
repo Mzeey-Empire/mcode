@@ -645,6 +645,90 @@ describe("pull request WebSocket routing", () => {
     });
   });
 
+  describe("mergeStack", () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 417 };
+    const params = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      method: "squash",
+      members: [412, 417],
+      threadId: "thread-1",
+    };
+    const links = [412, 417, 500].map((number) => ({
+      number, state: "open", repository: "mzeey-empire/mcode", linkVersion: String(number), title: null, url: null,
+    }));
+
+    function stackDeps(mergeStack: ReturnType<typeof vi.fn>, refresh: ReturnType<typeof vi.fn>) {
+      return {
+        pullRequestMutationService: { mergeStack },
+        pullRequestLinkFunnel: { refresh },
+        threadRepo: { findById: vi.fn().mockReturnValue({ pull_requests: links }) },
+      } as unknown as RouterDeps;
+    }
+
+    const merged = { ok: true, effect: "mergeStack", idempotencyKey: params.idempotencyKey, outcome: "merged", members: [412, 417] };
+
+    it("shows every merged member on the thread's links, and only the members that merged", async () => {
+      const mergeStack = vi.fn().mockResolvedValue(merged);
+      const refresh = vi.fn().mockResolvedValue(true);
+
+      await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh.mock.calls.map((call) => [call[1].number, call[1].state, call[2]])).toEqual([
+        [412, "merged", "412"],
+        [417, "merged", "417"],
+      ]);
+    });
+
+    it("leaves the links alone while GitHub's merge queue still holds the group", async () => {
+      const mergeStack = vi.fn().mockResolvedValue({ ...merged, outcome: "enqueued" });
+      const refresh = vi.fn();
+
+      await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("leaves the links alone when the stack did not merge", async () => {
+      const mergeStack = vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "conflict", message: "GitHub did not merge the stack.", conflictReason: "merge_blocked" },
+        blockingNumber: 412,
+      });
+      const refresh = vi.fn();
+
+      const response = await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(response).toMatchObject({ result: { ok: false, blockingNumber: 412 } });
+    });
+
+    it("still reports the merge when one link write fails, and refreshes the rest", async () => {
+      const mergeStack = vi.fn().mockResolvedValue(merged);
+      const refresh = vi.fn().mockRejectedValueOnce(new Error("database is locked")).mockResolvedValue(true);
+
+      const response = await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(response).toMatchObject({ result: { ok: true, outcome: "merged" } });
+    });
+
+    it("routes the stacks read through the requesting connection", async () => {
+      const connection = {} as WebSocket;
+      const stacks = vi.fn().mockResolvedValue({ ok: true, stacks: [] });
+      const deps = { pullRequestService: { stacks } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "stacks",
+        method: "pullRequest.stacks",
+        params: { operationId: "stacks-1", provider: "github", pullRequests: [{ owner: "Mzeey-Empire", repository: "mcode", number: 417 }] },
+      }), deps, { client: connection });
+
+      expect(stacks).toHaveBeenCalledWith(expect.objectContaining({ operationId: "stacks-1" }), connection);
+    });
+  });
+
   it("routes linked Review pushes through the persisted explicit target", async () => {
     const pushPullRequestReviewBranch = vi.fn().mockResolvedValue(undefined);
     const push = vi.fn();

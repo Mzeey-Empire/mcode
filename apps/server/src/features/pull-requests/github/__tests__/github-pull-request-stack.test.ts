@@ -59,6 +59,17 @@ describe("reading GitHub stacks", () => {
     ]);
   });
 
+  it("returns a stack shared by two requested pull requests once", async () => {
+    const node = stackNode([{ position: 1, number: 412 }, { position: 2, number: 417 }]);
+    const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockResolvedValue({
+      stdout: JSON.stringify({ data: { r0: node, r1: node } }), stderr: "",
+    });
+    const stacks = await new GithubPullRequestClient({ run }).readStacks({
+      pullRequests: [{ ...target, number: 412 }, target], signal,
+    });
+    expect(stacks.map((entry) => entry.stack.number)).toEqual([9]);
+  });
+
   it("sends owner, name and number as variables and never writes", async () => {
     const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockResolvedValue({
       stdout: JSON.stringify({ data: { r0: { pullRequest: { number: 417, stack: null } } } }),

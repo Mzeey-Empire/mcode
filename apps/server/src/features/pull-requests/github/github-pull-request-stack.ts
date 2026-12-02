@@ -113,21 +113,25 @@ function membershipOf(
       draft: entry.pullRequest.isDraft,
       readiness: entry.pullRequest.isDraft ? "blocked" as const : stackMemberReadiness(entry.pullRequest.mergeStateStatus),
     }] : []);
-  const parsed = PullRequestStackMembershipSchema().safeParse({ number: ref.number, baseRefName: stack.baseRefName, members });
+  const parsed = PullRequestStackMembershipSchema().safeParse({ number: stack.number, baseRefName: stack.baseRefName, members });
   return parsed.success ? { owner: ref.owner, repository: ref.repository, stack: parsed.data } : null;
 }
 
 /**
  * Pull each requested pull request's stack out of an aliased GraphQL payload. A pull request that is in no
  * stack, that GitHub does not return, or whose stack fails validation is left out: the list then treats it as
- * unstacked rather than guessing.
+ * unstacked rather than guessing. Pull requests of one stack come back as one entry, so a caller finds a pull
+ * request's stack by looking for it among the members.
  */
 export function parseStacksData(data: Record<string, unknown>, refs: readonly GithubStackRef[]): GithubRepositoryStack[] {
-  return refs.flatMap((ref, index) => {
+  const byStack = new Map<string, GithubRepositoryStack>();
+  refs.forEach((ref, index) => {
     const raw = stackedPullRequestSchema.safeParse({ repository: data[`r${index}`] ?? null });
     const membership = raw.success ? membershipOf(raw.data, ref) : null;
-    return membership ? [membership] : [];
+    // Two requested pull requests in one stack share it, so keep one copy keyed by repository and stack number.
+    if (membership) byStack.set(`${ref.owner}/${ref.repository}`.toLowerCase() + `#${membership.stack.number}`, membership);
   });
+  return [...byStack.values()];
 }
 
 /** What GitHub says about an asynchronous stack merge. */
