@@ -545,7 +545,8 @@ function handleDetailPaneEscape(
   onClose();
 }
 
-function LoadingBody() {
+/** Placeholder lines shown while a pull request's detail, or the lookup that precedes it, is running. */
+export function PullRequestDetailLoadingBody() {
   return (
     <div aria-busy="true" aria-label="Loading pull request detail" role="status" className="flex flex-col gap-3 px-6 py-4">
       <Skeleton className="h-3 w-2/5" />
@@ -610,7 +611,7 @@ function PullRequestDetailBody(props: PullRequestDetailPaneContentProps) {
   return (
     <>
       <PullRequestDetailHeader known={known} isNarrow={props.isNarrow} ownRepository={props.ownRepository} />
-      <LoadingBody />
+      <PullRequestDetailLoadingBody />
     </>
   );
 }
