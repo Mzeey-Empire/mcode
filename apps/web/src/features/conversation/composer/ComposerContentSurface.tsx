@@ -13,6 +13,8 @@ import { providerUnavailableMessage, type ProviderUnavailableReason } from "@/co
 import { Notice } from "@/components/ui/notice";
 import { type useSlashCommand } from "@/components/chat/useSlashCommand";
 import { SlashCommandTray } from "@/components/chat/SlashCommandTray";
+import { PullRequestMenuTray } from "@/features/pull-requests/composer-menu/PullRequestMenuTray";
+import type { ComposerPullRequestMenu } from "@/features/pull-requests/composer-menu/useComposerPullRequestMenu";
 import { SpellcheckContextMenu } from "@/components/chat/SpellcheckContextMenu";
 import { useFileAutocomplete } from "@/components/chat/useFileAutocomplete";
 import { ComposerEditor } from "@/components/chat/lexical";
@@ -83,6 +85,7 @@ interface ComposerContentSurfaceProps {
     readonly filePopup: FilePopup;
     readonly filePopupAnchorRect: DOMRect | null;
     readonly slashCommand: SlashCommand;
+    readonly pullRequestMenu: ComposerPullRequestMenu;
     readonly workspacePath?: string;
     readonly annotationScopeId?: string;
     readonly codeComments: readonly ComposerCodeComment[];
@@ -157,6 +160,11 @@ interface ComposerContentSurfaceProps {
   };
 }
 
+/** Whether the slash menu or the `#` menu is open, since either takes the attachment tray's place. */
+function isComposerMenuOpen(model: Pick<ComposerContentSurfaceProps["model"], "slashCommand" | "pullRequestMenu">): boolean {
+  return model.slashCommand.isOpen || model.pullRequestMenu.isOpen;
+}
+
 function ComposerTraySurface({
   model,
   actions,
@@ -165,8 +173,8 @@ function ComposerTraySurface({
   const tiles = model.attachments.length > 0
     ? <AttachmentPreview attachments={model.attachments} onRemove={actions.onRemoveAttachment} />
     : null;
-  // The open slash menu covers the tray, so the hidden controls must not take focus or clicks.
-  const covered = model.slashCommand.isOpen;
+  // An open menu covers the tray, so the hidden controls must not take focus or clicks.
+  const covered = isComposerMenuOpen(model);
   if (!model.threadId || model.branchFromMessageId || model.isNewThread) {
     // A draft with no started thread has no queue or tasks, so its tray holds only the tiles.
     return tiles && <div data-testid="composer-tray" inert={covered} className={composerTrayClass(covered)}>{tiles}</div>;
@@ -206,7 +214,7 @@ function ComposerNewThreadSurface({
       workspaceId={model.workspaceId}
       mode={model.composerMode}
       onModeChange={actions.onComposerModeChange}
-      covered={model.slashCommand.isOpen}
+      covered={isComposerMenuOpen(model)}
     />
   );
 }
@@ -307,11 +315,13 @@ function ComposerDraftCell({
         onSlashTrigger={model.slashCommand.onEditorTrigger}
         onSlashDismiss={model.slashCommand.onTriggerLost}
         onInlineSlashCommand={actions.onInlineSlashCommand}
+        onPullRequestTrigger={model.pullRequestMenu.onEditorTrigger}
+        onPullRequestDismiss={model.pullRequestMenu.onTriggerLost}
         editorRef={model.editorRef}
         disabled={disabled}
-        isPopupOpen={model.fileAutocomplete.isOpen || model.slashCommand.isOpen}
+        isPopupOpen={model.fileAutocomplete.isOpen || isComposerMenuOpen(model)}
         onPopupKeyDown={actions.onPopupKeyDown}
-        slashMenu={model.slashCommand.menuAria}
+        slashMenu={model.pullRequestMenu.isOpen ? model.pullRequestMenu.menuAria : model.slashCommand.menuAria}
         placeholder={getEditorPlaceholder(model)}
         ariaLabel="Message Mcode"
       />
@@ -347,6 +357,17 @@ function ComposerEditorPopups({
         onHighlight={model.slashCommand.onHighlight}
         onDismiss={model.slashCommand.onBlur}
         onRetry={model.slashCommand.onRetry}
+      />
+      <PullRequestMenuTray
+        view={model.pullRequestMenu.view}
+        listboxId={model.pullRequestMenu.listboxId}
+        selectedIndex={model.pullRequestMenu.selectedIndex}
+        query={model.pullRequestMenu.query}
+        repository={model.pullRequestMenu.repository}
+        onPick={model.pullRequestMenu.pick}
+        onHighlight={model.pullRequestMenu.onHighlight}
+        onDismiss={model.pullRequestMenu.onDismiss}
+        onRetry={model.pullRequestMenu.onRetry}
       />
       <SpellcheckContextMenu editorRef={model.editorContainerRef} />
     </>
@@ -695,7 +716,7 @@ function ComposerCapsuleRow({ model, actions, rowRef, leftRef, rightRef, onDraft
 
 function ComposerTaskTabSurface({ model }: Pick<ComposerContentSurfaceProps, "model">) {
   if (!model.threadId || model.isNewThread || model.branchFromMessageId) return null;
-  return <ComposerTaskTab key={model.threadId} threadId={model.threadId} covered={model.slashCommand.isOpen} />;
+  return <ComposerTaskTab key={model.threadId} threadId={model.threadId} covered={isComposerMenuOpen(model)} />;
 }
 
 function ComposerInputSurface({
