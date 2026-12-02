@@ -1,7 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
-import { Button } from "@/components/ui/button";
 import { ShortcutKeys } from "@/components/ui/shortcut-keys";
 import { Spinner } from "@/components/ui/spinner";
 import type { ComposerMode } from "@/features/conversation/composer/execution/composer-mode";
@@ -12,6 +11,7 @@ import { PROJECT_SLOT_CLASS } from "@/features/conversation/messages/chat-view/P
 import { basename } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import { BaseBranchTrigger } from "./BaseBranchTrigger";
+import { MoveActionButton } from "./MoveActionButton";
 import { MoveFooter, MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { FOLDER_CHECK_FAILED, FOLDER_CHECKING } from "./move-failure-copy";
 import { isConfirmShortcut, moveReady, type MoveStepContext } from "./move-step-context";
@@ -30,6 +30,9 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
   const request = target.request();
   const canMove = moveReady(ctx) && request !== null;
   const checking = preflight.read.status === "pending";
+  // Focus lands on Move when the step appears, so a second Enter is the whole confirmation. A running move takes the
+  // button away, so it lands again when the run ends and Try again stands in its place.
+  useEffect(() => moveRef.current?.focus(), [run.kind]);
   const move = () => {
     if (canMove) ctx.moveInto(project, request);
   };
@@ -50,7 +53,7 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
       noticeBelow
       footer={
         <MoveFooter left={checking ? <CheckingFolder /> : null}>
-          <MoveButton buttonRef={moveRef} label={run.kind === "failed" ? "Try again" : "Move"} enabled={canMove} onMove={move} />
+          <MoveActionButton buttonRef={moveRef} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
         </MoveFooter>
       }
     >
@@ -142,39 +145,3 @@ function BaseSide({ ctx, project, moveRef }: { readonly ctx: MoveStepContext; re
   );
 }
 
-interface MoveButtonProps {
-  readonly buttonRef: RefObject<HTMLButtonElement | null>;
-  readonly label: string;
-  readonly enabled: boolean;
-  readonly onMove: () => void;
-}
-
-/**
- * The footer's one action. It takes focus when it appears, so a second Enter is the whole confirmation, and again after
- * a failure replaces it with Try again. While the folder check holds it, it stays focusable and says so with
- * `aria-disabled`: a button that vanished would lose the focus, and one that lost its label would jump.
- */
-function MoveButton({ buttonRef, label, enabled, onMove }: MoveButtonProps) {
-  useEffect(() => buttonRef.current?.focus(), [buttonRef]);
-  return (
-    <Button
-      ref={buttonRef}
-      type="button"
-      variant="secondary"
-      disabled={!enabled}
-      focusableWhenDisabled
-      aria-keyshortcuts="Enter"
-      className="data-disabled:opacity-50 data-disabled:hover:bg-button-secondary data-disabled:active:inset-ring-0"
-      // Held Enter would repeat on this button as soon as Enter on a project put focus here, and move the thread in one press.
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && event.repeat) event.preventDefault();
-      }}
-      onClick={onMove}
-    >
-      {label}
-      <span aria-hidden className="inline-flex max-[560px]:hidden">
-        <ShortcutKeys keys={["Enter"]} />
-      </span>
-    </Button>
-  );
-}

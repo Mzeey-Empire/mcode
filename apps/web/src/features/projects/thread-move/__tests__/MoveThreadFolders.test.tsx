@@ -37,15 +37,16 @@ function listing(...names: readonly string[]): FilesystemBrowseResult {
 }
 
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
-const createHere = () => screen.queryByRole("button", { name: "Create project here" });
+const createHere = () => screen.getByRole("button", { name: "Create project here" });
+const createHereOffered = () => createHere().getAttribute("aria-disabled") !== "true";
 
 async function openFolders(): Promise<UserEvent> {
   const user = userEvent.setup();
   render(<MoveThreadDialogHost />);
   act(() => openMoveThreadDialog(THREAD.id, null));
   // With no project to choose, the dialog opens on the new project.
-  await waitFor(() => expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME));
-  await user.click(await option("Choose a location"));
+  await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue(SUGGESTED_NAME));
+  await user.click(await screen.findByRole("button", { name: /^(Choose location|Change)$/ }));
   return user;
 }
 
@@ -85,7 +86,7 @@ describe("MoveThreadDialog folder step", () => {
       await openFolders();
 
       await option(SUGGESTED_NAME.toUpperCase());
-      expect(await screen.findByRole("button", { name: "Create project here" })).toBeVisible();
+      await waitFor(() => expect(createHereOffered()).toBe(true));
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
@@ -96,17 +97,17 @@ describe("MoveThreadDialog folder step", () => {
 
       await user.click(await screen.findByRole("button", { name: "Create project here" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in chuk.`);
+      expect(await screen.findByRole("alert")).toHaveTextContent(`/home/chuk/ already has a ${SUGGESTED_NAME} folder.`);
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledOnce();
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("aria-disabled", "true");
     });
 
     it("is the same folder when the name matches exactly", async () => {
       vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue(listing(SUGGESTED_NAME));
       await openFolders();
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in chuk. Choose another name or location.`);
-      expect(createHere()).toBeNull();
+      expect(await screen.findByRole("alert")).toHaveTextContent(`/home/chuk/ already has a ${SUGGESTED_NAME} folder. Pick another name or location.`);
+      expect(createHereOffered()).toBe(false);
     });
   });
 

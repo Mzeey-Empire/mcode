@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { FailureCopy, FailureText } from "./move-failure-copy";
 import { isLocked, type MoveRun } from "./move-run";
+import type { FieldText } from "./new-project-fields";
 
 /**
  * What is being moved: `Moving`, muted, then the thread's title. Every step opens with it, so a user who comes back to
@@ -21,23 +22,32 @@ function Subject({ threadTitle }: { readonly threadTitle: string }) {
   );
 }
 
+/** Where a step without an input sits: the step before it, which is the way back, and optionally the step's own name after it. */
+export type FrameTrail =
+  | { readonly label: string; readonly onBack: () => void; readonly current?: string }
+  /** A step that opened with nothing before it has no way back, only its name. */
+  | { readonly current: string };
+
 /**
  * The row under the subject on a pushed step that has no input: the way back to the step before it, as an arrow and
- * that step's name. Either one steps back, as Esc does.
+ * that step's name, then where the user is. Either one steps back, as Esc does.
  */
-function Trail({ label, onBack }: { readonly label: string; readonly onBack: () => void }) {
+function Trail({ trail }: { readonly trail: FrameTrail }) {
+  const current = trail.current ? <span className="text-body-small font-medium text-ink">{trail.current}</span> : null;
+  if (!("onBack" in trail)) return <div className="flex min-h-8 items-center px-2.5 pb-1">{current}</div>;
   return (
     <div className="flex min-h-8 items-center pr-1.5 pb-1 pl-1">
-      <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge" onClick={onBack}>
+      <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge" onClick={trail.onBack}>
         <ArrowLeft aria-hidden className="size-[1.4rem]" />
       </Button>
       <button
         type="button"
         className="h-6 rounded-badge px-1 text-body-small text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-        onClick={onBack}
+        onClick={trail.onBack}
       >
-        {label}
+        {trail.label}
       </button>
+      {current ? <><span aria-hidden className="px-1 text-body-small text-muted">/</span>{current}</> : null}
     </div>
   );
 }
@@ -95,6 +105,15 @@ export function FailureSentence({ text }: { readonly text: FailureText }) {
       {text.lead}
       {text.path ? <>{" "}<span className="font-mono text-ink">{text.path.split(/(?<=[\\/])/).map((part, index) => <span key={`${index}:${part}`}>{part}<wbr /></span>)}</span></> : null}
       {text.tail}
+    </>
+  );
+}
+
+/** A field's message, with its paths and names in the code font. */
+export function FieldSentence({ text }: { readonly text: FieldText }) {
+  return (
+    <>
+      {text.map((part, index) => (typeof part === "string" ? <span key={`${index}:${part}`}>{part}</span> : <span key={`${index}:${part.code}`} className="font-mono whitespace-nowrap">{part.code}</span>))}
     </>
   );
 }
@@ -169,7 +188,7 @@ interface MoveStepFrameProps {
   /** The input row of a list step. A step without one passes `trail` instead, or nothing at the root. */
   readonly input?: PaletteInputProps;
   /** The back row of a pushed step that has no input: the name of the step before it, and the way back. */
-  readonly trail?: { readonly label: string; readonly onBack: () => void };
+  readonly trail?: FrameTrail;
   readonly run: MoveRun;
   /** The step's own line about what is wrong or what it waits for. A failed run that leaves only closing takes its place. */
   readonly message: ReactNode;
@@ -210,7 +229,7 @@ export function MoveStepFrame({ threadTitle, input, trail, run, message, hints, 
 /** The input row of a list step, or the back row of a pushed one. A locked run keeps the input but takes its controls away. */
 function FrameHead({ input, trail, locked }: Pick<MoveStepFrameProps, "input" | "trail"> & { readonly locked: boolean }) {
   if (input) return <PaletteInput {...(locked ? { ...input, readOnly: true, onBack: undefined, chip: undefined } : input)} />;
-  return trail && !locked ? <Trail label={trail.label} onBack={trail.onBack} /> : null;
+  return trail && !locked ? <Trail trail={trail} /> : null;
 }
 
 function FrameFooter({ running, locked, hints, footer }: { readonly running: boolean; readonly locked: boolean; readonly hints: readonly PaletteHint[] | undefined; readonly footer: ReactNode }) {
@@ -221,12 +240,13 @@ function FrameFooter({ running, locked, hints, footer }: { readonly running: boo
 }
 
 /**
- * The confirm footer: a status or nothing at the left, the actions at the right. It takes no hairline, because the
- * space above it already separates it from the controls.
+ * A footer with its actions: a status or nothing at the left, the actions at the right. The confirm step takes no
+ * hairline, because the space above it already separates it from the controls. A step that fills that space with a
+ * form or a list draws the palette's own inset hairline instead (`divided`).
  */
-export function MoveFooter({ left, children }: { readonly left?: ReactNode; readonly children: ReactNode }) {
+export function MoveFooter({ left, divided = false, children }: { readonly left?: ReactNode; readonly divided?: boolean; readonly children: ReactNode }) {
   return (
-    <div data-slot="palette-footer" className="flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5">
+    <div data-slot="palette-footer" className={cn("flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5", divided && "mt-1 border-t border-border pt-2")}>
       <div className="flex min-w-0 items-center gap-2 text-body-small text-muted">{left}</div>
       <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>
     </div>

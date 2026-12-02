@@ -1,9 +1,15 @@
-import { Folder } from "lucide-react";
+import { Folder, FolderOpen } from "lucide-react";
+import { PaletteHintItem } from "@/components/palette/PaletteFooterHints";
 import { BrowseList, useBrowseFolders } from "@/components/palette/views/BrowseView";
-import { MoveMessage, MoveStepFrame } from "./MoveStepFrame";
+import { Button } from "@/components/ui/button";
+import { ShortcutCombo } from "@/components/ui/shortcut-keys";
+import { isMac } from "@/lib/platform";
+import { MoveActionButton } from "./MoveActionButton";
+import { FieldSentence, MoveFooter, MoveMessage, MoveStepFrame } from "./MoveStepFrame";
+import { browseStart } from "./browse-start";
 import { busyLine } from "./move-failure-copy";
-import { isConfirmShortcut, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
-import { alreadyExistsLine } from "./new-project-fields";
+import { isConfirmShortcut, stepInput, type MoveStepContext } from "./move-step-context";
+import { alreadyExistsLine, type FieldText } from "./new-project-fields";
 
 /**
  * What the browser shows and what Create here would do with it. Only a folder the listing shows whole, with nothing
@@ -37,7 +43,8 @@ function useFolderChoice(ctx: MoveStepContext) {
 
 /**
  * Choosing the folder the project is made in. The listing is the palette's own browser, so folders list, filter and
- * open the same way.
+ * open the same way. The footer holds what the browser does beyond the list: Parent, the desktop's own folder dialog,
+ * and Create here.
  */
 export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
   const { newProject } = ctx;
@@ -50,7 +57,6 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
     setQuery: ctx.setQuery,
     mono: true,
     lead: <Folder aria-hidden className="size-[1.4rem] shrink-0 text-muted" />,
-    chip: createHere === null ? undefined : { label: "Create here", ariaLabel: "Create project here", onClick: create },
     onKeyDown: (event) => {
       if (isConfirmShortcut(event)) {
         event.preventDefault();
@@ -63,14 +69,33 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
     },
   });
   const busyText = newProject.busy ? busyLine(newProject.busy) : null;
+  const nameProblem = newProject.messages.name;
   return (
     <MoveStepFrame
       threadTitle={ctx.threadTitle}
       input={input}
       run={ctx.run}
-      message={folders.error !== null ? <ListingFailed error={folders.error} onRetry={folders.retry} /> : listed ? <FolderMessage takenLine={takenLine} problem={newProject.messages.name} busyText={busyText} /> : null}
-      // Create here is the chip beside the input, so the hints stay the palette browser's own: no second copy of its key.
-      hints={moveHints(ctx, { enter: "Open", parent: folders.canAscend })}
+      message={folders.error !== null ? <ListingFailed error={folders.error} onRetry={folders.retry} /> : listed ? <FolderMessage takenLine={takenLine} problem={nameProblem} busyText={busyText} /> : null}
+      footer={
+        <MoveFooter
+          divided
+          left={
+            <>
+              {folders.canAscend ? <PaletteHintItem hint={{ keys: ["Alt", "↑"], label: "Parent" }} /> : null}
+              <BrowseButton onPick={(path) => ctx.setQuery(browseStart(path))} />
+            </>
+          }
+        >
+          <MoveActionButton
+            label="Create here"
+            ariaLabel="Create project here"
+            shortcut={<ShortcutCombo keys={[isMac ? "⌘" : "Ctrl", "Enter"]} />}
+            keyShortcuts={isMac ? "Meta+Enter" : "Control+Enter"}
+            enabled={createHere !== null}
+            onClick={create}
+          />
+        </MoveFooter>
+      }
     >
       {/* A failed listing is the one line above, so the list itself and its own retry panel stay away. */}
       {folders.error === null ? (
@@ -89,14 +114,35 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
   );
 }
 
+/** The desktop's own folder dialog, which starts the listing at the folder it returns. The browser has no such dialog. */
+function BrowseButton({ onPick }: { readonly onPick: (path: string) => void }) {
+  const bridge = window.desktopBridge;
+  if (!bridge) return null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className="h-8 gap-1.5 px-2 text-muted hover:text-ink [&_svg]:size-[1.4rem]"
+      onClick={() => {
+        void bridge.showOpenDialog({ title: "Choose a folder" }).then((path) => {
+          if (path) onPick(path);
+        });
+      }}
+    >
+      <FolderOpen aria-hidden />
+      Browse…
+    </Button>
+  );
+}
+
 function ListingFailed({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
   return <MoveMessage tone="error" action={{ label: "Retry", onClick: onRetry }}>{error}</MoveMessage>;
 }
 
 /** Why Create here is missing for a folder that is listed: the name is taken, the name is wrong, or a thread must stop first. */
-function FolderMessage({ takenLine, problem, busyText }: { readonly takenLine: string | null; readonly problem: string | null; readonly busyText: string | null }) {
-  if (takenLine) return <MoveMessage tone="error">{takenLine}</MoveMessage>;
-  if (problem) return <MoveMessage tone="error">{problem}</MoveMessage>;
+function FolderMessage({ takenLine, problem, busyText }: { readonly takenLine: FieldText | null; readonly problem: FieldText | null; readonly busyText: string | null }) {
+  if (takenLine) return <MoveMessage tone="error"><FieldSentence text={takenLine} /></MoveMessage>;
+  if (problem) return <MoveMessage tone="error"><FieldSentence text={problem} /></MoveMessage>;
   if (busyText) return <MoveMessage tone="quiet">{busyText}</MoveMessage>;
   return null;
 }

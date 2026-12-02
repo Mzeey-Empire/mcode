@@ -142,7 +142,7 @@ describe("newProjectRunReducer", () => {
 
   it("keeps a refusal of one field through a reset, since it already stops applying when its values change, and drops a busy one", () => {
     const values = { name: "demo", location: "~/src" };
-    const fieldRefusal = run({ type: "refused", refusal: { kind: "field", problem: { field: "name", message: "taken" }, values } });
+    const fieldRefusal = run({ type: "refused", refusal: { kind: "field", problem: { field: "name", message: ["taken"] }, values } });
     const busyRefusal = run({ type: "refused", refusal: { kind: "busy", threadId: "t-2", reason: "running" } });
 
     expect(newProjectRunReducer(fieldRefusal, { type: "reset" })).toBe(fieldRefusal);
@@ -176,10 +176,10 @@ describe("describeFieldRefusal", () => {
     expect(describeFieldRefusal("The thread has no managed No project folder", values)).toBeNull();
   });
 
-  it("words a taken folder by its name and the folder it would go in", () => {
+  it("words a taken folder by the Location and the name that is taken in it", () => {
     expect(describeFieldRefusal("Project destination already exists", { name: "notes", location: " D:\\work\\ " })).toEqual({
       field: "name",
-      message: "notes already exists in work. Choose another name or location.",
+      message: [{ code: "D:\\work\\" }, " already has a ", { code: "notes" }, " folder. Pick another name or location."],
     });
   });
 });

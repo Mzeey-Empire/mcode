@@ -1,8 +1,6 @@
 import type { KeyboardEvent } from "react";
-import type { PaletteHint } from "@/components/palette/PaletteFooterHints";
 import type { PaletteInputProps } from "@/components/palette/PaletteShell";
 import type { Workspace } from "@mcode/contracts/models/workspace";
-import { isMac } from "@/lib/platform";
 import type { MoveView } from "./move-dialog-state";
 import type { MoveRun } from "./move-run";
 import type { MovePreflightState } from "./useMovePreflight";
@@ -19,10 +17,6 @@ export interface MoveStepContext {
   /** What the step's input holds: a list filter, or the path being browsed. */
   readonly query: string;
   readonly setQuery: (query: string) => void;
-  /** The row the keyboard is on, so a step can name what Enter does there. */
-  readonly highlight: string;
-  /** Puts the keyboard on a row, for a step whose own rows come and go while the user types. */
-  readonly setHighlight: (id: string) => void;
   /** True when Esc leaves the dialog instead of stepping back. */
   readonly atRoot: boolean;
   /** Steps back one view, or closes at the root. */
@@ -37,27 +31,6 @@ export interface MoveStepContext {
   readonly newProject: NewProjectMove;
   readonly preflight: MovePreflightState;
   readonly target: MoveTargetState;
-}
-
-const NAVIGATE: PaletteHint = { keys: ["↑", "↓"], label: "Navigate" };
-
-interface HintOptions {
-  /** What Enter does on the highlighted row, or null when there is no row. */
-  readonly enter: string | null;
-  readonly parent?: boolean;
-  /** What Ctrl+Enter does, when it does anything here. */
-  readonly confirm?: string;
-}
-
-/** The key hints under the list. Esc says Close at the root and Back everywhere else. */
-export function moveHints(ctx: Pick<MoveStepContext, "atRoot">, { enter, parent = false, confirm }: HintOptions): readonly PaletteHint[] {
-  return [
-    NAVIGATE,
-    ...(enter ? [{ keys: ["Enter"], label: enter }] : []),
-    ...(parent ? [{ keys: ["Alt", "↑"], label: "Parent" }] : []),
-    ...(confirm ? [{ keys: [isMac ? "⌘" : "Ctrl", "Enter"], label: confirm }] : []),
-    { keys: ["Esc"], label: ctx.atRoot ? "Close" : "Back" },
-  ];
 }
 
 /** Whether the thread may move yet. Until the folder check ends, a move would hide what the user agrees to. */

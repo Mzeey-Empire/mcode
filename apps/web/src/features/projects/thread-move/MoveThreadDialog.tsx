@@ -103,8 +103,6 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
       existing.clearFailure();
       dispatch({ type: "query", query });
     },
-    highlight: state.top.highlight,
-    setHighlight: (id) => dispatch({ type: "highlight", id }),
     atRoot,
     back,
     canBack: !atRoot && !locked,

@@ -54,7 +54,10 @@ const threadLookups = () => read().mock.calls.filter(([input]) => "threadId" in 
 const operationReads = () => read().mock.calls.filter(([input]) => "operationId" in input);
 
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
-const nameField = () => screen.getByLabelText("Project name");
+const nameField = () => screen.getByLabelText("Name");
+/** The form's one action: Create, or Try again once a failure that a retry can pass stands. It stays in place, disabled, until it could work. */
+const createButton = () => screen.findByRole("button", { name: /^(Create|Try again)$/ });
+const createEnabled = async () => { await waitFor(async () => expect(await createButton()).not.toHaveAttribute("aria-disabled", "true")); };
 
 async function openDialog(): Promise<UserEvent> {
   const user = userEvent.setup();
@@ -69,14 +72,14 @@ async function openNewProject(): Promise<UserEvent> {
   const user = await openDialog();
   await user.click(await option("New project"));
   await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
-  await option(/^Create /);
+  await createEnabled();
   return user;
 }
 
 /** Clicks Create with only the timeouts faked, so the status read's backoff is under the test's control. */
 async function createWithFakeBackoff(): Promise<void> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await act(async () => { fireEvent.click(screen.getByRole("option", { name: /^Create / })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create" })); });
 }
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
@@ -158,12 +161,11 @@ describe("MoveThreadDialog following a new-project move", () => {
       await user.click(await option("New project"));
       await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
 
-      await option("Choose another location");
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(await createButton()).toHaveAttribute("aria-disabled", "true");
 
       await act(async () => endLookup(null));
 
-      expect(await option(/^Create /)).toBeVisible();
+      await createEnabled();
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
     });
 
@@ -201,7 +203,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       });
 
       expect(screen.getByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("aria-disabled", "true");
       expect(threadLookups()).toHaveLength(3);
 
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); });
@@ -226,7 +228,7 @@ describe("MoveThreadDialog following a new-project move", () => {
     it("ignores progress frames of another move", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       act(() => pushEmitter.emit("workspace.move.progress", { ...frame(9, { status: "created", workspaceId: "ws-other" }), operationId: "op-other" }));
@@ -240,7 +242,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       const user = await openNewProject();
       read().mockImplementation((input) => "operationId" in input ? new Promise((resolve) => { answerStatus = resolve; }) : Promise.resolve(null));
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(3, { status: "failed", error: "EBUSY: locked", cause: { kind: "other" }, copy: null }));
@@ -276,7 +278,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       expect(screen.queryByText("Moving thread")).toBeNull();
       expect(screen.queryByRole("option")).toBeNull();
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-      expect(nameField()).toHaveAttribute("readonly");
+      expect(screen.queryByLabelText("Name")).toBeNull();
       expect(operationReads()).toHaveLength(3);
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
 
@@ -359,7 +361,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
       read().mockImplementation(async () => frame(1));
 
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
 
       expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
       expect(screen.queryByRole("option")).toBeNull();
@@ -374,7 +376,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
 
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent(RESULT_UNKNOWN);
       expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
@@ -405,7 +407,7 @@ describe("MoveThreadDialog following a new-project move", () => {
     it("tells a file in use from a failed copy, and never as a problem with the location", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(2, FAILED_RESULT));
@@ -415,13 +417,13 @@ describe("MoveThreadDialog following a new-project move", () => {
       expect(alert).not.toHaveTextContent(/location/i);
       expect(nameField()).not.toHaveAttribute("aria-invalid", "true");
       // The same attempt can be tried again once the app lets go of the file.
-      expect(await option(/^Create /)).toBeVisible();
+      expect(await createButton()).toBeVisible();
     });
 
     it("does not read raw error text that mentions EPERM as a file in use when the cause is other", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(2, { status: "failed", error: "EPERM: operation not permitted, rename 'a'", cause: { kind: "other" }, copy: null }));

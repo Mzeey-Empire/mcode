@@ -51,6 +51,10 @@ const dialog = () => screen.findByRole("dialog", { name: "Move to project" });
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
 const noOption = (name: RegExp) => expect(screen.queryByRole("option", { name })).toBeNull();
 const moveButton = () => screen.findByRole("button", { name: "Move" });
+const createButton = () => screen.findByRole("button", { name: /^(Create|Try again)$/ });
+const chooseLocation = () => screen.findByRole("button", { name: /^(Choose location|Change)$/ });
+const nameField = () => screen.getByLabelText("Name");
+const isDisabled = (button: HTMLElement) => button.getAttribute("aria-disabled") === "true";
 
 /** Each key hint under the list as the user reads it: its keys, then its label. */
 async function footerHints(): Promise<string[]> {
@@ -75,7 +79,7 @@ async function openDialog(droppedOn: string | null = null): Promise<UserEvent> {
 async function openNewProject(): Promise<UserEvent> {
   const user = await openDialog();
   await user.click(await option("New project"));
-  await screen.findByLabelText("Project name");
+  await screen.findByLabelText("Name");
   return user;
 }
 
@@ -165,7 +169,7 @@ describe("MoveThreadDialog", () => {
       await user.keyboard("{Escape}");
 
       await user.click(await option("New project"));
-      await screen.findByLabelText("Project name");
+      await screen.findByLabelText("Name");
       expect(within(open).getByText("Moving")).toBeVisible();
       expect(open).toHaveTextContent("SQLite WAL vs rollback journal");
     });
@@ -292,8 +296,8 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
       const user = await openNewProject();
-      await waitFor(() => expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME));
-      await user.click(await option("Choose a location"));
+      await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
+      await user.click(await chooseLocation());
       await screen.findByRole("option", { name: "src" });
       await user.keyboard("{ArrowDown}");
 
@@ -312,9 +316,9 @@ describe("MoveThreadDialog", () => {
       expect(await screen.findByRole("combobox", { name: "Search projects" })).toBeVisible();
 
       await user.click(await option("New project"));
-      expect(await screen.findByRole("combobox", { name: "Project name" })).toBeVisible();
+      expect(await screen.findByRole("textbox", { name: "Name" })).toBeVisible();
 
-      await user.click(await option("Choose a location"));
+      await user.click(await chooseLocation());
       expect(await screen.findByRole("combobox", { name: "Folder path" })).toBeVisible();
       expect(screen.getByRole("dialog", { name: "Move to project" })).toBeVisible();
     });
@@ -325,12 +329,13 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
       const user = await openNewProject();
-      await waitFor(() => expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME));
+      await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
 
-      expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Choose a location"]);
+      expect(screen.getByText("None yet")).toBeVisible();
+      expect(isDisabled(await createButton())).toBe(true);
       expect(screen.queryByRole("button", { name: "Create project here" })).toBeNull();
 
-      await user.click(await option("Choose a location"));
+      await user.click(await chooseLocation());
       await screen.findByRole("option", { name: "src" });
       expect(mockTransport.filesystemBrowse).toHaveBeenLastCalledWith("~/");
       await user.keyboard("{Control>}{Enter}{/Control}");
@@ -343,50 +348,69 @@ describe("MoveThreadDialog", () => {
       // The palette's own browser calls home too broad to add and heads it plain "Folders"; here every folder is a choice.
       vi.mocked(mockTransport.filesystemBrowse).mockResolvedValue({ ...homeListing(), isTooBroad: true });
       const user = await openNewProject();
-      await user.click(await option("Choose a location"));
+      await user.click(await chooseLocation());
       await screen.findByRole("option", { name: "src" });
 
       expect(screen.getByText("Folders in chuk")).toBeVisible();
-      expect(await footerHints()).toEqual(["↑↓Navigate", "EnterOpen", "Alt↑Parent", "EscBack"]);
+      expect(await footerHints()).toContain("Alt↑Parent");
+      expect(screen.getByRole("button", { name: "Create project here" })).toBeVisible();
     });
 
     it("offers Create here only for a folder the listing shows, and not while a name is typed after the last separator", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(null));
       const user = await openNewProject();
-      await waitFor(() => expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME));
-      await user.click(await option("Choose a location"));
+      await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
+      await user.click(await chooseLocation());
       await screen.findByRole("option", { name: "src" });
-      expect(await screen.findByRole("button", { name: "Create project here" })).toBeVisible();
+      await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Create project here" }))).toBe(false));
 
       await user.type(screen.getByLabelText("Folder path"), "sr");
 
-      expect(screen.queryByRole("button", { name: "Create project here" })).toBeNull();
+      expect(isDisabled(screen.getByRole("button", { name: "Create project here" }))).toBe(true);
     });
 
-    it("shows Create with the folder path at once when a parent folder is remembered", async () => {
+    it("shows the remembered folder in the Location box at once and creates there from Create", async () => {
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
       const user = await openNewProject();
 
-      const create = await option(`Create ${SUGGESTED_NAME} ~/src`);
-      expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual([`Create ${SUGGESTED_NAME} ~/src`, "Choose another location"]);
-
-      await user.click(create);
+      expect(screen.getByText("~/src")).toBeVisible();
+      await user.click(await createButton());
 
       await waitFor(() => expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: SUGGESTED_NAME, parentPath: "~/src" }));
     });
 
-    it("takes Create away when the name is one a project already has", async () => {
+    it("creates when Enter is pressed in the Name field", async () => {
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({ operationId: "op-1" });
       const user = await openNewProject();
-      await option(`Create ${SUGGESTED_NAME} ~/src`);
 
-      const name = screen.getByLabelText("Project name");
+      await user.click(nameField());
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: SUGGESTED_NAME, parentPath: "~/src" }));
+    });
+
+    it("takes Create away, in place and disabled, when the name is one a project already has", async () => {
+      const user = await openNewProject();
+      expect(isDisabled(await createButton())).toBe(false);
+
+      const name = nameField();
       await user.clear(name);
       await user.type(name, "alpha");
 
       expect(await screen.findByRole("alert")).toHaveTextContent("A project named alpha already exists. Choose another name.");
-      noOption(/^Create /);
+      expect(isDisabled(await createButton())).toBe(true);
+      await user.keyboard("{Enter}");
       await user.keyboard("{Control>}{Enter}{/Control}");
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
+    });
+
+    it("says a slash cannot be in the name, under the Name field", async () => {
+      const user = await openNewProject();
+
+      await user.type(nameField(), "/x");
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Names can't contain a slash.");
+      expect(isDisabled(await createButton())).toBe(true);
     });
   });
 
@@ -394,44 +418,38 @@ describe("MoveThreadDialog", () => {
     async function refuseTakenName(): Promise<{ user: UserEvent; name: HTMLElement }> {
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue(FOLDER_TAKEN);
       const user = await openNewProject();
-      const name = screen.getByLabelText("Project name");
-      await user.click(await option(`Create ${SUGGESTED_NAME} ~/src`));
+      const name = nameField();
+      await user.click(await createButton());
       await screen.findByRole("alert");
       return { user, name };
     }
 
-    it("says it in one short line and leaves no Create to press until the name or the location changes", async () => {
+    it("says it in one short line and leaves Create disabled until the name or the location changes", async () => {
       const { user, name } = await refuseTakenName();
 
-      expect(screen.getByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in src. Choose another name or location.`);
+      expect(screen.getByRole("alert")).toHaveTextContent(`~/src already has a ${SUGGESTED_NAME} folder. Pick another name or location.`);
       expect(screen.getAllByRole("alert")).toHaveLength(1);
-      noOption(/^Create /);
-      // Enter lands on the row that is left, so it opens the folders and does not repeat the create.
-      await waitFor(async () => expect(await footerHints()).toContain("EnterChoose"));
-      expect(await footerHints()).not.toContain("CtrlEnterCreate");
+      expect(isDisabled(await createButton())).toBe(true);
 
       await user.click(name);
       await user.keyboard("{Control>}{Enter}{/Control}");
-      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
       await user.keyboard("{Enter}");
-      expect(await screen.findByLabelText("Folder path")).toBeVisible();
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
-      await user.keyboard("{Escape}");
 
       await user.type(name, "-2");
-      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
+      await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Create" }))).toBe(false));
     });
 
     it("still offers no Create after the user opens the folders and comes back without changing anything", async () => {
       const { user } = await refuseTakenName();
 
-      await user.click(await option("Choose another location"));
+      await user.click(await chooseLocation());
       await screen.findByLabelText("Folder path");
       await user.keyboard("{Escape}");
 
-      await option("Choose another location");
-      noOption(/^Create /);
-      expect(screen.getByRole("alert")).toHaveTextContent(`${SUGGESTED_NAME} already exists in src.`);
+      await chooseLocation();
+      expect(isDisabled(await createButton())).toBe(true);
+      expect(screen.getByRole("alert")).toHaveTextContent(`~/src already has a ${SUGGESTED_NAME} folder.`);
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
     });
 
@@ -440,10 +458,9 @@ describe("MoveThreadDialog", () => {
 
       await user.type(name, "-2");
 
-      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(await footerHints()).toContain("EnterCreate");
-      expect(await footerHints()).not.toContain("EnterTry again");
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(await screen.findByRole("button", { name: "Create" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 
     it("clears a failed create when the name is edited: no notice, no Details, and Enter says Create again", async () => {
@@ -453,17 +470,16 @@ describe("MoveThreadDialog", () => {
         cause: { kind: "permission" },
       });
       const user = await openNewProject();
-      await user.click(await option(`Create ${SUGGESTED_NAME} ~/src`));
+      await user.click(await createButton());
       await screen.findByRole("alert");
-      expect(await footerHints()).toContain("EnterTry again");
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeVisible();
 
-      await user.type(screen.getByLabelText("Project name"), "-2");
+      await user.type(nameField(), "-2");
 
-      await option(`Create ${SUGGESTED_NAME}-2 ~/src`);
+      expect(await screen.findByRole("button", { name: "Create" })).toBeVisible();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
-      expect(await footerHints()).toContain("EnterCreate");
-      expect(await footerHints()).not.toContain("EnterTry again");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 
     it("opens clean after a failure: closing and opening again shows no failure", async () => {
@@ -475,28 +491,8 @@ describe("MoveThreadDialog", () => {
       await dialog();
 
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(await footerHints()).not.toContain("EnterTry again");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       await option("New project");
-    });
-  });
-
-  describe("the keys under a new project's list", () => {
-    it("names Enter's own action on the Create row and shows Ctrl+Enter only on the other rows, where it does something Enter does not", async () => {
-      await openNewProject();
-      await option(`Create ${SUGGESTED_NAME} ~/src`);
-
-      expect(await footerHints()).toContain("EnterCreate");
-      expect(await footerHints()).not.toContain("CtrlEnterCreate");
-    });
-
-    it("shows Ctrl+Enter Create when Enter would do something else", async () => {
-      const user = await openNewProject();
-      await option(`Create ${SUGGESTED_NAME} ~/src`);
-
-      await user.keyboard("{ArrowDown}");
-
-      expect(await footerHints()).toContain("EnterChoose");
-      expect(await footerHints()).toContain("CtrlEnterCreate");
     });
   });
 
@@ -533,16 +529,17 @@ describe("MoveThreadDialog", () => {
         cause: { kind: "permission" },
       });
       const user = await openNewProject();
-      const name = screen.getByLabelText("Project name");
+      const name = nameField();
       await user.clear(name);
       await user.type(name, "wal-notes");
 
-      await user.click(await option("Create wal-notes ~/src"));
+      await user.click(await createButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied. Choose a location you can write to.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(name).toHaveValue("wal-notes");
-      expect(await option("Create wal-notes ~/src")).toBeVisible();
+      expect(screen.getByText("~/src")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
       expect(screen.getByRole("button", { name: "Details" })).toBeVisible();
     });
 

@@ -14,6 +14,22 @@ export const PALETTE_LIST_HINTS: readonly PaletteHint[] = [
   { keys: ["Esc"], label: "Close" },
 ];
 
+/** One hint: its keys, then what they do. A step with its own footer draws the ones it has next to its actions. */
+export function PaletteHintItem({ hint }: { hint: PaletteHint }) {
+  return (
+    <span className="flex items-center gap-2 text-caption text-muted">
+      <span className="flex items-center gap-1">
+        {hint.keys.map((key) => (
+          <Kbd key={key} variant="hint">
+            {key}
+          </Kbd>
+        ))}
+      </span>
+      {hint.label}
+    </span>
+  );
+}
+
 /**
  * The palette's bottom row of keyboard hints, with optional content pinned to the right.
  */
@@ -21,16 +37,7 @@ export function PaletteFooterHints({ hints, trailing }: { hints: readonly Palett
   return (
     <div data-slot="palette-footer" className="mt-1 flex items-center gap-3 border-t border-border px-2.5 pt-2 pb-1">
       {hints.map((hint) => (
-        <span key={hint.label} className="flex items-center gap-2 text-caption text-muted">
-          <span className="flex items-center gap-1">
-            {hint.keys.map((key) => (
-              <Kbd key={key} variant="hint">
-                {key}
-              </Kbd>
-            ))}
-          </span>
-          {hint.label}
-        </span>
+        <PaletteHintItem key={hint.label} hint={hint} />
       ))}
       {trailing ? <span className="ml-auto">{trailing}</span> : null}
     </div>

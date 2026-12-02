@@ -2,7 +2,7 @@ import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing"
 import type { GitRef } from "@mcode/contracts/git";
 import type { ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
 import type { WorkspaceMoveFrame, WorkspaceMoveResult } from "@mcode/contracts/ws/workspace-move";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -75,6 +75,9 @@ function seed(): void {
 
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
 const moveButton = () => screen.findByRole("button", { name: "Move" });
+/** The form's one action: Create, or Try again once a failure that a retry can pass stands. It stays in place, disabled, until it could work. */
+const createButton = () => screen.findByRole("button", { name: /^(Create|Try again)$/ });
+const createEnabled = async () => { await waitFor(async () => expect(await createButton()).not.toHaveAttribute("aria-disabled", "true")); };
 
 async function openDialog(droppedOn: string | null): Promise<UserEvent> {
   const user = userEvent.setup();
@@ -86,7 +89,8 @@ async function openDialog(droppedOn: string | null): Promise<UserEvent> {
 
 async function startNewProjectMove(user: UserEvent): Promise<void> {
   vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-  await user.click(await option(/^Create /));
+  await createEnabled();
+  await user.click(await createButton());
   await waitFor(() => expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenCalledWith({ operationId: OPERATION }));
 }
 
@@ -198,26 +202,19 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       await user.click(await option("New project"));
 
       expect(await screen.findByText("“Branch: WAL checkpoint tuning” is running. Create the project once it stops.")).toBeVisible();
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(await createButton()).toHaveAttribute("aria-disabled", "true");
 
       act(() => useThreadStore.setState({ runningThreadIds: new Set() }));
 
-      await option(`Create ${SUGGESTED_NAME} D:\\src`);
+      await createEnabled();
     });
 
-    it("lists the other threads that move along only when asked", async () => {
+    it("names the other threads that move along, because the folder they share becomes the project", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight("D:\\src", [SHARER.title]));
       const user = await openDialog(null);
       await user.click(await option("New project"));
 
-      const row = await option("1 other thread in this folder moves too Show");
-      expect(screen.queryByText(SHARER.title)).toBeNull();
-
-      await user.click(row);
-      expect(within(screen.getByRole("list", { name: "Other threads in this folder" })).getByText(SHARER.title)).toBeVisible();
-
-      await user.click(await option("1 other thread in this folder moves too Hide"));
-      expect(screen.queryByText(SHARER.title)).toBeNull();
+      expect(await screen.findByText(`Also moves 1 thread: ${SHARER.title}`)).toBeVisible();
     });
 
     it("shows a failed copy as one line that names the drive, and keeps Create for a retry", async () => {
@@ -229,10 +226,9 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space on D:, or choose another location.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
-      expect(screen.getByLabelText("Project name")).toHaveValue(SUGGESTED_NAME);
-      expect(await option(`Create ${SUGGESTED_NAME} D:\\src`)).toBeVisible();
+      expect(screen.getByLabelText("Name")).toHaveValue(SUGGESTED_NAME);
       // A copy that failed can succeed on a retry, unlike a name or location the server refused.
-      expect(screen.getByText("Try again")).toBeVisible();
+      expect(await screen.findByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-disabled", "true");
     });
 
     it("leaves only Close when the rollback could not finish, with what to do in a paragraph", async () => {
@@ -245,7 +241,7 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Mcode couldn't put the folder back.");
       expect(screen.getByText(/The threads in this folder can't run until Mcode finishes/)).toBeVisible();
       expect(screen.queryByRole("option")).toBeNull();
-      expect(screen.getByLabelText("Project name")).toHaveAttribute("readonly");
+      expect(screen.queryByLabelText("Name")).toBeNull();
 
       await userEvent.setup().keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
