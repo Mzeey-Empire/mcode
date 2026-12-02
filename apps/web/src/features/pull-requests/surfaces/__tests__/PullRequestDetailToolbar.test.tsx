@@ -74,7 +74,8 @@ describe("PullRequestDetailToolbar", () => {
 
   it("says Another repository, with the reason on hover, for a pull request outside the thread's repository", async () => {
     const user = userEvent.setup();
-    renderToolbar(createPullRequestDetail(), { placement: "panel", ownRepository: "acme/widgets" });
+    const detail = createPullRequestDetail();
+    renderToolbar(detail, { detail, placement: "panel", ownRepository: "acme/widgets" });
 
     await user.hover(screen.getByText("Another repository"));
     expect(await screen.findByText(/Only acme\/widgets pull requests can link to this thread/)).toBeVisible();
@@ -84,6 +85,17 @@ describe("PullRequestDetailToolbar", () => {
     renderToolbar(createPullRequestDetail(), { placement: "panel", ownRepository: "mzeey-empire/mcode" });
 
     expect(screen.queryByText("Another repository")).not.toBeInTheDocument();
+  });
+
+  it("shows the thread's watch control only once the detail has loaded", () => {
+    const detail = createPullRequestDetail();
+    const watchSlot = <button type="button">Stop watching</button>;
+    const { unmount } = renderToolbar(detail, { watchSlot });
+    expect(screen.queryByRole("button", { name: "Stop watching" })).not.toBeInTheDocument();
+    unmount();
+
+    renderToolbar(detail, { detail, watchSlot });
+    expect(screen.getByRole("button", { name: "Stop watching" })).toBeVisible();
   });
 
   it("keeps the refresh spinner aligned inside the actions menu", async () => {

@@ -145,8 +145,9 @@ export function PullRequestDetailToolbar(props: PullRequestDetailToolbarProps) {
       <BackAction isNarrow={props.isNarrow} onBack={props.onBack} backButtonRef={props.backButtonRef} />
       <ToolbarIdentity {...props} />
       {props.stackSlot}
-      <ToolbarLinkState {...props} />
-      {props.watchSlot}
+      {/* Until the detail arrives the row is identity alone, so a control for a state it cannot yet vouch for does not flash in. */}
+      {props.detail ? <ToolbarLinkState {...props} /> : null}
+      {props.detail ? props.watchSlot : null}
       <ToolbarMenu {...props} />
       <CloseAction placement={props.placement} isNarrow={props.isNarrow} onClose={props.onClose} />
     </header>
