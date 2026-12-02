@@ -60,7 +60,9 @@ export interface PullRequestAttachmentStagingOptions {
 export class PullRequestAttachmentStaging {
   private readonly sessions = new Map<string, StagingSession>();
   private readonly now: () => number;
-  private purgedOrphans = false;
+  private purgePromise: Promise<void> | null = null;
+  private readonly reservations = new Set<string>();
+  private readonly frames = new Map<string, Promise<void>>();
 
   constructor(private readonly options: PullRequestAttachmentStagingOptions) {
     this.now = options.now ?? Date.now;
@@ -72,6 +74,15 @@ export class PullRequestAttachmentStaging {
     bytes: Buffer,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<PullRequestStageAttachmentResult> {
+    const previous = this.frames.get(request.uploadId) ?? Promise.resolve();
+    const result = previous.then(() => this.acceptFrame(request, bytes, signal));
+    const pending = result.then(() => undefined, () => undefined);
+    this.frames.set(request.uploadId, pending);
+    void pending.then(() => { if (this.frames.get(request.uploadId) === pending) this.frames.delete(request.uploadId); });
+    return result;
+  }
+
+  private async acceptFrame(request: PullRequestStageAttachmentRequest, bytes: Buffer, signal: AbortSignal): Promise<PullRequestStageAttachmentResult> {
     try {
       const session = request.index === 0
         ? await this.begin(request, signal)
@@ -116,38 +127,43 @@ export class PullRequestAttachmentStaging {
     request: PullRequestStageAttachmentRequest,
     signal: AbortSignal,
   ): Promise<StagingSession | string> {
-    if (this.sessions.has(request.uploadId)) return "This attachment upload already exists. Add the file again.";
-    await this.purgeOrphans();
-    await this.sweepExpired();
-    if (this.sessions.size >= MAX_STAGED_UPLOADS) return "Too many attachments are waiting to be sent.";
-    const kind = pullRequestAttachmentKind(request.fileName);
-    if (!kind) return PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE;
-    const plan = kind === "video" ? await this.options.planFor(request.owner, signal) : "free";
-    if (request.sizeBytes > pullRequestAttachmentLimitBytes(kind, plan)) {
-      return pullRequestAttachmentLimitMessage(request.fileName, kind, plan);
+    if (this.sessions.has(request.uploadId) || this.reservations.has(request.uploadId)) return "This attachment upload already exists. Add the file again.";
+    if (this.sessions.size + this.reservations.size >= MAX_STAGED_UPLOADS) return "Too many attachments are waiting to be sent.";
+    this.reservations.add(request.uploadId);
+    try {
+      await this.purgeOrphans();
+      await this.sweepExpired();
+      const kind = pullRequestAttachmentKind(request.fileName);
+      if (!kind) return PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE;
+      const plan = kind === "video" ? await this.options.planFor(request.owner, signal) : "free";
+      if (request.sizeBytes > pullRequestAttachmentLimitBytes(kind, plan)) {
+        return pullRequestAttachmentLimitMessage(request.fileName, kind, plan);
+      }
+      if (request.count !== pullRequestAttachmentChunkCount(request.sizeBytes)) {
+        return "The attachment upload does not match its size.";
+      }
+      const directory = NodePath.join(this.options.root, request.uploadId);
+      const extension = request.fileName.slice(request.fileName.lastIndexOf(".") + 1).toLowerCase();
+      const name = safeFileName(request.fileName, extension);
+      const session: StagingSession = {
+        directory,
+        filePath: NodePath.join(directory, name),
+        name,
+        kind,
+        extension,
+        sizeBytes: request.sizeBytes,
+        count: request.count,
+        nextIndex: 0,
+        received: 0,
+        complete: false,
+        createdAt: this.now(),
+      };
+      await NodeFSPromises.mkdir(directory, { recursive: true });
+      this.sessions.set(request.uploadId, session);
+      return session;
+    } finally {
+      this.reservations.delete(request.uploadId);
     }
-    if (request.count !== pullRequestAttachmentChunkCount(request.sizeBytes)) {
-      return "The attachment upload does not match its size.";
-    }
-    const directory = NodePath.join(this.options.root, request.uploadId);
-    const extension = request.fileName.slice(request.fileName.lastIndexOf(".") + 1).toLowerCase();
-    const name = safeFileName(request.fileName, extension);
-    const session: StagingSession = {
-      directory,
-      filePath: NodePath.join(directory, name),
-      name,
-      kind,
-      extension,
-      sizeBytes: request.sizeBytes,
-      count: request.count,
-      nextIndex: 0,
-      received: 0,
-      complete: false,
-      createdAt: this.now(),
-    };
-    await NodeFSPromises.mkdir(directory, { recursive: true });
-    this.sessions.set(request.uploadId, session);
-    return session;
   }
 
   /** Append one frame in order; returns the reason it was refused, or null. */
@@ -175,11 +191,21 @@ export class PullRequestAttachmentStaging {
     return { ok: true, attachment: { id, name: session.name, kind: session.kind, sizeBytes: session.sizeBytes } };
   }
 
-  /** Remove uploads a previous server process left behind, since this process holds no record of them. */
-  private async purgeOrphans(): Promise<void> {
-    if (this.purgedOrphans) return;
-    this.purgedOrphans = true;
-    await NodeFSPromises.rm(this.options.root, { recursive: true, force: true });
+  /** Other processes share this root, so preserve folders within the staging lifetime. */
+  private purgeOrphans(): Promise<void> {
+    this.purgePromise ??= this.removeStaleFolders();
+    return this.purgePromise;
+  }
+
+  private async removeStaleFolders(): Promise<void> {
+    await NodeFSPromises.mkdir(this.options.root, { recursive: true });
+    const entries = await NodeFSPromises.readdir(this.options.root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const directory = NodePath.join(this.options.root, entry.name);
+      const stat = await NodeFSPromises.stat(directory);
+      if (this.now() - stat.mtimeMs > STAGED_TTL_MS) await NodeFSPromises.rm(directory, { recursive: true, force: true });
+    }
   }
 
   private async sweepExpired(): Promise<void> {

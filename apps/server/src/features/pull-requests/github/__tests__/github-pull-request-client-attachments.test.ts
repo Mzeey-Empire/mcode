@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as NodePath from "node:path";
 import {
   GithubPullRequestClient,
   GithubPullRequestMutationClientError,
@@ -35,6 +36,13 @@ function cliRunner(options: { version?: string | Error; headers?: string[] }): G
 
 describe("GithubPullRequestClient attachments", () => {
   describe("viewer attach support", () => {
+    it("reads CLI capability once even for concurrent viewer requests", async () => {
+      const run = cliRunner({ version: "gh version 2.99.0" });
+      const client = new GithubPullRequestClient({ run });
+      const viewers = await Promise.all([client.getViewer(signal), client.getViewer(signal)]);
+      expect(viewers.map((viewer) => viewer.canAttachFiles)).toEqual([true, true]);
+      expect(vi.mocked(run).mock.calls.filter(([args]) => args[0] === "--version")).toHaveLength(1);
+    });
     it.each([
       ["gh version 2.99.0 (2026-09-01)\nhttps://github.com/cli/cli/releases/tag/v2.99.0", true],
       ["gh version 2.99.1 (2026-09-10)", true],
@@ -63,8 +71,8 @@ describe("GithubPullRequestClient attachments", () => {
   describe("postComment with files", () => {
     const pullRequest = { owner: "Mzeey-Empire", repository: "mcode", number: 42 };
     const attachments = [
-      { path: "/staging/u1/before.png", alt: "before.png" },
-      { path: "/staging/u2/demo.mp4", alt: "demo.mp4" },
+      { path: NodePath.resolve("staging#profile/u1/before.png"), alt: "before.png" },
+      { path: NodePath.resolve("staging#profile/u2/demo.mp4"), alt: "demo.mp4" },
     ];
 
     function commentRunner(overrides: Partial<Record<"comment" | "read", () => Promise<{ stdout: string; stderr: string }>>> = {}) {
@@ -107,9 +115,10 @@ describe("GithubPullRequestClient attachments", () => {
       const [args, options] = run.mock.calls[0]!;
       expect(args).toEqual([
         "pr", "comment", "42", "-R", "Mzeey-Empire/mcode", "--body-file", "-",
-        "--attach", "/staging/u1/before.png#before.png",
-        "--attach", "/staging/u2/demo.mp4#demo.mp4",
+        "--attach", `${NodePath.join("u1", "before.png")}#before.png`,
+        "--attach", `${NodePath.join("u2", "demo.mp4")}#demo.mp4`,
       ]);
+      expect(options.cwd).toBe(NodePath.resolve("staging#profile"));
       expect(args.join(" ")).not.toContain(body);
       expect(options.stdin).toBe(body);
       expect(run.mock.calls[1]![0]).toEqual(["api", "repos/Mzeey-Empire/mcode/issues/comments/987"]);
