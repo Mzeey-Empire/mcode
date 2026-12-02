@@ -65,6 +65,7 @@ import {
   pullRequestCapabilityReason,
   pullRequestMutationExpected,
 } from "./PullRequestMutationError";
+import { PullRequestMergeBar } from "./PullRequestMergeBar";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
 const DETAIL_POLL_INTERVAL_MS = 30_000;
@@ -721,6 +722,16 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           checksJump={props.checksJump}
         />
       </div>
+      <PullRequestMergeBar
+        detail={detail}
+        identityKey={props.identityKey}
+        capabilities={props.capabilities}
+        stale={isStaleLane(props.detailLane)}
+        isNarrow={isNarrow}
+        mutationTransport={props.mutationTransport}
+        transport={props.transport}
+        onRefresh={props.onRefresh}
+      />
     </>
   );
 }
