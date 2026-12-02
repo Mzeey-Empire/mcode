@@ -41,7 +41,7 @@ const CHIP_CLASS: Record<PullRequestTokenTone, string> = {
   user: "bg-ink/9 pr-[0.5rem] pl-1 leading-[2rem] transition-colors hover:bg-ink/14",
 };
 
-const NOTE_CLASS = "mx-0 text-current underline-offset-3 hover:underline";
+const NOTE_CLASS = "mx-0 rounded-[4px] text-current underline-offset-3 hover:underline";
 
 /** State colour on the icon and number; a state the client does not know falls back to the link colour. */
 function tokenClassName(variant: PullRequestTokenVariant, tone: PullRequestTokenTone, known: KnownPullRequest): string {
