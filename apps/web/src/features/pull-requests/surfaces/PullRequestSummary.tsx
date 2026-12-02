@@ -95,8 +95,18 @@ export interface PullRequestSummaryProps {
   ) => void;
   defaultChecksOpen?: boolean;
   defaultCommentsOpen?: boolean;
-  /** Changes when the Checks section should open and scroll into view, as the tab row's check status asks. */
-  checksJumpToken?: number;
+  /** Asks the Checks section to open and scroll into view, as the tab row's check status does. */
+  checksJump?: PullRequestChecksJump;
+}
+
+/**
+ * A pending request to reveal Checks. It is a flag the Summary clears once handled, not a counter, because
+ * the request often arrives from another view: Summary then mounts with the request already made, and a
+ * counter it had never seen change would be mistaken for an old one.
+ */
+export interface PullRequestChecksJump {
+  readonly requested: boolean;
+  readonly onHandled: () => void;
 }
 
 type ResolvedPullRequestSummaryProps = Omit<
@@ -804,7 +814,7 @@ function PullRequestResourceSection({
   totalCount,
   defaultOpen,
   onOpenChange,
-  jumpToken,
+  jump,
   children,
 }: {
   label: "Checks" | "Comments";
@@ -813,19 +823,21 @@ function PullRequestResourceSection({
   totalCount: number;
   defaultOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  jumpToken?: number;
+  jump?: PullRequestChecksJump;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const sectionRef = useRef<HTMLDivElement>(null);
-  const handledJump = useRef(jumpToken);
+  const jumpRequested = jump?.requested === true;
+  const onJumpHandled = jump?.onHandled;
+  // Open during render so the effect below scrolls to the section at its open height.
+  if (jumpRequested && !open) setOpen(true);
   useEffect(() => {
-    if (jumpToken === undefined || jumpToken === handledJump.current) return;
-    handledJump.current = jumpToken;
-    setOpen(true);
+    if (!jumpRequested) return;
     onOpenChange(true);
     sectionRef.current?.scrollIntoView?.({ block: "start" });
-  }, [jumpToken, onOpenChange]);
+    onJumpHandled?.();
+  }, [jumpRequested, onJumpHandled, onOpenChange]);
 
   return (
     <Collapsible
@@ -1114,7 +1126,7 @@ function PullRequestSummaryContent({
   onPromptFix,
   defaultChecksOpen,
   defaultCommentsOpen,
-  checksJumpToken,
+  checksJump,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
@@ -1170,7 +1182,7 @@ function PullRequestSummaryContent({
         totalCount={detail.checkCount}
         defaultOpen={defaultChecksOpen}
         onOpenChange={handleChecksOpenChange}
-        jumpToken={checksJumpToken}
+        jump={checksJump}
       >
         <ChecksResourceContent
           checks={checks}
