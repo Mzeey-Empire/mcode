@@ -16,7 +16,7 @@ import { startPushListeners, stopPushListeners } from "@/transport/ws-events";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import { useDiffStore } from "@/stores/diffStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/transport", async (importOriginal) => ({
@@ -161,6 +161,22 @@ describe("thread overview pull request lines", () => {
 
       await expectOpenedAt("panel", 130);
       expect(useDiffStore.getState().getRightPanelVisible(thread.workspace_id, thread.id)).toBe(true);
+    });
+
+    it("lists every place that pull request can open when its row is right-clicked, and opens the one chosen", async () => {
+      await renderOverview();
+
+      fireEvent.contextMenu(line(130));
+      const menu = screen.getByRole("menu");
+      expect(within(menu).getAllByRole("menuitem").map((row) => row.textContent?.replace(/Click|Ctrl|⌘|\+/g, ""))).toEqual([
+        "Open in right panel",
+        "Open in in-app Browser",
+        "Open in system browser",
+        "Copy link",
+      ]);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /Open in system browser/ }));
+
+      await expectOpenedAt("system", 130);
     });
 
     it("opens that pull request on GitHub in the in-app Browser on Ctrl+click, by default", async () => {

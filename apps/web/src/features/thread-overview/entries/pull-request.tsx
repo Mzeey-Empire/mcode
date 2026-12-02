@@ -21,6 +21,7 @@ import {
 } from "@mcode/contracts/models/thread-pull-request";
 import { GitPullRequest, Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useLinkContextMenu } from "@/features/links/link-context-menu";
 import { OverviewRowIcon } from "@/features/thread-overview/overview-row";
 
 /** Shared ThreadOverviewPr used by the overview entries. */
@@ -41,6 +42,7 @@ interface OverviewPrLink {
 
 function PullRequestLine({
   entry,
+  threadId,
   checks,
   withCreateMenu,
   checksOpen,
@@ -49,6 +51,7 @@ function PullRequestLine({
   onOpenPr,
 }: {
   entry: OverviewPrLink;
+  threadId: string;
   checks: ChecksStatus | null;
   withCreateMenu: boolean;
   checksOpen: boolean;
@@ -57,6 +60,7 @@ function PullRequestLine({
   onOpenPr: (url: string, event?: MouseEvent) => void;
 }) {
   const { url, title, number } = entry;
+  const { onContextMenu, menu } = useLinkContextMenu(url, threadId);
   const name = title?.trim() || `PR #${number}`;
   const label = (
     <>
@@ -77,7 +81,7 @@ function PullRequestLine({
   };
   const showChecks = entry.state !== "merged" && entry.state !== "closed" && checks !== null;
   return (
-    <div data-testid="thread-overview-pr" data-pr-number={number} className="flex items-center">
+    <div data-testid="thread-overview-pr" data-pr-number={number} className="flex items-center" onContextMenu={onContextMenu}>
       {withCreateMenu ? (
         <SplitButton
           variant="ghost"
@@ -124,6 +128,7 @@ function PullRequestLine({
           </Button>
         </ChecksPopover>
       )}
+      {menu}
     </div>
   );
 }
@@ -169,6 +174,7 @@ function PullRequestEntry({ thread }: { thread: Thread }) {
         <PullRequestLine
           key={entry.number}
           entry={entry}
+          threadId={thread.id}
           checks={paintedChecks(entry.link, cached[entry.number])}
           withCreateMenu={index === 0}
           checksOpen={checksOpenFor === entry.number}
