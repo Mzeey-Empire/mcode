@@ -398,7 +398,7 @@ describe("MoveThreadDialog confirm step", () => {
       vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "write failed" });
       const user = await openConfirm();
       await user.click(await moveButton());
-      expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a moment.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The thread hasn't moved. Check Details, then try again.");
       expect(await screen.findByRole("button", { name: "Try again" })).toHaveFocus();
 
       await user.click(workspaceTrigger());

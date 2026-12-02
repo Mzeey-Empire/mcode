@@ -103,7 +103,7 @@ export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "mov
       return { copy: lostContactCopy(destination ?? "that project"), retryable: false, closeOnly: true, pickBranch: false };
     case "failed":
       if (result.cause === "database-busy") return retryable(plain("Mcode's database was busy.", `${NOT_MOVED} Try again in a moment.`, result.error));
-      return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Try again, or pick another branch." : "Try again in a moment."}`, result.error), worktree);
+      return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Try again, or pick another branch." : "Check Details, then try again."}`, result.error), worktree);
   }
 }
 
@@ -151,7 +151,7 @@ function folderCopy({ cause, copy, error }: RolledBackRun): FailureCopy {
   if (cause.kind === "in-use") {
     return { tone: "error", lead: { lead: "A file in the old folder is in use." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Close any app using it, then try again.`, copy), raw: error };
   }
-  return { tone: "error", lead: { lead: "The move failed." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Try again in a moment.`, copy), raw: error };
+  return { tone: "error", lead: { lead: "The move failed." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Check Details, then try again.`, copy), raw: error };
 }
 
 const ROLLBACK_RESTART = "The threads in this folder can't run until Mcode finishes. It tries again when it restarts.";

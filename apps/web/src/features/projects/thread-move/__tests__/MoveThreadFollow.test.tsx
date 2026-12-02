@@ -444,7 +444,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       push(frame(2, { status: "failed", error: "EPERM: operation not permitted, rename 'a'", cause: { kind: "other" }, copy: null }));
 
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("Your files are still in the old folder. Try again in a moment.");
+      expect(alert).toHaveTextContent("Your files are still in the old folder. Check Details, then try again.");
       expect(alert).not.toHaveTextContent("Close any app");
     });
   });
