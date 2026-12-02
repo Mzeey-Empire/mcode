@@ -43,7 +43,7 @@ const {
     workspaces: [{ id: "workspace-visible", path: "/repo" }],
     threads: [] as Thread[],
     prUrlsByThreadId: {},
-    checksById: {},
+    linkChecks: {},
     worktreeListing: { workspaceId: "workspace-visible", worktrees: [], listedPaths: new Set<string>(), checkedPaths: new Set<string>(), requestedPaths: new Set<string>(), requestId: 0, failedAttempts: 0 },
   },
 }));

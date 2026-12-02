@@ -1,4 +1,4 @@
-import { createMockApproval, createMockThread, createMockThreadPullRequest, createMockWorkspace } from "@mcode/contracts/testing";
+import { createMockApproval, createMockChecksStatus, createMockLinkChecks, createMockThread, createMockThreadPullRequest, createMockWorkspace } from "@mcode/contracts/testing";
 // @vitest-environment jsdom
 import { selectDockApprovals, useApprovalStore } from "@/stores/approvalStore";
 import { act } from "@testing-library/react";
@@ -436,45 +436,25 @@ describe("ws-events thread.checkoutChanged", () => {
   beforeEach(() => {
     stopPushListeners();
     useWorkspaceStore.setState({
-      threads: [makeThread()],
+      threads: [makeThread({ pull_requests: [createMockThreadPullRequest({ number: 10, linkVersion: "g1" })] })],
       prUrlsByThreadId: { "thread-1": "https://example.test/pr/10", other: "keep" },
-      checksById: {
-        "thread-1": { aggregate: "passing", runs: [], fetchedAt: 1 },
-        other: { aggregate: "no_checks", runs: [], fetchedAt: 2 },
-      },
+      linkChecks: { "thread-1": { 10: createMockLinkChecks({ prNumber: 10 }) } },
     });
   });
 
-  it("drops malformed checkout and checks pushes before touching thread state", () => {
+  it("drops a malformed checkout push and a malformed checks push before touching state", () => {
     startPushListeners();
     const previous = useWorkspaceStore.getState();
     pushEmitter.emit("thread.checkoutChanged", { threadId: "thread-1", branch: "invalid" });
-    pushEmitter.emit("thread.checksUpdated", { threadId: "thread-1", checks: { aggregate: "invalid" } });
+    pushEmitter.emit("thread.checksUpdated", { threadId: "thread-1", prNumber: 10, checks: { aggregate: "invalid" } });
     expect(useWorkspaceStore.getState().threads).toBe(previous.threads);
-    expect(useWorkspaceStore.getState().checksById).toBe(previous.checksById);
+    expect(useWorkspaceStore.getState().linkChecks).toBe(previous.linkChecks);
   });
 
-  it("displays checks for the ranked primary PR and clears them when the primary changes", () => {
+  it("changes a branch without touching any link's checks, and still forgets the cached PR URL", () => {
     startPushListeners();
-    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
-      createMockThreadPullRequest({ number: 10, state: "open" }),
-      createMockThreadPullRequest({ number: 20, state: "draft" }),
-    ] });
-    const primaryChecks = { aggregate: "failing", runs: [], fetchedAt: 3 };
-    pushEmitter.emit("thread.checksUpdated", { threadId: "thread-1", prNumber: 10, checks: primaryChecks });
-    pushEmitter.emit("thread.checksUpdated", { threadId: "thread-1", prNumber: 20, checks: { aggregate: "passing", runs: [], fetchedAt: 4 } });
-    expect(useWorkspaceStore.getState().checksById["thread-1"]).toEqual(primaryChecks);
-    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
-      createMockThreadPullRequest({ number: 10, state: "merged" }),
-      createMockThreadPullRequest({ number: 20, state: "draft" }),
-    ] });
-    expect(useWorkspaceStore.getState().checksById["thread-1"]).toBeUndefined();
-  });
+    const before = useWorkspaceStore.getState().linkChecks;
 
-  it("patches thread checkout fields and clears stale PR/check caches", () => {
-    startPushListeners();
-
-    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [] });
     pushEmitter.emit("thread.checkoutChanged", {
       threadId: "thread-1",
       workspaceId: "ws-1",
@@ -485,40 +465,83 @@ describe("ws-events thread.checkoutChanged", () => {
     });
 
     const state = useWorkspaceStore.getState();
-    expect(state.threads[0]).toMatchObject({
-      branch: "HEAD",
-      checkout_state: "branchless",
-      base_branch: "feat/old",
-      head_sha: "3f9a1c2",
-      
-    });
+    expect(state.threads[0]).toMatchObject({ branch: "HEAD", checkout_state: "branchless", base_branch: "feat/old", head_sha: "3f9a1c2" });
     expect(state.prUrlsByThreadId).toEqual({ other: "keep" });
-    expect(state.checksById).toEqual({
-      other: { aggregate: "no_checks", runs: [], fetchedAt: 2 },
-    });
+    expect(state.linkChecks).toBe(before);
+  });
+});
+
+describe("ws-events thread.checksUpdated", () => {
+  const linkedThread = (versions: Array<[number, string | null]>) => makeThread({
+    pull_requests: versions.map(([number, linkVersion]) => createMockThreadPullRequest({ number, linkVersion })),
+  });
+  const push = (linkChecks: ReturnType<typeof createMockLinkChecks>) =>
+    pushEmitter.emit("thread.checksUpdated", { threadId: "thread-1", ...linkChecks });
+
+  beforeEach(() => {
+    stopPushListeners();
+    useWorkspaceStore.setState({ prUrlsByThreadId: {}, linkChecks: {} });
+    startPushListeners();
   });
 
-  it("keeps PR and check caches when a detached HEAD only moves to another commit", () => {
-    startPushListeners();
-    const detached = {
-      threadId: "thread-1",
-      workspaceId: "ws-1",
-      branch: "HEAD",
-      checkoutState: "branchless" as const,
-      baseBranch: "feat/old",
-    };
-    pushEmitter.emit("thread.checkoutChanged", { ...detached, headSha: "3f9a1c2" });
-    useWorkspaceStore.setState({
-      prUrlsByThreadId: { "thread-1": "https://example.test/pr/10" },
-      checksById: { "thread-1": { aggregate: "passing", runs: [], fetchedAt: 1 } },
-    });
+  it("updates a PR that is not ranked first on its own line", () => {
+    useWorkspaceStore.setState({ threads: [linkedThread([[10, "g1"], [20, "g2"]])] });
+    push(createMockLinkChecks({ prNumber: 10, linkVersion: "g1", checks: createMockChecksStatus({ failing: 1 }, 3) }));
+    push(createMockLinkChecks({ prNumber: 20, linkVersion: "g2", checks: createMockChecksStatus({ passing: 4 }, 4) }));
 
-    pushEmitter.emit("thread.checkoutChanged", { ...detached, headSha: "9b8e7d6" });
+    const held = useWorkspaceStore.getState().linkChecks["thread-1"];
+    expect(held?.[10]?.checks.aggregate).toBe("failing");
+    expect(held?.[20]?.checks.aggregate).toBe("passing");
+  });
 
-    const state = useWorkspaceStore.getState();
-    expect(state.threads[0].head_sha).toBe("9b8e7d6");
-    expect(state.prUrlsByThreadId).toEqual({ "thread-1": "https://example.test/pr/10" });
-    expect(state.checksById["thread-1"]?.aggregate).toBe("passing");
+  it("never paints a result read for an earlier link of the same number", () => {
+    useWorkspaceStore.setState({ threads: [linkedThread([[10, "g1"]])] });
+    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [] });
+    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
+      createMockThreadPullRequest({ number: 10, linkVersion: "g2" }),
+    ] });
+
+    // The read for the unlinked PR was still in flight when the number was linked again.
+    push(createMockLinkChecks({ prNumber: 10, linkVersion: "g1", checks: createMockChecksStatus({ failing: 2 }) }));
+
+    expect(useWorkspaceStore.getState().linkChecks["thread-1"]).toBeUndefined();
+  });
+
+  it("evicts a PR's checks when it is unlinked or relinked under a new generation", () => {
+    useWorkspaceStore.setState({ threads: [linkedThread([[10, "g1"], [20, "g2"]])] });
+    push(createMockLinkChecks({ prNumber: 10, linkVersion: "g1" }));
+    push(createMockLinkChecks({ prNumber: 20, linkVersion: "g2" }));
+
+    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
+      createMockThreadPullRequest({ number: 20, linkVersion: "g2" }),
+    ] });
+    expect(Object.keys(useWorkspaceStore.getState().linkChecks["thread-1"] ?? {})).toEqual(["20"]);
+
+    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
+      createMockThreadPullRequest({ number: 20, linkVersion: "g3" }),
+    ] });
+    expect(useWorkspaceStore.getState().linkChecks["thread-1"]).toBeUndefined();
+  });
+
+  it("holds no checks for a link without a generation, and paints once a repair assigns one", () => {
+    useWorkspaceStore.setState({ threads: [linkedThread([[10, null]])] });
+    push(createMockLinkChecks({ prNumber: 10, linkVersion: null }));
+    expect(useWorkspaceStore.getState().linkChecks["thread-1"]).toBeUndefined();
+
+    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
+      createMockThreadPullRequest({ number: 10, linkVersion: "g7" }),
+    ] });
+    push(createMockLinkChecks({ prNumber: 10, linkVersion: "g7", checks: createMockChecksStatus({ passing: 2 }) }));
+
+    expect(useWorkspaceStore.getState().linkChecks["thread-1"]?.[10]?.checks.aggregate).toBe("passing");
+  });
+
+  it("keeps the newer read when an older one of the same generation arrives late", () => {
+    useWorkspaceStore.setState({ threads: [linkedThread([[10, "g1"]])] });
+    push(createMockLinkChecks({ prNumber: 10, checks: createMockChecksStatus({ passing: 1 }, 9) }));
+    push(createMockLinkChecks({ prNumber: 10, checks: createMockChecksStatus({ failing: 1 }, 5) }));
+
+    expect(useWorkspaceStore.getState().linkChecks["thread-1"]?.[10]?.checks.fetchedAt).toBe(9);
   });
 });
 

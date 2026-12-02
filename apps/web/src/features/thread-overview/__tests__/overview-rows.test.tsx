@@ -87,7 +87,7 @@ describe("overview Changes, Tasks and Usage rows", () => {
       workspaces: [createMockWorkspace({ id: thread.workspace_id })],
       threads: [thread],
       prUrlsByThreadId: {},
-      checksById: {},
+      linkChecks: {},
     });
     useOverviewStore.setState({ closedSubjects: new Set(), overlaySubject: null, requestedSubject: null });
     useDiffStore.setState({

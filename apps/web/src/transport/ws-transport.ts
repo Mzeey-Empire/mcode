@@ -54,7 +54,7 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
 import type { SetThreadSubscriptionsInput, SetThreadSubscriptionsResult } from "@mcode/contracts/ws/methods";
 import type { TurnSnapshot } from "@mcode/contracts/models/turn-snapshot";
-import type { PrDraft, CreatePrResult, ChecksStatus } from "@mcode/contracts/github";
+import type { PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
 import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import type { ProviderStatus } from "@mcode/contracts/providers/provider-status";
@@ -1299,7 +1299,7 @@ export function createWsTransport(
     cancelPullRequestOperation: (request: PullRequestCancelRequest) =>
       rpc<PullRequestCancelResult>("pullRequest.cancel", request),
     checkStatus: (threadId, force) =>
-      rpc<ChecksStatus>("github.checkStatus", { threadId, force }),
+      rpc<ThreadChecks>("github.checkStatus", { threadId, force }),
 
     // Skills
     getProviderCatalog: (request: ProviderCatalogRequest) =>

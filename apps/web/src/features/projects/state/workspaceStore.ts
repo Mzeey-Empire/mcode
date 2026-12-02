@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { reportLaunchMark } from "@/transport/launch-marks";
-import { rankPullRequests, type ThreadPullRequest, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
+import { type ThreadPullRequest, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
 import type { Workspace, Thread, PermissionMode, WorktreeInfo, AttachmentMeta } from "@/transport";
 import {
   type WorkspaceThread,
@@ -10,7 +10,10 @@ import {
 } from "@/lib/workspace-thread";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { isDelegatedSubagent } from "@mcode/contracts/models/thread";
-import { type ChecksStatus } from "@mcode/contracts/github";
+import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
+import {
+  acceptLinkChecks, retainLinkChecks, withoutThreadChecks, type LinkChecksCache,
+} from "@/features/pull-requests/checks/link-checks";
 import { type CreateAndSendResult, type WorkspaceCreateResult } from "@mcode/contracts/ws/methods";
 import { type MessageMention } from "@mcode/contracts/models/mention";
 import { type PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
@@ -704,8 +707,11 @@ interface WorkspaceState {
   selectedWorktree: AttachedWorktree | null;
   /** In-memory map of thread ID → PR URL, populated immediately on PR creation so the header can link without waiting for the next poll. */
   prUrlsByThreadId: Record<string, string>;
-  /** In-memory map of thread ID → latest CI check status, updated by the thread.checksUpdated push channel. */
-  checksById: Record<string, ChecksStatus>;
+  /**
+   * Latest CI checks per thread and PR number, each tagged with the link generation it was read for.
+   * Read it only through `paintedChecks`, which refuses a result whose generation differs from the link's.
+   */
+  linkChecks: LinkChecksCache;
 
   // Workspace actions
   loadWorkspaces: () => Promise<void>;
@@ -819,6 +825,10 @@ interface WorkspaceState {
   /** Apply a server-saved worktree path to a thread already in the store. Null clears the path. */
   applyThreadWorktreePath: (threadId: string, worktreePath: string | null) => void;
   applyThreadPullRequests: (threadId: string, prs: ThreadPullRequest[]) => void;
+  /** Stores one link's checks when the thread still holds that link at the result's generation. */
+  applyLinkChecks: (threadId: string, checks: LinkChecks) => void;
+  /** Stores every link's checks from one `github.checkStatus` read, with the same generation gate. */
+  applyThreadChecks: (result: ThreadChecks) => void;
   /** Remove a thread after server-authoritative automatic cleanup. */
   applyThreadDeleted: (threadId: string) => void;
   /** Record a thread's committed resume schedule, or its removal. */
@@ -1234,9 +1244,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       prUrlsByThreadId: Object.fromEntries(
         Object.entries(state.prUrlsByThreadId).filter(([id]) => id !== threadId),
       ) as Record<string, string>,
-      checksById: Object.fromEntries(
-        Object.entries(state.checksById).filter(([id]) => id !== threadId),
-      ) as typeof state.checksById,
+      linkChecks: withoutThreadChecks(state.linkChecks, threadId),
     }));
     if (didClearActiveThread) reconcileSelectedConversation();
   };
@@ -1267,7 +1275,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   branchTargetBranch: "",
   branchWorktreePath: "",
   prUrlsByThreadId: {},
-  checksById: {},
+  linkChecks: {},
 
   loadWorkspaces: async () => {
     set({ loading: true, error: null });
@@ -1376,9 +1384,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           deletedThreadIds.includes(state.activeThreadId)
             ? null
             : state.activeThreadId,
-        checksById: Object.fromEntries(
-          Object.entries(state.checksById).filter(([tid]) => !deletedIdSet.has(tid)),
-        ),
+        linkChecks: withoutThreadChecks(state.linkChecks, ...deletedIdSet),
       }));
       if (didClearActiveThread) reconcileSelectedConversation();
       // One batched Zustand set() for all threads instead of N sequential calls.
@@ -1871,16 +1877,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   },
 
   applyThreadPullRequests: (threadId, prs) => {
+    set((state) => ({
+      threads: state.threads.map((thread) => thread.id === threadId ? { ...thread, pull_requests: prs } : thread),
+      // An unlinked PR, or one relinked under a new generation, must not keep checks read for the old link.
+      linkChecks: retainLinkChecks(state.linkChecks, threadId, prs),
+    }));
+  },
+
+  applyLinkChecks: (threadId, checks) => {
     set((state) => {
-      const previous = state.threads.find((thread) => thread.id === threadId);
-      const checksById = { ...state.checksById };
-      if (rankPullRequests(previous?.pull_requests ?? [])[0]?.number !== rankPullRequests(prs)[0]?.number) {
-        delete checksById[threadId];
-      }
-      return {
-        threads: state.threads.map((thread) => thread.id === threadId ? { ...thread, pull_requests: prs } : thread),
-        checksById,
-      };
+      const thread = state.threads.find((candidate) => candidate.id === threadId);
+      if (!thread) return state;
+      const linkChecks = acceptLinkChecks(state.linkChecks, threadId, thread.pull_requests, checks);
+      return linkChecks === state.linkChecks ? state : { linkChecks };
+    });
+  },
+
+  applyThreadChecks: ({ threadId, links }) => {
+    set((state) => {
+      const thread = state.threads.find((candidate) => candidate.id === threadId);
+      if (!thread) return state;
+      const linkChecks = links.reduce(
+        (cache, entry) => acceptLinkChecks(cache, threadId, thread.pull_requests, entry),
+        state.linkChecks,
+      );
+      return linkChecks === state.linkChecks ? state : { linkChecks };
     });
   },
 
@@ -1936,9 +1957,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       prUrlsByThreadId: Object.fromEntries(
         Object.entries(state.prUrlsByThreadId).filter(([id]) => id !== threadId),
       ),
-      checksById: Object.fromEntries(
-        Object.entries(state.checksById).filter(([id]) => id !== threadId),
-      ) as typeof state.checksById,
+      linkChecks: withoutThreadChecks(state.linkChecks, threadId),
     }));
     if (didClearActiveThread) reconcileSelectedConversation();
     useThreadStore.getState().clearThreadState(threadId);
