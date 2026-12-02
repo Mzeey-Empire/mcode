@@ -10,11 +10,24 @@ export const CreateProjectFromFolderInputSchema = lazySchema(() => z.object({
 
 export type CreateProjectFromFolderInput = z.infer<ReturnType<typeof CreateProjectFromFolderInputSchema>>;
 
+/** Request to stop a live project move before publication begins. */
+export const CancelProjectMoveInputSchema = lazySchema(() => z.object({ operationId: z.string() }));
+
+/** Identifies the project move to cancel. */
+export type CancelProjectMoveInput = z.infer<ReturnType<typeof CancelProjectMoveInputSchema>>;
+
+/** Whether this request newly cancelled a live move. */
+export const CancelProjectMoveResultSchema = lazySchema(() => z.object({ cancelled: z.boolean() }));
+
+/** Result of requesting cancellation of a project move. */
+export type CancelProjectMoveResult = z.infer<ReturnType<typeof CancelProjectMoveResultSchema>>;
+
 /** Filesystem failure a client can explain without interpreting the raw error. */
 export const WorkspaceMoveFailureCauseSchema = lazySchema(() => z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("no-space"), drive: z.string() }),
   z.object({ kind: z.literal("in-use") }),
   z.object({ kind: z.literal("permission") }),
+  z.object({ kind: z.literal("cancelled") }),
   z.object({ kind: z.literal("other") }),
 ]));
 

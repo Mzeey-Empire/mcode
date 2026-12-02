@@ -9,6 +9,15 @@ void automaticSetupMethod;
 void unknownMethod;
 
 describe("workspace move WebSocket contracts", () => {
+  it("parses project move cancellation requests and results", () => {
+    const method = WS_METHODS()["thread.cancelProjectMove"];
+    expect(method.params.parse({ operationId: "move-1" })).toEqual({ operationId: "move-1" });
+    expect(method.params.safeParse({ operationId: 1 }).success).toBe(false);
+    expect(method.result.parse({ cancelled: true })).toEqual({ cancelled: true });
+    expect(method.result.parse({ cancelled: false })).toEqual({ cancelled: false });
+    expect(method.result.safeParse({ cancelled: "true" }).success).toBe(false);
+  });
+
   it.each([
     [{ status: "failed" }, { copy: null }],
     [{ status: "rollback-pending", markerPath: null }, { copyPath: "D:/projects/.mcode-copy-op-1" }],

@@ -1099,6 +1099,7 @@ export function createWsTransport(
     moveThreadToProject: (input) => rpc<ThreadMoveResult>("thread.moveToProject", input),
     readThreadMovePreflight: (threadId) => rpc<ThreadMovePreflight | null>("thread.moveToProjectPreflight", { threadId }),
     createProjectFromFolder: (input) => rpc<CreateProjectFromFolderResult>("thread.createProjectFromFolder", input),
+    cancelProjectMove: (input) => rpc<{ cancelled: boolean }>("thread.cancelProjectMove", input),
     readWorkspaceMoveStatus: (input) => rpc<WorkspaceMoveFrame | null>("workspace.move.status", input),
     updateThreadSettings: (threadId, settings) =>
       rpc<boolean>("thread.updateSettings", {

@@ -110,6 +110,8 @@ function leftoverText(lead: string, copy: WorkspaceMoveCopyLeftover | null): Fai
 
 function locationLine({ cause, copy }: RolledBackRun): FailureText {
   switch (cause.kind) {
+    case "cancelled":
+      return leftoverText("Copy cancelled. Your files are still in the old folder.", copy);
     case "no-space":
       return leftoverText(`${cause.drive} is full. Free up space on ${cause.drive}, or choose another location.`, copy);
     case "permission":
@@ -123,6 +125,7 @@ function locationLine({ cause, copy }: RolledBackRun): FailureText {
 }
 
 function folderLine(run: RolledBackRun): FailureText {
+  if (run.cause.kind === "cancelled") return leftoverText("Copy cancelled. Your files are still in the old folder.", run.copy);
   if (run.cause.kind === "in-use") return leftoverText("A file in the old folder is in use. Close any app using it, then try again.", run.copy);
   return { lead: "Your files are still in the old folder. Try again in a moment." };
 }

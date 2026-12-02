@@ -81,6 +81,7 @@ export function failureIsAboutLocation(failure: Extract<NewProjectRun, { kind: "
     case "other":
       return failure.copy !== null;
     case "in-use":
+    case "cancelled":
       return false;
     default:
       throw new Error(`Unhandled move failure cause: ${failure.cause satisfies never}`);

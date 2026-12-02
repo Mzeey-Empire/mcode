@@ -16,9 +16,10 @@ export async function copyWorkspaceFolder(input: {
   platform: NodeJS.Platform;
   sourceRoot: NodeFS.BigIntStats;
   openDestination?: typeof NodeFSPromises.open;
+  signal?: AbortSignal;
   progress(copied: number, total: number): Promise<void>;
 }): Promise<WorkspaceMoveCopyManifest> {
-  const { source, staging, moveId, platform, sourceRoot, openDestination = NodeFSPromises.open, progress } = input;
+  const { source, staging, moveId, platform, sourceRoot, openDestination = NodeFSPromises.open, progress, signal } = input;
   const marker = markerPath(source, moveId);
   await NodeFSPromises.copyFile(marker, markerPath(staging, moveId), NodeFS.constants.COPYFILE_EXCL);
   const entries = await scan(source, NodePath.basename(marker));
@@ -32,6 +33,7 @@ export async function copyWorkspaceFolder(input: {
   }
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   for (const { path, stat } of entries) {
+    signal?.throwIfAborted();
     const from = NodePath.join(source, path);
     const to = NodePath.join(staging, path);
     await assertRecordedParent(from);
@@ -45,7 +47,7 @@ export async function copyWorkspaceFolder(input: {
       const copy = await NodeFSPromises.lstat(to, { bigint: true });
       manifest.push({ kind: "link", path, inode: String(stat.ino), copyInode: String(copy.ino), target });
     } else {
-      const evidence = await copyFile({ from, to, stat, buffer, openDestination, addBytes });
+      const evidence = await copyFile({ from, to, stat, buffer, openDestination, addBytes, signal });
       await preserveMetadata(to, stat);
       manifest.push({ kind: "file", path, inode: String(stat.ino), ...evidence });
     }
@@ -98,8 +100,9 @@ async function copyFile(input: {
   buffer: Buffer;
   openDestination: typeof NodeFSPromises.open;
   addBytes(bytes: number): Promise<void>;
+  signal?: AbortSignal;
 }): Promise<{ size: number; hash: string; copyInode: string }> {
-  const { from, to, stat, buffer, openDestination, addBytes } = input;
+  const { from, to, stat, buffer, openDestination, addBytes, signal } = input;
   const source = await NodeFSPromises.open(from, READ_FLAGS);
   try {
     const identity = await source.stat({ bigint: true });
@@ -114,9 +117,11 @@ async function copyFile(input: {
         const { bytesRead } = await source.read(buffer, 0, length, null);
         if (bytesRead === 0) break;
         await destination.writeFile(buffer.subarray(0, bytesRead));
+        signal?.throwIfAborted();
         hash.update(buffer.subarray(0, bytesRead));
         size += bytesRead;
         await addBytes(bytesRead);
+        signal?.throwIfAborted();
       }
       const copy = await destination.stat({ bigint: true });
       return { size, hash: hash.digest("hex"), copyInode: String(copy.ino) };
