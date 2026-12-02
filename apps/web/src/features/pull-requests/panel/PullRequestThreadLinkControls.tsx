@@ -5,32 +5,8 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuGroup, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
-import { useToastStore } from "@/stores/toastStore";
-import { githubPullRequestUrl } from "../surfaces/PullRequestUnavailable";
-import { linkOutcomeLabel, linkOutcomeNotice } from "./pull-request-link-query";
 import { linkTabEntryId, parsePullRequestTabEntryId } from "./pull-request-tab-id";
-import { linkPullRequestToThread, unlinkPullRequestFromThread } from "./thread-link-actions";
-
-/** Why a link from a pull request's own tab did not happen, in two or three words and in full. */
-interface LinkRefusal {
-  readonly label: string;
-  readonly reason: string;
-}
-
-/** Links the tab's pull request as a manual link. Returns null when it is linked after the call, else why not. */
-async function linkFromTab(threadId: string, repository: string, number: number): Promise<LinkRefusal | null> {
-  try {
-    const result = await linkPullRequestToThread(threadId, githubPullRequestUrl(repository, number));
-    if (result.outcome === "linked" || result.outcome === "alreadyLinked") return null;
-    return { label: linkOutcomeLabel(result), reason: linkOutcomeNotice(result).text };
-  } catch (error) {
-    return { label: "Couldn’t link", reason: error instanceof Error && error.message ? error.message : "The server could not be reached." };
-  }
-}
-
-function showRefusal(number: number, refusal: LinkRefusal): void {
-  useToastStore.getState().show({ kind: "failed", title: `Couldn’t link #${number}`, meta: refusal.reason });
-}
+import { showLinkRefusal, tryLinkPullRequest, unlinkPullRequestFromThread, type LinkRefusal } from "./thread-link-actions";
 
 function useStoredLink(threadId: string, entryId: string): ThreadPullRequest | null {
   return (
@@ -45,7 +21,7 @@ function LinkToThreadButton({ threadId, repository, number }: { threadId: string
   const [refusal, setRefusal] = useState<LinkRefusal | null>(null);
   const link = async (): Promise<void> => {
     setPending(true);
-    const refused = await linkFromTab(threadId, repository, number);
+    const refused = await tryLinkPullRequest(threadId, repository, number);
     setRefusal(refused);
     setPending(false);
   };
@@ -96,8 +72,8 @@ function ThreadLinkMenuItems({
       label="Link to this thread"
       icon={<Link />}
       onClick={() =>
-        void linkFromTab(threadId, repository, number).then((refusal) => {
-          if (refusal) showRefusal(number, refusal);
+        void tryLinkPullRequest(threadId, repository, number).then((refusal) => {
+          if (refusal) showLinkRefusal(number, refusal);
         })
       }
     />
