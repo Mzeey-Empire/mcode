@@ -63,6 +63,12 @@ export const PULL_REQUEST_FILE_PAGE_MAX_LIMIT = 100;
 /** Maximum number of changed files GitHub exposes for one pull request. */
 export const PULL_REQUEST_FILE_MAX_COUNT = 3_000;
 
+/**
+ * Most changed files GitHub lists for a comparison of two commits. A list this long may be cut short, because
+ * GitHub gives the same answer for exactly this many files and for more.
+ */
+export const PULL_REQUEST_COMPARISON_FILE_LIMIT = 300;
+
 /** Default number of commits requested for one commit picker page. */
 export const PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT = 30;
 
@@ -587,6 +593,12 @@ export const PullRequestFilesRequestSchema = lazySchema(() =>
      * commit. The server rejects a value that differs from headOid.
      */
     commitOid: pullRequestOidSchema.optional(),
+    /**
+     * Set when the comparison is the net change between two commits of the pull request, such as Since your
+     * last review: baseOid and headOid are those commits and GitHub's own comparison lists the files. Never set
+     * together with commitOid.
+     */
+    range: z.literal(true).optional(),
   }),
 );
 
@@ -627,6 +639,8 @@ export const PullRequestPatchRequestSchema = lazySchema(() =>
     locator: pullRequestFileLocatorSchema,
     /** Set when the comparison is one commit; see {@link PullRequestFilesRequestSchema}. */
     commitOid: pullRequestOidSchema.optional(),
+    /** Set when the comparison is a net range; see {@link PullRequestFilesRequestSchema}. */
+    range: z.literal(true).optional(),
   }),
 );
 
@@ -832,6 +846,51 @@ export const PullRequestViewedFilesResultSchema = lazySchema(() =>
 /** Result of loading one page of the viewer's Viewed files. */
 export type PullRequestViewedFilesResult = z.infer<
   ReturnType<typeof PullRequestViewedFilesResultSchema>
+>;
+
+/** Request for the commit the viewer last reviewed, and what has been pushed since. */
+export const PullRequestSinceReviewRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    /** The head the viewer is looking at; an answer for another head is a conflict, never painted. */
+    headOid: pullRequestOidSchema,
+  }),
+);
+
+/** Request for the commit the viewer last reviewed, and what has been pushed since. */
+export type PullRequestSinceReviewRequest = z.infer<
+  ReturnType<typeof PullRequestSinceReviewRequestSchema>
+>;
+
+/** Result of reading the Since your last review comparison. */
+export const PullRequestSinceReviewResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      headOid: pullRequestOidSchema,
+      /**
+       * The comparison from the viewer's last submitted review to the head, or null when there is none to show:
+       * the viewer wrote the pull request, has no submitted review, the reviewed commit is no longer part of the
+       * pull request, or nothing was pushed after it.
+       */
+      baseline: z
+        .object({
+          oid: pullRequestOidSchema,
+          /** Commits after the baseline, counted by GitHub rather than from a capped list. */
+          commitCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+          /** Files the net comparison lists, at most {@link PULL_REQUEST_COMPARISON_FILE_LIMIT}. */
+          changedFiles: z.number().int().nonnegative().max(PULL_REQUEST_COMPARISON_FILE_LIMIT),
+        })
+        .nullable(),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of reading the Since your last review comparison. */
+export type PullRequestSinceReviewResult = z.infer<
+  ReturnType<typeof PullRequestSinceReviewResultSchema>
 >;
 
 /** Reasons a pull request read stopped before retaining every remote record. */
