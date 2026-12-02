@@ -1,6 +1,7 @@
 import type {
   FocusEvent as ReactFocusEvent,
   KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
   ReactElement,
   PointerEvent as ReactPointerEvent,
   ReactNode,
@@ -9,6 +10,7 @@ import type {
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Layers, Minus, MousePointer2, Plus, X } from "lucide-react";
 import type { SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
+import type { ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/ui/provider-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -19,6 +21,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { getKeybindingForCommand, keybindingKeycaps } from "@/lib/keybinding-manager";
+import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { isMac } from "@/lib/platform";
 import {
   PANEL_TAB_TYPES,
@@ -27,6 +30,7 @@ import {
   type PanelTabType,
 } from "@/lib/panel-tabs";
 import {
+  isGroupedTabInstance,
   isSubagentTabInstance,
   rightPanelOpenTools,
   type RightPanelTool,
@@ -116,7 +120,7 @@ function ReorderableRailItem({
   onClose,
 }: {
   instanceId: string;
-  lane: "tool" | "subagent";
+  lane: "tool" | "subagent" | "pull-request";
   children: ReactNode;
   onReorder: (instanceId: string, direction: -1 | 1) => void;
   onClose: (instanceId: string) => void;
@@ -158,9 +162,18 @@ function ReorderableRailItem({
     suppressClickRef.current = false;
   };
 
+  const closesWithBackspace = lane === "pull-request";
+  const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // Middle click closes an item tab, as in a browser; a tool only hides from its own exit.
+    if (event.button !== 1 || !closesWithBackspace) return;
+    event.preventDefault();
+    onClose(instanceId);
+  };
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     // The close × leaves the tab order so Tab moves from the tablist into the panel; Delete closes instead.
-    if (event.key === "Delete" && (event.target as HTMLElement).getAttribute("role") === "tab") {
+    const closeKey = event.key === "Delete" || (closesWithBackspace && event.key === "Backspace");
+    if (closeKey && (event.target as HTMLElement).getAttribute("role") === "tab") {
       event.preventDefault();
       onClose(instanceId);
       return;
@@ -180,6 +193,7 @@ function ReorderableRailItem({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onAuxClick={onAuxClick}
       onKeyDown={onKeyDown}
       onClickCapture={(event) => {
         if (!suppressClickRef.current) return;
@@ -344,6 +358,7 @@ function RailEntry({
   label,
   accessibleLabel,
   hideLabel,
+  closable = true,
   status,
   shortcut,
   active,
@@ -358,6 +373,8 @@ function RailEntry({
   label: string;
   accessibleLabel: string;
   hideLabel?: string;
+  /** False for an anchor tool that stays while its item tabs exist, so the entry shows no exit. */
+  closable?: boolean;
   status?: ReactNode;
   shortcut?: readonly string[];
   active: boolean;
@@ -397,7 +414,9 @@ function RailEntry({
         </Button>
       </RailTooltip>
       {/* A sibling button (not nested) so the markup stays valid and the exit is its own announced control. */}
-      <RailEntryExit label={hideLabel ?? `Close ${label}`} hides={hideLabel !== undefined} active={active} expanded={expanded} row={rowRef} onExit={onClose} />
+      {closable ? (
+        <RailEntryExit label={hideLabel ?? `Close ${label}`} hides={hideLabel !== undefined} active={active} expanded={expanded} row={rowRef} onExit={onClose} />
+      ) : null}
     </div>
   );
 }
@@ -485,6 +504,7 @@ function RailTab({
       label={label}
       accessibleLabel={railAccessibleLabel(id, label, changesCount, changesFresh)}
       hideLabel={meta.hideLabel}
+      closable={!meta.unclosable}
       status={<RailStatus id={id} active={active} expanded={expanded} changesCount={changesCount} changesFresh={changesFresh} />}
       shortcut={tabKeycaps(meta)}
       active={active}
@@ -539,6 +559,49 @@ function RailSubagentTab({
       }
       label={label}
       accessibleLabel={running ? `${label}, running` : label}
+      active={active}
+      focusable={focusable}
+      expanded={expanded}
+      onSelect={onSelect}
+      onClose={onClose}
+    />
+  );
+}
+
+/** What the rail needs to name one pull request tab: its title and where it stands. */
+export interface RailPullRequestEntry {
+  readonly label: string;
+  readonly state: ThreadPullRequestState;
+}
+
+function RailPullRequestTab({
+  instanceId,
+  entryId,
+  entry,
+  active,
+  focusable,
+  expanded,
+  onSelect,
+  onClose,
+}: {
+  instanceId: string;
+  entryId: string;
+  entry: RailPullRequestEntry | undefined;
+  active: boolean;
+  focusable: boolean;
+  expanded: boolean;
+  onSelect: () => void;
+  onClose: () => void;
+}) {
+  const label = entry?.label ?? entryId;
+  const { Icon, color } = getPullRequestStateVisual(entry?.state ?? "unresolved");
+  return (
+    <RailEntry
+      instanceId={instanceId}
+      domId={`pull-request:${entryId}`}
+      icon={<Icon size={RAIL_ICON_SIZE} className={color} />}
+      label={label}
+      accessibleLabel={label}
       active={active}
       focusable={focusable}
       expanded={expanded}
@@ -649,6 +712,8 @@ interface ActivityRailProps {
   readonly activeTabId: string | null;
   /** The thread's roster entries, which name and badge its subagent tabs. */
   readonly subagentEntries?: readonly SubagentRosterEntry[];
+  /** Names and states of the thread's open pull request tabs, by entry id. */
+  readonly pullRequestEntries?: ReadonlyMap<string, RailPullRequestEntry>;
   readonly scope: PanelScope;
   readonly changesCount: number;
   readonly changesFresh: boolean;
@@ -680,6 +745,7 @@ function RailTabInstances({
   tabInstances,
   activeTabId,
   subagentEntries,
+  pullRequestEntries,
   changesCount,
   changesFresh,
   browserActing,
@@ -692,6 +758,7 @@ function RailTabInstances({
   | "tabInstances"
   | "activeTabId"
   | "subagentEntries"
+  | "pullRequestEntries"
   | "changesCount"
   | "changesFresh"
   | "browserActing"
@@ -700,15 +767,31 @@ function RailTabInstances({
   | "onClose"
   | "onReorder"
 >) {
-  const firstSubagentId = tabInstances.find(isSubagentTabInstance)?.id;
+  // Each group opens behind its own divider.
+  const firstOfGroup = new Set<string>();
+  for (const type of ["subagent", "pull-request"] as const) {
+    const first = tabInstances.find((instance) => instance.type === type);
+    if (first) firstOfGroup.add(first.id);
+  }
   const rovingId = tabInstances.some((instance) => instance.id === activeTabId)
     ? activeTabId
     : tabInstances[0]?.id;
   return tabInstances.map((instance) => (
     <Fragment key={instance.id}>
-      {instance.id === firstSubagentId && <RailDivider />}
-      <ReorderableRailItem instanceId={instance.id} lane={isSubagentTabInstance(instance) ? "subagent" : "tool"} onReorder={onReorder} onClose={onClose}>
-        {isSubagentTabInstance(instance) ? (
+      {firstOfGroup.has(instance.id) && <RailDivider />}
+      <ReorderableRailItem instanceId={instance.id} lane={isGroupedTabInstance(instance) ? instance.type : "tool"} onReorder={onReorder} onClose={onClose}>
+        {instance.type === "pull-request" ? (
+          <RailPullRequestTab
+            instanceId={instance.id}
+            entryId={instance.entryId}
+            entry={pullRequestEntries?.get(instance.entryId)}
+            active={instance.id === activeTabId}
+            focusable={instance.id === rovingId}
+            expanded={expanded}
+            onSelect={() => onSelect(instance.id)}
+            onClose={() => onClose(instance.id)}
+          />
+        ) : isSubagentTabInstance(instance) ? (
           <RailSubagentTab
             instanceId={instance.id}
             entryId={instance.entryId}
@@ -763,6 +846,7 @@ function ActivityRailView({
   tabInstances,
   activeTabId,
   subagentEntries,
+  pullRequestEntries,
   scope,
   changesCount,
   changesFresh,
@@ -837,6 +921,7 @@ function ActivityRailView({
           tabInstances={tabInstances}
           activeTabId={activeTabId}
           subagentEntries={subagentEntries}
+          pullRequestEntries={pullRequestEntries}
           changesCount={changesCount}
           changesFresh={changesFresh}
           browserActing={browserActing}
@@ -867,6 +952,7 @@ export function ActivityRail({
   tabInstances,
   activeTabId,
   subagentEntries,
+  pullRequestEntries,
   scope,
   changesCount,
   changesFresh,
@@ -1004,6 +1090,7 @@ export function ActivityRail({
       tabInstances={tabInstances}
       activeTabId={activeTabId}
       subagentEntries={subagentEntries}
+      pullRequestEntries={pullRequestEntries}
       scope={scope}
       changesCount={changesCount}
       changesFresh={changesFresh}

@@ -733,6 +733,13 @@ export function App() {
         handler: () => summonTab("subagents"),
       }),
       registerCommand({
+        id: "pullRequests.toggle",
+        title: "Toggle Pull Requests Panel",
+        category: "View",
+        // Pull requests is thread-only; summonTab no-ops when there is no thread.
+        handler: () => summonTab("pull-requests"),
+      }),
+      registerCommand({
         id: "preview.toggle",
         title: "Toggle Preview Panel",
         category: "View",
