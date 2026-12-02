@@ -986,6 +986,8 @@ export const PullRequestDetailSchema = lazySchema(() =>
     url: pullRequestHttpUrlSchema,
     title: z.string().max(512),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
     author: PullRequestActorSchema().nullable(),
     state: PullRequestStateSchema(),
     readiness: PullRequestReadinessSchema(),
