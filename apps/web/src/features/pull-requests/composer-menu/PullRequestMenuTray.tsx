@@ -5,6 +5,7 @@ import { slashOptionId } from "@/components/chat/useSlashCommand";
 import { Button } from "@/components/ui/button";
 import { SlidingHighlight } from "@/components/ui/sliding-highlight";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import { PullRequestStateIcon } from "../tokens/PullRequestStateIcon";
 import { PULL_REQUEST_STATE_WORD } from "../tokens/pull-request-token-model";
 import type { PullRequestMenuItem, PullRequestMenuView } from "./pull-request-menu-model";
@@ -256,7 +257,8 @@ export function PullRequestMenuTray({
 
   const hasRows = view.kind === "list" && (view.linked.length > 0 || view.repository.length > 0);
   return (
-    <div data-pull-request-menu className={CAPSULE_DOCK_CLASS}>
+    // The prototype rounds this menu's top corners at 16px; the slash menu keeps the tray's 14px.
+    <div data-pull-request-menu className={cn(CAPSULE_DOCK_CLASS, "rounded-t-[16px]")}>
       {view.kind === "no-repository" ? (
         <Note icon={<TriangleAlert aria-hidden className="size-3.5 shrink-0" />}>No GitHub repository in this folder</Note>
       ) : (
