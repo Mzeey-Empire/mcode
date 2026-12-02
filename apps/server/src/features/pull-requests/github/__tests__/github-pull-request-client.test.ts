@@ -811,6 +811,64 @@ describe("GithubPullRequestClient", () => {
       });
     });
 
+    describe("withdrawing a review request through REST", () => {
+      const identity = { provider: "github" as const, repositoryNodeId: "R_repo", owner: "Mzeey Empire", repository: "mc/ode", number: 42 };
+      const input = { identity, pullRequestProviderNodeId: "PR_node", signal: base.signal };
+      const receipt = (reviewers: string[], teams: string[] = [], nodeId = "PR_node") => ({
+        node_id: nodeId,
+        requested_reviewers: reviewers.map((node_id) => ({ node_id })),
+        requested_teams: teams.map((node_id) => ({ node_id })),
+      });
+      const restRunner = (response: unknown, assertCall?: (args: readonly string[], body: unknown) => void) =>
+        vi.fn(async (args: readonly string[], options: { stdin?: string }) => {
+          assertCall?.(args, JSON.parse(options.stdin ?? "null"));
+          return { stdout: JSON.stringify(response), stderr: "" };
+        });
+      const failingRunner = (stderr: string) =>
+        vi.fn(async () => { throw Object.assign(new Error("Command failed"), { stdout: "", stderr, code: 1 }); });
+
+      it("sends a user's login, or a team's slug, in the body of an encoded DELETE", async () => {
+        const userRun = restRunner(receipt(["U_other"]), (args, body) => {
+          expect(args).toEqual([
+            "api", "--method", "DELETE", "repos/Mzeey%20Empire/mc%2Fode/pulls/42/requested_reviewers", "--input", "-",
+          ]);
+          expect(body).toEqual({ reviewers: ["ada"] });
+        });
+        await expect(new GithubPullRequestClient({ run: userRun }).removeReviewRequest({ ...input, reviewer: user })).resolves.toBeUndefined();
+
+        const teamRun = restRunner(receipt(["U_ada"]), (_args, body) => {
+          expect(body).toEqual({ reviewers: [], team_reviewers: ["core"] });
+        });
+        await expect(new GithubPullRequestClient({ run: teamRun }).removeReviewRequest({ ...input, reviewer: team })).resolves.toBeUndefined();
+        expect(userRun).toHaveBeenCalledTimes(1);
+        expect(teamRun).toHaveBeenCalledTimes(1);
+      });
+
+      it("refuses a receipt that still lists the reviewer or names another pull request", async () => {
+        for (const stale of [receipt(["U_ada"]), receipt(["U_other"], [], "PR_other")]) {
+          await expect(new GithubPullRequestClient({ run: restRunner(stale) }).removeReviewRequest({ ...input, reviewer: user }))
+            .rejects.toMatchObject({ outcome: "unknown" });
+        }
+        await expect(new GithubPullRequestClient({ run: restRunner(receipt([], ["T_core"])) }).removeReviewRequest({ ...input, reviewer: team }))
+          .rejects.toMatchObject({ outcome: "unknown" });
+        await expect(new GithubPullRequestClient({ run: restRunner({ message: "odd" }) }).removeReviewRequest({ ...input, reviewer: user }))
+          .rejects.toMatchObject({ outcome: "unknown" });
+      });
+
+      it("treats an HTTP 4xx answer as a definite refusal and anything else as an unknown outcome", async () => {
+        const withdraw = (stderr: string) =>
+          new GithubPullRequestClient({ run: failingRunner(stderr) }).removeReviewRequest({ ...input, reviewer: user });
+        await expect(withdraw("gh: Resource not accessible by integration (HTTP 403)"))
+          .rejects.toMatchObject({ outcome: "definite", code: "forbidden", failureKind: "permission" });
+        await expect(withdraw("gh: Validation Failed (HTTP 422)")).rejects.toMatchObject({ outcome: "definite", code: "invalid_input" });
+        await expect(withdraw("gh: Not Found (HTTP 404)")).rejects.toMatchObject({ outcome: "definite", code: "not_found" });
+        await expect(withdraw("gh: You have exceeded a secondary rate limit (HTTP 403)"))
+          .rejects.toMatchObject({ outcome: "definite", code: "rate_limited" });
+        await expect(withdraw("gh: Bad Gateway (HTTP 502)")).rejects.toMatchObject({ outcome: "unknown" });
+        await expect(withdraw("dial tcp: i/o timeout")).rejects.toMatchObject({ outcome: "unknown" });
+      });
+    });
+
     it("adds a label and refuses a receipt that does not carry it", async () => {
       const input = { ...base, labelProviderNodeId: "LA_ui" };
       const check = ({ variables }: { variables: { input: Record<string, unknown> } }) => {

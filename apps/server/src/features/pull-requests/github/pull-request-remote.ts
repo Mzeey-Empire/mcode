@@ -1,4 +1,4 @@
-import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent, PullRequestLabel, PullRequestReviewerTarget } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent, PullRequestLabel, PullRequestReviewerTarget, PullRequestWithdrawnReviewer } from "@mcode/contracts/pull-requests";
 
 /** Fixed remote query buckets used to load all inbox relationships without per-item requests. */
 export type PullRequestRemoteBucket = "authored" | "reviewRequested" | "reviewed";
@@ -398,6 +398,13 @@ export interface PullRequestRemoteMutationClient {
     pullRequestProviderNodeId: string;
     reviewer: PullRequestReviewerTarget;
     clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
+  /** Withdraw one pending review request, keeping the others. */
+  removeReviewRequest(input: {
+    identity: PullRequestIdentity;
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestWithdrawnReviewer;
     signal: AbortSignal;
   }): Promise<void>;
   addLabel(input: {

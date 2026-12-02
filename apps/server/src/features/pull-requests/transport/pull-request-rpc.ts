@@ -1,4 +1,4 @@
-import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRequestReviewRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -61,6 +61,7 @@ type PullRequestOperationMethod =
   | "pullRequest.reviewerCandidates"
   | "pullRequest.labelCandidates"
   | "pullRequest.requestReview"
+  | "pullRequest.removeReviewRequest"
   | "pullRequest.addLabel"
   | "pullRequest.removeLabel";
 
@@ -107,6 +108,7 @@ type PullRequestOperationParams = {
   "pullRequest.reviewerCandidates": PullRequestCandidatesRequest;
   "pullRequest.labelCandidates": PullRequestCandidatesRequest;
   "pullRequest.requestReview": PullRequestRequestReviewRequest;
+  "pullRequest.removeReviewRequest": PullRequestRemoveReviewRequestRequest;
   "pullRequest.addLabel": PullRequestAddLabelRequest;
   "pullRequest.removeLabel": PullRequestRemoveLabelRequest;
 };
@@ -203,6 +205,8 @@ const pullRequestOperationHandlers = {
     deps.pullRequestCandidateService.labelCandidates(operationParams<"pullRequest.labelCandidates">(params)),
   "pullRequest.requestReview": (deps, params) =>
     deps.pullRequestMutationService.requestReview(operationParams<"pullRequest.requestReview">(params)),
+  "pullRequest.removeReviewRequest": (deps, params) =>
+    deps.pullRequestMutationService.removeReviewRequest(operationParams<"pullRequest.removeReviewRequest">(params)),
   "pullRequest.addLabel": (deps, params) =>
     deps.pullRequestMutationService.addLabel(operationParams<"pullRequest.addLabel">(params)),
   "pullRequest.removeLabel": (deps, params) =>

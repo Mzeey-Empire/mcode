@@ -2380,6 +2380,9 @@ export const PullRequestWithdrawnReviewerSchema = lazySchema(() =>
   ]),
 );
 
+/** The user or team whose pending review request is withdrawn, named the way GitHub's REST write names it. */
+export type PullRequestWithdrawnReviewer = z.infer<ReturnType<typeof PullRequestWithdrawnReviewerSchema>>;
+
 /** Request to withdraw one pending review request from a pull request, keeping the others. */
 export const PullRequestRemoveReviewRequestRequestSchema = lazySchema(() =>
   z.object({

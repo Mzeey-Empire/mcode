@@ -4,6 +4,7 @@ import {
   PULL_REQUEST_REVIEWER_CANDIDATES_MAX,
   type PullRequestLabel,
   type PullRequestReviewerTarget,
+  type PullRequestWithdrawnReviewer,
 } from "@mcode/contracts/pull-requests";
 import { normalizeGithubReviewerTarget } from "./github-pull-request-detail-normalizers.js";
 
@@ -156,6 +157,30 @@ export const requestReviewsReceiptSchema = z.object({
         .max(CANDIDATE_PAGE_SIZE),
     }),
   }),
+});
+
+/**
+ * Body of GitHub's REST `DELETE .../requested_reviewers`. GraphQL has no mutation that removes one review
+ * request, so withdrawal goes through REST, which names a user by login and a team by slug. `reviewers` is
+ * required even when only a team is withdrawn.
+ */
+export function removeReviewRequestBody(reviewer: PullRequestWithdrawnReviewer): {
+  reviewers: string[];
+  team_reviewers?: string[];
+} {
+  return reviewer.kind === "user"
+    ? { reviewers: [reviewer.actor.login] }
+    : { reviewers: [], team_reviewers: [reviewer.slug] };
+}
+
+/** Upper bound on the requests REST lists back, far above the 100 GraphQL reads, so a large list is not misread. */
+const REST_REVIEW_REQUESTS_MAX = 1_000;
+
+/** What the REST withdrawal returns: the pull request, with every user and team still asked to review. */
+export const removeReviewRequestReceiptSchema = z.object({
+  node_id: z.string().min(1).max(256),
+  requested_reviewers: z.array(z.object({ node_id: z.string().min(1).max(256) })).max(REST_REVIEW_REQUESTS_MAX),
+  requested_teams: z.array(z.object({ node_id: z.string().min(1).max(256) })).max(REST_REVIEW_REQUESTS_MAX),
 });
 
 /** What the label writes return: the pull request and every label it now carries. */

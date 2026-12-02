@@ -512,29 +512,51 @@ describe("pull request WebSocket routing", () => {
     const label = { providerNodeId: "LA_ui", name: "ui" };
     const reviewer = { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core" };
     const requestReview = vi.fn().mockResolvedValue({ ok: true, effect: "requestReview", idempotencyKey, reviewer });
+    const removeReviewRequest = vi.fn().mockResolvedValue({ ok: true, effect: "removeReviewRequest", idempotencyKey, reviewer });
     const addLabel = vi.fn().mockResolvedValue({ ok: true, effect: "addLabel", idempotencyKey, label });
     const removeLabel = vi.fn().mockResolvedValue({ ok: true, effect: "removeLabel", idempotencyKey, label });
     const reviewerCandidates = vi.fn().mockResolvedValue({ ok: true, candidates: [], teamsOmitted: false, fetchedAt: "2026-07-12T12:00:00.000Z" });
     const labelCandidates = vi.fn().mockResolvedValue({ ok: true, labels: [label], fetchedAt: "2026-07-12T12:00:00.000Z" });
     const deps = {
-      pullRequestMutationService: { requestReview, addLabel, removeLabel },
+      pullRequestMutationService: { requestReview, removeReviewRequest, addLabel, removeLabel },
       pullRequestCandidateService: { reviewerCandidates, labelCandidates },
     } as unknown as RouterDeps;
     const send = (method: string, params: unknown) =>
       routeMessage(JSON.stringify({ id: method, method, params }), deps, { client: {} as WebSocket });
 
     await send("pullRequest.requestReview", { ...common, reviewer });
+    await send("pullRequest.removeReviewRequest", { ...common, reviewer });
     await send("pullRequest.addLabel", { ...common, label });
     await send("pullRequest.removeLabel", { ...common, label });
     const labelsResponse = await send("pullRequest.labelCandidates", { identity });
     await send("pullRequest.reviewerCandidates", { identity });
 
     expect(requestReview).toHaveBeenCalledWith(expect.objectContaining({ reviewer }));
+    expect(removeReviewRequest).toHaveBeenCalledWith(expect.objectContaining({ reviewer }));
     expect(addLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
     expect(removeLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
     expect(labelCandidates).toHaveBeenCalledWith({ identity });
     expect(reviewerCandidates).toHaveBeenCalledWith({ identity });
     expect(labelsResponse).toMatchObject({ result: { ok: true, labels: [label] } });
+  });
+
+  it("rejects a withdrawal whose login or slug breaks GitHub's character rules before any service runs", async () => {
+    const removeReviewRequest = vi.fn();
+    const deps = { pullRequestMutationService: { removeReviewRequest } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "bad",
+      method: "pullRequest.removeReviewRequest",
+      params: {
+        identity: { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+        reviewer: { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core/../admin" },
+      },
+    }), deps, { client: {} as WebSocket });
+
+    expect(removeReviewRequest).not.toHaveBeenCalled();
+    expect(response).toHaveProperty("error");
   });
 
   it("rejects a review request that names neither a user nor a team before any service runs", async () => {
