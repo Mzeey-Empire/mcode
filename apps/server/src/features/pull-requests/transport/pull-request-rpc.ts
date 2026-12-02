@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -50,7 +50,9 @@ type PullRequestOperationMethod =
   | "pullRequest.reopen"
   | "pullRequest.setThreadResolved"
   | "pullRequest.replyToThread"
-  | "pullRequest.merge";
+  | "pullRequest.merge"
+  | "pullRequest.enableAutoMerge"
+  | "pullRequest.disableAutoMerge";
 
 type PullRequestRpcMethod = GithubPullRequestMethod | PullRequestOperationMethod;
 
@@ -85,6 +87,8 @@ type PullRequestOperationParams = {
   "pullRequest.setThreadResolved": PullRequestSetThreadResolvedRequest;
   "pullRequest.replyToThread": PullRequestReplyToThreadRequest;
   "pullRequest.merge": PullRequestMergeRequest;
+  "pullRequest.enableAutoMerge": PullRequestEnableAutoMergeRequest;
+  "pullRequest.disableAutoMerge": PullRequestDisableAutoMergeRequest;
 };
 
 type PullRequestOperationHandler = (
@@ -159,6 +163,10 @@ const pullRequestOperationHandlers = {
     ),
   "pullRequest.merge": (deps, params) =>
     deps.pullRequestMutationService.merge(operationParams<"pullRequest.merge">(params)),
+  "pullRequest.enableAutoMerge": (deps, params) =>
+    deps.pullRequestMutationService.enableAutoMerge(operationParams<"pullRequest.enableAutoMerge">(params)),
+  "pullRequest.disableAutoMerge": (deps, params) =>
+    deps.pullRequestMutationService.disableAutoMerge(operationParams<"pullRequest.disableAutoMerge">(params)),
 } satisfies Record<PullRequestOperationMethod, PullRequestOperationHandler>;
 
 /** Reopen on GitHub, then show the reopened state on the thread's stored link without waiting for a poll. */
