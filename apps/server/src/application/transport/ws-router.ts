@@ -62,6 +62,7 @@ import { HandoffBudgetExhaustedError } from "../../features/handoff/v2/index.js"
 import type {
   GithubService,
   PullRequestMutationService,
+  PullRequestCandidateService,
   PrDraftService,
   PullRequestService,
   ReviewWorktreeService,
@@ -369,6 +370,8 @@ export interface RouterDeps {
   pullRequestService: PullRequestService;
   /** Executes explicit GitHub pull request writes after fresh preflight. */
   pullRequestMutationService: PullRequestMutationService;
+  /** Reads the reviewer and label candidates behind the pull request Summary menus. */
+  pullRequestCandidateService: PullRequestCandidateService;
   /** Creates and restores local Review worktrees linked to pull requests. */
   reviewWorktreeService: ReviewWorktreeService;
   /** Durable paired external MCP authority management. */

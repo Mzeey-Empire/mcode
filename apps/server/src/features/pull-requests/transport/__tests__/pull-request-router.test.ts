@@ -502,6 +502,59 @@ describe("pull request WebSocket routing", () => {
     expect(disableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({ identity }));
   });
 
+  it("routes the reviewer and label writes and candidate reads to their services", async () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+    const expected = {
+      providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40),
+    };
+    const idempotencyKey = "11111111-1111-4111-8111-111111111111";
+    const common = { identity, expected, idempotencyKey };
+    const label = { providerNodeId: "LA_ui", name: "ui" };
+    const reviewer = { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core" };
+    const requestReview = vi.fn().mockResolvedValue({ ok: true, effect: "requestReview", idempotencyKey, reviewer });
+    const addLabel = vi.fn().mockResolvedValue({ ok: true, effect: "addLabel", idempotencyKey, label });
+    const removeLabel = vi.fn().mockResolvedValue({ ok: true, effect: "removeLabel", idempotencyKey, label });
+    const reviewerCandidates = vi.fn().mockResolvedValue({ ok: true, candidates: [], teamsOmitted: false, fetchedAt: "2026-07-12T12:00:00.000Z" });
+    const labelCandidates = vi.fn().mockResolvedValue({ ok: true, labels: [label], fetchedAt: "2026-07-12T12:00:00.000Z" });
+    const deps = {
+      pullRequestMutationService: { requestReview, addLabel, removeLabel },
+      pullRequestCandidateService: { reviewerCandidates, labelCandidates },
+    } as unknown as RouterDeps;
+    const send = (method: string, params: unknown) =>
+      routeMessage(JSON.stringify({ id: method, method, params }), deps, { client: {} as WebSocket });
+
+    await send("pullRequest.requestReview", { ...common, reviewer });
+    await send("pullRequest.addLabel", { ...common, label });
+    await send("pullRequest.removeLabel", { ...common, label });
+    const labelsResponse = await send("pullRequest.labelCandidates", { identity });
+    await send("pullRequest.reviewerCandidates", { identity });
+
+    expect(requestReview).toHaveBeenCalledWith(expect.objectContaining({ reviewer }));
+    expect(addLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
+    expect(removeLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
+    expect(labelCandidates).toHaveBeenCalledWith({ identity });
+    expect(reviewerCandidates).toHaveBeenCalledWith({ identity });
+    expect(labelsResponse).toMatchObject({ result: { ok: true, labels: [label] } });
+  });
+
+  it("rejects a review request that names neither a user nor a team before any service runs", async () => {
+    const requestReview = vi.fn();
+    const deps = { pullRequestMutationService: { requestReview } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "bad",
+      method: "pullRequest.requestReview",
+      params: {
+        identity: { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      },
+    }), deps, { client: {} as WebSocket });
+
+    expect(requestReview).not.toHaveBeenCalled();
+    expect(response).toHaveProperty("error");
+  });
+
   it("routes resolve through the requesting connection and returns the failed lookup as data", async () => {
     const connection = {} as WebSocket;
     const resolve = vi.fn().mockResolvedValue({

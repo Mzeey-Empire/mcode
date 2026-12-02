@@ -1,4 +1,4 @@
-import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent, PullRequestLabel, PullRequestReviewerTarget } from "@mcode/contracts/pull-requests";
 
 /** Fixed remote query buckets used to load all inbox relationships without per-item requests. */
 export type PullRequestRemoteBucket = "authored" | "reviewRequested" | "reviewed";
@@ -393,6 +393,38 @@ export interface PullRequestRemoteMutationClient {
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<PullRequestRemoteMergeReceipt | null>;
+  /** Ask one more user or team for review, keeping the reviewers already requested. */
+  requestReview(input: {
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestReviewerTarget;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
+  addLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
+  removeLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
+}
+
+/** Reads behind the Summary menus that ask someone to review and put labels on a pull request. */
+export interface PullRequestRemoteCandidateClient {
+  getViewer(signal: AbortSignal): Promise<PullRequestViewerContext>;
+  /** The repository's first assignable users, and its organization teams when `includeTeams` is set. */
+  listReviewerCandidates(input: {
+    identity: PullRequestIdentity;
+    includeTeams: boolean;
+    signal: AbortSignal;
+  }): Promise<PullRequestReviewerTarget[]>;
+  /** The repository's first labels. */
+  listLabelCandidates(input: { identity: PullRequestIdentity; signal: AbortSignal }): Promise<PullRequestLabel[]>;
 }
 
 /** Provider adapter used by the pull request read service. */

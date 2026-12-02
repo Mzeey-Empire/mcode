@@ -145,6 +145,9 @@ function fakeService(options: {
     oid: "c".repeat(40),
     url: "https://github.com/Mzeey-Empire/mcode/commit/cccc",
   }));
+  const requestReview = vi.fn(async () => undefined);
+  const addLabel = vi.fn(async () => undefined);
+  const removeLabel = vi.fn(async () => undefined);
   const client = {
     getViewer,
     preflightMutation,
@@ -162,6 +165,9 @@ function fakeService(options: {
     enableAutoMerge,
     disableAutoMerge,
     merge,
+    requestReview,
+    addLabel,
+    removeLabel,
   } as unknown as PullRequestRemoteClient & PullRequestRemoteMutationClient;
   const invalidateAfterMutation = vi.fn();
   const readService = { invalidateAfterMutation } as unknown as PullRequestService;
@@ -188,6 +194,9 @@ function fakeService(options: {
     enableAutoMerge,
     disableAutoMerge,
     merge,
+    requestReview,
+    addLabel,
+    removeLabel,
     invalidateAfterMutation,
   };
 }
@@ -866,6 +875,105 @@ describe("PullRequestMutationService", () => {
         ok: false, error: { conflictReason: "permission_changed" },
       });
       expect(denied.disableAutoMerge).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reviewers and labels", () => {
+    const reviewer = {
+      kind: "user" as const,
+      actor: { providerNodeId: "U_ada", login: "ada", avatarUrl: null, profileUrl: null },
+    };
+    const team = { kind: "team" as const, providerNodeId: "T_core", organization: "acme", slug: "core" };
+    const label = { providerNodeId: "LA_ui", name: "ui" };
+    const reviewRequest = { identity, idempotencyKey: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", expected, reviewer };
+    const addRequest = { identity, idempotencyKey: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", expected, label };
+    const removeRequest = { identity, idempotencyKey: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", expected, label };
+
+    it("requests a user or a team on the confirmed pull request and drops cached reads", async () => {
+      const fake = fakeService();
+
+      expect(await fake.service.requestReview(reviewRequest)).toMatchObject({ ok: true, effect: "requestReview", reviewer });
+      expect(await fake.service.requestReview({
+        ...reviewRequest, idempotencyKey: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", reviewer: team,
+      })).toMatchObject({ ok: true, reviewer: team });
+
+      expect(fake.requestReview).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        pullRequestProviderNodeId: "PR_node", reviewer,
+      }));
+      expect(fake.requestReview).toHaveBeenNthCalledWith(2, expect.objectContaining({ reviewer: team }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a review request on a closed or merged pull request without calling GitHub", async () => {
+      for (const state of ["closed", "merged"] as const) {
+        const snapshot = { ...expected, state };
+        const fake = fakeService({ preflight: preflight({ snapshot }) });
+        expect(await fake.service.requestReview({ ...reviewRequest, expected: snapshot })).toMatchObject({
+          ok: false, error: { conflictReason: "state_changed" },
+        });
+        expect(fake.requestReview).not.toHaveBeenCalled();
+      }
+    });
+
+    it("adds and removes a label by node id, including on a merged pull request", async () => {
+      const merged = { ...expected, state: "merged" as const };
+      const fake = fakeService({ preflight: preflight({ snapshot: merged }) });
+
+      expect(await fake.service.addLabel({ ...addRequest, expected: merged })).toMatchObject({ ok: true, effect: "addLabel", label });
+      expect(await fake.service.removeLabel({ ...removeRequest, expected: merged })).toMatchObject({ ok: true, effect: "removeLabel", label });
+
+      expect(fake.addLabel).toHaveBeenCalledWith(expect.objectContaining({
+        pullRequestProviderNodeId: "PR_node", labelProviderNodeId: "LA_ui",
+      }));
+      expect(fake.removeLabel).toHaveBeenCalledWith(expect.objectContaining({ labelProviderNodeId: "LA_ui" }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses all three writes when the viewer has lost access to the repository", async () => {
+      const fake = fakeService({ preflight: preflight({ viewerPermission: null }) });
+
+      for (const result of [
+        await fake.service.requestReview(reviewRequest),
+        await fake.service.addLabel(addRequest),
+        await fake.service.removeLabel(removeRequest),
+      ]) {
+        expect(result).toMatchObject({ ok: false, error: { conflictReason: "permission_changed" } });
+      }
+      expect(fake.requestReview).not.toHaveBeenCalled();
+      expect(fake.addLabel).not.toHaveBeenCalled();
+      expect(fake.removeLabel).not.toHaveBeenCalled();
+    });
+
+    it("blocks a write whose snapshot went stale before dispatch", async () => {
+      const fake = fakeService({ preflight: preflight({ snapshot: { ...expected, headOid: "d".repeat(40) } }) });
+
+      expect(await fake.service.addLabel(addRequest)).toMatchObject({ ok: false, error: { conflictReason: "head_changed" } });
+      expect(fake.addLabel).not.toHaveBeenCalled();
+    });
+
+    it("reports a refused write as a failure, never as success, and leaves the cache alone", async () => {
+      const fake = fakeService();
+      const refusal = () => new GithubPullRequestMutationClientError("forbidden", "Not allowed.", "definite", "permission");
+      fake.requestReview.mockRejectedValueOnce(refusal());
+      fake.addLabel.mockRejectedValueOnce(refusal());
+      fake.removeLabel.mockRejectedValueOnce(refusal());
+
+      expect(await fake.service.requestReview(reviewRequest)).toMatchObject({ ok: false });
+      expect(await fake.service.addLabel(addRequest)).toMatchObject({ ok: false });
+      expect(await fake.service.removeLabel(removeRequest)).toMatchObject({ ok: false });
+      expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
+
+    it("retains an unconfirmed write as unknown and replays it instead of writing twice", async () => {
+      const fake = fakeService();
+      fake.addLabel.mockRejectedValue(new GithubPullRequestMutationClientError("remote_unavailable", "Unknown", "unknown", "other"));
+
+      const first = await fake.service.addLabel(addRequest);
+      const replay = await fake.service.addLabel(addRequest);
+
+      expect(first).toMatchObject({ ok: false, error: { conflictReason: "outcome_unknown" } });
+      expect(replay).toEqual(first);
+      expect(fake.addLabel).toHaveBeenCalledTimes(1);
     });
   });
 
