@@ -95,9 +95,9 @@ function PullRequestRow({
         data-pull-request-row={entryId}
         onClick={() => onOpen(entryId)}
         style={row.depth > 0 ? { paddingInlineStart: `calc(var(--spacing) * 2.5 + ${row.depth * 2}rem)` } : undefined}
-        className="h-auto min-h-13 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 py-2 text-left"
+        className="h-auto min-h-13 w-full min-w-0 justify-start gap-1.5 rounded-lg border-0 py-1.5 pr-2.5 pl-1 text-left font-normal"
       >
-        <span className="grid size-5 shrink-0 place-items-center self-start">
+        <span className="grid h-5 w-7 shrink-0 place-items-center self-start">
           <Icon aria-hidden className={cn("size-4", color)} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
