@@ -29,6 +29,7 @@ import {
   selectPullRequestCodeView,
 } from "@/features/pull-requests/state/pull-request-code-selectors";
 import {
+  getPullRequestCodeSnapshotKey,
   getPullRequestPatchKey,
   usePullRequestCodeStore,
   type PullRequestCodeStoreState,
@@ -42,6 +43,7 @@ import { SHEET_MOUNT_FADE_CLASS, SHEET_SURFACE_CLASS } from "@/components/ui/ove
 import { useShallow } from "zustand/shallow";
 import { PullRequestChangedFilesPane } from "./PullRequestChangedFilesPane";
 import { PullRequestDiffViewport } from "./PullRequestDiffViewport";
+import { type PullRequestCodeRevealRequest, usePullRequestCodeReveal } from "./usePullRequestCodeReveal";
 
 const FILES_PANEL_MIN_WIDTH = 280;
 const FILES_PANEL_DEFAULT_WIDTH = 360;
@@ -211,6 +213,8 @@ export interface PullRequestCodeProps {
   isNarrow: boolean;
   transport?: PullRequestTransport;
   detail: PullRequestDetail;
+  /** A file another tab asked Code to show, such as a Timeline line comment's file. */
+  reveal?: PullRequestCodeRevealRequest;
 }
 
 function boundedFilesMessage(marker: PullRequestBoundedDataMarker): string {
@@ -833,6 +837,7 @@ export function PullRequestCode({
   isNarrow,
   transport,
   detail,
+  reveal,
 }: PullRequestCodeProps) {
   const viewerNodeId = usePullRequestStore(
     (state) => state.viewer?.providerNodeId ?? null,
@@ -912,6 +917,16 @@ export function PullRequestCode({
     }
     void usePullRequestCodeStore.getState().ensurePatch(file, transport);
   };
+
+  usePullRequestCodeReveal({
+    request: reveal,
+    snapshotReady:
+      viewerNodeId !== null &&
+      code.snapshotKey === getPullRequestCodeSnapshotKey(viewerNodeId, snapshotIdentity, baseOid, headOid),
+    filePaths: useMemo(() => code.files.map((file) => file.path), [code.files]),
+    filesSettled: code.filesLane?.status === "ready" || code.filesLane?.status === "error",
+    activateFile,
+  });
 
   const updateFileQuery = useCallback(
     (query: typeof view.query): void => {
