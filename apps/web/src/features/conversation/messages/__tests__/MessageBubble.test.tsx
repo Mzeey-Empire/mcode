@@ -315,6 +315,22 @@ describe("MessageBubble copy", () => {
 });
 
 describe("MessageBubble user messages", () => {
+  it.each([
+    ["checks-passed", "Checks passed on #412"], ["changes-requested", "Changes requested on #412"],
+    ["review", "New review on #412"], ["comment", "New comment on #412"],
+    ["conflicted", "#412 has conflicts"], ["closed", "#412 closed"],
+    ["watch-ended", "Stopped watching #412: checks stalled"], ["checks-failed", "lint and build failed on #412"],
+  ] as const)("renders the %s timeline note without exposing its prompt", (changeKind, text) => {
+    const view = render(<MessageBubble message={createMockMessage({ role: "user", content: "private provider prompt",
+      systemNotice: { kind: "delegated-task", presentation: "timeline" },
+      pullRequestWake: [{ number: 412, repository: "o/r", watchInstance: "instance", changeKind,
+        failedCheckCount: 2, failedCheckNames: ["lint", "build"], endReason: changeKind === "watch-ended" ? "checks-stalled" : null }],
+    })} />);
+    expect(view.getByRole("note")).toHaveTextContent(text);
+    expect(view.getByRole("link", { name: "#412" })).toBeVisible();
+    expect(view.queryByText("private provider prompt")).toBeNull();
+    expect(view.queryByText("Prompt")).toBeNull();
+  });
   it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", (mixed) => {
     const message = createMockMessage({
       role: "user", content: "private wake prompt",
@@ -325,7 +341,8 @@ describe("MessageBubble user messages", () => {
         failedCheckCount: 19, failedCheckNames: ["lint"], endReason: null }],
     });
     const view = render(<MessageBubble message={message} />);
-    expect(view.getByText("19 checks failed on #412")).toBeVisible();
+    expect(view.getAllByRole("note").at(-1)).toHaveTextContent("Error: 19 checks failed on #412");
+    expect(view.getByRole("link", { name: "#412" })).toHaveAttribute("href", "https://github.com/o/r/pull/412");
     expect(view.queryByText("Prompt")).toBeNull();
     expect(view.queryByText("private wake prompt")).toBeNull();
     if (mixed) expect(view.getByText("Implementation")).toBeVisible();
