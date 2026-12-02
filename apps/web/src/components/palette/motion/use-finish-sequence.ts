@@ -75,9 +75,14 @@ async function crossWords(panel: HTMLElement, words: readonly WordChange[], chan
   ending();
 }
 
-/** The palette fades out and shrinks a little, then it is gone. */
+/**
+ * The palette's contents fade out, then its empty surface fades and shrinks a little, then it is gone. The surface
+ * lets what is behind it show as it fades, so it must not carry text of its own by then.
+ */
 async function closePanel(panel: HTMLElement, tokens: MotionTokens, reduced: boolean): Promise<void> {
   panel.inert = true;
+  const contents = [...panel.children].map((child) => play(child, [{ opacity: 1 }, { opacity: 0 }], exitMs(tokens), tokens, { fill: "forwards" }));
+  await allSettled(contents);
   const closing = reduced ? play(panel, [{ opacity: 1 }, { opacity: 0 }], tokens.fast, tokens, { fill: "forwards" }) : play(panel, [{ opacity: 1, scale: "1" }, { opacity: 0, scale: "0.98" }], tokens.standard, tokens, { fill: "forwards" });
   await allSettled([closing]);
 }
