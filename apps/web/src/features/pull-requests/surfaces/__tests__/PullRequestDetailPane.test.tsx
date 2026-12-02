@@ -208,6 +208,9 @@ function commentMutations(postComment: PullRequestMutationTransport["postComment
     merge: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
   };
 }
 
