@@ -6,7 +6,6 @@ import {
   isPreviewableUrl,
   isEmptyPreviewTabUrl,
   openUrlInPreview,
-  openGitHubUrl,
   openActionPreview,
 } from "../open-url-in-preview";
 import { usePreviewFocusStore } from "../../state/previewFocusStore";
@@ -350,71 +349,6 @@ describe("openUrlInPreview", () => {
     expect(setPreviewUrlForThread).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(mockOpenExternalUrl).toHaveBeenCalledWith("https://example.com/next");
-  });
-});
-
-describe("openGitHubUrl", () => {
-  let mockOpenExternal: ReturnType<typeof vi.fn>;
-
-  beforeEach(() => {
-    mockOpenExternal = vi.fn();
-    window.desktopBridge = {
-      openExternalUrl: mockOpenExternal,
-      preview: {
-        tabs: {
-          open: vi.fn().mockResolvedValue({ ok: true, data: {} }),
-          list: mockTabList("https://github.com/org/repo/pull/1"),
-        },
-        navigate: vi.fn().mockResolvedValue({ ok: true }),
-        resolveNavigation: vi.fn(async (url: string) => ({ ok: true, url })),
-      },
-    } as unknown as typeof window.desktopBridge;
-
-    useDiffStore.setState({
-      showRightPanel: vi.fn(),
-      setRightPanelTab: vi.fn(),
-      setPreviewUrlForThread: vi.fn(),
-    } as Partial<ReturnType<typeof useDiffStore.getState>>);
-
-    useWorkspaceStore.setState({ activeThreadId: "thread-1", workspaces: [], activeWorkspaceId: null });
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    delete (window as unknown as Record<string, unknown>).desktopBridge;
-  });
-
-  it("opens in system browser on plain click", () => {
-    openGitHubUrl("https://github.com/org/repo/pull/1", "thread-1");
-    expect(mockOpenExternal).toHaveBeenCalledWith("https://github.com/org/repo/pull/1");
-  });
-
-  it("falls back to window.open when desktopBridge is missing on plain click", () => {
-    delete (window as unknown as Record<string, unknown>).desktopBridge;
-    const mockOpen = vi.fn();
-    vi.stubGlobal("open", mockOpen);
-
-    openGitHubUrl("https://github.com/org/repo/pull/1", "thread-1");
-
-    expect(mockOpen).toHaveBeenCalledWith(
-      "https://github.com/org/repo/pull/1",
-      "_blank",
-      "noopener,noreferrer",
-    );
-    vi.unstubAllGlobals();
-  });
-
-  it("opens in preview on ctrl+click", async () => {
-    const mockOpen = vi.mocked(window.desktopBridge!.preview!.tabs!.open);
-    openGitHubUrl(
-      "https://github.com/org/repo/pull/1",
-      "thread-1",
-      { ctrlKey: true, metaKey: false },
-    );
-    await vi.runAllTimersAsync();
-    expect(mockOpenExternal).not.toHaveBeenCalled();
-    expect(mockOpen).toHaveBeenCalled();
   });
 });
 

@@ -65,7 +65,6 @@ export {
   isEmptyPreviewTabUrl,
   isModifierClick,
   isPreviewableUrl,
-  openGitHubUrl,
   openUrlInPreview,
 } from "./navigation/open-url-in-preview";
 export type { OpenUrlInPreviewOptions } from "./navigation/open-url-in-preview";
