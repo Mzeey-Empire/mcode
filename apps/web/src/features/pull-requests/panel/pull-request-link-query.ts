@@ -69,11 +69,11 @@ const STATE_ORDER: Record<PullRequestTarget["state"], number> = { open: 0, draft
 const MAX_SUGGESTIONS = 5;
 
 /** The suggestions to show: open before draft before merged before closed, in the order GitHub gave within a state. */
-export function orderSuggestions(targets: readonly PullRequestTarget[]): PullRequestTarget[] {
+export function orderSuggestions(targets: readonly PullRequestTarget[], limit = MAX_SUGGESTIONS): PullRequestTarget[] {
   return targets
     .map((target, index) => ({ target, index }))
     .sort((a, b) => STATE_ORDER[a.target.state] - STATE_ORDER[b.target.state] || a.index - b.index)
-    .slice(0, MAX_SUGGESTIONS)
+    .slice(0, limit)
     .map(({ target }) => target);
 }
 
