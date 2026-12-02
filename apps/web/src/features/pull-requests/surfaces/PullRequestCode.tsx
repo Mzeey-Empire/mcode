@@ -694,6 +694,18 @@ function viewedProgress(
   return { totalFiles, viewedCount: Math.min(totalFiles, countViewedFiles(files, viewed, wholePullRequest)) };
 }
 
+/** The oids the snapshot compares: a commit against its parent, the head against the reviewed commit, or the whole pull request. */
+function comparisonOids(
+  commit: PullRequestCommit | null,
+  sinceReview: PullRequestSinceReviewBaseline | null,
+  baseOid: string,
+  headOid: string,
+): { baseOid: string; headOid: string; commitOid: string | null; narrowed: boolean } {
+  if (commit) return { baseOid: commit.parentOid, headOid: commit.oid, commitOid: commit.oid, narrowed: true };
+  if (sinceReview) return { baseOid: sinceReview.oid, headOid, commitOid: null, narrowed: true };
+  return { baseOid, headOid, commitOid: null, narrowed: false };
+}
+
 function threadCountsByPath(threads: readonly PullRequestReviewThread[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const thread of threads) counts[thread.path] = (counts[thread.path] ?? 0) + 1;
@@ -924,10 +936,12 @@ export function PullRequestCode({
     transport,
   );
 
-  const comparisonBaseOid = commit ? commit.parentOid : sinceReview ? sinceReview.oid : baseOid;
-  const comparisonHeadOid = commit ? commit.oid : headOid;
-  const commitOid = commit ? commit.oid : null;
-  const narrowedComparison = commit !== null || sinceReview !== null;
+  const {
+    baseOid: comparisonBaseOid,
+    headOid: comparisonHeadOid,
+    commitOid,
+    narrowed: narrowedComparison,
+  } = comparisonOids(commit, sinceReview, baseOid, headOid);
 
   usePullRequestCodeReads(viewerNodeId, snapshotIdentity, headOid);
   useFoldViewedFiles(code.snapshotKey, code.files);
