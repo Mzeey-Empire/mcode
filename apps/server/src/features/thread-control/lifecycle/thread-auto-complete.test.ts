@@ -120,7 +120,7 @@ describe("ThreadAutoCompleteService", () => {
     const f = await fixture();
     f.database.query("INSERT INTO messages (id, thread_id, role, content, sequence, outcome) VALUES ('answer', ?, 'assistant', 'Answer', 2, 'completed')").run(f.thread.id);
     await f.threads.recordTurnOutcome(f.thread.id, "completed", AT);
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     f.service.start();
     expect(f.current().user_completed_at).toBeNull();
     await f.attention.acknowledgeSeen(f.thread.id, 2);
@@ -130,7 +130,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it("coalesces concurrent hints into one completion with no hold", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     await Promise.all([f.service.evaluate(f.thread.id), f.service.evaluate(f.thread.id)]);
     expect(f.current().user_completed_at).toBe(AT);
     expect(f.complete.mock.calls).toEqual([[f.thread.id, 0, "auto"]]);
@@ -139,7 +139,7 @@ describe("ThreadAutoCompleteService", () => {
   it("marks its lifecycle push as an automatic completion", async () => {
     vi.mocked(broadcast).mockClear();
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     const pushes = vi.mocked(broadcast).mock.calls.filter(([channel]) => channel === "thread.lifecycleChanged");
     expect(pushes).toEqual([["thread.lifecycleChanged", { thread: f.current(), completedBy: "auto" }]]);
@@ -147,7 +147,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it.each(["busy", "running"] as const)("waits for another hint after a %s refusal", async (refusal) => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     const token = refusal === "busy" ? f.reservations.reserve(f.thread.id, "reopening") : null;
     if (refusal === "running") f.running.push(f.thread.id);
     await f.service.evaluate(f.thread.id);
@@ -166,7 +166,7 @@ describe("ThreadAutoCompleteService", () => {
   it("keeps a reopened thread held with its override intact after a new turn settles", async () => {
     const f = await fixture();
     await f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true });
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     await f.completion.reopen(f.thread.id);
     f.service.start();
@@ -177,7 +177,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it("holds automatic completion after implicit reopen during canonical turn admission", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     new CanonicalParentTurnWrite(f.database, () => {}).start({
       thread: { id: f.thread.id, workspaceId: f.thread.workspace_id, providerId: "claude", createdAt: AT },
@@ -195,14 +195,14 @@ describe("ThreadAutoCompleteService", () => {
     { event: "settled turn", released: false, apply: (f) => f.threads.recordTurnOutcome(f.thread.id, "cancelled", "2030-01-01T10:01:00.000Z") },
     { event: "setting enabled", released: false, apply: (f) => f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true }) },
     { event: "setting disabled", released: false, apply: (f) => f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: false }) },
-    { event: "repeated snapshot", released: false, apply: (f) => f.funnel.observe(f.thread.id, [MERGED]) },
-    { event: "title change", released: false, apply: (f) => f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]) },
+    { event: "repeated snapshot", released: false, apply: (f) => f.funnel.followBranch(f.thread.id, [MERGED]) },
+    { event: "title change", released: false, apply: (f) => f.funnel.followBranch(f.thread.id, [{ ...MERGED, title: "Renamed" }]) },
     {
       event: "null hold snapshot with a title-only change",
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
+        await f.funnel.followBranch(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
       },
     },
     {
@@ -210,7 +210,7 @@ describe("ThreadAutoCompleteService", () => {
       released: true,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
       },
     },
     {
@@ -219,7 +219,7 @@ describe("ThreadAutoCompleteService", () => {
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
         await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.funnel.followBranch(f.thread.id, [MERGED]);
       },
     },
     {
@@ -228,7 +228,7 @@ describe("ThreadAutoCompleteService", () => {
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = '{not json' WHERE id = ?").run(f.thread.id);
         await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.funnel.followBranch(f.thread.id, [MERGED]);
       },
     },
     {
@@ -236,7 +236,7 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = '{not json' WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
+        await f.funnel.followBranch(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
       },
     },
     {
@@ -244,19 +244,19 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_paused_at = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
         f.database.query("UPDATE threads SET auto_complete_paused_at = ? WHERE id = ?")
           .run("2030-01-01T10:02:00.000Z", f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged", title: "Renamed" })]);
+        await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged", title: "Renamed" })]);
       },
     },
-    { event: "URL-only change", released: false, apply: (f) => f.funnel.observe(f.thread.id, [{ ...MERGED, url: "https://github.com/example/repo/pull/42" }]) },
+    { event: "URL-only change", released: false, apply: (f) => f.funnel.followBranch(f.thread.id, [{ ...MERGED, url: "https://github.com/example/repo/pull/42" }]) },
     {
       event: "branch round trip: links forgotten, then the same merged PR re-linked",
       released: false,
       apply: async (f) => {
         await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.funnel.followBranch(f.thread.id, [MERGED]);
       },
     },
     {
@@ -264,24 +264,24 @@ describe("ThreadAutoCompleteService", () => {
       released: true,
       apply: async (f) => {
         await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
       },
     },
     { event: "links forgotten", released: false, apply: (f) => f.funnel.forgetBranch(f.thread.id) },
-    { event: "new merged PR", released: true, apply: (f) => f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]) },
+    { event: "new merged PR", released: true, apply: (f) => f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]) },
     {
       event: "linked PR state change",
       released: true,
       linkWhileClosed: [createMockThreadPullRequest({ number: 44, state: "open" })],
-      apply: (f) => f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "merged" })]),
+      apply: (f) => f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "merged" })]),
     },
   ];
 
   it.each(holdEvents)("pins the hold transition for $event", async ({ released, linkWhileClosed, apply }) => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
-    if (linkWhileClosed) await f.funnel.observe(f.thread.id, linkWhileClosed);
+    if (linkWhileClosed) await f.funnel.followBranch(f.thread.id, linkWhileClosed);
     await f.completion.reopen(f.thread.id);
     await apply(f);
     f.service.start();
@@ -317,7 +317,7 @@ const inputTriggers = {
 } satisfies Record<keyof AutoCompleteStateInput, Trigger[]>;
 
 async function prepareTrigger(f: HoldFixture, trigger: Trigger): Promise<void> {
-  if (trigger !== "pull-requests") await f.funnel.observe(f.thread.id, [MERGED]);
+  if (trigger !== "pull-requests") await f.funnel.followBranch(f.thread.id, [MERGED]);
   if (trigger === "override" || trigger === "settings") f.setGlobal(false);
   if (trigger === "attention") {
     f.database.query("UPDATE threads SET last_turn_outcome = 'completed', last_turn_ended_at = ?, last_turn_sequence = 2 WHERE id = ?").run(AT, f.thread.id);
@@ -330,7 +330,7 @@ it.each([...new Set(Object.values(inputTriggers).flat())])("wires decision input
   const f = await fixture();
   await prepareTrigger(f, trigger);
   f.service.start();
-  if (trigger === "pull-requests") await f.funnel.observe(f.thread.id, [MERGED]);
+  if (trigger === "pull-requests") await f.funnel.followBranch(f.thread.id, [MERGED]);
   if (trigger === "attention") await f.attention.acknowledgeSeen(f.thread.id, 2);
   if (trigger === "override") await f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true });
   if (trigger === "settings") f.setGlobal(true);

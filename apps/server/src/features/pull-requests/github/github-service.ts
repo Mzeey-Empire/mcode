@@ -31,6 +31,7 @@ export interface PullRequestWatchTarget {
   threadId: string;
   prNumber: number;
   repoPath: string;
+  repository?: string | null;
 }
 
 /** One watched pull request snapshot returned from GitHub. */
@@ -516,7 +517,7 @@ export class GithubService {
     request: PullRequestWatchRequest,
   ): Promise<PullRequestWatchSnapshot[]> {
     if (this.isPullRequestWatchCancelled(request, group.repoPath)) return [];
-    const slug = await this.resolveRepoSlug(group.repoPath);
+    const slug = group.repository ?? await this.resolveRepoSlug(group.repoPath);
     if (this.isPullRequestWatchCancelled(request, group.repoPath)) return [];
     const [owner, repository] = slug.split("/");
     if (!owner || !repository) throw new Error(`Unexpected repository slug: ${slug}`);
@@ -685,6 +686,7 @@ interface CheckRunsInflight {
 
 interface PullRequestWatchRepositoryGroup {
   repoPath: string;
+  repository?: string | null;
   targets: PullRequestWatchTarget[];
 }
 
@@ -794,8 +796,8 @@ function groupWatchTargetsByRepository(
 ): PullRequestWatchRepositoryGroup[] {
   const groups = new Map<string, PullRequestWatchRepositoryGroup>();
   for (const target of targets) {
-    const key = normalizeRepoPath(target.repoPath) ?? target.repoPath;
-    const group = groups.get(key) ?? { repoPath: target.repoPath, targets: [] };
+    const key = JSON.stringify([normalizeRepoPath(target.repoPath) ?? target.repoPath, target.repository ?? null]);
+    const group = groups.get(key) ?? { repoPath: target.repoPath, repository: target.repository, targets: [] };
     group.targets.push(target);
     groups.set(key, group);
   }

@@ -19,10 +19,12 @@ describe("whole thread index", () => {
       const thread = threads.create(workspace.id, "Legacy PR", "worktree", "feature");
       db.query("UPDATE threads SET pr_number = ?, pr_status = ? WHERE id = ?").run(42, "MERGED", thread.id);
       expect(threads.findById(thread.id)?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null },
+        { number: 42, state: "unresolved", title: null, url: null, linkVersion: null, repository: null,
+          source: null, linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, watch: null },
       ]);
       expect(threads.listAll()[0]?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null },
+        { number: 42, state: "unresolved", title: null, url: null, linkVersion: null, repository: null,
+          source: null, linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, watch: null },
       ]);
     } finally {
       db.close(true);

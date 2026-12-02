@@ -2,6 +2,7 @@ import "reflect-metadata";
 import { describe, it, expect, beforeEach } from "vitest";
 import type { Database } from "bun:sqlite";
 import { MessageStore } from "../message-store.js";
+import { MessageSchema, SystemNoticeMetadataSchema } from "@mcode/contracts/models/message";
 import { openBunMemoryDatabase } from "../../../../../runtime/persistence/sqlite/__tests__/bun-sqlite.js";
 
 function createTestDb(): Database {
@@ -35,7 +36,8 @@ function createTestDb(): Database {
       is_internal INTEGER NOT NULL DEFAULT 0,
       outcome TEXT,
       outcome_execution_id TEXT,
-      provider_switch TEXT
+      provider_switch TEXT,
+      pull_request_wake TEXT
       ,system_notice TEXT
       ,visual TEXT
     );
@@ -58,6 +60,22 @@ describe("MessageStore", () => {
   beforeEach(() => {
     db = createTestDb();
     repo = new MessageStore(db);
+  });
+
+  it.each([false, true])("persists PR wake evidence separately from strict legacy notices (mixed: %s)", (mixed) => {
+    const notice = { kind: "delegated-task", presentation: "timeline", ...(mixed ? { delegatedTasks: [{
+      taskId: "task", threadId: "child", title: "Feature", providerId: "codex", status: "completed",
+    }] } : {}) } satisfies import("@mcode/contracts/models/message").SystemNoticeMetadata;
+    const wake = [{ number: 412, repository: "o/r", watchInstance: "watch", changeKind: "checks-failed",
+      failedCheckCount: 20, failedCheckNames: ["lint"], endReason: null }] satisfies import("@mcode/contracts/models/message").PullRequestWake;
+    const created = repo.create("thread-1", "user", "hidden prompt", 1, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, notice, wake);
+    expect(repo.listByThread("thread-1", 10).messages[0]?.pullRequestWake).toEqual(wake);
+    expect(MessageSchema().parse(created).pullRequestWake).toEqual(wake);
+    // Older builds read system_notice by name and parse it with this unchanged strict schema, so the wake must stay out of it.
+    const stored = db.query("SELECT system_notice FROM messages WHERE id = ?").get(created.id) as { system_notice: string };
+    expect(stored.system_notice).toBe(JSON.stringify(notice));
+    expect(SystemNoticeMetadataSchema().parse(JSON.parse(stored.system_notice))).toEqual(notice);
   });
 
   it("prepares each active write statement lazily and only once", () => {

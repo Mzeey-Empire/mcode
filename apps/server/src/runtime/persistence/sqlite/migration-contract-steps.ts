@@ -75,6 +75,9 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
 
 /** Migrations after the floor migration that are not auto-additive but do not break older builds. */
 export const COMPATIBLE_STEPS: Readonly<Record<string, CompatibleStep>> = {
+  "0113_cultured_korg": {
+    reason: "Backfills nullable link identity columns and seeds a new counter. Older builds ignore the added columns and tables; their delete and insert writes remain valid until the later cutover.",
+  },
   "0110_polite_gladiator": {
     reason: "Backfills failure_seen_at on existing startup failures and interruptions. Older builds do not read or write that column.",
   },

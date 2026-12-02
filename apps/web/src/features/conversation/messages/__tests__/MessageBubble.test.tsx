@@ -315,6 +315,22 @@ describe("MessageBubble copy", () => {
 });
 
 describe("MessageBubble user messages", () => {
+  it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", (mixed) => {
+    const message = createMockMessage({
+      role: "user", content: "private wake prompt",
+      systemNotice: { kind: "delegated-task", presentation: "timeline", delegatedTasks: mixed ? [{
+        taskId: "task-1", threadId: "child", title: "Implementation", providerId: "codex", status: "completed",
+      }] : undefined },
+      pullRequestWake: [{ number: 412, repository: "o/r", watchInstance: "watch-1", changeKind: "checks-failed",
+        failedCheckCount: 19, failedCheckNames: ["lint"], endReason: null }],
+    });
+    const view = render(<MessageBubble message={message} />);
+    expect(view.getByText("19 checks failed on #412")).toBeVisible();
+    expect(view.queryByText("Prompt")).toBeNull();
+    expect(view.queryByText("private wake prompt")).toBeNull();
+    if (mixed) expect(view.getByText("Implementation")).toBeVisible();
+    else expect(view.queryByTestId("delegated-task-wake-up")).toBeNull();
+  });
   it("offers Copy but no Fork on a user message", () => {
     const { getByRole, queryByRole } = render(<MessageBubble message={makeMessage("Plan the release")} onBranch={vi.fn()} />);
 

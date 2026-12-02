@@ -5,7 +5,7 @@
 
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import { forgetThreadPullRequests, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
+import { forgetThreadPullRequests, readLinks, pullRequestWatchProjection } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { rankPullRequests, ThreadPullRequestSchema } from "@mcode/contracts/models/thread-pull-request";
 import { PROVIDER_CATALOG } from "@mcode/contracts/providers/catalog";
 import { MessageStore } from "../../agents/conversation/persistence/message-store.js";
@@ -41,12 +41,17 @@ import { advanceThreadActivity } from "./thread-activity.js";
 type ThreadRow = typeof threads.$inferSelect & {
   scheduledResume: typeof turnResumeSchedules.$inferSelect | null;
   pullRequests: string;
+  prLinkCutover: boolean;
 };
 
 const threadSelection = {
   ...getTableColumns(threads), scheduledResume: turnResumeSchedules,
+  prLinkCutover: sql<boolean>`EXISTS(SELECT 1 FROM pull_request_link_cutover)`,
   pullRequests: sql<string>`(SELECT json_group_array(json_object(
-    'number', number, 'state', state, 'title', title, 'url', url
+    'number', number, 'state', state, 'title', title, 'url', url,
+    'repository', repository, 'source', source, 'linkedAt', linked_at,
+    'headRepository', head_repository, 'headBranch', head_branch, 'baseBranch', base_branch,
+    'linkVersion', CAST(link_generation AS TEXT), 'watch', json(${pullRequestWatchProjection})
   )) FROM thread_pull_requests WHERE thread_id = threads.id)`,
 };
 
@@ -54,8 +59,9 @@ const linkedPrsSchema = z.array(ThreadPullRequestSchema());
 
 function linkedPullRequests(row: ThreadRow): Thread["pull_requests"] {
   const prs = linkedPrsSchema.parse(JSON.parse(row.pullRequests));
-  if (prs.length > 0 || row.prNumber === null) return rankPullRequests(prs);
-  return [{ number: row.prNumber, state: "unresolved", title: null, url: null }];
+  if (prs.length > 0 || row.prNumber === null || row.prLinkCutover) return rankPullRequests(prs);
+  return [{ number: row.prNumber, state: "unresolved", title: null, url: null, repository: null, source: null,
+    linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, linkVersion: null, watch: null }];
 }
 
 function providerDisplayName(providerId: string): string {
@@ -761,7 +767,7 @@ export class ThreadStore {
       if (!tx.select({ id: threads.id }).from(threads).where(eq(threads.id, id)).get()) return null;
       const holdSnapshot = {
         heldAt: reopenedAt,
-        pullRequests: readLinks(this.db, id).map(({ number, state }) => ({ number, state })),
+          pullRequests: readLinks(this.db, id).map(({ number, repository, state }) => ({ number, repository, state })),
       };
       const result = runChanges(tx.update(threads)
         .set({
