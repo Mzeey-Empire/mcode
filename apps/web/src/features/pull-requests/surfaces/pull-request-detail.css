@@ -1,11 +1,13 @@
 /*
  * The shared pull request detail view: the Pull requests screen's pane and the right panel's tab.
- * Values come from the pr-detail-view prototype (panel.css): --err-stale is the failing colour once the
- * view is stale, an opaque softer red that still passes AA on the page, so no opacity is needed to quiet it.
+ * --err-stale is the failing colour once the view is stale, an opaque softer red that still passes AA, so no
+ * opacity is needed to quiet it. The prototype mixes 88% in light; the app's --error is lighter than the
+ * prototype's red, and 88% of it reads 4.07:1 on --page, so the light theme keeps 94% instead (4.59:1 on
+ * --page, 5.09:1 on --background). The dark theme's 74% reads 4.62:1.
  */
 .pr-detail {
   --pr-fail: var(--error);
-  --err-stale: color-mix(in oklch, var(--error) 88%, var(--background));
+  --err-stale: color-mix(in oklch, var(--error) 94%, var(--background));
 }
 
 .dark .pr-detail {
