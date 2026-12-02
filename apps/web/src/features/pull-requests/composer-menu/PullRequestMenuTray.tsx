@@ -11,7 +11,7 @@ import { PULL_REQUEST_STATE_WORD } from "../tokens/pull-request-token-model";
 import type { PullRequestMenuItem, PullRequestMenuView } from "./pull-request-menu-model";
 
 const ROW_CLASS =
-  "group/row relative h-8 w-full min-w-0 justify-start gap-2 overflow-hidden rounded-full pr-3 pl-2.5 text-left hover:bg-transparent [&_svg:not([class*='size-'])]:size-3.5";
+  "group/row relative flex h-8 w-full min-w-0 justify-start gap-2 overflow-hidden rounded-full border-0 pr-3 pl-2.5 text-left font-normal hover:bg-transparent [&_svg:not([class*='size-'])]:size-3.5";
 const NOTE_CLASS = "flex h-8 items-center gap-2 pr-3 pl-2.5 text-compact text-muted";
 const GROUP_LABEL_CLASS = "flex h-7 items-center pr-3 pl-2.5 text-caption text-muted";
 
