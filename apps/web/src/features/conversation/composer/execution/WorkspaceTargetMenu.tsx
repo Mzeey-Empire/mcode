@@ -29,6 +29,8 @@ export interface WorkspaceTargetMenuProps {
   readonly disabled?: boolean;
   /** Where focus goes when the menu closes. Defaults to the trigger. */
   readonly finalFocus?: ComponentProps<typeof DropdownMenuContent>["finalFocus"];
+  /** Classes for the menu surface, for a host that sets how it opens. */
+  readonly contentClassName?: string;
 }
 
 /**
@@ -36,7 +38,7 @@ export interface WorkspaceTargetMenuProps {
  * the mode; the branch trigger beside it then picks the branch or worktree. A project that is not a
  * git repo can only run Local, so it gets a static label instead of a menu.
  */
-export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, className, modes, side = "top", disabled = false, finalFocus }: WorkspaceTargetMenuProps) {
+export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, className, modes, side = "top", disabled = false, finalFocus, contentClassName }: WorkspaceTargetMenuProps) {
   if (!isGitRepo) {
     const { Icon, label } = COMPOSER_MODE_OPTIONS.direct;
     return (
@@ -66,7 +68,7 @@ export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, cla
           </Button>
         }
       />
-      <DropdownMenuContent align="start" side={side} finalFocus={finalFocus} className="w-[28.8rem]">
+      <DropdownMenuContent align="start" side={side} finalFocus={finalFocus} className={cn("w-[28.8rem]", contentClassName)}>
         <WorkspaceModeMenuGroup mode={mode} folder={folder} onModeChange={onModeChange} modes={modes} />
       </DropdownMenuContent>
     </DropdownMenu>

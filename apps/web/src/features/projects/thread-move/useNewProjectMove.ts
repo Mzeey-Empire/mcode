@@ -3,7 +3,7 @@ import type { ThreadMovePreflight } from "@mcode/contracts/ws/methods";
 import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
-import { closeMoveThreadDialog, type MoveBlock } from "./move-thread-store";
+import type { MoveBlock } from "./move-thread-store";
 import { fieldMessages, isSubmittable, type FieldMessages, type FieldProblem, type NewProjectValues } from "./new-project-fields";
 import type { BusyThread } from "./move-failure-copy";
 import type { NewProjectRun } from "./new-project-run";
@@ -126,7 +126,6 @@ export function useNewProjectMove(threadId: string, read: MovePreflightRead): Ne
 
   useEffect(() => {
     if (run.kind === "created") useSidebarUiStore.getState().expandProject(run.workspaceId);
-    if (run.kind === "created") closeMoveThreadDialog();
   }, [run]);
 
   // A refusal of these exact values takes Create away, so nothing offers a request that is known to fail again.

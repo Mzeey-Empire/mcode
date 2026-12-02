@@ -62,7 +62,10 @@ export function PaletteShell({ open, onOpenChange, label, testId, commandProps, 
           className={cn("fixed left-1/2 top-20 z-(--layer-modal) w-[60rem] max-w-[calc(100vw-3.2rem)] -translate-x-1/2 outline-none", DIALOG_FADE_CLASS)}
         >
           <Command
-            className={cn(POPOVER_SURFACE_CLASS, "gap-px overflow-hidden p-1.5", PALETTE_LIST_CLASS)}
+            // The panel clips and positions what the move dialog's transitions draw over it. Its own layer from the start keeps
+            // text on one antialiasing mode before, during and after a transition.
+            data-palette-panel=""
+            className={cn(POPOVER_SURFACE_CLASS, "relative gap-px overflow-hidden p-1.5 will-change-transform", PALETTE_LIST_CLASS)}
             // Callers rank and filter themselves: cmdk's filter would hide matches whose text is not in an item's
             // value, such as a `>` or `~/` prefix.
             shouldFilter={false}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { describeRefusal } from "../move-failure-copy";
-import { moveRunOf, type MoveRun } from "../move-run";
+import { finishedRun, moveRunOf, type MoveRun } from "../move-run";
 import { FORM_RUN, type NewProjectRun } from "../new-project-run";
 
 const NO_EXISTING_MOVE = { moving: false, failure: null, worktree: false, destination: "docs" } as const;
@@ -120,5 +120,21 @@ describe("a failed run", () => {
       destination: "demo",
       copy: { lead: { lead: "Lost contact during the move." }, sub: { lead: expect.stringContaining("the thread is in demo") } },
     });
+  });
+});
+
+describe("finishedRun", () => {
+  it("shows every step the move had as done, so the last frame is a row of checks", () => {
+    const run = moveRunOf({ ...NO_EXISTING_MOVE, moving: true, worktree: true }, newProject(FORM_RUN, false));
+    if (run.kind !== "running") throw new Error("expected a running move");
+    const finished = finishedRun(run);
+    expect(finished.steps.map(({ id, state }) => [id, state])).toEqual(run.steps.map(({ id }) => [id, "done"]));
+    expect(finished.destination).toBe("docs");
+  });
+
+  it("still has the thread to show for a move that was never seen running", () => {
+    const finished = finishedRun(null);
+    expect(finished.steps.map(({ id, state }) => [id, state])).toEqual([["thread", "done"]]);
+    expect(finished.destination).toBeNull();
   });
 });

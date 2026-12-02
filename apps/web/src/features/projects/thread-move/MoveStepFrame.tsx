@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import { PaletteFooterHints, type PaletteHint } from "@/components/palette/PaletteFooterHints";
+import { useFinishSequence } from "@/components/palette/motion/use-finish-sequence";
 import { PaletteInput, type PaletteInputProps } from "@/components/palette/PaletteShell";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -14,10 +15,10 @@ import type { FieldText } from "./new-project-fields";
  * What is being moved: `Moving`, muted, then the thread's title. Every step opens with it, so a user who comes back to
  * an open dialog reads the subject first. The title fades at the edge instead of widening the panel.
  */
-function Subject({ threadTitle }: { readonly threadTitle: string }) {
+function Subject({ threadTitle, moved = false }: { readonly threadTitle: string; readonly moved?: boolean }) {
   return (
-    <p className="flex min-w-0 items-baseline gap-1.5 px-2.5 pt-1.5 pb-1 text-compact">
-      <span className="shrink-0 text-muted">Moving</span>
+    <p data-view-part="subject" className="flex min-w-0 items-baseline gap-1.5 px-2.5 pt-1.5 pb-1 text-compact">
+      <span data-subject-word className="shrink-0 text-muted">{moved ? "Moved" : "Moving"}</span>
       <span className="text-fade font-medium text-ink">{threadTitle}</span>
     </p>
   );
@@ -35,9 +36,9 @@ export type FrameTrail =
  */
 function Trail({ trail }: { readonly trail: FrameTrail }) {
   const current = trail.current ? <span className="text-body-small font-medium text-ink">{trail.current}</span> : null;
-  if (!("onBack" in trail)) return <div className="flex min-h-8 items-center px-2.5 pb-1">{current}</div>;
+  if (!("onBack" in trail)) return <div data-view-part="lead" className="flex min-h-8 items-center px-2.5 pb-1">{current}</div>;
   return (
-    <div className="flex min-h-8 items-center pr-1.5 pb-1 pl-1">
+    <div data-view-part="lead" className="flex min-h-8 items-center pr-1.5 pb-1 pl-1">
       <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge" onClick={trail.onBack}>
         <ArrowLeft aria-hidden className="size-[1.4rem]" />
       </Button>
@@ -116,11 +117,10 @@ interface MoveStepFrameProps {
  */
 export function MoveStepFrame(props: MoveStepFrameProps) {
   const { threadTitle, run } = props;
-  if (run.kind === "running") return <RunningFrame threadTitle={threadTitle} run={run} />;
+  if (run.kind === "running" || run.kind === "finished") return <RunningFrame threadTitle={threadTitle} run={run} />;
   if (run.kind === "failed" && run.closeOnly) return <ClosedFrame threadTitle={threadTitle} run={run} />;
-  const body = <StepBody {...props} />;
-  // A failure starts with its details closed, whatever the one before it left open.
-  return run.kind === "failed" ? <FailureDetails key={run.copy.lead.lead} copy={run.copy}>{body}</FailureDetails> : body;
+  // The wrapper is always there, so a failure that goes keeps the step under it: the outcome closes in place.
+  return <FailureDetails copy={run.kind === "failed" ? run.copy : null}><StepBody {...props} /></FailureDetails>;
 }
 
 function StepBody({ threadTitle, input, trail, run, message, hints, footer, noticeBelow = false, children }: MoveStepFrameProps) {
@@ -160,12 +160,13 @@ export function MoveFooter({ left, divided = false, children }: { readonly left?
 }
 
 /** `Move to <name>`, with the name in the project slot's amber and no underline, because nothing here is pressable. */
-function RunHeading({ destination, tight = false }: { readonly destination: string | null; readonly tight?: boolean }) {
+function RunHeading({ destination, moved = false, tight = false }: { readonly destination: string | null; readonly moved?: boolean; readonly tight?: boolean }) {
   const name = destination ?? "a new project";
+  const words = moved ? "Moved to" : "Move to";
   return (
     // The flex row drops the space between the two spans from the accessible name, so the heading states it whole.
-    <h2 aria-label={`Move to ${name}`} className={cn("mt-3 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink", tight ? "mb-1" : "mb-4")}>
-      <span className="shrink-0">Move to&nbsp;</span>
+    <h2 data-palette-heading aria-label={`${words} ${name}`} className={cn("mt-3 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink", tight ? "mb-1" : "mb-4")}>
+      <span data-heading-word className="shrink-0">{words}&nbsp;</span>
       <span className="text-fade text-primary">{name}</span>
     </h2>
   );
@@ -176,22 +177,26 @@ function RunHeading({ destination, tight = false }: { readonly destination: stri
  * the copy offers until it ends. Focus sits on Cancel, or on the steps once Cancel is gone, so Esc and clicks outside
  * keep reaching the dialog after the controls that had focus are gone.
  */
-function RunningFrame({ threadTitle, run }: { readonly threadTitle: string; readonly run: Extract<MoveRun, { kind: "running" }> }) {
+function RunningFrame({ threadTitle, run }: { readonly threadTitle: string; readonly run: Extract<MoveRun, { kind: "running" | "finished" }> }) {
+  const frameRef = useRef<HTMLDivElement>(null);
   const stepsRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const cancellable = run.cancel !== null;
+  const cancel = run.kind === "running" ? run.cancel : null;
+  const cancellable = cancel !== null;
   useEffect(() => (cancelRef.current ?? stepsRef.current)?.focus(), [cancellable]);
+  // A move that ended shows its checks, then the words change and the palette goes.
+  const moved = useFinishSequence(run.kind === "finished", frameRef, closeMoveThreadDialog);
   return (
-    <div className="flex min-h-0 flex-col">
-      <Subject threadTitle={threadTitle} />
+    <div ref={frameRef} className="flex min-h-0 flex-col">
+      <Subject threadTitle={threadTitle} moved={moved} />
       <div ref={stepsRef} tabIndex={-1} className="px-2.5 pt-1 pb-1.25 outline-none">
-        <RunHeading destination={run.destination} />
+        <RunHeading destination={run.destination} moved={moved} />
         <MoveTimeline steps={run.steps} />
       </div>
-      {run.cancel ? (
+      {cancel ? (
         <MoveFooter>
           {/* The label, not the button's hover box, lines up with the right edge of the other footers' buttons. */}
-          <Button ref={cancelRef} type="button" variant="ghost" className="-mr-2 h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={run.cancel}>Cancel</Button>
+          <Button ref={cancelRef} type="button" variant="ghost" className="-mr-2 h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={cancel}>Cancel</Button>
         </MoveFooter>
       ) : null}
     </div>
@@ -203,7 +208,7 @@ function ClosedFrame({ threadTitle, run }: { readonly threadTitle: string; reado
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => closeRef.current?.focus(), []);
   return (
-    <FailureDetails key={run.copy.lead.lead} copy={run.copy}>
+    <FailureDetails copy={run.copy}>
       <div className="flex min-h-0 flex-col">
         <Subject threadTitle={threadTitle} />
         <div className="px-2.5 pt-1">

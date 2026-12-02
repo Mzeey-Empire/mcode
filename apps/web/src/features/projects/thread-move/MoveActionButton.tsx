@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from "react";
+import { CrossLabel } from "@/components/palette/motion/CrossLabel";
 import { Button } from "@/components/ui/button";
 
 interface MoveActionButtonProps {
@@ -35,7 +36,7 @@ export function MoveActionButton({ label, shortcut, enabled, onClick, buttonRef,
       }}
       onClick={onClick}
     >
-      {label}
+      <CrossLabel label={label} />
       <span aria-hidden className="inline-flex max-[560px]:hidden">
         {shortcut}
       </span>

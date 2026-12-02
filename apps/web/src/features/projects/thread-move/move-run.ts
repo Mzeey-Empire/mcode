@@ -29,6 +29,8 @@ export type MoveRun =
     /** Stops the copy. Null while there is none to stop, or once the server can no longer stop it. */
     readonly cancel: (() => void) | null;
   }
+  /** The move ended well. Every step shows its check while the dialog says so, then the dialog closes. */
+  | { readonly kind: "finished"; readonly destination: string | null; readonly steps: readonly RunStep[] }
   | {
     readonly kind: "failed";
     readonly copy: FailureCopy;
@@ -132,7 +134,16 @@ export function moveRunOf(existing: ExistingMoveRun, newProject: NewProjectMoveR
   return runOfExisting(existing);
 }
 
-/** Whether the dialog ignores the user: a move is running, or it ended where only closing is left. */
+/**
+ * How a move that ended well reads: the steps it had, all done. A move that was never seen running, such as one that
+ * finished before the dialog looked, has only the thread to show.
+ */
+export function finishedRun(lastRunning: Extract<MoveRun, { kind: "running" }> | null): Extract<MoveRun, { kind: "finished" }> {
+  const steps: readonly RunStep[] = lastRunning?.steps ?? [{ id: "thread", label: MOVE_THREAD, state: "running" }];
+  return { kind: "finished", destination: lastRunning?.destination ?? null, steps: steps.map(({ id, label }) => ({ id, label, state: "done" as const })) };
+}
+
+/** Whether the dialog ignores the user: a move is running or just ended, or it ended where only closing is left. */
 export function isLocked(run: MoveRun): boolean {
-  return run.kind === "running" || (run.kind === "failed" && run.closeOnly);
+  return run.kind === "running" || run.kind === "finished" || (run.kind === "failed" && run.closeOnly);
 }

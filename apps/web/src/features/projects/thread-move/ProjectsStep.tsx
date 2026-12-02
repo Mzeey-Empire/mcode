@@ -31,6 +31,7 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
             id={`project:${project.id}`}
             lead={<ProjectIcon workspaceId={project.id} name={project.name} size={16} />}
             label={project.name}
+            glideName={project.id}
             onSelect={() => ctx.open({ kind: "confirm", projectId: project.id })}
           />
         ))}

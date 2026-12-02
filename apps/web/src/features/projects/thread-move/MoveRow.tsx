@@ -15,6 +15,8 @@ interface MoveRowProps {
   readonly metaFade?: "start";
   /** Shows a chevron, for a row that opens a step. */
   readonly chevron?: boolean;
+  /** The id of the project the row's name glides into the heading as, once the row is picked. */
+  readonly glideName?: string;
   readonly onSelect: () => void;
 }
 
@@ -22,11 +24,11 @@ interface MoveRowProps {
  * One row of the move palette: a lead, a name that fades at the edge, optional muted words, and a chevron when the row
  * opens another step. The same row serves every list, so lead, name and chevron share one left and right edge.
  */
-export function MoveRow({ id, lead, label, meta, metaFade, chevron = false, onSelect }: MoveRowProps) {
+export function MoveRow({ id, lead, label, meta, metaFade, chevron = false, glideName, onSelect }: MoveRowProps) {
   return (
     <CommandItem value={id} onSelect={onSelect} className="group/row gap-2 px-2 py-1.5 text-body-small">
       <span className="flex size-4 shrink-0 items-center justify-center text-muted group-aria-selected/row:text-ink">{lead}</span>
-      <span className={cn("text-fade text-ink group-aria-selected/row:font-medium", metaFade && "max-w-[60%] shrink-0")}>{label}</span>
+      <span data-glide-name={glideName} className={cn("text-fade text-ink group-aria-selected/row:font-medium", metaFade && "max-w-[60%] shrink-0")}>{label}</span>
       {meta ? (
         <>
           {/* The literal space keeps the row's accessible name readable: flex gaps are not words. */}

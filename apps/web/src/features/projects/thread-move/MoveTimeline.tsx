@@ -1,3 +1,5 @@
+import { useRef, type RefObject } from "react";
+import { useSmoothedProgress } from "@/components/palette/motion/use-smoothed-progress";
 import { cn } from "@/lib/utils";
 import type { RunStep } from "./move-run";
 
@@ -7,24 +9,34 @@ const STATE_PREFIX: Record<RunStep["state"], string> = {
   todo: "Not started: ",
 };
 
+/** The fade a ring takes when its step starts or finishes: the rings sit stacked and trade places. */
+const RING_CLASS = "absolute top-px left-px size-3.5 shrink-0 overflow-visible fill-none stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round] transition-opacity duration-(--duration-fast) ease-(--ease-standard)";
+
 /**
- * One node family: a 14px ring with a 1.5px stroke. Done adds a check and takes the muted ink, the running step
- * carries an ink arc over the ring's track, and a step not started is the bare track. The arc does not turn here;
- * the palette's motion belongs to the transitions, and a still arc costs no repaint while the copy runs.
+ * One node family: a 14px ring with a 1.5px stroke. The three states are stacked rings, and a step's state shows one,
+ * so a change is a crossfade and not a re-render. Done adds a check and takes the muted ink, the running step carries
+ * an ink arc over the ring's track, and a step not started is the bare track. Only the arc turns, as a layer of its
+ * own, so a running step costs no repaint; reduced motion stops it.
  */
 function StepNode({ state }: { readonly state: RunStep["state"] }) {
   return (
     <span aria-hidden className="relative -mx-px my-0.5 flex size-4 items-center justify-center rounded-full bg-panel">
-      <svg viewBox="0 0 14 14" className="size-3.5 shrink-0 overflow-visible fill-none stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]">
-        <circle cx="7" cy="7" r="6.25" className={state === "done" ? "stroke-muted" : "stroke-control-border"} />
-        {state === "running" ? <circle cx="7" cy="7" r="6.25" strokeDasharray="13.1 26.2" className="stroke-ink" /> : null}
-        {state === "done" ? <path d="M4.6 7.2 6.3 8.9 9.5 5.4" className="stroke-muted" /> : null}
+      <svg viewBox="0 0 14 14" className={cn(RING_CLASS, state === "todo" ? "opacity-100" : "opacity-0")}>
+        <circle cx="7" cy="7" r="6.25" className="stroke-control-border" />
+      </svg>
+      <svg viewBox="0 0 14 14" className={cn(RING_CLASS, "animate-spin motion-reduce:animate-none", state === "running" ? "opacity-100" : "opacity-0")}>
+        <circle cx="7" cy="7" r="6.25" className="stroke-control-border" />
+        <circle cx="7" cy="7" r="6.25" strokeDasharray="13.1 26.2" className="stroke-ink" />
+      </svg>
+      <svg viewBox="0 0 14 14" className={cn(RING_CLASS, state === "done" ? "opacity-100" : "opacity-0")}>
+        <circle cx="7" cy="7" r="6.25" className="stroke-muted" />
+        <path d="M4.6 7.2 6.3 8.9 9.5 5.4" className="stroke-muted" />
       </svg>
     </span>
   );
 }
 
-function CopyProgress({ percent }: { readonly percent: number }) {
+function CopyProgress({ percent, barRef }: { readonly percent: number; readonly barRef: RefObject<HTMLSpanElement | null> }) {
   return (
     <span
       role="progressbar"
@@ -35,24 +47,39 @@ function CopyProgress({ percent }: { readonly percent: number }) {
       aria-valuetext={`${percent}%`}
       className="mt-1.5 block h-0.5 overflow-hidden rounded-full bg-border"
     >
-      <span className="block h-full rounded-full bg-muted" style={{ width: `${percent}%` }} />
+      {/* Its width belongs to useSmoothedProgress, which eases it from frame to frame. */}
+      <span ref={barRef} className="block h-full rounded-full bg-muted" />
     </span>
   );
 }
 
 function StepRow({ step, last }: { readonly step: RunStep; readonly last: boolean }) {
+  const barRef = useRef<HTMLSpanElement>(null);
+  const percentRef = useRef<HTMLSpanElement>(null);
+  useSmoothedProgress(step.percent ?? null, barRef, percentRef);
   return (
-    <li className={cn("relative grid grid-cols-[14px_minmax(0,1fr)] gap-x-2", last ? "" : "pb-3.5", step.state === "running" ? "text-ink" : "text-muted")}>
-      {/* The rail runs from under this step's ring to the next one; the stretch below a finished step takes the muted ink. */}
-      {last ? null : <span aria-hidden className={cn("absolute top-[21px] bottom-px left-[6.5px] w-px", step.state === "done" ? "bg-muted" : "bg-control-border")} />}
+    <li className={cn("relative grid grid-cols-[14px_minmax(0,1fr)] gap-x-2 transition-colors duration-(--duration-standard) ease-(--ease-standard)", last ? "" : "pb-3.5", step.state === "running" ? "text-ink" : "text-muted")}>
+      {/* The rail runs from under this step's ring to the next one. Its muted fill grows down it once this step is done. */}
+      {last ? null : (
+        <>
+          <span aria-hidden className="absolute top-[21px] bottom-px left-[6.5px] w-px bg-control-border" />
+          <span
+            aria-hidden
+            className={cn(
+              "absolute top-[21px] bottom-px left-[6.5px] w-px origin-top bg-muted transition-transform duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none",
+              step.state === "done" ? "scale-y-100" : "scale-y-0",
+            )}
+          />
+        </>
+      )}
       <StepNode state={step.state} />
       <span className="block min-w-0">
         <span className="sr-only">{STATE_PREFIX[step.state]}</span>
         <span className={cn("flex items-baseline justify-between gap-2 text-body-small", step.state === "running" && "font-medium")}>
           <span className="min-w-0 text-fade">{step.label}</span>
-          {step.percent === undefined ? null : <span aria-hidden className="shrink-0 text-caption font-normal text-muted tabular-nums">{step.percent}%</span>}
+          {step.percent === undefined ? null : <span ref={percentRef} aria-hidden className="shrink-0 text-caption font-normal text-muted tabular-nums" />}
         </span>
-        {step.percent === undefined ? null : <CopyProgress percent={step.percent} />}
+        {step.percent === undefined ? null : <CopyProgress percent={step.percent} barRef={barRef} />}
       </span>
     </li>
   );

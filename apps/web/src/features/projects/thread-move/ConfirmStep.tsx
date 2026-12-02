@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
+import { FadePresence } from "@/components/palette/motion/Reveal";
 import { Button } from "@/components/ui/button";
 import { ShortcutKeys } from "@/components/ui/shortcut-keys";
 import { Spinner } from "@/components/ui/spinner";
 import type { ComposerMode } from "@/features/conversation/composer/execution/composer-mode";
 import { TARGET_TRIGGER_CLASS } from "@/features/conversation/composer/execution/target-trigger";
 import { useDefaultBranchTarget } from "@/features/conversation/composer/execution/targets/useBranchTargets";
+import { PALETTE_POPOVER_MOTION_CLASS } from "@/components/palette/motion/popover-motion";
 import { WorkspaceTargetMenu } from "@/features/conversation/composer/execution/WorkspaceTargetMenu";
 import { PROJECT_SLOT_CLASS } from "@/features/conversation/messages/chat-view/ProjectSlotHeading";
 import { basename } from "@/lib/path";
@@ -56,7 +58,7 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
       noticeBelow
       footer={
         <MoveFooter left={checking ? <CheckingFolder /> : null}>
-          {pickBranch ? <Button type="button" variant="ghost" className="h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={() => setBranchOpen(true)}>Pick branch</Button> : null}
+          {pickBranch ? <FadePresence><Button type="button" variant="ghost" className="h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={() => setBranchOpen(true)}>Pick branch</Button></FadePresence> : null}
           <MoveActionButton buttonRef={moveRef} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
         </MoveFooter>
       }
@@ -72,9 +74,9 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
 /** `Move to <project>`: the name is the composer's project slot, and it is the way back to the project list. */
 function ProjectHeading({ project, onBack }: { readonly project: Workspace; readonly onBack: () => void }) {
   return (
-    <h2 aria-label={`Move to ${project.name}`} className="mt-2 mb-2.5 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink">
-      <span className="shrink-0">Move to&nbsp;</span>
-      <button type="button" aria-label={`${project.name}, back to the project list`} className={PROJECT_SLOT_CLASS} onClick={onBack}>
+    <h2 data-palette-heading aria-label={`Move to ${project.name}`} className="mt-2 mb-2.5 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink">
+      <span data-heading-word className="shrink-0">Move to&nbsp;</span>
+      <button type="button" data-glide-target aria-label={`${project.name}, back to the project list`} className={PROJECT_SLOT_CLASS} onClick={onBack}>
         {/* The fade masks only the name; masking the button would clip its focus outline. */}
         <span className="text-fade">{project.name}</span>
       </button>
@@ -125,6 +127,7 @@ function ControlRow({ ctx, project, dimmed, moveRef, branch }: ControlRowProps) 
         modes={MODES}
         side="bottom"
         disabled={dimmed}
+        contentClassName={PALETTE_POPOVER_MOTION_CLASS}
         finalFocus={() => {
           const afterPick = picked.current;
           picked.current = false;

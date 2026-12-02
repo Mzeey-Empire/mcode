@@ -1,6 +1,7 @@
 import { useRef, type RefObject } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PALETTE_POPOVER_MOTION_CLASS } from "@/components/palette/motion/popover-motion";
 import { PICKER_PANEL_CLASS } from "@/components/ui/picker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BranchTargetPicker } from "@/features/conversation/composer/execution/BranchTargetPicker";
@@ -52,7 +53,7 @@ export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, op
         }
       />
       {/* The trigger is pinned right and grows leftward, so end alignment keeps the popover still when the label changes. */}
-      <PopoverContent align="end" side="bottom" sideOffset={4} className={PICKER_PANEL_CLASS} finalFocus={() => (picked.current ? afterPick.current : true)}>
+      <PopoverContent align="end" side="bottom" sideOffset={4} className={cn(PICKER_PANEL_CLASS, PALETTE_POPOVER_MOTION_CLASS)} finalFocus={() => (picked.current ? afterPick.current : true)}>
         <BranchTargetPicker
           workspaceId={workspaceId}
           list="branches-and-pull-requests"
