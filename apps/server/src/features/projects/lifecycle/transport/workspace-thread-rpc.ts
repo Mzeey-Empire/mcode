@@ -357,10 +357,11 @@ async function syncWorkspacePullRequests(
     if (!previous) continue;
     const current = unchangedCheckout(deps, previous);
     if (!current?.pull_requests.some((pr) => pr.number === snapshot.prNumber)) continue;
-    await deps.pullRequestLinkFunnel.refresh(current.id, {
+    const linkVersion = previous.pull_requests.find((pr) => pr.number === snapshot.prNumber)?.linkVersion ?? null;
+    const stillCurrent = await deps.pullRequestLinkFunnel.refresh(current.id, {
       number: snapshot.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url,
-    }, previous.pull_requests.find((pr) => pr.number === snapshot.prNumber)?.linkVersion ?? null);
-    deps.ciWatcherService.refresh(current.id, snapshot.prNumber, snapshot.checks);
+    }, linkVersion);
+    if (stillCurrent && linkVersion) deps.ciWatcherService.refresh(current.id, snapshot.prNumber, linkVersion, snapshot.checks);
   }
   await Promise.all(threads.map(async (thread) => {
     const prs = await deps.githubService.listBranchPrs(thread.branch, repoPath);

@@ -111,3 +111,29 @@ export const ChecksStatusSchema = lazySchema(() =>
 
 /** Aggregate CI check status for a thread's PR. */
 export type ChecksStatus = z.infer<ReturnType<typeof ChecksStatusSchema>>;
+
+/**
+ * Checks read for one linked PR. `linkVersion` is the opaque link generation the server read them for;
+ * a client paints them only while the link it holds for that PR carries the same non-null version.
+ */
+export const LinkChecksSchema = lazySchema(() =>
+  z.object({
+    prNumber: z.number().int().positive(),
+    linkVersion: z.string().nullable(),
+    checks: ChecksStatusSchema(),
+  }),
+);
+
+/** Checks read for one linked PR, stamped with the link generation they belong to. */
+export type LinkChecks = z.infer<ReturnType<typeof LinkChecksSchema>>;
+
+/** Every readable link's checks for one thread, delivered in one payload. */
+export const ThreadChecksSchema = lazySchema(() =>
+  z.object({
+    threadId: z.string(),
+    links: z.array(LinkChecksSchema()),
+  }),
+);
+
+/** Every readable link's checks for one thread, delivered in one payload. */
+export type ThreadChecks = z.infer<ReturnType<typeof ThreadChecksSchema>>;

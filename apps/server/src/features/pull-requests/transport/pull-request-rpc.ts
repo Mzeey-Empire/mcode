@@ -1,5 +1,7 @@
 import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
+import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
+import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import type { WsMethodName } from "@mcode/contracts/ws/methods";
 import type { PullRequestTargetsListParams } from "@mcode/contracts/github";
@@ -14,13 +16,12 @@ import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js
 import type { ThreadService } from "../../thread-control/lifecycle/thread-service.js";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import type { PullRequestLinkFunnel } from "../links/pull-request-link-funnel.js";
-import { rankPullRequests } from "@mcode/contracts/models/thread-pull-request";
 import type { PrDraftService } from "../drafts/pr-draft-service.js";
 import type { GithubService } from "../github/github-service.js";
 import type { PullRequestMutationService } from "../mutations/pull-request-mutation-service.js";
 import type { PullRequestService } from "../queries/pull-request-service.js";
 import type { ReviewWorktreeService } from "../reviews/review-worktree-service.js";
-import type { CiWatcherService, WatchEntry } from "../status/ci-watcher.js";
+import type { CiWatcherService } from "../status/ci-watcher.js";
 
 type GithubPullRequestMethod =
   | "thread.pullRequest.link"
@@ -220,92 +221,68 @@ function githubParams<T>(params: unknown): T {
   return params as T;
 }
 
+/** A link whose checks the server can read: open or draft, with a stored repository and a generation. */
+type ReadableLink = { number: number; repository: string; linkVersion: string };
+
+function readableLinks(links: readonly ThreadPullRequest[]): ReadableLink[] {
+  return links.flatMap((link) => {
+    const live = link.state === "open" || link.state === "draft";
+    return live && link.repository && link.linkVersion
+      ? [{ number: link.number, repository: link.repository, linkVersion: link.linkVersion }]
+      : [];
+  });
+}
+
+/**
+ * Deliver every readable link's checks in one payload. A cached read the watcher still trusts is returned
+ * as is, so a client that connects after the last push still receives it; only links without one are read live.
+ */
 async function routeCheckStatus(
   deps: PullRequestRouterDeps,
   params: GithubCheckStatusParams,
-): Promise<unknown> {
-  const stalenessMs = 15_000;
+): Promise<ThreadChecks> {
   const thread = deps.threadRepo.findById(params.threadId);
-  const primary = rankPullRequests(thread?.pull_requests ?? [])[0];
-  if (!primary) return { aggregate: "no_checks", runs: [], fetchedAt: Date.now() };
-  if (!params.force) {
-    const fresh = deps.ciWatcherService.getFreshCache(params.threadId, primary.number, stalenessMs);
-    if (fresh) return fresh;
-  }
-  if (primary.repository !== undefined) return readLinkedPullRequestChecks(deps, params.threadId, primary);
-
-  let entry = deps.ciWatcherService.getEntry(params.threadId, primary.number);
-  if (!entry) {
-    const bootstrap = bootstrapCheckStatusWatch(deps, params.threadId);
-    if (bootstrap.kind === "terminal") {
-      return deps.githubService.getCheckRuns(bootstrap.branch, bootstrap.repoPath);
-    }
-    entry = bootstrap.entry;
-  }
-  if (!entry) {
-    return { aggregate: "no_checks" as const, runs: [], fetchedAt: Date.now() };
-  }
-  const checks = await deps.githubService.getCheckRuns(entry.branch, entry.repoPath);
-  deps.ciWatcherService.refresh(params.threadId, primary.number, checks);
-  return checks;
-}
-
-async function readLinkedPullRequestChecks(
-  deps: PullRequestRouterDeps,
-  threadId: string,
-  link: Parameters<typeof rankPullRequests>[0][number],
-): Promise<unknown> {
-  const thread = deps.threadRepo.findById(threadId);
   const workspace = thread ? deps.workspaceRepo.findById(thread.workspace_id) : null;
-  if (!workspace || !link.repository) return { aggregate: "no_checks", runs: [], fetchedAt: Date.now() };
-  const [snapshot] = await deps.githubService.getPullRequestWatchSnapshots([{
-    threadId, prNumber: link.number, repoPath: workspace.path, repository: link.repository,
-  }]);
-  if (!snapshot) throw new Error("Unable to read the linked pull request checks");
-  await deps.pullRequestLinkFunnel.refresh(threadId, {
-    number: link.number, state: snapshot.state, title: snapshot.title, url: snapshot.url,
-  }, link.linkVersion ?? null);
-  deps.ciWatcherService.refresh(threadId, link.number, snapshot.checks);
-  return snapshot.checks;
+  if (!thread || !workspace) return { threadId: params.threadId, links: [] };
+
+  const links: LinkChecks[] = [];
+  const unread: ReadableLink[] = [];
+  for (const link of readableLinks(thread.pull_requests)) {
+    const cached = params.force ? null
+      : deps.ciWatcherService.getFreshCache(thread.id, link.number, link.linkVersion, CHECK_STATUS_STALENESS_MS);
+    if (cached) links.push({ prNumber: link.number, linkVersion: link.linkVersion, checks: cached });
+    else unread.push(link);
+  }
+  links.push(...await readLinkChecks(deps, thread.id, workspace.path, unread));
+  return { threadId: thread.id, links };
 }
 
-function bootstrapCheckStatusWatch(
+/** Passive polling runs every 20 seconds, so a cache older than two cycles means polling is not keeping up. */
+const CHECK_STATUS_STALENESS_MS = 45_000;
+
+async function readLinkChecks(
   deps: PullRequestRouterDeps,
   threadId: string,
-): CheckStatusBootstrap {
-  const thread = deps.threadRepo.findById(threadId);
-  if (
-    !thread
-    || thread.mode !== "worktree"
-    || thread.checkout_state !== "named"
-  ) {
-    return { kind: "entry", entry: null };
+  repoPath: string,
+  links: readonly ReadableLink[],
+): Promise<LinkChecks[]> {
+  if (links.length === 0) return [];
+  const snapshots = await deps.githubService.getPullRequestWatchSnapshots(links.map((link) => ({
+    threadId, prNumber: link.number, repoPath, repository: link.repository,
+  })));
+  const read: LinkChecks[] = [];
+  for (const snapshot of snapshots) {
+    const link = links.find((candidate) => candidate.number === snapshot.prNumber);
+    if (!link) continue;
+    const current = await deps.pullRequestLinkFunnel.refresh(threadId, {
+      number: link.number, state: snapshot.state, title: snapshot.title, url: snapshot.url,
+    }, link.linkVersion);
+    if (!current || snapshot.state === "merged" || snapshot.state === "closed") continue;
+    deps.ciWatcherService.refresh(threadId, link.number, link.linkVersion, snapshot.checks);
+    read.push({ prNumber: link.number, linkVersion: link.linkVersion, checks: snapshot.checks });
   }
-  const primary = rankPullRequests(thread.pull_requests)[0];
-  if (!primary) return { kind: "entry", entry: null };
-
-  const workspace = deps.workspaceRepo.findById(thread.workspace_id);
-  if (!workspace) return { kind: "entry", entry: null };
-  if (primary.state === "merged" || primary.state === "closed") {
-    return {
-      kind: "terminal",
-      branch: thread.branch,
-      repoPath: workspace.path,
-    };
-  }
-  deps.ciWatcherService.watch(
-    threadId,
-    primary.number,
-    thread.branch,
-    workspace.path,
-    { skipInitialFetch: true },
-  );
-  return { kind: "entry", entry: deps.ciWatcherService.getEntry(threadId, primary.number) };
+  return read;
 }
-
-type CheckStatusBootstrap =
-  | { kind: "entry"; entry: WatchEntry | null }
-  | { kind: "terminal"; branch: string; repoPath: string };
 
 async function routeCreatePr(
   deps: PullRequestRouterDeps,
