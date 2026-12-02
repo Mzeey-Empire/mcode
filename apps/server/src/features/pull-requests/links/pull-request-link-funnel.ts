@@ -27,7 +27,7 @@ export const pullRequestWatchProjection = sql<string | null>`(SELECT json_object
     AND (n.pending_notices <> '[]' OR n.notice_claim IS NOT NULL)
   ) THEN 'true' ELSE 'false' END)
 ) FROM pull_request_watches w WHERE w.thread_id = thread_pull_requests.thread_id
-AND w.number = thread_pull_requests.number ORDER BY (w.ended_reason IS NULL) DESC, w.started_at DESC LIMIT 1)`;
+AND w.number = thread_pull_requests.number ORDER BY (w.ended_reason IS NULL) DESC, w.started_at DESC, w.rowid DESC LIMIT 1)`;
 
 function linkIdentity(pr: ThreadPullRequest) {
   return pr.url === null ? null : parsePullRequestUrl(pr.url);
