@@ -28,6 +28,7 @@ describe("Mcode runtime instruction sections", () => {
       "mcode_identity",
       "mcode_provider_subagents",
       ...(toolkits.threadControl ? ["mcode_thread_control"] : []),
+      ...(toolkits.threadControl ? ["mcode_pull_requests"] : []),
       ...(toolkits.browser ? ["mcode_browser"] : []),
       ...(toolkits.visuals ? ["mcode_visuals"] : []),
       "mcode_repository_search",

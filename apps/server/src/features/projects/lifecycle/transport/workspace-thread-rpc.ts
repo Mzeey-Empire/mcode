@@ -28,6 +28,7 @@ type WorkspaceThreadRpcMethod = Exclude<
   | `workspace.icon.${string}`
   | `thread.control.${string}`
   | `thread.startup.${string}`
+  | `thread.pullRequest.${string}`
   | "thread.getTasks"
 >;
 

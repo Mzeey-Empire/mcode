@@ -130,6 +130,8 @@ import { threadDescendantsSource } from "../../features/thread-control/attention
 import { ThreadControlApprovalRepo } from "../../features/thread-control/authority/persistence/thread-control-approval-repo.js";
 import { ThreadAutoCompleteService } from "../../features/thread-control/lifecycle/thread-auto-complete.js";
 import { GithubPullRequestClient } from "../../features/pull-requests/github/github-pull-request-client.js";
+import { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
+import { createPullRequestsToolkit } from "../../features/mcode-mcp/toolkits/pull-requests-toolkit.js";
 import { subscribeCommittedCanonicalEvents } from "../../features/agents/canonical/committed-canonical-events.js";
 import { approvalWaitingSource } from "../../features/thread-control/attention/approval-waiting-source.js";
 import { planWaitingSource } from "../../features/thread-control/attention/plan-waiting-source.js";
@@ -410,6 +412,7 @@ const backgroundCommands = new BackgroundCommandStore(db, databaseWriter);
 const mcodeMcpServer = new McodeMcpServer({
   authority: container.resolve(McodeSessionAuthority),
   toolkits: [
+    createPullRequestsToolkit({ authority: container.resolve(McodeSessionAuthority), service: () => container.resolve(PullRequestLinkService) }),
     browserToolkit,
     createBackgroundToolkit(backgroundCommands, async (threadId) => {
       await workerOwnedTurnRuntime.progress?.waitForSaved(threadId);
@@ -1020,6 +1023,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   githubService,
   pullRequestService,
   pullRequestLinkFunnel,
+  pullRequestLinkService: container.resolve(PullRequestLinkService),
   pullRequestMutationService,
   reviewWorktreeService,
   fileService,
