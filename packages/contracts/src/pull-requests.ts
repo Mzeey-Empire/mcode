@@ -2356,6 +2356,61 @@ export type PullRequestRequestReviewResult = z.infer<
   ReturnType<typeof PullRequestRequestReviewResultSchema>
 >;
 
+/**
+ * GitHub's REST withdrawal names a user by login and a team by slug, and both travel in a request body, so
+ * unlike a request-review target they are held to GitHub's own character rules: a login is letters, digits,
+ * and hyphens (enterprise-managed accounts add an underscore) up to 39 long, and a slug is a lowercased name.
+ */
+const PULL_REQUEST_LOGIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
+const PULL_REQUEST_TEAM_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** The user or team whose pending review request is withdrawn, named the way GitHub's REST write names it. */
+export const PullRequestWithdrawnReviewerSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("user"),
+      actor: PullRequestActorSchema().extend({ login: z.string().regex(PULL_REQUEST_LOGIN_PATTERN) }),
+    }),
+    z.object({
+      kind: z.literal("team"),
+      providerNodeId: z.string().min(1).max(256),
+      organization: z.string().min(1).max(100),
+      slug: z.string().regex(PULL_REQUEST_TEAM_SLUG_PATTERN),
+    }),
+  ]),
+);
+
+/** Request to withdraw one pending review request from a pull request, keeping the others. */
+export const PullRequestRemoveReviewRequestRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    reviewer: PullRequestWithdrawnReviewerSchema(),
+  }),
+);
+
+/** Request to withdraw one pending review request from a pull request, keeping the others. */
+export type PullRequestRemoveReviewRequestRequest = z.infer<
+  ReturnType<typeof PullRequestRemoveReviewRequestRequestSchema>
+>;
+
+/** Result of withdrawing one review request. */
+export const PullRequestRemoveReviewRequestResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("removeReviewRequest"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      reviewer: PullRequestWithdrawnReviewerSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of withdrawing one review request. */
+export type PullRequestRemoveReviewRequestResult = z.infer<
+  ReturnType<typeof PullRequestRemoveReviewRequestResultSchema>
+>;
+
 /** Request to put one repository label on a pull request. */
 export const PullRequestAddLabelRequestSchema = lazySchema(() =>
   z.object({ ...pullRequestMutationRequestBase, label: PullRequestLabelSchema() }),
