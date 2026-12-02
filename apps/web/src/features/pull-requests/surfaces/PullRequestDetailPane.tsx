@@ -4,6 +4,7 @@ import {
   lazy,
   memo,
   Suspense,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -52,7 +53,7 @@ import type { PullRequestKnownHead } from "./pull-request-known-head";
 import { githubPullRequestUrl, PullRequestUnavailable } from "./PullRequestUnavailable";
 import { PullRequestStaleStrip } from "./PullRequestStaleStrip";
 import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
-import { PullRequestSummary } from "./PullRequestSummary";
+import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
 import {
   PullRequestForkDialog,
@@ -141,8 +142,8 @@ interface PullRequestSummaryPanelProps {
   onPromptFix?: (
     comment: Extract<PullRequestConversationItem, { kind: "issue_comment" }>,
   ) => void;
-  /** Bumped when the tab row's check status is pressed: the Checks section opens and scrolls into view. */
-  checksJumpToken: number;
+  /** Set when the tab row's check status is pressed: the Checks section opens and scrolls into view. */
+  checksJump: PullRequestChecksJump;
 }
 
 const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
@@ -154,7 +155,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   mutationTransport,
   onRefresh,
   onPromptFix,
-  checksJumpToken,
+  checksJump,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestSummaryResources(identityKey)),
@@ -206,7 +207,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
         // folds them and leaves the Description, which is what a reader of a finished PR came for.
         defaultChecksOpen={detail.state !== "merged"}
         defaultCommentsOpen={detail.state !== "merged"}
-        checksJumpToken={checksJumpToken}
+        checksJump={checksJump}
         checks={resources.checks}
         comments={resources.comments}
         checksHasMore={resources.checksNextCursor !== null}
@@ -448,7 +449,7 @@ interface PullRequestDetailTabPanelProps {
   onRefresh: () => Promise<boolean>;
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
   isNarrow: boolean;
-  checksJumpToken: number;
+  checksJump: PullRequestChecksJump;
 }
 
 function PullRequestDetailTabPanel({
@@ -462,7 +463,7 @@ function PullRequestDetailTabPanel({
   onRefresh,
   onPromptFix,
   isNarrow,
-  checksJumpToken,
+  checksJump,
 }: PullRequestDetailTabPanelProps) {
   if (activeTab === "summary") {
     return (
@@ -475,7 +476,7 @@ function PullRequestDetailTabPanel({
         mutationTransport={mutationTransport}
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
-        checksJumpToken={checksJumpToken}
+        checksJump={checksJump}
       />
     );
   }
@@ -661,7 +662,7 @@ function PullRequestDetailPaneToolbar(props: PullRequestDetailPaneContentProps) 
 interface PullRequestDetailLoadedProps extends PullRequestDetailPaneContentProps {
   detail: PullRequestDetail;
   headRef: RefObject<HTMLDivElement | null>;
-  checksJumpToken: number;
+  checksJump: PullRequestChecksJump;
   onJumpToChecks: () => void;
 }
 
@@ -701,7 +702,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           onRefresh={props.onRefresh}
           onPromptFix={props.onPromptFix}
           isNarrow={isNarrow}
-          checksJumpToken={props.checksJumpToken}
+          checksJump={props.checksJump}
         />
       </div>
     </>
@@ -712,7 +713,11 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
   const { activeTab, detail, detailLane } = props;
   const rootRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
-  const [checksJumpToken, setChecksJumpToken] = useState(0);
+  const [checksJumpRequested, setChecksJumpRequested] = useState(false);
+  const checksJump = useMemo(
+    () => ({ requested: checksJumpRequested, onHandled: () => setChecksJumpRequested(false) }),
+    [checksJumpRequested],
+  );
   const stale = isStaleLane(detailLane);
   usePullRequestHeadCollapse({
     rootRef,
@@ -723,7 +728,7 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
   });
   const jumpToChecks = (): void => {
     props.onTabChange("summary");
-    setChecksJumpToken((token) => token + 1);
+    setChecksJumpRequested(true);
   };
 
   return (
@@ -738,7 +743,7 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
       <PullRequestDetailPaneToolbar {...props} />
       {stale ? <PullRequestStaleStrip fetchedAt={detailLane.fetchedAt ?? detailLane.staleAt} retrying={laneBusy(detailLane)} onRetry={props.onRetry} /> : null}
       {detail ? (
-        <PullRequestDetailLoaded {...props} detail={detail} headRef={headRef} checksJumpToken={checksJumpToken} onJumpToChecks={jumpToChecks} />
+        <PullRequestDetailLoaded {...props} detail={detail} headRef={headRef} checksJump={checksJump} onJumpToChecks={jumpToChecks} />
       ) : (
         <PullRequestDetailBody {...props} />
       )}
