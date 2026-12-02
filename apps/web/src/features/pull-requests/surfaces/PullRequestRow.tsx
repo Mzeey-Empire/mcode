@@ -125,7 +125,7 @@ function PullRequestRowMeta({
 function PullRequestRowTrail({ item }: { item: PullRequestSummary }) {
   return (
     <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs font-normal tabular-nums">
-      <PullRequestRowChecks checks={item.checks} />
+      <PullRequestRowChecks checks={item.checks} lifecycle={item.state} />
       <span className="flex min-h-4.5 items-center gap-1.5 font-mono">
         {item.additions > 0 && (
           <span className="text-success">+{item.additions}</span>
