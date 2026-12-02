@@ -1,4 +1,4 @@
-import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest, PullRequestMergeStackRequest, PullRequestStacksRequest } from "@mcode/contracts/pull-requests";
 import type { PullRequestStageAttachmentRequest } from "@mcode/contracts/pull-request-attachments";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
@@ -58,6 +58,8 @@ type PullRequestOperationMethod =
   | "pullRequest.setThreadResolved"
   | "pullRequest.replyToThread"
   | "pullRequest.merge"
+  | "pullRequest.mergeStack"
+  | "pullRequest.stacks"
   | "pullRequest.enableAutoMerge"
   | "pullRequest.disableAutoMerge"
   | "pullRequest.reviewerCandidates"
@@ -106,6 +108,8 @@ type PullRequestOperationParams = {
   "pullRequest.setThreadResolved": PullRequestSetThreadResolvedRequest;
   "pullRequest.replyToThread": PullRequestReplyToThreadRequest;
   "pullRequest.merge": PullRequestMergeRequest;
+  "pullRequest.mergeStack": PullRequestMergeStackRequest;
+  "pullRequest.stacks": PullRequestStacksRequest;
   "pullRequest.enableAutoMerge": PullRequestEnableAutoMergeRequest;
   "pullRequest.disableAutoMerge": PullRequestDisableAutoMergeRequest;
   "pullRequest.reviewerCandidates": PullRequestCandidatesRequest;
@@ -203,6 +207,10 @@ const pullRequestOperationHandlers = {
     ),
   "pullRequest.merge": (deps, params) =>
     deps.pullRequestMutationService.merge(operationParams<"pullRequest.merge">(params)),
+  "pullRequest.mergeStack": (deps, params) =>
+    mergePullRequestStack(deps, operationParams<"pullRequest.mergeStack">(params)),
+  "pullRequest.stacks": (deps, params, connection) =>
+    deps.pullRequestService.stacks(operationParams<"pullRequest.stacks">(params), connection),
   "pullRequest.enableAutoMerge": (deps, params) =>
     deps.pullRequestMutationService.enableAutoMerge(operationParams<"pullRequest.enableAutoMerge">(params)),
   "pullRequest.disableAutoMerge": (deps, params) =>
@@ -248,6 +256,40 @@ async function refreshReopenedLink(
     // The reopen already happened on GitHub, so a failed link write must not report it as failed;
     // the next poll repairs the link.
     logger.warn("Could not refresh the link of a reopened pull request", { threadId, number, error });
+  }
+}
+
+/**
+ * Merge a stack on GitHub, then show every merged member on the thread's stored links without waiting for a
+ * poll. Only a completed merge refreshes links: a queued group has merged nothing yet, and a failure left every
+ * member unmerged.
+ */
+async function mergePullRequestStack(deps: PullRequestRouterDeps, request: PullRequestMergeStackRequest) {
+  const result = await deps.pullRequestMutationService.mergeStack(request);
+  if (result.ok && result.outcome === "merged" && request.threadId) {
+    await refreshMergedLinks(deps, request.threadId, request);
+  }
+  return result;
+}
+
+async function refreshMergedLinks(
+  deps: PullRequestRouterDeps,
+  threadId: string,
+  request: PullRequestMergeStackRequest,
+): Promise<void> {
+  const repositoryName = `${request.identity.owner}/${request.identity.repository}`.toLowerCase();
+  for (const number of request.members) {
+    // Read the thread again for each member: a refresh publishes a new link version for that member only.
+    const link = deps.threadRepo.findById(threadId)?.pull_requests
+      .find((candidate) => candidate.number === number && candidate.repository === repositoryName);
+    if (!link) continue;
+    try {
+      await deps.pullRequestLinkFunnel.refresh(threadId, { ...link, state: "merged" }, link.linkVersion ?? null);
+    } catch (error) {
+      // The merge already happened on GitHub, so a failed link write must not report it as failed;
+      // the next poll repairs the link.
+      logger.warn("Could not refresh the link of a merged stack member", { threadId, number, error });
+    }
   }
 }
 
