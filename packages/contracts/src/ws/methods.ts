@@ -179,6 +179,10 @@ import {
   PullRequestReplyToThreadResultSchema,
   PullRequestMergeRequestSchema,
   PullRequestMergeResultSchema,
+  PullRequestEnableAutoMergeRequestSchema,
+  PullRequestEnableAutoMergeResultSchema,
+  PullRequestDisableAutoMergeRequestSchema,
+  PullRequestDisableAutoMergeResultSchema,
 } from "../pull-requests.js";
 import {
   ThreadStartupAcknowledgeFailureInputSchema,
@@ -1430,6 +1434,14 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.merge": {
     params: PullRequestMergeRequestSchema(),
     result: PullRequestMergeResultSchema(),
+  },
+  "pullRequest.enableAutoMerge": {
+    params: PullRequestEnableAutoMergeRequestSchema(),
+    result: PullRequestEnableAutoMergeResultSchema(),
+  },
+  "pullRequest.disableAutoMerge": {
+    params: PullRequestDisableAutoMergeRequestSchema(),
+    result: PullRequestDisableAutoMergeResultSchema(),
   },
   "git.push": {
     params: z.object({
