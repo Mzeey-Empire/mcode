@@ -14,6 +14,8 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   readiness: emptyLane("readiness"),
   close: emptyLane("close"),
   reopen: emptyLane("reopen"),
+  threadResolution: emptyLane("threadResolution"),
+  threadReply: emptyLane("threadReply"),
   merge: emptyLane("merge"),
 };
 
@@ -30,12 +32,13 @@ function emptyLane(effect: PullRequestMutationEffect): PullRequestMutationLane {
   };
 }
 
-/** Select exactly one explicit remote-effect lane. */
+/** Select exactly one explicit remote-effect lane; thread effects pass their thread as `scope`. */
 export function selectPullRequestMutationLane(
   identity: PullRequestIdentity,
   effect: PullRequestMutationEffect,
+  scope?: string,
 ): (state: PullRequestMutationStoreState) => PullRequestMutationLane {
-  const key = getPullRequestMutationLaneKey(identity, effect);
+  const key = getPullRequestMutationLaneKey(identity, effect, scope);
   return (state) => state.lanes[key] ?? EMPTY_LANES[effect];
 }
 

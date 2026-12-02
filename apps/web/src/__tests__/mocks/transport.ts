@@ -159,6 +159,8 @@ const transportDefaults: Partial<McodeTransport> = {
   cancelPullRequestOperation: vi.fn().mockResolvedValue({ ok: true, cancelled: false }),
   resolvePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "not_found", message: "The pull request was not found." } }),
   reopenPullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
+  setPullRequestThreadResolved: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
+  replyToPullRequestThread: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   checkStatus: vi.fn().mockImplementation(async (threadId: string) => ({ threadId, links: [] })),
   getProviderCatalog: vi.fn().mockImplementation(async (request: ProviderCatalogRequest) => ({
     providerId: request.providerId,
