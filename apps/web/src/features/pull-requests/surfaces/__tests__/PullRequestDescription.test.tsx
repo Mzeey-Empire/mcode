@@ -1,0 +1,115 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { createPullRequestDetail } from "../../__tests__/fixtures";
+import { PullRequestDescription, type PullRequestDescriptionProps } from "../PullRequestDescription";
+
+const SIGNED_IMAGE = "https://private-user-images.githubusercontent.com/1/2-abc.png?jwt=eyJ0";
+const ATTACHMENT_VIDEO = "https://github.com/user-attachments/assets/1234-abcd";
+const ATTACHMENT_AUDIO = "https://github.com/user-attachments/assets/5678-efgh";
+
+function renderDescription(overrides: Partial<PullRequestDescriptionProps["detail"]> = {}) {
+  const detail = createPullRequestDetail({ body: "Source **markdown**", ...overrides });
+  return render(
+    <TooltipProvider delay={0}>
+      <PullRequestDescription detail={detail} boundedData={null} />
+    </TooltipProvider>,
+  );
+}
+
+describe("PullRequestDescription", () => {
+  it("shows GitHub's rendering of the description, not its Markdown source", () => {
+    renderDescription({ bodyHtml: "<h2>Why</h2><ul><li>First reason</li></ul>" });
+
+    expect(screen.getByRole("heading", { name: "Why" })).toBeVisible();
+    expect(screen.getByRole("listitem")).toHaveTextContent("First reason");
+    expect(screen.queryByText("Source **markdown**")).not.toBeInTheDocument();
+  });
+
+  it("falls back to the Markdown source when GitHub's rendering is missing", async () => {
+    renderDescription({ bodyHtml: null });
+
+    expect(await screen.findByText("markdown")).toBeVisible();
+  });
+
+  it("says so when the pull request has no description", () => {
+    renderDescription({ body: "", bodyHtml: null });
+
+    expect(screen.getByText("No description")).toBeVisible();
+  });
+
+  it("links Edit on GitHub to the pull request on GitHub", () => {
+    renderDescription({ url: "https://github.com/Mzeey-Empire/mcode/pull/42" });
+
+    const edit = screen.getByRole("link", { name: "Edit on GitHub" });
+    expect(edit).toHaveAttribute("href", "https://github.com/Mzeey-Empire/mcode/pull/42");
+    expect(edit).toHaveAttribute("target", "_blank");
+    expect(edit).toHaveAttribute("rel", expect.stringContaining("noopener"));
+  });
+
+  it("offers no Edit on GitHub link for an address that is not http or https", () => {
+    renderDescription({ url: "javascript:alert(1)" });
+
+    expect(screen.queryByRole("link", { name: "Edit on GitHub" })).not.toBeInTheDocument();
+  });
+
+  it("strips scripts, handlers, frames and sender-host images from the rendering", () => {
+    const { container } = renderDescription({
+      bodyHtml:
+        `<p onclick="window.hacked = 1">Hello</p>` +
+        `<script>window.hacked = 2</script>` +
+        `<iframe src="https://evil.example.com/frame"></iframe>` +
+        `<img src="https://tracker.example.com/pixel.png" alt="pixel" onerror="window.hacked = 3">`,
+    });
+
+    expect(screen.getByText("Hello")).toBeVisible();
+    expect(container.querySelector("script, iframe")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[onclick], [onerror]")).toBeNull();
+    expect(container.innerHTML).not.toContain("tracker.example.com");
+    expect(container.innerHTML).not.toContain("evil.example.com");
+  });
+
+  it("opens a GitHub-hosted image in a lightbox that Escape closes", async () => {
+    const user = userEvent.setup();
+    renderDescription({ bodyHtml: `<p>Before</p><img src="${SIGNED_IMAGE}" alt="shot">` });
+
+    await user.click(screen.getByRole("button", { name: "Open image: shot" }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("plays a GitHub attachment's video and audio in place", () => {
+    const { container } = renderDescription({
+      bodyHtml:
+        `<video src="${ATTACHMENT_VIDEO}" controls></video>` +
+        `<audio controls><source src="${ATTACHMENT_AUDIO}" type="audio/mpeg"></audio>`,
+    });
+
+    expect(container.querySelector(`video[src="${ATTACHMENT_VIDEO}"]`)).not.toBeNull();
+    expect(container.querySelector(`audio source[src="${ATTACHMENT_AUDIO}"]`)).not.toBeNull();
+  });
+
+  it("drops video from a host that is not GitHub's", () => {
+    const { container } = renderDescription({
+      bodyHtml: `<p>Clip</p><video src="https://evil.example.com/a.mp4" controls></video>`,
+    });
+
+    expect(screen.getByText("Clip")).toBeVisible();
+    expect(container.querySelector("video")).toBeNull();
+  });
+
+  it("folds and unfolds under its heading while staying open to start with", async () => {
+    const user = userEvent.setup();
+    renderDescription({ bodyHtml: "<p>Body text</p>" });
+
+    const heading = screen.getByRole("button", { name: "Description" });
+    expect(within(screen.getByRole("region", { name: "Description" })).getByText("Body text")).toBeVisible();
+
+    await user.click(heading);
+    expect(screen.queryByText("Body text")).not.toBeInTheDocument();
+  });
+});
