@@ -500,6 +500,63 @@ describe("pullRequestCodeStore commit comparisons", () => {
     expect(lanes[0]?.status).toBe("ready");
   });
 
+  describe("Since your last review range", () => {
+    const REVIEWED = "9".repeat(40);
+
+    function activateRange(transport: PullRequestTransport) {
+      return usePullRequestCodeStore.getState().activateSnapshot(
+        { viewerNodeId: "VIEWER_1", identity: IDENTITY, baseOid: REVIEWED, headOid: HEAD_OID, sinceReview: true },
+        transport,
+      );
+    }
+
+    it("reads the net range, keeps All commits loaded, and never mixes the two", async () => {
+      const files = vi.fn().mockImplementation(async (request: { range?: true }) =>
+        request.range
+          ? filesResult([file(2)], null, { baseOid: REVIEWED, headOid: HEAD_OID })
+          : filesResult([file(1), file(2), file(3)]),
+      );
+      const transport = fakeTransport({ files });
+
+      const allKey = activate(transport);
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+      const rangeKey = activateRange(transport);
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+
+      expect(rangeKey).not.toBe(allKey);
+      expect(files).toHaveBeenLastCalledWith(
+        expect.objectContaining({ range: true, baseOid: REVIEWED, headOid: HEAD_OID }),
+      );
+      expect(files).not.toHaveBeenLastCalledWith(expect.objectContaining({ commitOid: expect.anything() }));
+      const { entries } = usePullRequestCodeStore.getState();
+      expect(entries[rangeKey]?.files.map((item) => item.locator)).toEqual(["file_2"]);
+      expect(entries[allKey]?.files).toHaveLength(3);
+      expect(activate(transport)).toBe(allKey);
+    });
+
+    it("sends the range flag with every patch request", async () => {
+      const item = file(2);
+      const patch = vi.fn().mockResolvedValue({ ...patchResult(item), baseOid: REVIEWED, headOid: HEAD_OID });
+      const transport = fakeTransport({
+        files: vi.fn().mockResolvedValue(filesResult([item], null, { baseOid: REVIEWED, headOid: HEAD_OID })),
+        patch,
+      });
+      activateRange(transport);
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+      await usePullRequestCodeStore.getState().ensurePatch(item, transport);
+
+      expect(patch).toHaveBeenCalledWith(expect.objectContaining({ range: true, baseOid: REVIEWED }));
+      expect(Object.values(usePullRequestCodeStore.getState().patches)).toHaveLength(1);
+    });
+
+    it("does not reconcile review drafts against a range view", () => {
+      const reconcile = vi.spyOn(usePullRequestReviewDraftStore.getState(), "reconcileActiveSnapshot");
+      activateRange(fakeTransport());
+      expect(reconcile).not.toHaveBeenCalled();
+      reconcile.mockRestore();
+    });
+  });
+
   it("opens and folds files without touching the others", async () => {
     const transport = fakeTransport({
       files: vi.fn().mockResolvedValue(filesResult([file(1), file(2), file(3)])),
