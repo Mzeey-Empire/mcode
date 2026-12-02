@@ -18,10 +18,42 @@ export const threadPullRequests = sqliteTable("thread_pull_requests", {
   title: text("title"),
   url: text("url"),
   observedAt: text("observed_at").notNull(),
+  repository: text("repository"),
+  source: text("source", { enum: ["created", "review", "agent", "manual", "shell"] }),
+  linkedAt: text("linked_at"),
+  headRepository: text("head_repository"),
+  headBranch: text("head_branch"),
+  baseBranch: text("base_branch"),
+  linkGeneration: integer("link_generation"),
+  unlinking: integer("unlinking").notNull().default(0),
 }, (table) => [
   primaryKey({ columns: [table.threadId, table.number] }),
   index("idx_thread_pull_requests_state").on(table.state, table.threadId),
 ]);
+
+/** Monotonic link identities survive deletion and older builds' replacement writes. */
+export const pullRequestLinkGeneration = sqliteTable("pull_request_link_generation", {
+  id: integer("id").primaryKey(),
+  generation: integer("generation").notNull().default(0),
+});
+
+/** Presence of the singleton row turns off legacy branch following and mirrors. */
+export const pullRequestLinkCutover = sqliteTable("pull_request_link_cutover", {
+  id: integer("id").primaryKey(),
+});
+
+/** Watch instances outlive their link snapshot and retain undelivered notices. */
+export const pullRequestWatches = sqliteTable("pull_request_watches", {
+  instance: text("instance").primaryKey(),
+  threadId: text("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  number: integer("number").notNull(),
+  repository: text("repository").notNull(),
+  until: text("until", { enum: ["checks", "merged"] }).notNull(),
+  startedAt: text("started_at").notNull(),
+  endedReason: text("ended_reason"),
+  pendingNotices: text("pending_notices").notNull().default("[]"),
+  noticeClaim: text("notice_claim"),
+});
 
 export const workspaces = sqliteTable(
   "workspaces",
@@ -497,6 +529,7 @@ export const messages = sqliteTable(
     systemNotice: text("system_notice"),
     providerSwitch: text("provider_switch"),
     threadMove: text("thread_move"),
+    pullRequestWake: text("pull_request_wake"),
     /** JSON HtmlVisual shown by a system message in the timeline. */
     visual: text("visual"),
   },

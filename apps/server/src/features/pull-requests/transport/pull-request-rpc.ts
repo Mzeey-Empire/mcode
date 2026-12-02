@@ -221,6 +221,7 @@ async function routeCheckStatus(
     const fresh = deps.ciWatcherService.getFreshCache(params.threadId, primary.number, stalenessMs);
     if (fresh) return fresh;
   }
+  if (primary.repository !== undefined) return readLinkedPullRequestChecks(deps, params.threadId, primary);
 
   let entry = deps.ciWatcherService.getEntry(params.threadId, primary.number);
   if (!entry) {
@@ -236,6 +237,25 @@ async function routeCheckStatus(
   const checks = await deps.githubService.getCheckRuns(entry.branch, entry.repoPath);
   deps.ciWatcherService.refresh(params.threadId, primary.number, checks);
   return checks;
+}
+
+async function readLinkedPullRequestChecks(
+  deps: PullRequestRouterDeps,
+  threadId: string,
+  link: Parameters<typeof rankPullRequests>[0][number],
+): Promise<unknown> {
+  const thread = deps.threadRepo.findById(threadId);
+  const workspace = thread ? deps.workspaceRepo.findById(thread.workspace_id) : null;
+  if (!workspace || !link.repository) return { aggregate: "no_checks", runs: [], fetchedAt: Date.now() };
+  const [snapshot] = await deps.githubService.getPullRequestWatchSnapshots([{
+    threadId, prNumber: link.number, repoPath: workspace.path, repository: link.repository,
+  }]);
+  if (!snapshot) throw new Error("Unable to read the linked pull request checks");
+  await deps.pullRequestLinkFunnel.refresh(threadId, {
+    number: link.number, state: snapshot.state, title: snapshot.title, url: snapshot.url,
+  }, link.linkVersion ?? null);
+  deps.ciWatcherService.refresh(threadId, link.number, snapshot.checks);
+  return snapshot.checks;
 }
 
 function bootstrapCheckStatusWatch(
@@ -292,9 +312,10 @@ async function routeCreatePr(
     isDraft: params.isDraft,
   });
 
-  await deps.pullRequestLinkFunnel.observe(params.threadId, [{
+  await deps.pullRequestLinkFunnel.link(params.threadId, {
     number: result.number, state: params.isDraft ? "draft" : "open", title: params.title, url: result.url,
-  }]);
+    headBranch: branch, baseBranch: params.baseBranch,
+  }, "created");
   deps.ciWatcherService.scheduleBumpAfterPush(params.threadId);
 
   return result;

@@ -11,12 +11,14 @@ export interface WatchEntry {
   branch: string;
   repoPath: string;
   cache: ChecksStatus | null;
+  repository?: string | null;
+  linkVersion?: string | null;
 }
 
 type BroadcastFn = (channel: "thread.checksUpdated", data: { threadId: string; prNumber: number; checks: ChecksStatus }) => void;
 
 /** Normalized PR observation detected while polling lifecycle and checks. */
-export type PullRequestStateChange = Pick<PullRequestWatchSnapshot, "threadId" | "prNumber" | "state" | "title" | "url">;
+export type PullRequestStateChange = Pick<PullRequestWatchSnapshot, "threadId" | "prNumber" | "state" | "title" | "url"> & { linkVersion?: string | null };
 
 type PullRequestStateChangeFn = (change: PullRequestStateChange) => void | Promise<void>;
 
@@ -42,21 +44,27 @@ export class CiWatcherService {
     private readonly githubService: Pick<GithubService, "getCheckRuns" | "getPullRequestWatchSnapshots" | "cancelCheckRuns" | "cancelAllInFlight">,
     private readonly broadcast: BroadcastFn,
     private readonly onPullRequestStateChange?: PullRequestStateChangeFn,
+    private readonly beforePoll?: (threadId: string) => Promise<void>,
   ) {}
 
   /** Add a PR without replacing other PRs linked to the same thread. */
-  watch(threadId: string, prNumber: number, branch: string, repoPath: string, opts?: { skipInitialFetch?: boolean }): void {
+  watch(threadId: string, prNumber: number, branch: string, repoPath: string, opts: { skipInitialFetch?: boolean; repository?: string | null; linkVersion?: string | null } = {}): void {
     const previous = this.getEntry(threadId, prNumber);
-    if (previous?.branch === branch && previous.repoPath === repoPath) return;
+    if (previous?.branch === branch && previous.repoPath === repoPath && previous.linkVersion === opts.linkVersion && previous.repository === opts.repository) return;
     if (previous) this.unwatch(threadId, prNumber);
-    const entry: WatchEntry = { threadId, prNumber, branch, repoPath, cache: null };
+    const entry: WatchEntry = { threadId, prNumber, branch, repoPath, cache: null, repository: opts.repository, linkVersion: opts.linkVersion };
     this.passive.set(watchKey(threadId, prNumber), entry);
     this.startPassiveTimer();
-    if (opts?.skipInitialFetch) return;
+    if (opts.skipInitialFetch) return;
     void this.fetchInitialChecks(entry);
   }
 
   private async fetchInitialChecks(entry: WatchEntry): Promise<void> {
+    if (entry.repository === null) return;
+    if (entry.repository) {
+      await this.poll([entry]);
+      return;
+    }
     try {
       const checks = await this.githubService.getCheckRuns(entry.branch, entry.repoPath);
       if (this.getEntry(entry.threadId, entry.prNumber) === entry) this.refresh(entry.threadId, entry.prNumber, checks);
@@ -66,12 +74,15 @@ export class CiWatcherService {
   }
 
   /** Replace the open/draft watch set while retaining unchanged entries and their caches. */
-  setWatchSet(threadId: string, numbers: readonly number[], branch: string, repoPath: string): void {
+  setWatchSet(threadId: string, numbers: readonly number[], branch: string, repoPath: string, links: Thread["pull_requests"] = []): void {
     const desired = new Set(numbers);
     for (const entry of this.entriesForThread(threadId)) {
       if (!desired.has(entry.prNumber)) this.unwatch(threadId, entry.prNumber);
     }
-    for (const number of numbers) this.watch(threadId, number, branch, repoPath);
+    for (const number of numbers) {
+      const link = links.find((pr) => pr.number === number);
+      this.watch(threadId, number, branch, repoPath, { repository: link?.repository, linkVersion: link?.linkVersion });
+    }
   }
 
   /** Remove one PR, or every PR when tearing down a thread. */
@@ -194,7 +205,7 @@ export class CiWatcherService {
   private seedThread(thread: Pick<Thread, "id" | "pull_requests" | "branch">, repoPath: string, entries: WatchEntry[]): void {
     for (const pr of thread.pull_requests) {
       if (pr.state !== "open" && pr.state !== "draft") continue;
-      this.watch(thread.id, pr.number, thread.branch, repoPath, { skipInitialFetch: true });
+      this.watch(thread.id, pr.number, thread.branch, repoPath, { skipInitialFetch: true, repository: pr.repository, linkVersion: pr.linkVersion });
       const entry = this.getEntry(thread.id, pr.number);
       if (entry) entries.push(entry);
     }
@@ -259,11 +270,23 @@ export class CiWatcherService {
       });
   }
 
+  private async preparePollEntries(entries: WatchEntry[]): Promise<WatchEntry[]> {
+    if (this.beforePoll) {
+      for (const threadId of new Set(entries.map((entry) => entry.threadId))) await this.beforePoll(threadId);
+      entries = entries.flatMap((entry) => {
+        const current = this.getEntry(entry.threadId, entry.prNumber);
+        return current ? [current] : [];
+      });
+    }
+    return entries.filter((entry) => entry.repository !== null);
+  }
+
   private async poll(entries: WatchEntry[]): Promise<void> {
-    if (entries.length === 0) return;
     try {
+      entries = await this.preparePollEntries(entries);
+      if (entries.length === 0) return;
       const snapshots = await this.githubService.getPullRequestWatchSnapshots(entries.map((entry) => ({
-        threadId: entry.threadId, prNumber: entry.prNumber, repoPath: entry.repoPath,
+        threadId: entry.threadId, prNumber: entry.prNumber, repoPath: entry.repoPath, repository: entry.repository,
       })));
       const requested = new Map(entries.map((entry) => [watchKey(entry.threadId, entry.prNumber), entry]));
       for (const snapshot of snapshots) {
@@ -277,7 +300,7 @@ export class CiWatcherService {
 
   private async applyWatchSnapshot(entry: WatchEntry, snapshot: PullRequestWatchSnapshot): Promise<void> {
     await this.onPullRequestStateChange?.({
-      threadId: entry.threadId, prNumber: entry.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url,
+      threadId: entry.threadId, prNumber: entry.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url, linkVersion: entry.linkVersion,
     });
     if (this.getEntry(entry.threadId, entry.prNumber) !== entry) return;
     if (snapshot.state === "closed" || snapshot.state === "merged") {

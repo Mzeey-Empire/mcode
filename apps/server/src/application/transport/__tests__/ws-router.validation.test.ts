@@ -1688,7 +1688,7 @@ describe("routeMessage github.createPr", () => {
       },
       gitRepository: { getCurrentBranchAt, push },
       gitWorktrees: { resolveWorkingDir },
-      pullRequestLinkFunnel: { observe: vi.fn().mockResolvedValue(undefined) },
+      pullRequestLinkFunnel: { link: vi.fn().mockResolvedValue(undefined) },
       githubService: {
         createPr,
       },
@@ -1767,9 +1767,10 @@ describe("routeMessage github.createPr", () => {
       baseBranch: "main",
       isDraft: false,
     });
-    expect(deps.pullRequestLinkFunnel.observe).toHaveBeenCalledWith("thread-1", [{
+    expect(deps.pullRequestLinkFunnel.link).toHaveBeenCalledWith("thread-1", {
       number: 42, state: "open", title: "Add branchless worktrees", url: "https://github.com/Mzeey-Empire/mcode/pull/42",
-    }]);
+      headBranch: "feat/from-thread", baseBranch: "main",
+    }, "created");
   });
 });
 

@@ -19,7 +19,7 @@ const STATUS_WORDS: Record<DelegatedTaskNoticeStatus, string> = {
 export interface DelegatedTaskWakeUpProps {
   readonly tasks: readonly DelegatedTaskNotice[];
   /** The prompt the Coordinator received, kept behind a disclosure. */
-  readonly prompt: string;
+  readonly prompt?: string;
 }
 
 /**
@@ -45,7 +45,7 @@ export function DelegatedTaskWakeUp({ tasks, prompt }: DelegatedTaskWakeUpProps)
           <span className={task.status === "failed" ? "text-error" : "text-muted"}>{STATUS_WORDS[task.status]}</span>
         </div>
       ))}
-      <Collapsible>
+      {prompt !== undefined && <Collapsible>
         <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 px-2.5 text-xs text-muted hover:text-ink">
           <ChevronRight size={12} aria-hidden className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
           Prompt
@@ -53,7 +53,7 @@ export function DelegatedTaskWakeUp({ tasks, prompt }: DelegatedTaskWakeUpProps)
         <CollapsibleContent>
           <pre className="mt-1 max-w-full whitespace-pre-wrap px-2.5 font-mono text-xs text-muted">{prompt}</pre>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
     </div>
   );
 }
