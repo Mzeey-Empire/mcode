@@ -95,6 +95,7 @@ export function reconcileWarmPreviewScopes(
     ? previous
     : result;
 }
+import { PullRequestsPanelContent, usePullRequestRailEntries } from "@/features/pull-requests";
 import { SubagentDetailTab, SubagentsPanel, useSubagentRoster } from "@/features/subagents";
 import { ProjectSettingsPanel } from "@/features/projects/settings/ProjectSettingsPanel";
 import { TerminalTool } from "./TerminalTool";
@@ -674,6 +675,12 @@ function RightPanelContent({
         />
         <PlanPanelContent activeTab={renderedActiveTab} openTabs={renderedOpenTabs} threadId={activeThreadId} />
         <SubagentsPanelContent activeTabId={renderedActiveTabId} tabInstances={renderedTabInstances} threadId={activeThreadId} />
+        <PullRequestsPanelContent
+          activeTabId={renderedActiveTabId}
+          tabInstances={renderedTabInstances}
+          workspaceId={activeWorkspaceId}
+          threadId={activeThreadId}
+        />
         <EnvironmentPanelContent
           activeTab={renderedActiveTab}
           openTabs={renderedOpenTabs}
@@ -862,12 +869,14 @@ function RightPanelActivityRail({
   // Only a rail holding subagent tabs needs their names, so other threads never fetch a roster.
   const rosterThreadId = renderedTabInstances.some(isSubagentTabInstance) ? activeThreadId ?? undefined : undefined;
   const subagentEntries = useSubagentRoster(rosterThreadId)?.entries;
+  const pullRequestEntries = usePullRequestRailEntries(activeThreadId, renderedTabInstances);
   const browserActing = useBrowserThreadActing(activeWorkspaceId, activeThreadId ?? activeWorkspaceId);
   return (
     <ActivityRail
       tabInstances={renderedTabInstances}
       activeTabId={renderedActiveTabId}
       subagentEntries={subagentEntries}
+      pullRequestEntries={pullRequestEntries}
       scope={panelScope}
       changesCount={changesCount}
       changesFresh={changesFresh}

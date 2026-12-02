@@ -1,4 +1,9 @@
-import type { PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
+import type {
+  PullRequestDetail,
+  PullRequestGetResult,
+  PullRequestIdentity,
+  PullRequestResolveResult,
+} from "@mcode/contracts/pull-requests";
 
 /** The default pull request identity used across the pull request tests. */
 export const FIXTURE_IDENTITY: PullRequestIdentity = {
@@ -42,5 +47,37 @@ export function createPullRequestDetail(overrides: Partial<PullRequestDetail> = 
     commentCount: 3,
     reviewThreadCount: 1,
     ...overrides,
+  };
+}
+
+/** Freshness fields every successful read carries, measured from `fetchedAtMs`. */
+export function pullRequestFreshness(fetchedAtMs: number = Date.now()) {
+  return {
+    snapshotVersion: "snapshot-1",
+    fetchedAt: new Date(fetchedAtMs).toISOString(),
+    staleAt: new Date(fetchedAtMs + 30_000).toISOString(),
+    boundedData: null,
+  } as const;
+}
+
+/** The successful `get` result for a detail read. */
+export function createDetailGetResult(
+  detail: PullRequestDetail = createPullRequestDetail(),
+  fetchedAtMs: number = Date.now(),
+): PullRequestGetResult {
+  return { ok: true, resource: "detail", item: detail, ...pullRequestFreshness(fetchedAtMs) };
+}
+
+/** What `pullRequest.resolve` returns for a pull request: the identity and the few fields it carries. */
+export function createResolveResult(detail: PullRequestDetail = createPullRequestDetail()): PullRequestResolveResult {
+  return {
+    ok: true,
+    identity: detail.identity,
+    url: detail.url,
+    title: detail.title,
+    state: detail.state,
+    readiness: detail.readiness,
+    author: detail.author,
+    openedAt: detail.createdAt,
   };
 }
