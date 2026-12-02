@@ -1202,7 +1202,7 @@ describe("pull request resolve and reopen contracts", () => {
       additions: 1, deletions: 1, changedFiles: 1,
       createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-11T12:00:00.000Z",
       mergeability: "unknown", mergeMethods: ["merge"], defaultMergeMethod: "merge",
-      reviewDecision: "unknown", reviewers: [], checks: { state: "passing" }, checkCount: 0, commentCount: 0, reviewThreadCount: 0,
+      reviewDecision: "unknown", reviewers: [], checks: createMockPullRequestChecks("passing"), checkCount: 0, commentCount: 0, reviewThreadCount: 0,
     };
     expect(PullRequestDetailSchema().safeParse(input).success).toBe(true);
     expect(PullRequestDetailSchema().parse({
