@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { z } from "zod";
+import { mergeAsyncBody, mergeAsyncPath, parseMergeAsyncResponse, parseStacksData, stacksQuery, stacksVariables, type GithubRepositoryStack, type GithubStackRef, type StackMergeStatus } from "./github-pull-request-stack.js";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
 import type { RemarkMarks } from "../status/pull-request-watch-state.js";
 import {
@@ -87,6 +88,8 @@ import type {
   PullRequestRemoteReviewReceipt,
   PullRequestRemoteMergeReceipt,
   PullRequestRemoteThreadResolution,
+  PullRequestRemoteStackMergeRequest,
+  PullRequestRemoteStacksRequest,
 } from "./pull-request-remote.js";
 import {
   isGithubGeneratedPath,
@@ -3606,5 +3609,70 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       );
     }
     return { oid: payload.pullRequest.mergeCommit.oid, url };
+  }
+
+  /** Read the GitHub stack of each requested pull request in one GraphQL call. */
+  async readStacks(request: PullRequestRemoteStacksRequest): Promise<GithubRepositoryStack[]> {
+    const data = await this.runGraphql(
+      stacksQuery(request.pullRequests),
+      stacksVariables(request.pullRequests),
+      request.signal,
+    );
+    return parseStacksData(data, request.pullRequests);
+  }
+
+  /** Start GitHub's asynchronous stack merge through the highest pull request to merge. */
+  async startStackMerge(input: PullRequestRemoteStackMergeRequest): Promise<StackMergeStatus> {
+    return this.runStackMergeApi(
+      ["api", "-i", "--method", "PUT", mergeAsyncPath(input.target), "--input", "-"],
+      input.signal,
+      mergeAsyncBody({ headOid: input.headOid, method: input.method }),
+    );
+  }
+
+  /** Read the status of a pending stack merge. */
+  async pollStackMerge(input: { target: GithubStackRef; uuid: string; signal: AbortSignal }): Promise<StackMergeStatus> {
+    return this.runStackMergeApi(
+      ["api", "-i", "--method", "GET", mergeAsyncPath(input.target, input.uuid)],
+      input.signal,
+    );
+  }
+
+  /**
+   * Run one merge-async call. GitHub's documented 4xx rejections arrive as a non-zero `gh` exit that still
+   * carries the response on stdout, so they read as a definite failure; anything unreadable is an unknown outcome.
+   */
+  private async runStackMergeApi(args: readonly string[], signal: AbortSignal, stdin?: string): Promise<StackMergeStatus> {
+    let stdout: string;
+    try {
+      const result = await this.runner.run(args, {
+        signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: MAX_GITHUB_RESPONSE_BYTES,
+        ...(stdin === undefined ? {} : { stdin }),
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const rejectedStdout = (error as { stdout?: unknown } | null)?.stdout;
+      const rejected = typeof rejectedStdout === "string" ? parseMergeAsyncResponse(rejectedStdout) : null;
+      if (rejected) return rejected;
+      const normalized = normalizeCommandError(error, signal);
+      throw new GithubPullRequestMutationClientError(
+        normalized.code,
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+        normalized.retryAfterSeconds,
+        normalized.resetAt,
+      );
+    }
+    const status = parseMergeAsyncResponse(stdout);
+    if (status) return status;
+    throw new GithubPullRequestMutationClientError(
+      "remote_unavailable",
+      "The outcome of the GitHub pull request action is unknown.",
+      "unknown",
+      "other",
+    );
   }
 }
