@@ -41,6 +41,12 @@ export const PULL_REQUEST_COMMENT_HTML_MAX_LENGTH = 192 * 1_024;
 /** Maximum number of current reviewers returned with pull request detail. */
 export const PULL_REQUEST_REVIEWERS_MAX = 50;
 
+/** Maximum number of labels returned with pull request detail, and of candidates in one picker list. */
+export const PULL_REQUEST_LABELS_MAX = 100;
+
+/** Maximum number of reviewer candidates (users and teams together) in one picker list. */
+export const PULL_REQUEST_REVIEWER_CANDIDATES_MAX = 200;
+
 /** Maximum number of comments embedded in one review-thread record. */
 export const PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX = 20;
 
@@ -921,6 +927,17 @@ export const PullRequestReviewerSchema = lazySchema(() =>
 /** Current reviewer and review state shown in pull request Summary. */
 export type PullRequestReviewer = z.infer<ReturnType<typeof PullRequestReviewerSchema>>;
 
+/** One repository label as a pull request carries it and a label picker offers it. */
+export const PullRequestLabelSchema = lazySchema(() =>
+  z.object({
+    providerNodeId: z.string().min(1).max(256),
+    name: z.string().min(1).max(100),
+  }),
+);
+
+/** One repository label as a pull request carries it and a label picker offers it. */
+export type PullRequestLabel = z.infer<ReturnType<typeof PullRequestLabelSchema>>;
+
 /**
  * GitHub's own verdict on whether a pull request can merge now, as `mergeStateStatus` reports it. `draft`
  * is not here: GitHub no longer reports it, and readiness already says so.
@@ -998,6 +1015,8 @@ export const PullRequestDetailSchema = lazySchema(() =>
     mergeState: PullRequestMergeStateSchema().optional(),
     reviewDecision: PullRequestReviewDecisionSchema(),
     reviewers: z.array(PullRequestReviewerSchema()).max(PULL_REQUEST_REVIEWERS_MAX),
+    /** Absent from older servers, where Summary shows no Labels row rather than claiming there are none. */
+    labels: z.array(PullRequestLabelSchema()).max(PULL_REQUEST_LABELS_MAX).optional(),
     checks: PullRequestChecksSummarySchema(),
     checkCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     commentCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -2257,4 +2276,134 @@ export const PullRequestDisableAutoMergeResultSchema = lazySchema(() =>
 /** Result of cancelling an auto-merge. */
 export type PullRequestDisableAutoMergeResult = z.infer<
   ReturnType<typeof PullRequestDisableAutoMergeResultSchema>
+>;
+
+/** Request to read who the viewer can ask to review, or which labels exist, for one pull request's repository. */
+export const PullRequestCandidatesRequestSchema = lazySchema(() =>
+  z.object({ identity: PullRequestIdentitySchema() }),
+);
+
+/** Request to read who the viewer can ask to review, or which labels exist, for one pull request's repository. */
+export type PullRequestCandidatesRequest = z.infer<ReturnType<typeof PullRequestCandidatesRequestSchema>>;
+
+/**
+ * The first 100 assignable users and the eligible organization teams of the repository, read once per
+ * repository and viewer and filtered by the client as the user types. `teamsOmitted` is true when the viewer's
+ * token lacks the scope to list teams, so the menu can say teams are unavailable instead of listing none.
+ */
+export const PullRequestReviewerCandidatesResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      candidates: z.array(PullRequestReviewerTargetSchema()).max(PULL_REQUEST_REVIEWER_CANDIDATES_MAX),
+      teamsOmitted: z.boolean(),
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Reviewer candidates for one pull request's repository. */
+export type PullRequestReviewerCandidatesResult = z.infer<
+  ReturnType<typeof PullRequestReviewerCandidatesResultSchema>
+>;
+
+/** The first 100 labels of the repository, read once per repository and viewer and filtered by the client. */
+export const PullRequestLabelCandidatesResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      labels: z.array(PullRequestLabelSchema()).max(PULL_REQUEST_LABELS_MAX),
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Label candidates for one pull request's repository. */
+export type PullRequestLabelCandidatesResult = z.infer<
+  ReturnType<typeof PullRequestLabelCandidatesResultSchema>
+>;
+
+/** Request to ask one user or team to review a pull request, keeping the reviewers already requested. */
+export const PullRequestRequestReviewRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    reviewer: PullRequestReviewerTargetSchema(),
+  }),
+);
+
+/** Request to ask one user or team to review a pull request, keeping the reviewers already requested. */
+export type PullRequestRequestReviewRequest = z.infer<
+  ReturnType<typeof PullRequestRequestReviewRequestSchema>
+>;
+
+/** Result of requesting one review. */
+export const PullRequestRequestReviewResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("requestReview"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      reviewer: PullRequestReviewerTargetSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of requesting one review. */
+export type PullRequestRequestReviewResult = z.infer<
+  ReturnType<typeof PullRequestRequestReviewResultSchema>
+>;
+
+/** Request to put one repository label on a pull request. */
+export const PullRequestAddLabelRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase, label: PullRequestLabelSchema() }),
+);
+
+/** Request to put one repository label on a pull request. */
+export type PullRequestAddLabelRequest = z.infer<ReturnType<typeof PullRequestAddLabelRequestSchema>>;
+
+/** Result of adding one label. */
+export const PullRequestAddLabelResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("addLabel"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      label: PullRequestLabelSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of adding one label. */
+export type PullRequestAddLabelResult = z.infer<ReturnType<typeof PullRequestAddLabelResultSchema>>;
+
+/** Request to take one label off a pull request. */
+export const PullRequestRemoveLabelRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase, label: PullRequestLabelSchema() }),
+);
+
+/** Request to take one label off a pull request. */
+export type PullRequestRemoveLabelRequest = z.infer<
+  ReturnType<typeof PullRequestRemoveLabelRequestSchema>
+>;
+
+/** Result of removing one label. */
+export const PullRequestRemoveLabelResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("removeLabel"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      label: PullRequestLabelSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of removing one label. */
+export type PullRequestRemoveLabelResult = z.infer<
+  ReturnType<typeof PullRequestRemoveLabelResultSchema>
 >;
