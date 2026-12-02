@@ -133,6 +133,15 @@ describe("finishedRun", () => {
     expect(finished.destination).toBe("docs");
   });
 
+  it("keeps naming the drive the copy went to, from the copy through the checkpoints after it to the finished row", () => {
+    const labelAt = (run: NewProjectRun) => stepsOf(moveRunOf(NO_EXISTING_MOVE, newProject(run, true)))[0]?.[0];
+    const afterCopy = moveRunOf(NO_EXISTING_MOVE, newProject(moving("converted", { copiedBytes: 100, totalBytes: 100 }), true));
+    if (afterCopy.kind !== "running") throw new Error("expected a running move");
+
+    expect([labelAt(moving("copying", { copiedBytes: 1, totalBytes: 2 })), labelAt(moving("copied")), labelAt(moving("converted"))]).toEqual(["Copy files to D:", "Copy files to D:", "Copy files to D:"]);
+    expect(finishedRun(afterCopy).steps[0]).toMatchObject({ id: "copy", label: "Copy files to D:", state: "done" });
+  });
+
   it("still has the thread to show for a move that was never seen running", () => {
     const finished = finishedRun(null);
     expect(finished.steps.map(({ id, state }) => [id, state])).toEqual([["thread", "done"]]);
