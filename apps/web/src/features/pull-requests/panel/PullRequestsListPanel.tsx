@@ -122,9 +122,9 @@ function NumberOnlyRow({ number, onUnlink }: { number: number; onUnlink: (number
     <li>
       <div
         aria-label={`#${number}, unknown repository, linked by number only`}
-        className="group/row flex min-h-13 items-center gap-2.5 rounded-lg px-2.5 py-2 text-muted hover:bg-hover"
+        className="group/row flex min-h-13 items-center gap-1.5 rounded-lg py-1.5 pr-2.5 pl-1 text-muted hover:bg-hover"
       >
-        <span className="grid size-5 shrink-0 place-items-center self-start">
+        <span className="grid h-5 w-7 shrink-0 place-items-center self-start">
           <CircleDashed aria-hidden className="size-4" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
