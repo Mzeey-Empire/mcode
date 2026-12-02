@@ -813,6 +813,7 @@ export function useComposerFormController({
   useEffect(() => {
     if (!pendingAppend || pendingAppend.threadId !== threadId) return;
     // Existing text and mentions stay: the new text goes after them, so no mention range moves.
+    // oxlint-disable-next-line react/set-state-in-effect -- The append store supplies this external editor update.
     replaceDraft(input.trim() ? `${input.replace(/\s+$/, "")}\n\n${pendingAppend.text}` : pendingAppend.text, mentions);
     clearPendingAppend();
     editorRef.current?.focus();

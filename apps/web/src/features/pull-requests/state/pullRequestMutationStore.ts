@@ -237,41 +237,65 @@ function invalidateReadCaches(
   ]);
 }
 
+function clearPostedCommentDraft(identity: PullRequestIdentity, postedBody: string): void {
+  const identityKey = getPullRequestMutationIdentityKey(identity);
+  usePullRequestMutationStore.setState((state) => ({
+    commentDrafts:
+      state.commentDrafts[identityKey] === postedBody
+        ? Object.fromEntries(
+            Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
+          )
+        : state.commentDrafts,
+  }));
+}
+
+function clearSubmittedReviewDrafts(
+  draftSnapshotKey: string,
+  acceptedDraftIds: readonly string[],
+  summaryBody: string,
+): void {
+  const drafts = usePullRequestReviewDraftStore.getState();
+  drafts.removeAcceptedDrafts(draftSnapshotKey, acceptedDraftIds);
+  drafts.clearSummaryDraft(draftSnapshotKey, summaryBody);
+}
+
+/** Settle the local state an accepted write made stale; the result's own effect says which write it was. */
+function applyAcceptedResult(
+  identity: PullRequestIdentity,
+  request: PullRequestMutationRequest,
+  result: PullRequestMutationResult,
+  draftSnapshotKey: string | null,
+): void {
+  if (!result.ok) return;
+  switch (result.effect) {
+    case "comment":
+      clearPostedCommentDraft(identity, (request as PullRequestPostCommentRequest).body);
+      break;
+    case "review":
+      if (draftSnapshotKey) {
+        clearSubmittedReviewDrafts(
+          draftSnapshotKey,
+          result.acceptedDraftIds,
+          (request as PullRequestSubmitReviewRequest).body ?? "",
+        );
+      }
+      break;
+    case "threadResolution":
+      usePullRequestDetailStore.getState().patchThreadResolution(identity, result.thread);
+      break;
+    default:
+      break;
+  }
+}
+
 function finishAccepted(
   identity: PullRequestIdentity,
-  effect: PullRequestMutationEffect,
   request: PullRequestMutationRequest,
   result: PullRequestMutationResult,
   draftSnapshotKey: string | null,
   readTransport: PullRequestTransport,
 ): void {
-  if (effect === "comment" && result.ok && result.effect === "comment") {
-    const identityKey = getPullRequestMutationIdentityKey(identity);
-    usePullRequestMutationStore.setState((state) => ({
-      commentDrafts:
-        state.commentDrafts[identityKey] === (request as PullRequestPostCommentRequest).body
-          ? Object.fromEntries(
-              Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
-            )
-          : state.commentDrafts,
-    }));
-  }
-  if (
-    effect === "review" &&
-    result.ok &&
-    result.effect === "review" &&
-    draftSnapshotKey
-  ) {
-    const drafts = usePullRequestReviewDraftStore.getState();
-    drafts.removeAcceptedDrafts(draftSnapshotKey, result.acceptedDraftIds);
-    drafts.clearSummaryDraft(
-      draftSnapshotKey,
-      (request as PullRequestSubmitReviewRequest).body ?? "",
-    );
-  }
-  if (effect === "threadResolution" && result.ok && result.effect === "threadResolution") {
-    usePullRequestDetailStore.getState().patchThreadResolution(identity, result.thread);
-  }
+  applyAcceptedResult(identity, request, result, draftSnapshotKey);
   invalidateReadCaches(identity, readTransport);
 }
 
@@ -348,7 +372,7 @@ async function dispatchMutation(
         }),
     }));
     if (result.ok) {
-      finishAccepted(identity, effect, request, result, draftSnapshotKey, readTransport);
+      finishAccepted(identity, request, result, draftSnapshotKey, readTransport);
     } else if (result.error.conflictReason === "permission_changed") {
       void usePullRequestStore.getState().loadCapabilities(readTransport);
     }

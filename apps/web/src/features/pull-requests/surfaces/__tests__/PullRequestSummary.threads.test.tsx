@@ -3,6 +3,7 @@ import type {
   PullRequestDetail,
   PullRequestIdentity,
 } from "@mcode/contracts/pull-requests";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 import { render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,10 +49,10 @@ function detail(counts: { commentCount: number; reviewThreadCount: number }): Pu
     defaultMergeMethod: "merge",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { total: 0, passing: 0, failing: 0, pending: 0, skipped: 0, neutral: 0, requiredFailing: 0 },
+    checks: createMockPullRequestChecks("passing"),
     checkCount: 0,
     ...counts,
-  } as PullRequestDetail;
+  };
 }
 
 function thread(id: string, overrides: Partial<Thread> = {}): Thread {
