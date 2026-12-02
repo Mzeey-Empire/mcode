@@ -58,6 +58,21 @@ function preflight(
   };
 }
 
+function replyThread(
+  overrides: Partial<PullRequestRemoteMutationPreflight["replyThreads"][number]> = {},
+): PullRequestRemoteMutationPreflight["replyThreads"][number] {
+  return {
+    providerNodeId: "PRRT_thread",
+    pullRequestProviderNodeId: "PR_node",
+    isOutdated: false,
+    isResolved: false,
+    viewerCanReply: true,
+    viewerCanResolve: true,
+    viewerCanUnresolve: true,
+    ...overrides,
+  };
+}
+
 function commentRequest(
   overrides: Partial<PullRequestPostCommentRequest> = {},
 ): PullRequestPostCommentRequest {
@@ -109,6 +124,16 @@ function fakeService(options: {
   const setReadiness = vi.fn(async (input: { readiness: "draft" | "ready" }) => input.readiness);
   const close = vi.fn(async () => "closed" as const);
   const reopen = vi.fn(async () => "open" as const);
+  const setThreadResolved = vi.fn(async (input: { threadProviderNodeId: string; resolved: boolean }) => ({
+    providerNodeId: input.threadProviderNodeId,
+    isResolved: input.resolved,
+    resolvedBy: input.resolved ? viewer.actor : null,
+  }));
+  const replyToThread = vi.fn(async () => ({
+    providerNodeId: "PRRC_reply",
+    url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r1",
+    createdAt: "2026-07-12T12:00:00.000Z",
+  }));
   const merge = vi.fn(async () => ({
     oid: "c".repeat(40),
     url: "https://github.com/Mzeey-Empire/mcode/commit/cccc",
@@ -124,6 +149,8 @@ function fakeService(options: {
     setReadiness,
     close,
     reopen,
+    setThreadResolved,
+    replyToThread,
     merge,
   } as unknown as PullRequestRemoteClient & PullRequestRemoteMutationClient;
   const invalidateAfterMutation = vi.fn();
@@ -145,6 +172,8 @@ function fakeService(options: {
     setReadiness,
     close,
     reopen,
+    setThreadResolved,
+    replyToThread,
     merge,
     invalidateAfterMutation,
   };
@@ -318,12 +347,7 @@ describe("PullRequestMutationService", () => {
     };
     const fake = fakeService({
       preflight: preflight({
-        replyThreads: [{
-          providerNodeId: "PRRT_thread",
-          pullRequestProviderNodeId: "PR_node",
-          isOutdated: false,
-          viewerCanReply: true,
-        }],
+        replyThreads: [replyThread()],
       }),
     });
 
@@ -427,12 +451,7 @@ describe("PullRequestMutationService", () => {
     };
     const fake = fakeService({
       preflight: preflight({
-        replyThreads: [{
-          providerNodeId: "PRRT_thread",
-          pullRequestProviderNodeId: "PR_node",
-          isOutdated: true,
-          viewerCanReply: true,
-        }],
+        replyThreads: [replyThread({ isOutdated: true })],
       }),
     });
 
@@ -612,6 +631,111 @@ describe("PullRequestMutationService", () => {
 
       expect(await fake.service.reopen(reopenRequest)).toMatchObject({ ok: false });
       expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("review thread tools", () => {
+    const resolveRequest = (resolved: boolean) => ({
+      identity,
+      idempotencyKey: "88888888-8888-4888-8888-888888888888",
+      expected,
+      threadProviderNodeId: "PRRT_thread",
+      resolved,
+    });
+    const replyRequest = {
+      identity,
+      idempotencyKey: "99999999-9999-4999-8999-999999999999",
+      expected,
+      threadProviderNodeId: "PRRT_thread",
+      body: "Fixed in the next commit.",
+    };
+
+    it("resolves a thread, preflights it by id, and drops cached reads", async () => {
+      const fake = fakeService({ preflight: preflight({ replyThreads: [replyThread()] }) });
+
+      const result = await fake.service.setThreadResolved(resolveRequest(true));
+
+      expect(result).toMatchObject({
+        ok: true,
+        effect: "threadResolution",
+        thread: { providerNodeId: "PRRT_thread", isResolved: true, resolvedBy: { login: "viewer" } },
+      });
+      expect(fake.preflightMutation).toHaveBeenCalledWith(expect.objectContaining({
+        replyThreadIds: ["PRRT_thread"],
+      }));
+      expect(fake.setThreadResolved).toHaveBeenCalledWith(expect.objectContaining({
+        threadProviderNodeId: "PRRT_thread",
+        resolved: true,
+      }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledWith("U_viewer", identity);
+    });
+
+    it("unresolves a resolved thread", async () => {
+      const fake = fakeService({ preflight: preflight({ replyThreads: [replyThread({ isResolved: true })] }) });
+
+      const result = await fake.service.setThreadResolved(resolveRequest(false));
+
+      expect(result).toMatchObject({ ok: true, thread: { isResolved: false, resolvedBy: null } });
+      expect(fake.setThreadResolved).toHaveBeenCalledWith(expect.objectContaining({ resolved: false }));
+    });
+
+    it.each([
+      ["resolving a resolved thread", true, replyThread({ isResolved: true }), "state_changed"],
+      ["unresolving an open thread", false, replyThread({ isResolved: false }), "state_changed"],
+      ["resolving without GitHub permission", true, replyThread({ viewerCanResolve: false }), "permission_changed"],
+      [
+        "unresolving without GitHub permission",
+        false,
+        replyThread({ isResolved: true, viewerCanUnresolve: false }),
+        "permission_changed",
+      ],
+    ] as const)("refuses %s without calling GitHub", async (_name, resolved, thread, conflictReason) => {
+      const fake = fakeService({ preflight: preflight({ replyThreads: [thread] }) });
+
+      expect(await fake.service.setThreadResolved(resolveRequest(resolved))).toMatchObject({
+        ok: false, error: { conflictReason },
+      });
+      expect(fake.setThreadResolved).not.toHaveBeenCalled();
+      expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
+
+    it("refuses a thread that belongs to another pull request or is unknown", async () => {
+      for (const replyThreads of [
+        [replyThread({ pullRequestProviderNodeId: "PR_other" })],
+        [],
+      ]) {
+        const fake = fakeService({ preflight: preflight({ replyThreads }) });
+        expect(await fake.service.setThreadResolved(resolveRequest(true))).toMatchObject({
+          ok: false, error: { conflictReason: "state_changed" },
+        });
+        expect(fake.setThreadResolved).not.toHaveBeenCalled();
+      }
+    });
+
+    it("posts a reply to a thread at once", async () => {
+      const fake = fakeService({ preflight: preflight({ replyThreads: [replyThread()] }) });
+
+      const result = await fake.service.replyToThread(replyRequest);
+
+      expect(result).toMatchObject({ ok: true, effect: "threadReply", comment: { providerNodeId: "PRRC_reply" } });
+      expect(fake.replyToThread).toHaveBeenCalledWith(expect.objectContaining({
+        threadProviderNodeId: "PRRT_thread",
+        body: "Fixed in the next commit.",
+      }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a reply GitHub no longer allows, on a locked pull request, or on a foreign thread", async () => {
+      const cases = [
+        { replyThreads: [replyThread({ viewerCanReply: false })] },
+        { replyThreads: [replyThread()], locked: true, viewerPermission: "read" as const },
+        { replyThreads: [replyThread({ pullRequestProviderNodeId: "PR_other" })] },
+      ];
+      for (const overrides of cases) {
+        const fake = fakeService({ preflight: preflight(overrides) });
+        expect(await fake.service.replyToThread(replyRequest)).toMatchObject({ ok: false });
+        expect(fake.replyToThread).not.toHaveBeenCalled();
+      }
     });
   });
 
