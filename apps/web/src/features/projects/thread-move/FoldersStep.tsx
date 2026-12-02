@@ -81,7 +81,11 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
           divided
           left={
             <>
-              {folders.canAscend ? <PaletteHintItem hint={{ keys: ["Alt", "↑"], label: "Parent" }} /> : null}
+              {folders.canAscend ? (
+                <span className="max-[560px]:hidden">
+                  <PaletteHintItem hint={{ keys: ["Alt", "↑"], label: "Parent" }} />
+                </span>
+              ) : null}
               <BrowseButton onPick={(path) => ctx.setQuery(browseStart(path))} />
             </>
           }
@@ -122,7 +126,7 @@ function BrowseButton({ onPick }: { readonly onPick: (path: string) => void }) {
     <Button
       type="button"
       variant="ghost"
-      className="h-8 gap-1.5 px-2 text-muted hover:text-ink [&_svg]:size-[1.4rem]"
+      className="h-8 gap-1.5 px-2 text-muted hover:text-ink max-[560px]:h-10 [&_svg]:size-[1.4rem]"
       onClick={() => {
         void bridge.showOpenDialog({ title: "Choose a folder" }).then((path) => {
           if (path) onPick(path);

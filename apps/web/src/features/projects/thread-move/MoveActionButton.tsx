@@ -28,7 +28,7 @@ export function MoveActionButton({ label, shortcut, enabled, onClick, buttonRef,
       focusableWhenDisabled
       aria-label={ariaLabel}
       aria-keyshortcuts={keyShortcuts}
-      className="data-disabled:opacity-50 data-disabled:hover:bg-button-secondary data-disabled:active:inset-ring-0"
+      className="data-disabled:opacity-50 data-disabled:hover:bg-button-secondary data-disabled:active:inset-ring-0 max-[560px]:h-10"
       // Held Enter would repeat on this button as soon as Enter on a project put focus here, and press it in one go.
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.repeat) event.preventDefault();

@@ -37,10 +37,10 @@ function LocationBox({ location, invalid, onPick }: { readonly location: string;
   const chosen = location.trim();
   return (
     <div
-      className={cn("flex min-h-10 items-center justify-between gap-3 rounded-control border bg-panel py-0 pr-1.25 pl-3", invalid ? "border-error" : "border-control-border")}
+      className={cn("flex min-h-10 items-center justify-between gap-3 rounded-control border bg-panel py-0 pr-1.25 pl-3 max-[560px]:min-h-11", invalid ? "border-error" : "border-control-border")}
     >
       {chosen === "" ? <span className="text-body-small text-muted">None yet</span> : <span className="min-w-0 flex-1 text-fade font-mono text-code-small text-ink">{chosen}</span>}
-      <Button type="button" variant="secondary" className="h-7 rounded-badge px-2" onClick={onPick}>{chosen === "" ? "Choose location" : "Change"}</Button>
+      <Button type="button" variant="secondary" className="h-7 rounded-badge px-2 max-[560px]:h-9" onClick={onPick}>{chosen === "" ? "Choose location" : "Change"}</Button>
     </div>
   );
 }
@@ -48,7 +48,7 @@ function LocationBox({ location, invalid, onPick }: { readonly location: string;
 function FieldProblemLine({ id, text }: { readonly id: string; readonly text: FieldText | null }) {
   if (!text) return null;
   return (
-    <FieldError id={id} role="alert" className="mt-1.5 ml-0 items-start leading-4">
+    <FieldError id={id} role="alert" className="mt-1.5 ml-0 items-center leading-4">
       <span className="min-w-0 flex-1"><FieldSentence text={text} /></span>
     </FieldError>
   );
