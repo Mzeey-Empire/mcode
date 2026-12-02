@@ -43,7 +43,7 @@ export function PullRequestMergeBarStatusView({
     <span role="status" className="flex min-w-0 flex-1 items-center gap-2.5">
       <Glyph glyph={status.glyph} tone={status.tone} />
       <span className="flex min-w-0 flex-col">
-        <span className={cn("min-w-0 text-fade text-label", textTone)}>{status.text}</span>
+        <span className={cn("min-w-0 text-fade text-compact leading-4.5 font-medium", textTone)}>{status.text}</span>
         {status.subText ? <span className="min-w-0 text-fade text-caption text-muted">{status.subText}</span> : null}
       </span>
     </span>
