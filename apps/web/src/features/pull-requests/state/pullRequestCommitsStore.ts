@@ -3,6 +3,7 @@ import type {
   PullRequestCommitsResult,
   PullRequestError,
   PullRequestIdentity,
+  PullRequestSinceReviewResult,
 } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
@@ -24,6 +25,26 @@ export interface ActivatePullRequestCommitsInput {
   headOid: string;
 }
 
+/** The comparison a pull request's Code tab has picked, when it is not All commits. */
+export type PullRequestComparisonChoice =
+  | { readonly kind: "commit"; readonly oid: string }
+  | { readonly kind: "since_review" };
+
+/** The reviewed commit and what came after it, for a viewer who has something to review since. */
+export type PullRequestSinceReviewBaseline = NonNullable<
+  Extract<PullRequestSinceReviewResult, { ok: true }>["baseline"]
+>;
+
+/**
+ * Whether Since your last review applies. `baseline` is set only once GitHub has said the viewer has a submitted
+ * review whose commit is still an ancestor of the head with later commits; every other state offers no option.
+ */
+export interface PullRequestSinceReviewState {
+  status: PullRequestCommitsStatus;
+  baseline: PullRequestSinceReviewBaseline | null;
+  operationId: string | null;
+}
+
 /** Commit list for one pull request head, plus the comparison each pull request has picked. */
 export interface PullRequestCommitsState {
   /** The viewer, identity, and head the loaded commits belong to; null before the first activation. */
@@ -37,16 +58,22 @@ export interface PullRequestCommitsState {
   generation: number;
   /** True once every page is loaded, or the in-memory bound is reached. */
   complete: boolean;
-  /** The picked commit per pull request identity key. Absent or null means All commits. */
-  selected: Record<string, string | null>;
+  /** Since your last review for the head the list points at. */
+  sinceReview: PullRequestSinceReviewState;
+  /** The picked comparison per pull request identity key. Absent means All commits. */
+  selected: Record<string, PullRequestComparisonChoice>;
   /** Point the list at one head. A different head drops the loaded commits and any read in flight. */
   activate: (input: ActivatePullRequestCommitsInput) => void;
   /** Load the next page, or the first one. Resolves when that page has settled. */
   loadMore: (transport?: PullRequestCommitTransport) => Promise<void>;
   /** Load every remaining page, so a search covers commits beyond the first screen. */
   loadAll: (transport?: PullRequestCommitTransport) => Promise<void>;
+  /** Read whether Since your last review applies to this head. A later call for the same head is a no-op. */
+  loadSinceReview: (transport?: PullRequestCommitTransport) => Promise<void>;
   /** Pick one commit, or null for All commits. */
   select: (identityKey: string, commitOid: string | null) => void;
+  /** Pick Since your last review. */
+  selectSinceReview: (identityKey: string) => void;
   reset: () => void;
 }
 
@@ -160,6 +187,8 @@ async function runPage(started: StartedPage, transport: PullRequestCommitTranspo
   }
 }
 
+const EMPTY_SINCE_REVIEW: PullRequestSinceReviewState = { status: "idle", baseline: null, operationId: null };
+
 const EMPTY_LIST = {
   commits: [],
   status: "idle" as const,
@@ -167,7 +196,35 @@ const EMPTY_LIST = {
   nextCursor: null,
   operationId: null,
   complete: false,
+  sinceReview: EMPTY_SINCE_REVIEW,
 };
+
+/** A baseline paints only while the list still belongs to the head and read that asked for it. */
+function ownsSinceReview(key: string, operationId: string): boolean {
+  const state = usePullRequestCommitsStore.getState();
+  return state.scope?.key === key && state.sinceReview.operationId === operationId;
+}
+
+async function runSinceReview(
+  key: string,
+  operationId: string,
+  transport: PullRequestCommitTransport,
+): Promise<void> {
+  const scope = usePullRequestCommitsStore.getState().scope;
+  if (!scope) return;
+  const settle = (next: Pick<PullRequestSinceReviewState, "status" | "baseline">): void => {
+    if (!ownsSinceReview(key, operationId)) return;
+    usePullRequestCommitsStore.setState({ sinceReview: { ...next, operationId: null } });
+  };
+  try {
+    const result = await transport.sinceReview({ operationId, identity: scope.identity, headOid: scope.headOid });
+    // A failed or conflicting read offers no option: the viewer still has All commits and every commit.
+    if (!result.ok || result.headOid !== scope.headOid) return settle({ status: "error", baseline: null });
+    settle({ status: "ready", baseline: result.baseline });
+  } catch {
+    settle({ status: "error", baseline: null });
+  }
+}
 
 /** Commit list for the Code tab's comparison picker, and the comparison each pull request has picked. */
 export const usePullRequestCommitsStore = create<PullRequestCommitsState>((set, get) => ({
@@ -214,8 +271,22 @@ export const usePullRequestCommitsStore = create<PullRequestCommitsState>((set, 
     }
   },
 
+  loadSinceReview: (transportOverride) => {
+    const { scope, sinceReview } = get();
+    if (!scope || sinceReview.status !== "idle") return Promise.resolve();
+    const operationId = nextOperationId();
+    set({ sinceReview: { status: "loading", baseline: null, operationId } });
+    return runSinceReview(scope.key, operationId, transportOverride ?? getPullRequestCommitTransport());
+  },
+
   select: (identityKey, commitOid) =>
-    set((state) => ({ selected: { ...state.selected, [identityKey]: commitOid } })),
+    set((state) => {
+      const { [identityKey]: _previous, ...others } = state.selected;
+      return { selected: commitOid ? { ...others, [identityKey]: { kind: "commit", oid: commitOid } } : others };
+    }),
+
+  selectSinceReview: (identityKey) =>
+    set((state) => ({ selected: { ...state.selected, [identityKey]: { kind: "since_review" } } })),
 
   reset: () => {
     pending = null;

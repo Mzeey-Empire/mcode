@@ -32,6 +32,7 @@ function saved(path: string, viewed: boolean): PullRequestSetFileViewedResult {
 function transportFor(overrides: Partial<PullRequestCommitTransport>): PullRequestCommitTransport {
   return {
     commits: vi.fn(),
+    sinceReview: vi.fn(),
     viewedFiles: vi.fn(async () => viewedPage([])),
     setFileViewed: vi.fn(async (request) => saved(request.path, request.viewed)),
     ...overrides,
