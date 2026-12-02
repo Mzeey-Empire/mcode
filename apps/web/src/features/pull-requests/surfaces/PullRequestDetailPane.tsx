@@ -1073,8 +1073,7 @@ function usePullRequestChecksStatus(identityKey: string) {
     useShallow((state) => {
       const entry = state.entries[identityKey];
       if (!entry?.detail || entry.detail.state !== "open") return null;
-      const countsKnown = entry.lanes.checks.fetchedAt !== null && entry.checksNextCursor === null;
-      return pullRequestChecksStatus(entry.detail, entry.checks, countsKnown);
+      return pullRequestChecksStatus(entry.detail);
     }),
   );
 }

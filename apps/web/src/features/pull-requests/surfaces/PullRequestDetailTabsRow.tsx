@@ -1,4 +1,4 @@
-import type { PullRequestCheck, PullRequestDetail } from "@mcode/contracts/pull-requests";
+import type { PullRequestDetail } from "@mcode/contracts/pull-requests";
 import { CircleCheck, CircleX } from "lucide-react";
 import { type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -24,27 +24,18 @@ export interface PullRequestChecksStatus {
 
 /**
  * The check status the tab row shows: "1 of 13 failing", "2 of 13 running", "All 13 passed", or "No checks".
- * The counts come from the loaded checks, and only once every page has loaded, because a count taken from a
- * partial page would be wrong; until then the label names the state without a count.
+ * The counts come from the detail's checks summary, which carries the true totals before any check page
+ * loads, so the label never waits on the Checks section. A neutral or unknown rollup with nothing failing or
+ * running shows the plain count of checks.
  */
-export function pullRequestChecksStatus(
-  detail: Pick<PullRequestDetail, "checks" | "checkCount">,
-  checks: readonly Pick<PullRequestCheck, "state">[],
-  countsKnown: boolean,
-): PullRequestChecksStatus {
+export function pullRequestChecksStatus(detail: Pick<PullRequestDetail, "checks" | "checkCount">): PullRequestChecksStatus {
   const total = detail.checkCount;
   if (total === 0) return { kind: "none", label: "No checks" };
-  const count = (state: PullRequestCheck["state"]): number => checks.filter((check) => check.state === state).length;
-  switch (detail.checks.state) {
-    case "failing":
-      return { kind: "failing", label: countsKnown ? `${Math.max(1, count("failing"))} of ${total} failing` : "Checks failing" };
-    case "pending":
-      return { kind: "running", label: countsKnown ? `${Math.max(1, count("pending"))} of ${total} running` : "Checks running" };
-    case "passing":
-      return { kind: "passed", label: `All ${total} passed` };
-    default:
-      return { kind: "other", label: `${total} ${total === 1 ? "check" : "checks"}` };
-  }
+  const { failing, running, state } = detail.checks;
+  if (failing > 0) return { kind: "failing", label: `${failing} of ${total} failing` };
+  if (running > 0) return { kind: "running", label: `${running} of ${total} running` };
+  if (state === "passing") return { kind: "passed", label: `All ${total} passed` };
+  return { kind: "other", label: `${total} ${total === 1 ? "check" : "checks"}` };
 }
 
 function nextDetailTabIndex(key: string, currentIndex: number): number | null {
