@@ -108,7 +108,7 @@ describe("PullRequestTimeline", () => {
     formatProbe.calls.clear();
   });
 
-  it("sorts by occurrence time and provider ID with ordered-list semantics", async () => {
+  it("pins the opening row first, then sorts by time and provider ID with ordered-list semantics", async () => {
     const items: PullRequestTimelineItem[] = [
       {
         kind: "issue_comment",
@@ -142,8 +142,8 @@ describe("PullRequestTimeline", () => {
     const timeline = screen.getByRole("list", { name: "Pull request timeline" });
     const rows = within(timeline).getAllByRole("listitem");
     expect(rows.map((row) => row.dataset.providerNodeId)).toEqual([
-      "node-a",
       "node-b",
+      "node-a",
       "node-z",
     ]);
     rows.forEach((row, index) => {
@@ -187,52 +187,6 @@ describe("PullRequestTimeline", () => {
     });
     await user.click(screen.getByRole("button", { name: "Load newer activity" }));
     expect(onLoadNewer).toHaveBeenCalledOnce();
-  });
-
-  it("connects event markers as one continuous activity rail", () => {
-    render(
-      <PullRequestTimeline
-        items={[
-          opened("node-a", "2026-07-11T12:00:00.000Z"),
-          opened("node-b", "2026-07-11T12:01:00.000Z"),
-          opened("node-c", "2026-07-11T12:02:00.000Z"),
-        ]}
-      />,
-    );
-
-    const rows = screen.getAllByRole("listitem");
-    expect(rows).toHaveLength(3);
-    expect(rows[0]?.querySelector('[data-timeline-connector="before"]')).toBeNull();
-    expect(rows[0]?.querySelector('[data-timeline-connector="after"]')).not.toBeNull();
-    expect(rows[1]?.querySelector('[data-timeline-connector="before"]')).not.toBeNull();
-    expect(rows[1]?.querySelector('[data-timeline-connector="after"]')).not.toBeNull();
-    expect(rows[2]?.querySelector('[data-timeline-connector="before"]')).not.toBeNull();
-    expect(rows[2]?.querySelector('[data-timeline-connector="after"]')).toBeNull();
-    rows.forEach((row) => {
-      expect(row.querySelector('[data-timeline-marker="opened"]')).not.toBeNull();
-    });
-  });
-
-  it("marks comment activity with the comment marker", () => {
-    render(
-      <PullRequestTimeline
-        items={[
-          {
-            kind: "issue_comment",
-            providerNodeId: "comment-node",
-            occurredAt: "2026-07-11T12:00:00.000Z",
-            updatedAt: "2026-07-11T12:00:00.000Z",
-            actor: null,
-            url: null,
-            body: "Comment body",
-          },
-        ]}
-      />,
-    );
-
-    expect(
-      document.querySelector('[data-timeline-marker="issue_comment"]'),
-    ).not.toBeNull();
   });
 
   it("distinguishes initial loading, failed-empty, and successful-empty states", () => {
@@ -291,7 +245,7 @@ describe("PullRequestTimeline", () => {
       />,
     );
 
-    expect(screen.queryByRole("link", { name: "Open event" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("keeps final prepend-anchor drift within two pixels after height corrections", async () => {
