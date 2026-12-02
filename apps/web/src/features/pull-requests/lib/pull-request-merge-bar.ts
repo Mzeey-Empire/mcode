@@ -206,7 +206,8 @@ function viewerOf(input: PullRequestMergeBarInput, mergeState: PullRequestMergeS
   return {
     canMerge,
     canBypass: canMerge && input.detail.viewerCanBypassMergeRequirements === true,
-    canSchedule: merge && mergeState.viewerCanEnableAutoMerge && mergeState.autoMergeAllowed,
+    // Scheduling is a merge action too, so a viewer without merge permission gets no Merge when ready.
+    canSchedule: canMerge && mergeState.viewerCanEnableAutoMerge && mergeState.autoMergeAllowed,
     canCancel: merge && mergeState.viewerCanDisableAutoMerge,
   };
 }

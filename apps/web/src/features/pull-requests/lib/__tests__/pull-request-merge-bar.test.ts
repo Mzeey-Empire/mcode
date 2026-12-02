@@ -76,6 +76,17 @@ describe("derivePullRequestMergeBar", () => {
     expect(bar({ mergeState: createPullRequestMergeState() }, { mergeCapabilityAllowed: false })?.action).toEqual({ kind: "none" });
   });
 
+  it("offers a read-only viewer no Merge when ready or Merge now while required checks run", () => {
+    const pending = (state: Parameters<typeof createPullRequestMergeState>[0]) => ({
+      mergeState: createPullRequestMergeState({ status: "blocked", ...state }),
+      checks: running,
+      viewerCanBypassMergeRequirements: true,
+    });
+    expect(bar(pending({ viewerCanMerge: false }))?.action).toEqual({ kind: "none" });
+    expect(bar(pending({}), { mergeCapabilityAllowed: false })?.action).toEqual({ kind: "none" });
+    expect(bar({ ...pending({ viewerCanMerge: false }), checks: failing })?.action).toEqual({ kind: "none" });
+  });
+
   it("words every button with the selected allowed method", () => {
     const detail = { mergeState: createPullRequestMergeState(), mergeMethods: ["merge" as const, "rebase" as const], defaultMergeMethod: "rebase" as const };
     expect(bar(detail)?.action).toMatchObject({ label: "Rebase and merge" });

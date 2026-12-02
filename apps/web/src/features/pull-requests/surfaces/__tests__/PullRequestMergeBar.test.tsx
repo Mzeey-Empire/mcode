@@ -184,6 +184,7 @@ describe("PullRequestMergeBar", () => {
       await user.click(button("Squash and merge"));
       await user.keyboard("{Escape}");
       expect(button("Squash and merge")).toBeInTheDocument();
+      expect(screen.queryByText("Press again to merge")).not.toBeInTheDocument();
       expect(onKeyDown).toHaveBeenLastCalledWith(true);
 
       pastDoubleClickGuard();
@@ -191,17 +192,44 @@ describe("PullRequestMergeBar", () => {
       expect(transport.merge).not.toHaveBeenCalled();
     });
 
-    it("reverts when the method changes, and keeps the method menu shut while armed", async () => {
+    it("disables the method menu while armed and enables it again once reverted", async () => {
+      const user = userEvent.setup({ delay: null });
+      render(bar(barDetail(), mutations()));
+
+      expect(button("Merge options")).toBeEnabled();
+      await user.click(button("Squash and merge"));
+      expect(button("Merge options")).toBeDisabled();
+      await user.keyboard("{Escape}");
+      expect(button("Merge options")).toBeEnabled();
+    });
+
+    it("reverts when the method changes", async () => {
       const user = userEvent.setup({ delay: null });
       const transport = mutations();
       const view = render(bar(barDetail(), transport));
 
       await user.click(button("Squash and merge"));
-      expect(button("Merge options")).toBeDisabled();
 
       view.rerender(bar(barDetail({}, { mergeMethods: ["merge", "rebase"], defaultMergeMethod: "rebase" }), transport));
       expect(button("Rebase and merge")).toBeInTheDocument();
       noButton(/Confirm/);
+    });
+
+    it("stays reverted when the method changes and then changes back inside the four seconds", async () => {
+      const user = userEvent.setup({ delay: null });
+      const transport = mutations();
+      const view = render(bar(barDetail(), transport));
+
+      await user.click(button("Squash and merge"));
+      view.rerender(bar(barDetail({}, { mergeMethods: ["merge", "rebase"], defaultMergeMethod: "rebase" }), transport));
+      view.rerender(bar(barDetail(), transport));
+
+      expect(button("Squash and merge")).toBeInTheDocument();
+      noButton(/Confirm/);
+      pastDoubleClickGuard();
+      await user.click(button("Squash and merge"));
+      expect(transport.merge).not.toHaveBeenCalled();
+      expect(button("Confirm squash and merge")).toBeInTheDocument();
     });
 
     it("sends the bypass merge only after the second click on the outline anyway button", async () => {
@@ -217,6 +245,7 @@ describe("PullRequestMergeBar", () => {
 
       pastDoubleClickGuard();
       await user.click(button("Confirm squash and merge anyway"));
+      expect(transport.merge).toHaveBeenCalledOnce();
       expect(vi.mocked(transport.merge).mock.calls[0]![0]).toMatchObject({ bypassRequirements: true });
     });
 
@@ -296,6 +325,7 @@ describe("PullRequestMergeBar", () => {
 
       pastDoubleClickGuard();
       await user.click(confirm);
+      expect(transport.merge).toHaveBeenCalledOnce();
       expect(vi.mocked(transport.merge).mock.calls[0]![0]).toMatchObject({ bypassRequirements: true });
     });
 
@@ -315,7 +345,17 @@ describe("PullRequestMergeBar", () => {
       expect(transport.merge).not.toHaveBeenCalled();
       pastDoubleClickGuard();
       await user.click(button("Confirm merge now"));
+      expect(transport.merge).toHaveBeenCalledOnce();
       expect(vi.mocked(transport.merge).mock.calls[0]![0]).toMatchObject({ bypassRequirements: true });
+    });
+
+    it("offers a bypass viewer the outline anyway button, and anyone else nothing, when auto-merge is off and a check failed", () => {
+      const view = render(bar(blockedByFailure({ autoMergeAllowed: false }, { viewerCanBypassMergeRequirements: true }), mutations()));
+      expect(button("Squash and merge anyway")).toHaveAttribute("data-variant", "outline");
+      expect(button("Merge options")).toBeEnabled();
+
+      view.rerender(bar(blockedByFailure({ autoMergeAllowed: false }, { viewerCanBypassMergeRequirements: false }), mutations()));
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
 
     it("offers a viewer who cannot bypass nothing when auto-merge is off", () => {
@@ -329,6 +369,12 @@ describe("PullRequestMergeBar", () => {
     it("offers a read-only viewer no merge action on a ready pull request", () => {
       render(bar(barDetail({ viewerCanMerge: false }), mutations()));
       expect(screen.getByText("Ready to merge")).toBeInTheDocument();
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("offers a read-only viewer no Merge when ready or Merge now while checks run", () => {
+      render(bar(blockedByRunning({ viewerCanMerge: false }, { viewerCanBypassMergeRequirements: true }), mutations()));
+      expect(screen.getByText("2 checks running")).toBeInTheDocument();
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
 
@@ -358,6 +404,12 @@ describe("PullRequestMergeBar", () => {
       render(bar(barDetail({ status: "unstable" }, { checks: createMockPullRequestChecks("pending", { running: 1, passing: 3 }) }), mutations()));
       expect(button("Squash and merge")).toBeEnabled();
       expect(screen.getByText(/1 check running/)).toBeInTheDocument();
+    });
+
+    it("shows no merge action on a ready pull request whose base requires a merge queue", () => {
+      render(bar(barDetail({ queueRequired: true }), mutations()));
+      expect(screen.getByText("Ready to merge")).toBeInTheDocument();
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
 
     it("shows no merge action on a queue-required base, even for a bypass viewer", () => {
@@ -445,6 +497,7 @@ describe("PullRequestMergeBar", () => {
       await user.click(button("Confirm squash and merge"));
       expect(screen.getByText("Merging into main")).toBeInTheDocument();
       expect(screen.getByText("#42")).toBeInTheDocument();
+      expect(screen.getByRole("status").querySelector('[data-slot="spinner"]')).not.toBeNull();
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
   });
@@ -466,7 +519,11 @@ describe("PullRequestMergeBar timing", () => {
     fireEvent.click(button("Squash and merge"));
     expect(button("Confirm squash and merge")).toBeInTheDocument();
     act(() => {
-      vi.advanceTimersByTime(MERGE_ARM_MS);
+      vi.advanceTimersByTime(MERGE_ARM_MS - 1);
+    });
+    expect(button("Confirm squash and merge")).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1);
     });
     expect(button("Squash and merge")).toBeInTheDocument();
 

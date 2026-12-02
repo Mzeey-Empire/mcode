@@ -33,12 +33,14 @@ export interface MergeArming {
 
 /**
  * Two-click confirmation for a merge. Merging cannot be undone, so the first click arms the button and the
- * second merges. The button reverts by itself after {@link MERGE_ARM_MS}, and reads as unarmed whenever
- * `resetKey` differs from the one it armed under (a different method or scope), so a click never confirms
- * something other than what the label named.
+ * second merges. The button reverts by itself after {@link MERGE_ARM_MS}, and disarms as soon as `resetKey`
+ * differs from the one it armed under (a different method or scope), even if the key later returns, so a click
+ * never confirms something other than what the label named.
  */
 export function useMergeArming(resetKey: string): MergeArming {
   const [state, setState] = useState<ArmedState | null>(null);
+  // A change event disarms for good: matching the key alone would read as armed again if the method came back.
+  if (state !== null && state.key !== resetKey) setState(null);
   const armed = state?.key === resetKey ? state : null;
   const armedAt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
