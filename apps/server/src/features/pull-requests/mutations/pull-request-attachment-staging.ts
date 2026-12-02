@@ -1,0 +1,246 @@
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodePath from "node:path";
+import {
+  PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE,
+  PULL_REQUEST_ATTACHMENT_CHUNK_BYTES,
+  pullRequestAttachmentChunkCount,
+  pullRequestAttachmentKind,
+  pullRequestAttachmentLimitBytes,
+  pullRequestAttachmentLimitMessage,
+  type PullRequestAttachmentKind,
+  type PullRequestAttachmentPlan,
+  type PullRequestStageAttachmentRequest,
+  type PullRequestStageAttachmentResult,
+} from "@mcode/contracts/pull-request-attachments";
+
+const STAGED_TTL_MS = 2 * 60 * 60_000;
+const MAX_STAGED_UPLOADS = 64;
+const SIGNATURE_BYTES = 1_024;
+const SAFE_NAME_MAX_LENGTH = 100;
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+
+/** A staged file ready to hand to `gh pr comment --attach`. */
+export interface PullRequestStagedFile {
+  id: string;
+  /** Server-owned path: `<root>/<upload id>/<sanitised name>`. Never derived from client paths. */
+  path: string;
+  /** Sanitised name, also used as the image's alt text. */
+  name: string;
+  kind: PullRequestAttachmentKind;
+}
+
+interface StagingSession {
+  directory: string;
+  filePath: string;
+  name: string;
+  kind: PullRequestAttachmentKind;
+  extension: string;
+  sizeBytes: number;
+  count: number;
+  nextIndex: number;
+  received: number;
+  complete: boolean;
+  createdAt: number;
+}
+
+/** Inputs the staging area cannot decide for itself. */
+export interface PullRequestAttachmentStagingOptions {
+  /** Server-owned directory that holds every staged upload. */
+  root: string;
+  /** Reads the owner's plan tier; a failed read must resolve to "free" so the lower limit applies. */
+  planFor: (owner: string, signal: AbortSignal) => Promise<PullRequestAttachmentPlan>;
+  now?: () => number;
+}
+
+/**
+ * Receives comment attachments in frames, validates each against its kind and size limit, and holds them in a
+ * server-owned directory until the comment posts. The client's name is reduced to a safe leaf and its path is
+ * never read, so nothing a client sends can name a location outside the root.
+ */
+export class PullRequestAttachmentStaging {
+  private readonly sessions = new Map<string, StagingSession>();
+  private readonly now: () => number;
+  private purgedOrphans = false;
+
+  constructor(private readonly options: PullRequestAttachmentStagingOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Accept one frame. The staged file is returned with the last frame; earlier frames return null. */
+  async accept(
+    request: PullRequestStageAttachmentRequest,
+    bytes: Buffer,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<PullRequestStageAttachmentResult> {
+    try {
+      const session = request.index === 0
+        ? await this.begin(request, signal)
+        : this.sessions.get(request.uploadId);
+      if (typeof session === "string") return refused(session);
+      if (!session) return refused("This attachment upload is no longer open. Add the file again.");
+      const problem = await this.append(request, session, bytes);
+      if (problem) {
+        await this.release([request.uploadId]);
+        return refused(problem);
+      }
+      if (session.received < session.sizeBytes) return { ok: true, attachment: null };
+      return await this.finish(request.uploadId, session);
+    } catch (error) {
+      await this.release([request.uploadId]);
+      return { ok: false, error: { code: "remote_unavailable", message: `The attachment could not be saved: ${errorText(error)}` } };
+    }
+  }
+
+  /** Resolve staged ids to files, or null when any id is unknown, unfinished, or expired. */
+  resolve(ids: readonly string[]): PullRequestStagedFile[] | null {
+    const files: PullRequestStagedFile[] = [];
+    for (const id of ids) {
+      const session = this.sessions.get(id);
+      if (!session?.complete || this.now() - session.createdAt > STAGED_TTL_MS) return null;
+      files.push({ id, path: session.filePath, name: session.name, kind: session.kind });
+    }
+    return files;
+  }
+
+  /** Delete staged files once their comment posted, or when an upload is abandoned. */
+  async release(ids: readonly string[]): Promise<void> {
+    await Promise.all(ids.map(async (id) => {
+      const session = this.sessions.get(id);
+      this.sessions.delete(id);
+      // Cleanup must not turn a posted comment into an error; the TTL sweep and next-start purge retry it.
+      if (session) await NodeFSPromises.rm(session.directory, { recursive: true, force: true }).catch(() => undefined);
+    }));
+  }
+
+  private async begin(
+    request: PullRequestStageAttachmentRequest,
+    signal: AbortSignal,
+  ): Promise<StagingSession | string> {
+    if (this.sessions.has(request.uploadId)) return "This attachment upload already exists. Add the file again.";
+    await this.purgeOrphans();
+    await this.sweepExpired();
+    if (this.sessions.size >= MAX_STAGED_UPLOADS) return "Too many attachments are waiting to be sent.";
+    const kind = pullRequestAttachmentKind(request.fileName);
+    if (!kind) return PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE;
+    const plan = kind === "video" ? await this.options.planFor(request.owner, signal) : "free";
+    if (request.sizeBytes > pullRequestAttachmentLimitBytes(kind, plan)) {
+      return pullRequestAttachmentLimitMessage(request.fileName, kind, plan);
+    }
+    if (request.count !== pullRequestAttachmentChunkCount(request.sizeBytes)) {
+      return "The attachment upload does not match its size.";
+    }
+    const directory = NodePath.join(this.options.root, request.uploadId);
+    const extension = request.fileName.slice(request.fileName.lastIndexOf(".") + 1).toLowerCase();
+    const name = safeFileName(request.fileName, extension);
+    const session: StagingSession = {
+      directory,
+      filePath: NodePath.join(directory, name),
+      name,
+      kind,
+      extension,
+      sizeBytes: request.sizeBytes,
+      count: request.count,
+      nextIndex: 0,
+      received: 0,
+      complete: false,
+      createdAt: this.now(),
+    };
+    await NodeFSPromises.mkdir(directory, { recursive: true });
+    this.sessions.set(request.uploadId, session);
+    return session;
+  }
+
+  /** Append one frame in order; returns the reason it was refused, or null. */
+  private async append(
+    request: PullRequestStageAttachmentRequest,
+    session: StagingSession,
+    bytes: Buffer,
+  ): Promise<string | null> {
+    if (session.complete || request.index !== session.nextIndex) return "The attachment arrived out of order. Add the file again.";
+    if (bytes.byteLength === 0 || bytes.byteLength > PULL_REQUEST_ATTACHMENT_CHUNK_BYTES) return "The attachment frame has an unexpected size.";
+    if (session.received + bytes.byteLength > session.sizeBytes) return "The attachment is larger than it declared.";
+    await NodeFSPromises.appendFile(session.filePath, bytes);
+    session.received += bytes.byteLength;
+    session.nextIndex += 1;
+    return null;
+  }
+
+  private async finish(id: string, session: StagingSession): Promise<PullRequestStageAttachmentResult> {
+    const head = await readHead(session.filePath);
+    if (!matchesSignature(session.extension, head)) {
+      await this.release([id]);
+      return refused(`${session.name} is not a valid .${session.extension} file.`);
+    }
+    session.complete = true;
+    return { ok: true, attachment: { id, name: session.name, kind: session.kind, sizeBytes: session.sizeBytes } };
+  }
+
+  /** Remove uploads a previous server process left behind, since this process holds no record of them. */
+  private async purgeOrphans(): Promise<void> {
+    if (this.purgedOrphans) return;
+    this.purgedOrphans = true;
+    await NodeFSPromises.rm(this.options.root, { recursive: true, force: true });
+  }
+
+  private async sweepExpired(): Promise<void> {
+    const expired = [...this.sessions].filter(([, session]) => this.now() - session.createdAt > STAGED_TTL_MS);
+    await this.release(expired.map(([id]) => id));
+  }
+}
+
+function refused(message: string): PullRequestStageAttachmentResult {
+  return { ok: false, error: { code: "invalid_input", message } };
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message.slice(0, 200) : "unknown error";
+}
+
+/**
+ * Reduce a client file name to a leaf of letters, digits, dot, dash, underscore, and space. Path separators,
+ * `#` (which `gh --attach` reads as the alt text separator), and control characters never reach the disk.
+ */
+export function safeFileName(fileName: string, extension: string): string {
+  const leaf = fileName.split(/[\\/]/).pop() ?? "";
+  const stem = leaf.slice(0, Math.max(0, leaf.length - extension.length - 1)) || "attachment";
+  const cleaned = stem.replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[. ]+/, "").trim().slice(0, SAFE_NAME_MAX_LENGTH) || "attachment";
+  // A Windows device name stays a device with any extension, so `CON.png` would open the console, not a file.
+  const safeStem = WINDOWS_DEVICE_NAME.test(cleaned) ? `_${cleaned}` : cleaned;
+  return `${safeStem}.${extension}`;
+}
+
+async function readHead(filePath: string): Promise<Buffer> {
+  const handle = await NodeFSPromises.open(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(SIGNATURE_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, SIGNATURE_BYTES, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+const startsWith = (head: Buffer, bytes: readonly number[], offset = 0): boolean =>
+  bytes.every((byte, index) => head[offset + index] === byte);
+
+/** Check the file's first bytes against its extension, so a renamed file of another type is refused. */
+function matchesSignature(extension: string, head: Buffer): boolean {
+  switch (extension) {
+    case "png":
+      return startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "jpg":
+    case "jpeg":
+      return startsWith(head, [0xff, 0xd8, 0xff]);
+    case "gif":
+      return head.subarray(0, 6).toString("latin1").startsWith("GIF8");
+    case "svg":
+      return head.toString("utf8").toLowerCase().includes("<svg");
+    case "mp4":
+    case "mov":
+      return head.subarray(4, 8).toString("latin1") === "ftyp";
+    case "webm":
+      return startsWith(head, [0x1a, 0x45, 0xdf, 0xa3]);
+    default:
+      return false;
+  }
+}

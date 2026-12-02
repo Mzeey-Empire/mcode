@@ -218,6 +218,7 @@ export function resolvePullRequestCapabilities(
     close: capability(true),
     merge: capability(true),
     reviewWorktree: capability(true),
+    attachments: viewer.canAttachFiles ? capability(true) : capability(false, "unsupported"),
   };
 }
 
