@@ -95,7 +95,9 @@ export function reconcileWarmPreviewScopes(
     ? previous
     : result;
 }
-import { PullRequestsPanelContent, usePullRequestRailEntries } from "@/features/pull-requests";
+// Imported directly, not through the feature barrel, so node tests that use the barrel do not load the panel UI.
+import { PullRequestsPanelContent } from "@/features/pull-requests/panel/PullRequestsPanelContent";
+import { usePullRequestRailEntries } from "@/features/pull-requests/panel/usePullRequestRailEntries";
 import { SubagentDetailTab, SubagentsPanel, useSubagentRoster } from "@/features/subagents";
 import { ProjectSettingsPanel } from "@/features/projects/settings/ProjectSettingsPanel";
 import { TerminalTool } from "./TerminalTool";
