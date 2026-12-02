@@ -120,6 +120,11 @@ class StartupCancelledError extends Error {
   }
 }
 
+/** GitHub names are case-insensitive, so the pick's repository is compared and recorded in lowercase. */
+function normalizedPick(pick: CreateAndSendCommand["pullRequest"]): CreateAndSendCommand["pullRequest"] {
+  return pick && { ...pick, repository: pick.repository.toLowerCase() };
+}
+
 function initialBranch(command: CreateAndSendCommand): string {
   if (command.mode === "worktree" && !command.existingWorktreePath && !command.branch?.trim()) {
     throw new Error("Worktree mode requires a non-empty branch");
@@ -308,7 +313,7 @@ export class ThreadCreationCoordinator {
     } = command;
     const params: BranchedInitialTurnParams = {
       workspaceId, content, model, permissionMode, approvalReviewMode, mode, branch: initialBranch(command), startFromOrigin,
-      pullRequest: pullRequest && { ...pullRequest, repository: pullRequest.repository.toLowerCase() }, worktreeBranchMode,
+      pullRequest: normalizedPick(pullRequest), worktreeBranchMode,
       existingWorktreePath, existingWorktreeBaseBranch, attachments, reasoningLevel,
       provider, interactionMode, parentThreadId, forkedFromMessageId,
       title: command.title ?? titleFrom(displayContent ?? content),
