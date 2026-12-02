@@ -3,6 +3,7 @@ import {
   getPullRequestMutationIdentityKey,
   getPullRequestMutationLaneKey,
   getPullRequestOutcomeUnknownLane,
+  type PullRequestCommentFile,
   type PullRequestMutationEffect,
   type PullRequestMutationLane,
   type PullRequestMutationStoreState,
@@ -54,6 +55,16 @@ export function selectPullRequestCommentDraft(
 ): (state: PullRequestMutationStoreState) => string {
   const key = getPullRequestMutationIdentityKey(identity);
   return (state) => state.commentDrafts[key] ?? "";
+}
+
+const NO_FILES: readonly PullRequestCommentFile[] = [];
+
+/** Select the files chosen for one pull request's next comment. */
+export function selectPullRequestCommentFiles(
+  identity: PullRequestIdentity,
+): (state: PullRequestMutationStoreState) => readonly PullRequestCommentFile[] {
+  const key = getPullRequestMutationIdentityKey(identity);
+  return (state) => state.commentFiles[key] ?? NO_FILES;
 }
 
 /** Select the identity-level unknown-outcome receipt blocking every remote effect. */
