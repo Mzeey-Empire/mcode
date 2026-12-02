@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -29,6 +29,7 @@ type PullRequestMutationRequest =
   | PullRequestEnableAutoMergeRequest
   | PullRequestDisableAutoMergeRequest
   | PullRequestRequestReviewRequest
+  | PullRequestRemoveReviewRequestRequest
   | PullRequestAddLabelRequest
   | PullRequestRemoveLabelRequest;
 type PullRequestMutationResult =
@@ -44,6 +45,7 @@ type PullRequestMutationResult =
   | PullRequestEnableAutoMergeResult
   | PullRequestDisableAutoMergeResult
   | PullRequestRequestReviewResult
+  | PullRequestRemoveReviewRequestResult
   | PullRequestAddLabelResult
   | PullRequestRemoveLabelResult;
 type PullRequestMutationEffect =
@@ -59,6 +61,7 @@ type PullRequestMutationEffect =
   | "enableAutoMerge"
   | "disableAutoMerge"
   | "requestReview"
+  | "removeReviewRequest"
   | "addLabel"
   | "removeLabel";
 
@@ -601,6 +604,33 @@ export class PullRequestMutationService {
         return failure(mutationError(error, preflight.snapshot));
       }
     }) as Promise<PullRequestRequestReviewResult>;
+  }
+
+  /**
+   * Withdraw one pending review request, keeping the others. Only an open pull request has requests to
+   * withdraw. GitHub's REST write names the pull request by owner, repository, and number, so the receipt
+   * must carry back the node id the preflight saw or the withdrawal is not reported as made.
+   */
+  async removeReviewRequest(request: PullRequestRemoveReviewRequestRequest): Promise<PullRequestRemoveReviewRequestResult> {
+    return this.runIdempotent("removeReviewRequest", request, async (viewer, preflight, signal) => {
+      if (preflight.snapshot.state !== "open") {
+        return conflict("state_changed", "Only open pull requests have review requests to withdraw.", preflight.snapshot);
+      }
+      const access = this.checkRepositoryAccess(preflight, "withdraw a review request");
+      if (access) return access;
+      try {
+        await this.client.removeReviewRequest({
+          identity: request.identity,
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          reviewer: request.reviewer,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "removeReviewRequest", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestRemoveReviewRequestResult>;
   }
 
   /** Put one repository label on a pull request, whatever its state: GitHub labels merged pull requests too. */

@@ -146,6 +146,7 @@ function fakeService(options: {
     url: "https://github.com/Mzeey-Empire/mcode/commit/cccc",
   }));
   const requestReview = vi.fn(async () => undefined);
+  const removeReviewRequest = vi.fn(async () => undefined);
   const addLabel = vi.fn(async () => undefined);
   const removeLabel = vi.fn(async () => undefined);
   const client = {
@@ -166,6 +167,7 @@ function fakeService(options: {
     disableAutoMerge,
     merge,
     requestReview,
+    removeReviewRequest,
     addLabel,
     removeLabel,
   } as unknown as PullRequestRemoteClient & PullRequestRemoteMutationClient;
@@ -195,6 +197,7 @@ function fakeService(options: {
     disableAutoMerge,
     merge,
     requestReview,
+    removeReviewRequest,
     addLabel,
     removeLabel,
     invalidateAfterMutation,
@@ -913,6 +916,49 @@ describe("PullRequestMutationService", () => {
         });
         expect(fake.requestReview).not.toHaveBeenCalled();
       }
+    });
+
+    it("withdraws a user or a team by the confirmed pull request's identity and drops cached reads", async () => {
+      const fake = fakeService();
+      const withdrawal = { ...reviewRequest, idempotencyKey: "ffffffff-ffff-4fff-8fff-ffffffffffff" };
+
+      expect(await fake.service.removeReviewRequest(withdrawal)).toMatchObject({ ok: true, effect: "removeReviewRequest", reviewer });
+      expect(await fake.service.removeReviewRequest({
+        ...withdrawal, idempotencyKey: "99999999-9999-4999-8999-999999999999", reviewer: team,
+      })).toMatchObject({ ok: true, reviewer: team });
+
+      expect(fake.removeReviewRequest).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        identity, pullRequestProviderNodeId: "PR_node", reviewer,
+      }));
+      expect(fake.removeReviewRequest).toHaveBeenNthCalledWith(2, expect.objectContaining({ reviewer: team }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a withdrawal on a closed or merged pull request without calling GitHub", async () => {
+      for (const state of ["closed", "merged"] as const) {
+        const snapshot = { ...expected, state };
+        const fake = fakeService({ preflight: preflight({ snapshot }) });
+        expect(await fake.service.removeReviewRequest({ ...reviewRequest, expected: snapshot })).toMatchObject({
+          ok: false, error: { conflictReason: "state_changed" },
+        });
+        expect(fake.removeReviewRequest).not.toHaveBeenCalled();
+      }
+    });
+
+    it("reports a refused withdrawal as a failure and an unconfirmed one as unknown, replayed without a second write", async () => {
+      const fake = fakeService();
+      fake.removeReviewRequest.mockRejectedValueOnce(
+        new GithubPullRequestMutationClientError("forbidden", "Not allowed.", "definite", "permission"),
+      );
+      expect(await fake.service.removeReviewRequest(reviewRequest)).toMatchObject({ ok: false, error: { conflictReason: "permission_changed" } });
+      expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+
+      const unknown = { ...reviewRequest, idempotencyKey: "12121212-1212-4121-8121-121212121212" };
+      fake.removeReviewRequest.mockRejectedValue(new GithubPullRequestMutationClientError("remote_unavailable", "Unknown", "unknown", "other"));
+      const first = await fake.service.removeReviewRequest(unknown);
+      expect(first).toMatchObject({ ok: false, error: { conflictReason: "outcome_unknown" } });
+      expect(await fake.service.removeReviewRequest(unknown)).toEqual(first);
+      expect(fake.removeReviewRequest).toHaveBeenCalledTimes(2);
     });
 
     it("adds and removes a label by node id, including on a merged pull request", async () => {
