@@ -23,7 +23,7 @@ import {
   exactPullRequestTargetQuery, parseExactPullRequestTarget,
   type RepositoryPullRequestTargetsRequest,
 } from "./github-pull-request-targets.js";
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState, PULL_REQUEST_COMPARISON_FILE_LIMIT } from "@mcode/contracts/pull-requests";
 import {
   conversationBoundedData,
   normalizeGithubCheck,
@@ -2906,7 +2906,12 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
     }
     return {
       headOid: review.headOid,
-      baseline: { oid: review.reviewedOid, commitCount: summary.totalCommits, changedFiles: summary.files },
+      baseline: {
+        oid: review.reviewedOid,
+        commitCount: summary.totalCommits,
+        // GitHub stops listing at the limit, so a larger count would only be a surprise from the API.
+        changedFiles: Math.min(summary.files, PULL_REQUEST_COMPARISON_FILE_LIMIT),
+      },
     };
   }
 
