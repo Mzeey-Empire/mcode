@@ -1,4 +1,4 @@
-import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent } from "@mcode/contracts/pull-requests";
 
 /** Fixed remote query buckets used to load all inbox relationships without per-item requests. */
 export type PullRequestRemoteBucket = "authored" | "reviewRequested" | "reviewed";
@@ -148,6 +148,12 @@ export interface PullRequestRemoteFile {
 /** Input for one authoritative GitHub changed-files page. */
 export interface PullRequestRemoteFilesRequest extends PullRequestRemoteIdentityRequest {
   page: number;
+  /**
+   * Set for a single-commit comparison. baseOid and headOid are then that commit's parent and the commit
+   * itself, which never move, so the adapter reads the commit's own file list and skips the pull request
+   * snapshot check.
+   */
+  commit?: { baseOid: string; headOid: string };
 }
 
 /** One authoritative changed-files page and its immutable comparison snapshot. */
@@ -166,6 +172,8 @@ export interface PullRequestRemotePatchRequest extends PullRequestRemoteIdentity
   headOid: string;
   position: number;
   fingerprint: string;
+  /** True for a single-commit comparison; see {@link PullRequestRemoteFilesRequest.commit}. */
+  commitScoped?: boolean;
 }
 
 /** Current snapshot returned when an immutable patch locator has become stale. */
@@ -190,6 +198,32 @@ export interface PullRequestRemotePatchValue {
 export type PullRequestRemotePatchResult =
   | PullRequestRemotePatchSnapshotChanged
   | PullRequestRemotePatchValue;
+
+/** Input for one provider page of a pull request's commits. */
+export interface PullRequestRemoteCommitsRequest extends PullRequestRemoteIdentityRequest {
+  limit: number;
+  cursor?: string;
+}
+
+/** One provider page of commits, newest first, with the pull request head it was read against. */
+export interface PullRequestRemoteCommitsPage {
+  items: PullRequestCommit[];
+  /** Cursor for the next older page, or null on the oldest page. */
+  nextCursor: string | null;
+  headOid: string;
+}
+
+/** Input for one provider page of the viewer's Viewed files. */
+export interface PullRequestRemoteViewedFilesRequest extends PullRequestRemoteIdentityRequest {
+  cursor?: string;
+}
+
+/** One provider page of paths the viewer has marked Viewed. */
+export interface PullRequestRemoteViewedFilesPage {
+  paths: string[];
+  nextCursor: string | null;
+  headOid: string;
+}
 
 /** Repository permission relevant to one freshly preflighted remote mutation. */
 export type PullRequestRemoteRepositoryPermission =
@@ -285,6 +319,13 @@ export interface PullRequestRemoteMutationClient {
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<PullRequestRemoteThreadResolution>;
+  setFileViewed(input: {
+    pullRequestProviderNodeId: string;
+    path: string;
+    viewed: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
   replyToThread(input: {
     threadProviderNodeId: string;
     body: string;
@@ -365,4 +406,6 @@ export interface PullRequestRemoteClient {
   listTimeline(request: PullRequestRemoteTimelineRequest): Promise<PullRequestRemoteTimelinePage>;
   listFiles(request: PullRequestRemoteFilesRequest): Promise<PullRequestRemoteFilesPage>;
   getPatch(request: PullRequestRemotePatchRequest): Promise<PullRequestRemotePatchResult>;
+  listCommits(request: PullRequestRemoteCommitsRequest): Promise<PullRequestRemoteCommitsPage>;
+  listViewedFiles(request: PullRequestRemoteViewedFilesRequest): Promise<PullRequestRemoteViewedFilesPage>;
 }

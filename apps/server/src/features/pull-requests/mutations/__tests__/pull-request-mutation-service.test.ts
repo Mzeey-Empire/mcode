@@ -133,6 +133,7 @@ function fakeService(options: {
     isResolved: input.resolved,
     resolvedBy: input.resolved ? viewer.actor : null,
   }));
+  const setFileViewed = vi.fn(async (_input: { path: string; viewed: boolean }) => undefined);
   const replyToThread = vi.fn(async () => ({
     providerNodeId: "PRRC_reply",
     url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r1",
@@ -156,6 +157,7 @@ function fakeService(options: {
     close,
     reopen,
     setThreadResolved,
+    setFileViewed,
     replyToThread,
     enableAutoMerge,
     disableAutoMerge,
@@ -181,6 +183,7 @@ function fakeService(options: {
     close,
     reopen,
     setThreadResolved,
+    setFileViewed,
     replyToThread,
     enableAutoMerge,
     disableAutoMerge,
@@ -641,6 +644,48 @@ describe("PullRequestMutationService", () => {
 
       expect(await fake.service.reopen(reopenRequest)).toMatchObject({ ok: false });
       expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Viewed files", () => {
+    const viewedRequest = (viewed: boolean) => ({
+      identity,
+      idempotencyKey: "77777777-7777-4777-8777-777777777777",
+      expected,
+      path: "src/a.ts",
+      viewed,
+    });
+
+    it("marks the file on the confirmed pull request without touching read caches", async () => {
+      const fake = fakeService();
+
+      const result = await fake.service.setFileViewed(viewedRequest(true));
+
+      expect(result).toMatchObject({ ok: true, effect: "fileViewed", path: "src/a.ts", viewed: true });
+      expect(fake.setFileViewed).toHaveBeenCalledWith(expect.objectContaining({
+        pullRequestProviderNodeId: "PR_node",
+        path: "src/a.ts",
+        viewed: true,
+      }));
+      expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
+
+    it("does not call GitHub when the viewer's pull request snapshot is stale", async () => {
+      const fake = fakeService({ preflight: preflight({ snapshot: { ...expected, headOid: "d".repeat(40) } }) });
+
+      expect(await fake.service.setFileViewed(viewedRequest(true))).toMatchObject({
+        ok: false, error: { conflictReason: "head_changed" },
+      });
+      expect(fake.setFileViewed).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed write as a failure, never as saved", async () => {
+      const fake = fakeService();
+      fake.setFileViewed.mockRejectedValueOnce(new GithubPullRequestMutationClientError(
+        "forbidden", "Not allowed.", "definite", "permission",
+      ));
+
+      expect(await fake.service.setFileViewed(viewedRequest(false))).toMatchObject({ ok: false });
     });
   });
 

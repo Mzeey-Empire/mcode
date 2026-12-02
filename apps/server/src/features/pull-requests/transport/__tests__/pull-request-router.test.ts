@@ -408,6 +408,38 @@ describe("pull request WebSocket routing", () => {
       expect(replyToThread).toHaveBeenCalledWith(expect.objectContaining({ body: "Fixed." }));
     });
 
+    it("routes the commit list, Viewed read, and Viewed write to their services", async () => {
+      const connection = {} as WebSocket;
+      const commits = vi.fn().mockResolvedValue({ ok: true });
+      const viewedFiles = vi.fn().mockResolvedValue({ ok: true });
+      const setFileViewed = vi.fn().mockResolvedValue({ ok: true, effect: "fileViewed" });
+      const deps = {
+        pullRequestService: { commits, viewedFiles },
+        pullRequestMutationService: { setFileViewed },
+      } as unknown as RouterDeps;
+      const { identity } = threadParams;
+
+      await routeMessage(JSON.stringify({
+        id: "commits",
+        method: "pullRequest.commits",
+        params: { operationId: "commits-1", identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+      await routeMessage(JSON.stringify({
+        id: "viewed",
+        method: "pullRequest.viewedFiles",
+        params: { operationId: "viewed-1", identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+      await routeMessage(JSON.stringify({
+        id: "set-viewed",
+        method: "pullRequest.setFileViewed",
+        params: { ...threadParams, path: "src/a.ts", viewed: true },
+      }), deps, { client: connection });
+
+      expect(commits).toHaveBeenCalledWith(expect.objectContaining({ operationId: "commits-1", limit: 30 }), connection);
+      expect(viewedFiles).toHaveBeenCalledWith(expect.objectContaining({ operationId: "viewed-1" }), connection);
+      expect(setFileViewed).toHaveBeenCalledWith(expect.objectContaining({ path: "src/a.ts", viewed: true }));
+    });
+
     it("rejects a blank reply before it reaches GitHub", async () => {
       const replyToThread = vi.fn();
       const deps = { pullRequestMutationService: { replyToThread } } as unknown as RouterDeps;

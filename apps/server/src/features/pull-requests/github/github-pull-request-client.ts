@@ -26,6 +26,15 @@ import {
   timelineBoundedData,
 } from "./github-pull-request-detail-normalizers.js";
 import {
+  GITHUB_COMMITS_QUERY,
+  GITHUB_MARK_FILE_VIEWED_MUTATION,
+  GITHUB_UNMARK_FILE_VIEWED_MUTATION,
+  GITHUB_VIEWED_FILES_QUERY,
+  githubFileViewedMutationSchema,
+  parseGithubCommitsPage,
+  parseGithubViewedFilesPage,
+} from "./github-pull-request-commits.js";
+import {
   normalizeGithubPullRequest,
   normalizeGithubPullRequestState,
   normalizeGithubRequestedRelationships,
@@ -39,6 +48,10 @@ import type {
   PullRequestRemoteChecksRequest,
   PullRequestRemoteCommentsPage,
   PullRequestRemoteCommentsRequest,
+  PullRequestRemoteCommitsPage,
+  PullRequestRemoteCommitsRequest,
+  PullRequestRemoteViewedFilesPage,
+  PullRequestRemoteViewedFilesRequest,
   PullRequestRemoteDetailRequest,
   PullRequestRemoteDetailResult,
   PullRequestRemoteFilesPage,
@@ -1428,36 +1441,62 @@ function detailVariables(request: PullRequestRemoteDetailRequest): GithubGraphql
   };
 }
 
-function githubFilesEndpoint(identity: PullRequestRemoteFilesRequest["identity"]): string {
+function githubFilesEndpoint(
+  identity: PullRequestRemoteFilesRequest["identity"],
+  commitOid: string | undefined,
+): string {
   const owner = encodeURIComponent(identity.owner);
   const repository = encodeURIComponent(identity.repository);
-  return `repos/${owner}/${repository}/pulls/${identity.number}/files`;
+  return commitOid
+    ? `repos/${owner}/${repository}/commits/${encodeURIComponent(commitOid)}`
+    : `repos/${owner}/${repository}/pulls/${identity.number}/files`;
 }
 
+/**
+ * Arguments for one page of changed files. A commit's own endpoint returns an object that holds the page
+ * under `files`, so its projection first selects that array to give both endpoints the same shape.
+ */
 function githubFilesArgs(
   identity: PullRequestRemoteFilesRequest["identity"],
   page: number,
   perPage: number,
   projection: string,
+  commitOid?: string,
 ): string[] {
   return [
     "api",
     "--method",
     "GET",
-    githubFilesEndpoint(identity),
+    githubFilesEndpoint(identity, commitOid),
     "-F",
     `per_page=${perPage}`,
     "-F",
     `page=${page}`,
     "--jq",
-    projection,
+    commitOid ? `(.files // []) | ${projection}` : projection,
   ];
+}
+
+/**
+ * The fixed comparison of a single-commit request, or null for a pull request comparison. A commit and its
+ * parent never change, so the pull request's own base and head have no bearing on the answer.
+ */
+function commitComparison(
+  request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
+): { baseOid: string; headOid: string } | null {
+  if ("commit" in request && request.commit) return request.commit;
+  if ("commitScoped" in request && request.commitScoped) {
+    return { baseOid: request.baseOid, headOid: request.headOid };
+  }
+  return null;
 }
 
 function parseCodeSnapshot(
   data: Record<string, unknown>,
   request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
 ): { baseOid: string; headOid: string } {
+  const commit = commitComparison(request);
+  if (commit) return commit;
   const rawPullRequest = pullRequestRepository(data, request);
   const snapshot = githubCodeSnapshotSchema.safeParse(rawPullRequest);
   if (!snapshot.success) {
@@ -2276,6 +2315,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
   private async readCodeSnapshot(
     request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
   ): Promise<{ baseOid: string; headOid: string }> {
+    const commit = commitComparison(request);
+    if (commit) return commit;
     const data = await this.runGraphql(
       GITHUB_CODE_SNAPSHOT_QUERY,
       {
@@ -2518,6 +2559,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
         request.page,
         GITHUB_FILES_PER_PAGE,
         GITHUB_FILE_METADATA_PROJECTION,
+        request.commit?.headOid,
       ),
       request.signal,
     );
@@ -2555,6 +2597,36 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     };
   }
 
+  /** Load one page of the pull request's commits, newest first, against the head the viewer sees. */
+  async listCommits(request: PullRequestRemoteCommitsRequest): Promise<PullRequestRemoteCommitsPage> {
+    const data = await this.runGraphql(
+      GITHUB_COMMITS_QUERY,
+      { ...detailVariables(request), limit: request.limit, cursor: request.cursor ?? null },
+      request.signal,
+    );
+    const page = parseGithubCommitsPage(pullRequestRepository(data, request), request.identity.number);
+    if (!page) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request commits.");
+    }
+    return page;
+  }
+
+  /** Load one page of the paths the viewer has marked Viewed on GitHub. */
+  async listViewedFiles(
+    request: PullRequestRemoteViewedFilesRequest,
+  ): Promise<PullRequestRemoteViewedFilesPage> {
+    const data = await this.runGraphql(
+      GITHUB_VIEWED_FILES_QUERY,
+      { ...detailVariables(request), cursor: request.cursor ?? null },
+      request.signal,
+    );
+    const page = parseGithubViewedFilesPage(pullRequestRepository(data, request), request.identity.number);
+    if (!page) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request Viewed state.");
+    }
+    return page;
+  }
+
   /** Load one validated immutable-head patch and bounded blob evidence. */
   async getPatch(request: PullRequestRemotePatchRequest): Promise<PullRequestRemotePatchResult> {
     assertGithubPatchPosition(request.position);
@@ -2581,7 +2653,13 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     request: PullRequestRemotePatchRequest,
   ): Promise<{ file: NonNullable<ReturnType<typeof normalizeGithubPullRequestFile>>; patch: string | null }> {
     const input = await this.runJsonApi(
-      githubFilesArgs(request.identity, request.position + 1, 1, GITHUB_FILE_PATCH_PROJECTION),
+      githubFilesArgs(
+        request.identity,
+        request.position + 1,
+        1,
+        GITHUB_FILE_PATCH_PROJECTION,
+        request.commitScoped ? request.headOid : undefined,
+      ),
       request.signal,
     );
     const page = githubProjectedFilesSchema.safeParse(input);
@@ -2966,6 +3044,35 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       isResolved: payload.thread.isResolved,
       resolvedBy: payload.thread.isResolved ? normalizeGithubActor(payload.thread.resolvedBy) : null,
     };
+  }
+
+  /** Mark one file Viewed or clear its mark, confirming GitHub acted on this pull request. */
+  async setFileViewed(input: {
+    pullRequestProviderNodeId: string;
+    path: string;
+    viewed: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      input.viewed ? GITHUB_MARK_FILE_VIEWED_MUTATION : GITHUB_UNMARK_FILE_VIEWED_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        path: input.path,
+        clientMutationId: input.clientMutationId,
+      } },
+      input.viewed ? "markFileAsViewed" : "unmarkFileAsViewed",
+      githubFileViewedMutationSchema,
+      input.signal,
+    );
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
   }
 
   /** Post one reply inside a review thread, outside any pending review. */
