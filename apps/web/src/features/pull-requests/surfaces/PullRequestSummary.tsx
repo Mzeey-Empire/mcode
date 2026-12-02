@@ -40,6 +40,7 @@ import type { PullRequestMutationTransport } from "@/transport/pull-request-muta
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
 import { pullRequestMutationExpected } from "./PullRequestMutationError";
+import { PullRequestReviewers } from "./PullRequestReviewers";
 import { RemoteMarkdown } from "./RemoteMarkdown";
 import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
 
@@ -94,6 +95,8 @@ export interface PullRequestSummaryProps {
   ) => void;
   defaultChecksOpen?: boolean;
   defaultCommentsOpen?: boolean;
+  /** Changes when the Checks section should open and scroll into view, as the tab row's check status asks. */
+  checksJumpToken?: number;
 }
 
 type ResolvedPullRequestSummaryProps = Omit<
@@ -801,6 +804,7 @@ function PullRequestResourceSection({
   totalCount,
   defaultOpen,
   onOpenChange,
+  jumpToken,
   children,
 }: {
   label: "Checks" | "Comments";
@@ -809,12 +813,28 @@ function PullRequestResourceSection({
   totalCount: number;
   defaultOpen: boolean;
   onOpenChange: (open: boolean) => void;
+  jumpToken?: number;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const handledJump = useRef(jumpToken);
+  useEffect(() => {
+    if (jumpToken === undefined || jumpToken === handledJump.current) return;
+    handledJump.current = jumpToken;
+    setOpen(true);
+    onOpenChange(true);
+    sectionRef.current?.scrollIntoView?.({ block: "start" });
+  }, [jumpToken, onOpenChange]);
+
   return (
     <Collapsible
-      defaultOpen={defaultOpen}
-      onOpenChange={onOpenChange}
+      ref={sectionRef}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onOpenChange(next);
+      }}
       className="border-t border-border/45"
     >
       <CollapsibleTrigger asChild>
@@ -1094,6 +1114,7 @@ function PullRequestSummaryContent({
   onPromptFix,
   defaultChecksOpen,
   defaultCommentsOpen,
+  checksJumpToken,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
@@ -1140,6 +1161,7 @@ function PullRequestSummaryContent({
       aria-label="Pull request summary"
       className="mx-auto min-w-0 w-full max-w-5xl space-y-10 px-4 pb-12 sm:px-6"
     >
+      <PullRequestReviewers detail={detail} />
       <SummaryDescription body={detail.body} boundedData={detailBoundedData} />
       <PullRequestResourceSection
         label="Checks"
@@ -1148,6 +1170,7 @@ function PullRequestSummaryContent({
         totalCount={detail.checkCount}
         defaultOpen={defaultChecksOpen}
         onOpenChange={handleChecksOpenChange}
+        jumpToken={checksJumpToken}
       >
         <ChecksResourceContent
           checks={checks}

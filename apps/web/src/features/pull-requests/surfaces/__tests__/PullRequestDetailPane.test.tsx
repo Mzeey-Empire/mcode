@@ -157,7 +157,7 @@ function renderPane(
   return render(
     <PullRequestDetailPane
       identityKey={getPullRequestDetailKey(identity)}
-      summaryFallback={summary()}
+      known={summary()}
       isNarrow={false}
       onClose={vi.fn()}
       transport={transport}
@@ -198,7 +198,7 @@ describe("PullRequestDetailPane", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps the inbox summary header visible while detail loads and after failure", async () => {
+  it("paints the identity row from known data while detail loads, then shows Unavailable without a title", async () => {
     let resolveDetail!: (result: PullRequestGetResult) => void;
     const transport = fakeTransport({
       get: vi.fn().mockImplementation(
@@ -211,7 +211,7 @@ describe("PullRequestDetailPane", () => {
     renderPane(transport);
 
     expect(
-      screen.getByRole("heading", { name: "Persistent summary header" }),
+      screen.getByRole("link", { name: /Persistent summary header/ }),
     ).toBeVisible();
     expect(screen.getByLabelText("Loading pull request detail")).toBeVisible();
     resolveDetail({
@@ -220,9 +220,12 @@ describe("PullRequestDetailPane", () => {
     });
 
     expect(await screen.findByText("Detail failed")).toBeVisible();
-    expect(
-      screen.getByRole("heading", { name: "Persistent summary header" }),
-    ).toBeVisible();
+    expect(screen.getByText("Can’t open Mzeey-Empire/mcode#1")).toBeVisible();
+    expect(screen.queryByText("Persistent summary header")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/Mzeey-Empire/mcode/pull/1",
+    );
   });
 
   it("loads capability status for the visible detail actions", async () => {
@@ -345,23 +348,20 @@ describe("PullRequestDetailPane", () => {
     await act(async () => {});
   });
 
-  it("places page tabs before Summary content and exposes an icon-only browser action", async () => {
+  it("puts the identity row above the head and the tabs, and opens GitHub from the title", async () => {
     const transport = fakeTransport();
     renderPane(transport);
 
     const tabs = await screen.findByRole("tablist", {
       name: "Pull request detail views",
     });
-    const heading = screen.getByRole("heading", {
-      name: "Persistent summary header",
-    });
-    expect(tabs.compareDocumentPosition(heading)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-
-    const browserAction = screen.getByRole("link", { name: "Open in browser" });
-    expect(browserAction).not.toHaveTextContent("Open in browser");
+    const title = screen.getByRole("link", { name: /Persistent summary header/ });
+    expect(title).toHaveAttribute("href", "https://github.com/Mzeey-Empire/mcode/pull/1");
+    expect(title.compareDocumentPosition(tabs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByRole("link", { name: "Open in browser" })).not.toBeInTheDocument();
     expect(screen.getAllByLabelText("Base branch main")).toHaveLength(1);
+    // The title lives in the identity row, so the head must not say it a second time.
+    expect(screen.queryByRole("heading", { name: "Persistent summary header" })).not.toBeInTheDocument();
   });
 
   it("lazy-loads Code with the immutable base and head snapshot", async () => {
@@ -378,10 +378,8 @@ describe("PullRequestDetailPane", () => {
     const submitReview = screen.getByRole("button", {
       name: "Submit review",
     });
-    expect(submitReview.closest("header")).toHaveAttribute(
-      "aria-label",
-      "Pull request detail",
-    );
+    const tabs = screen.getByRole("tablist", { name: "Pull request detail views" });
+    expect(tabs.parentElement).toContainElement(submitReview);
     expect(submitReview.querySelector("svg")).not.toBeInTheDocument();
   });
 

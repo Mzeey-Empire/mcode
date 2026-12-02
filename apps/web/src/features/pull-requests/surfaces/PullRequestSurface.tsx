@@ -125,7 +125,7 @@ function PullRequestSurfaceLayout({
   const detailPane = activeKey ? (
     <PullRequestDetailPane
       identityKey={activeKey}
-      summaryFallback={activeSummary}
+      known={activeSummary}
       isNarrow={isNarrow}
       onClose={onHistoryBack ?? closeDetail}
       backButtonRef={detailBackButtonRef}

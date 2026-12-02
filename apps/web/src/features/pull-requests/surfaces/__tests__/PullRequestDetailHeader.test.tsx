@@ -1,201 +1,104 @@
-import type { PullRequestDetail, PullRequestSummary as PullRequestSummaryRecord } from "@mcode/contracts/pull-requests";
-import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { PullRequestDetailHeader } from "../PullRequestDetailHeader";
-import { createMockPullRequestChecks } from "@mcode/contracts/testing";
+import { createPullRequestDetail } from "../../__tests__/fixtures";
+import { PullRequestDetailHeader, pullRequestCheckoutCommand } from "../PullRequestDetailHeader";
 
-function detail(): PullRequestDetail {
-  return {
-    identity: {
-      provider: "github",
-      repositoryNodeId: "repo-node",
-      owner: "Mzeey-Empire",
-      repository: "mcode",
-      number: 42,
-    },
-    providerNodeId: "pull-request-node",
-    url: "https://github.com/Mzeey-Empire/mcode/pull/42",
-    title: "Keep pull request state legible across surfaces",
-    body: "Remote description",
-    author: {
-      providerNodeId: "actor-node",
-      login: "octocat",
-      avatarUrl: "https://avatars.githubusercontent.com/u/583231",
-      profileUrl: "https://github.com/octocat",
-    },
-    state: "open",
-    readiness: "ready",
-    head: {
-      owner: "contributor",
-      repository: "mcode",
-      name: "feature/pr-detail",
-      oid: "a".repeat(40),
-    },
-    base: {
-      owner: "Mzeey-Empire",
-      repository: "mcode",
-      name: "main",
-      oid: "b".repeat(40),
-    },
-    additions: 128,
-    deletions: 34,
-    changedFiles: 7,
-    createdAt: "2026-07-10T12:00:00.000Z",
-    updatedAt: "2026-07-11T12:00:00.000Z",
-    mergeability: "mergeable",
-    mergeMethods: ["merge", "squash"],
-    defaultMergeMethod: "squash",
-    reviewDecision: "review_required",
-    reviewers: [],
-    checks: createMockPullRequestChecks("passing"),
-    checkCount: 4,
-    commentCount: 3,
-    reviewThreadCount: 1,
-  };
-}
+const MERGE_OID = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 
-function summaryFallback(): PullRequestSummaryRecord {
-  const value = detail();
-  return {
-    identity: value.identity,
-    url: value.url,
-    title: value.title,
-    author: value.author,
-    state: value.state,
-    readiness: value.readiness,
-    head: value.head,
-    base: value.base,
-    baseIsDefault: true,
-    relationships: ["authored"],
-    checks: value.checks,
-    commentCount: value.commentCount,
-    additions: value.additions,
-    deletions: value.deletions,
-    updatedAt: value.updatedAt,
-  };
+function renderHead(props: Parameters<typeof PullRequestDetailHeader>[0]) {
+  return render(
+    <TooltipProvider>
+      <PullRequestDetailHeader {...props} />
+    </TooltipProvider>,
+  );
 }
 
 describe("PullRequestDetailHeader", () => {
-  it("presents pull request status and review metadata", () => {
-    const { container } = render(
-      <PullRequestDetailHeader detail={detail()} />,
-    );
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-07-11T12:06:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-    expect(
-      screen.getByRole("heading", {
-        name: "Keep pull request state legible across surfaces",
-      }),
-    ).toBeVisible();
+  it("shows who and when, the branches, and the size of an open pull request, without repeating the title", () => {
+    renderHead({ detail: createPullRequestDetail() });
+
     expect(screen.getByText("octocat")).toBeVisible();
-    expect(screen.getByRole("img", { name: "octocat" })).toHaveAttribute(
-      "src",
-      "https://avatars.githubusercontent.com/u/583231",
-    );
-    expect(screen.getByText("Ready for review")).toBeVisible();
-    expect(screen.getByText("Mergeable")).toBeVisible();
+    expect(screen.getByText("updated 6m ago")).toBeVisible();
     expect(screen.getByLabelText("Base branch main")).toBeVisible();
-    expect(
-      screen.getByLabelText("Head branch feature/pr-detail"),
-    ).toHaveTextContent("feature/pr-detail");
+    expect(screen.getByLabelText("Head branch feature/pr-detail")).toBeVisible();
+    expect(screen.getByText("7 files")).toBeVisible();
     expect(screen.getByLabelText("128 additions")).toHaveTextContent("+128");
     expect(screen.getByLabelText("34 deletions")).toHaveTextContent("−34");
-    expect(screen.getByText("No reviewers")).toBeVisible();
-    expect(screen.getByText("4 comments")).toBeVisible();
-    expect(screen.getByText("Checks successful")).toBeVisible();
-    expect(
-      container.querySelector('[data-check-state="passing"]'),
-    ).toBeInTheDocument();
-    expect(
-      document.querySelector('time[datetime="2026-07-11T12:00:00.000Z"]'),
-    ).not.toBeNull();
+    expect(screen.queryByText("Keep pull request state legible across surfaces")).not.toBeInTheDocument();
   });
 
-  it("keeps inbox identity visible while detail is loading or unavailable", () => {
-    const fallback = summaryFallback();
-    const { rerender } = render(
-      <PullRequestDetailHeader detail={null} summaryFallback={fallback} />,
-    );
+  it("offers the checkout command with the repository option outside a thread and omits it for the thread's own repository", () => {
+    const { unmount } = renderHead({ detail: createPullRequestDetail() });
+    expect(screen.getByText("gh pr checkout 42 -R Mzeey-Empire/mcode")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy checkout command" })).toBeVisible();
+    unmount();
 
-    expect(
-      screen.getByRole("heading", {
-        name: "Keep pull request state legible across surfaces",
+    renderHead({ detail: createPullRequestDetail(), ownRepository: "mzeey-empire/mcode" });
+    expect(screen.getByText("gh pr checkout 42")).toBeVisible();
+  });
+
+  it("shows closed pull requests with the closing age and the checkout command", () => {
+    renderHead({ detail: createPullRequestDetail({ state: "closed", closedAt: "2026-07-11T11:00:00.000Z" }) });
+
+    expect(screen.getByText("closed 1h ago")).toBeVisible();
+    expect(screen.getByText(/gh pr checkout 42/)).toBeVisible();
+  });
+
+  it("shows a merged pull request with its merge commit as a link and no Copy button", () => {
+    renderHead({
+      detail: createPullRequestDetail({
+        state: "merged",
+        mergedAt: "2026-07-11T11:54:00.000Z",
+        closedAt: "2026-07-11T11:54:00.000Z",
+        mergeCommit: { oid: MERGE_OID, url: `https://github.com/Mzeey-Empire/mcode/commit/${MERGE_OID}` },
       }),
-    ).toBeVisible();
-    expect(screen.getByText("octocat")).toBeVisible();
-    expect(screen.getByText("Ready for review")).toBeVisible();
-    expect(screen.getByLabelText("Base branch main")).toBeVisible();
-    expect(
-      screen.getByLabelText("Head branch feature/pr-detail"),
-    ).toBeVisible();
-    expect(screen.getByLabelText("128 additions")).toBeVisible();
-    expect(screen.getByLabelText("34 deletions")).toBeVisible();
-    expect(screen.queryByText("Mergeable")).not.toBeInTheDocument();
-    expect(screen.getByText("Loading")).toBeVisible();
+    });
 
-    rerender(<PullRequestDetailHeader summaryFallback={fallback} />);
-    expect(screen.getByText("octocat")).toBeVisible();
+    expect(screen.getByText("merged 12m ago")).toBeVisible();
+    const commit = screen.getByRole("link", { name: "Merge commit a1b2c3d, open on GitHub" });
+    expect(commit).toHaveAttribute("href", `https://github.com/Mzeey-Empire/mcode/commit/${MERGE_OID}`);
+    expect(within(commit).getByText("a1b2c3d")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /copy/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/gh pr checkout/)).not.toBeInTheDocument();
   });
 
-  it("marks failed checks as failing", () => {
-    const failed = detail();
-    failed.checks = createMockPullRequestChecks("failing");
+  it("offers no checkout command and no head branch when the fork it came from is gone", () => {
+    renderHead({
+      detail: createPullRequestDetail({
+        state: "merged",
+        head: { owner: null, repository: null, name: "feature/pr-detail", oid: "a".repeat(40) },
+      }),
+    });
 
-    const { container } = render(<PullRequestDetailHeader detail={failed} />);
-
-    expect(screen.getByText("Failing checks")).toBeVisible();
-    expect(
-      container.querySelector('[data-check-state="failing"]'),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/gh pr checkout/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Head branch/)).not.toBeInTheDocument();
+    expect(screen.getByText("Fork deleted")).toBeVisible();
   });
 
-  it("shows reviewer identities on hover with review state indicators", async () => {
-    const reviewed = detail();
-    reviewed.reviewers = [
-      {
-        target: {
-          kind: "user",
-          actor: {
-            providerNodeId: "reviewer-node",
-            login: "reviewer",
-            avatarUrl: "https://avatars.githubusercontent.com/u/1",
-            profileUrl: "https://github.com/reviewer",
-          },
-        },
-        state: "approved",
-        submittedAt: "2026-07-11T12:00:00.000Z",
-      },
-      {
-        target: {
-          kind: "team",
-          providerNodeId: "team-node",
-          organization: "Mzeey-Empire",
-          slug: "reviewers",
-        },
-        state: "requested",
-        submittedAt: null,
-      },
-    ];
+  it("paints the author from what is known while the detail loads", () => {
+    const detail = createPullRequestDetail();
+    renderHead({ known: { ...detail }, detail: null });
 
-    const { container } = render(
-      <TooltipProvider delay={0}>
-        <PullRequestDetailHeader detail={reviewed} />
-      </TooltipProvider>,
-    );
+    expect(screen.getByText("octocat")).toBeVisible();
+    expect(screen.getByText("octocat").closest("[aria-busy]")).toHaveAttribute("aria-busy", "true");
+  });
+});
 
-    const reviewer = screen.getByLabelText("reviewer, Approved");
-    expect(screen.getByLabelText("Mzeey-Empire/reviewers, Review requested")).toBeVisible();
-    expect(screen.queryByText("reviewer")).not.toBeInTheDocument();
-    expect(
-      container.querySelector('[data-review-state="approved"]'),
-    ).toBeInTheDocument();
-    expect(
-      container.querySelector('[data-review-state="requested"]'),
-    ).toBeInTheDocument();
+describe("pullRequestCheckoutCommand", () => {
+  const identity = { owner: "Mzeey-Empire", repository: "mcode", number: 7 };
 
-    await userEvent.hover(reviewer);
-    expect(await screen.findByText("reviewer")).toBeVisible();
-    expect(screen.getByText("· Approved")).toBeVisible();
+  it("names the repository for any repository but the thread's own", () => {
+    expect(pullRequestCheckoutCommand(identity, null)).toBe("gh pr checkout 7 -R Mzeey-Empire/mcode");
+    expect(pullRequestCheckoutCommand(identity, "other/repo")).toBe("gh pr checkout 7 -R Mzeey-Empire/mcode");
+    expect(pullRequestCheckoutCommand(identity, "mzeey-empire/mcode")).toBe("gh pr checkout 7");
   });
 });
