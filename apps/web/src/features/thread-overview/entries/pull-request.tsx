@@ -41,6 +41,39 @@ interface OverviewPrLink {
   link: ThreadPullRequest | undefined;
 }
 
+/** The line's checks summary; it opens the checks popover and never the pull request. */
+function LineChecksButton({
+  checks,
+  lifecycle,
+  open,
+  onOpenChange,
+}: {
+  checks: ChecksStatus;
+  lifecycle: ThreadPullRequestState;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <ChecksPopover checks={checks} open={open} onOpenChange={onOpenChange} className="w-auto shrink-0">
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        data-testid="thread-overview-pr-status"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenChange(!open);
+        }}
+        className="shrink-0 px-2"
+      >
+        <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={lifecycle} />
+      </Button>
+    </ChecksPopover>
+  );
+}
+
 function PullRequestLine({
   entry,
   threadId,
@@ -110,30 +143,9 @@ function PullRequestLine({
           {label}
         </Button>
       )}
-      {entry.link?.watch ? (
-        // The checks button brings its own left padding, so the status only needs room of its own when none follows.
-        <span className={cn("flex shrink-0 items-center gap-1.5", showChecks ? "-mr-0.5" : "pr-2")}>
-          <OverviewWatchStatus watch={entry.link.watch} />
-        </span>
-      ) : null}
+      <OverviewWatchStatus watch={entry.link?.watch} beforeChecks={showChecks} />
       {showChecks && (
-        <ChecksPopover checks={checks} open={checksOpen} onOpenChange={onChecksOpenChange} className="w-auto shrink-0">
-          <Button
-            type="button"
-            variant="ghost"
-            size="compact"
-            data-testid="thread-overview-pr-status"
-            aria-haspopup="dialog"
-            aria-expanded={checksOpen}
-            onClick={(event) => {
-              event.stopPropagation();
-              onChecksOpenChange(!checksOpen);
-            }}
-            className="shrink-0 px-2"
-          >
-            <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={entry.state} />
-          </Button>
-        </ChecksPopover>
+        <LineChecksButton checks={checks} lifecycle={entry.state} open={checksOpen} onOpenChange={onChecksOpenChange} />
       )}
       {menu}
     </div>

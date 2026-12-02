@@ -1,8 +1,9 @@
 import { Eye } from "lucide-react";
 import { useState } from "react";
-import type { ThreadPullRequestWatch } from "@mcode/contracts/models/thread-pull-request";
+import type { PullRequestWatchEndReason, ThreadPullRequestWatch } from "@mcode/contracts/models/thread-pull-request";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger, type TooltipHandle } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { watchEndedLabel, WATCHING_EYE_TOOLTIP } from "./pull-request-watch";
 import { unwatchThreadPullRequest } from "./thread-watch-actions";
 
@@ -60,19 +61,35 @@ export function WatchingMark({ tooltip }: { tooltip: TooltipHandle<string> }) {
  * The overview's watch status for one PR: a neutral eye while the watch is active, then Watch ended with its
  * stop reason in the tooltip and accessible name. It offers no control; the panel owns start and stop.
  */
-export function OverviewWatchStatus({ watch }: { watch: ThreadPullRequestWatch | null | undefined }) {
+export function OverviewWatchStatus({
+  watch,
+  beforeChecks,
+}: {
+  watch: ThreadPullRequestWatch | null | undefined;
+  /** Whether the line's checks summary follows. It brings its own left padding, so the status adds room only when none does. */
+  beforeChecks: boolean;
+}) {
   if (!watch) return null;
-  if (watch.endedReason === null) {
-    return (
-      <Tooltip>
-        <TooltipTrigger render={<span role="img" aria-label="Watching" className="grid shrink-0 place-items-center text-muted" />}>
-          <Eye aria-hidden className="size-3" />
-        </TooltipTrigger>
-        <TooltipContent>Watching: checks and reviews wake the agent</TooltipContent>
-      </Tooltip>
-    );
-  }
-  const label = watchEndedLabel(watch.endedReason);
+  return (
+    <span className={cn("flex shrink-0 items-center gap-1.5", beforeChecks ? "-mr-0.5" : "pr-2")}>
+      {watch.endedReason === null ? <ActiveWatchEye /> : <WatchEnded reason={watch.endedReason} />}
+    </span>
+  );
+}
+
+function ActiveWatchEye() {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span role="img" aria-label="Watching" className="grid shrink-0 place-items-center text-muted" />}>
+        <Eye aria-hidden className="size-3" />
+      </TooltipTrigger>
+      <TooltipContent>Watching: checks and reviews wake the agent</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function WatchEnded({ reason }: { reason: PullRequestWatchEndReason }) {
+  const label = watchEndedLabel(reason);
   return (
     <Tooltip>
       <TooltipTrigger render={<span role="status" aria-label={label} className="shrink-0 whitespace-nowrap text-caption text-muted" />}>
