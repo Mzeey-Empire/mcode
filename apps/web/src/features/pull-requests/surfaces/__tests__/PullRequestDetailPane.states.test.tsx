@@ -92,6 +92,7 @@ function mutationTransport(merge = vi.fn()): PullRequestMutationTransport {
     removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
+    mergeStack: unavailable,
   };
 }
 

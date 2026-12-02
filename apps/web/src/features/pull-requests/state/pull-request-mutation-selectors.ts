@@ -24,6 +24,7 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   removeReviewRequest: emptyLane("removeReviewRequest"),
   addLabel: emptyLane("addLabel"),
   removeLabel: emptyLane("removeLabel"),
+  mergeStack: emptyLane("mergeStack"),
 };
 
 function emptyLane(effect: PullRequestMutationEffect): PullRequestMutationLane {

@@ -45,6 +45,7 @@ function mutationTransport(overrides: Partial<PullRequestMutationTransport> = {}
     removeReviewRequest: unavailable(),
     addLabel: unavailable(),
     removeLabel: unavailable(),
+    mergeStack: unavailable(),
     ...overrides,
   };
 }
