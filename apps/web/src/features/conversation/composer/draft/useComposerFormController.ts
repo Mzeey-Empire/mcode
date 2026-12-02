@@ -272,6 +272,8 @@ export function useComposerFormController({
   const getDraft = useComposerDraftStore((state) => state.getDraft);
   const pendingPrefill = useComposerDraftStore((state) => state.pendingPrefill);
   const clearPendingPrefill = useComposerDraftStore((state) => state.clearPendingPrefill);
+  const pendingAppend = useComposerDraftStore((state) => state.pendingAppend);
+  const clearPendingAppend = useComposerDraftStore((state) => state.clearPendingAppend);
   const pendingModel = useComposerDraftStore((state) => state.pendingModel);
   const clearPendingModel = useComposerDraftStore((state) => state.clearPendingModel);
   const settingsLoaded = useSettingsStore((state) => state.loaded);
@@ -807,6 +809,14 @@ export function useComposerFormController({
     clearPendingPrefill();
     editorRef.current.focus();
   }, [clearPendingPrefill, pendingPrefill]);
+
+  useEffect(() => {
+    if (!pendingAppend || pendingAppend.threadId !== threadId) return;
+    // Existing text and mentions stay: the new text goes after them, so no mention range moves.
+    replaceDraft(input.trim() ? `${input.replace(/\s+$/, "")}\n\n${pendingAppend.text}` : pendingAppend.text, mentions);
+    clearPendingAppend();
+    editorRef.current?.focus();
+  }, [clearPendingAppend, input, mentions, pendingAppend, replaceDraft, threadId]);
 
   useEffect(() => {
     const savedDraft = threadId ? getDraft(threadId) : undefined;
