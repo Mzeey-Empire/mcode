@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useRef, type MouseEvent } from "react";
+import { isWebLink } from "@/features/links/link-destinations";
+import { openLink } from "@/features/links/open-link";
 import { useToastStore } from "@/stores/toastStore";
 import { CodeLines } from "./CodeFileView";
 import type { FileViewMode } from "./filesTabsStore";
@@ -71,7 +73,8 @@ export function MarkdownFileView({
           scrollToHeading(containerRef.current, target.id);
           return;
         case "external":
-          openExternal(target.url);
+          if (isWebLink(target.url)) openLink({ url: target.url, threadId, event });
+          else openExternal(target.url);
           return;
         case "outside-root":
           showFailure("Link leaves the project");
@@ -80,7 +83,7 @@ export function MarkdownFileView({
           return;
       }
     },
-    [path, knownPaths, pathsTruncated, onOpenFile],
+    [path, knownPaths, pathsTruncated, onOpenFile, threadId],
   );
 
   if (mode === "source") {
