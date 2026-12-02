@@ -52,6 +52,22 @@ describe("WorkspaceTargetMenu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
+  it("lists only the workspaces a host offers, in the host's order", async () => {
+    render(<WorkspaceTargetMenu mode="direct" isGitRepo folder="mcode" modes={["worktree", "direct"]} onModeChange={vi.fn()} />);
+    await openMenu();
+
+    expect(screen.getAllByRole("menuitemradio").map((row) => row.textContent)).toEqual(["New worktree", "Localmcode"]);
+  });
+
+  it("keeps the menu shut while it is disabled", async () => {
+    render(<WorkspaceTargetMenu mode="direct" isGitRepo folder="mcode" disabled onModeChange={vi.fn()} />);
+
+    await userEvent.setup().click(screen.getByTestId("workspace-target-trigger"));
+
+    expect(screen.getByTestId("workspace-target-trigger")).toBeDisabled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("offers no menu outside a git repo, only a static Local", () => {
     renderMenu("worktree", false);
 
