@@ -11,7 +11,11 @@ import {
   selectPullRequestByKey,
   selectPullRequestIsSelected,
 } from "@/features/pull-requests/state/pull-request-selectors";
-import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { selectSurfacePullRequestKey } from "@/features/pull-requests/state/pull-request-detail-selectors";
+import {
+  PULL_REQUEST_SCREEN_SURFACE,
+  usePullRequestDetailStore,
+} from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 
 /** Props for one normalized pull request inbox row. */
@@ -97,7 +101,8 @@ function PullRequestRowComponent({
   );
   const select = usePullRequestStore((state) => state.setSelectedKey);
   const detailOpen = usePullRequestDetailStore(
-    (state) => state.activeKey === identityKey,
+    (state) =>
+      selectSurfacePullRequestKey(PULL_REQUEST_SCREEN_SURFACE)(state) === identityKey,
   );
 
   const accessibleName = useMemo(() => {

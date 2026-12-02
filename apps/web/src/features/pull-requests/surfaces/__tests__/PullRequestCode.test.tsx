@@ -205,7 +205,7 @@ function fakeTransport(
 }
 
 function renderCode(transport: PullRequestTransport, isNarrow = false) {
-  usePullRequestDetailStore.getState().open(IDENTITY, transport);
+  usePullRequestDetailStore.getState().open("screen", IDENTITY, transport);
   return render(
     <PullRequestCode
       identity={IDENTITY}
@@ -227,7 +227,7 @@ describe("PullRequestCode", () => {
       patches: {},
       activeSnapshotKey: null,
     });
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestStore.setState({
       viewer: {
         providerNodeId: "VIEWER_1",
@@ -321,7 +321,7 @@ describe("PullRequestCode", () => {
 
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadComments({ transport });
+      await usePullRequestDetailStore.getState().loadComments(IDENTITY_KEY, { transport });
     });
 
     const viewport = await screen.findByTestId("code-viewport-seam");
@@ -351,7 +351,7 @@ describe("PullRequestCode", () => {
       ),
     ).toBeVisible();
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadComments({ transport });
+      await usePullRequestDetailStore.getState().loadComments(IDENTITY_KEY, { transport });
     });
 
     const viewport = await screen.findByTestId("code-viewport-seam");

@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { ResizableRightPanel } from "@/components/panels/ResizableRightPanel";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import { cn } from "@/lib/utils";
-import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { selectSurfacePullRequestKey } from "@/features/pull-requests/state/pull-request-detail-selectors";
+import {
+  PULL_REQUEST_SCREEN_SURFACE,
+  usePullRequestDetailStore,
+} from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import {
@@ -153,7 +157,9 @@ export function PullRequestSurface({
   onActiveTabChange,
   onHistoryBack,
 }: PullRequestSurfaceProps) {
-  const activeKey = usePullRequestDetailStore((state) => state.activeKey);
+  const activeKey = usePullRequestDetailStore(
+    selectSurfacePullRequestKey(PULL_REQUEST_SCREEN_SURFACE),
+  );
   const activeSummary = usePullRequestStore((state) =>
     activeKey ? (state.entities[activeKey] ?? null) : null,
   );
@@ -167,17 +173,24 @@ export function PullRequestSurface({
   const width = useElementWidth(surfaceRef);
   const isNarrow = width < MASTER_DETAIL_MIN_WIDTH;
 
-  useEffect(() => {
-    usePullRequestDetailStore.getState().close(transport);
-    return () => usePullRequestDetailStore.getState().close(transport);
-  }, [transport]);
+  // Leaving the screen closes only the screen's own pull request; a thread's panel keeps its own.
+  // Mounting does not clear: "Open in Pull requests" opens the pull request before the screen mounts.
+  useEffect(
+    () => () =>
+      usePullRequestDetailStore
+        .getState()
+        .close(PULL_REQUEST_SCREEN_SURFACE, transport),
+    [transport],
+  );
 
   const activateDetail = useCallback(
     (key: string) => {
       const selected = usePullRequestStore.getState().entities[key];
       if (!selected) return;
       originScrollTopRef.current = listboxRef.current?.scrollTop ?? 0;
-      usePullRequestDetailStore.getState().open(selected.identity, transport);
+      usePullRequestDetailStore
+        .getState()
+        .open(PULL_REQUEST_SCREEN_SURFACE, selected.identity, transport);
       if (isNarrow) {
         requestAnimationFrame(() => detailBackButtonRef.current?.focus());
       }
@@ -186,7 +199,9 @@ export function PullRequestSurface({
   );
 
   const closeDetail = useCallback(() => {
-    usePullRequestDetailStore.getState().close(transport);
+    usePullRequestDetailStore
+      .getState()
+      .close(PULL_REQUEST_SCREEN_SURFACE, transport);
     requestAnimationFrame(() => {
       const listbox = listboxRef.current;
       if (!listbox) return;

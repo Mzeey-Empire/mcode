@@ -83,7 +83,7 @@ function percentile95(action: () => void): number {
 describe("pull request selector and store performance", () => {
   beforeEach(() => {
     usePullRequestStore.getState().reset();
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestCodeStore.setState({
       entries: {},
       patches: {},
@@ -122,7 +122,7 @@ describe("pull request selector and store performance", () => {
   });
 
   it("keeps 1,000-event Timeline selection and lane updates below 2 ms p95", () => {
-    usePullRequestDetailStore.getState().open(IDENTITY);
+    usePullRequestDetailStore.getState().open("screen", IDENTITY);
     const key = getPullRequestDetailKey(IDENTITY);
     const timeline = Array.from(
       { length: 1_000 },
