@@ -93,7 +93,9 @@ function mediaSource(element: Element): string | null {
 
 const readLink: AttributeReader = (element) => {
   const href = element.getAttribute("href");
-  return href && isSafeLinkUrl(href) ? { href } : {};
+  const attrs: Attrs = {};
+  if (href && isSafeLinkUrl(href)) attrs.href = href;
+  return attrs;
 };
 
 const readImage: AttributeReader = (element) => {
@@ -116,7 +118,9 @@ const readVideo: AttributeReader = (element) => {
 
 const readAudio: AttributeReader = (element) => {
   const src = mediaSource(element);
-  return src ? { src } : {};
+  const attrs: Attrs = {};
+  if (src) attrs.src = src;
+  return attrs;
 };
 
 const readSource: AttributeReader = (element) => {
@@ -141,12 +145,18 @@ const readOrderedList: AttributeReader = (element) => {
   return attrs;
 };
 
-const readDetails: AttributeReader = (element) => (element.hasAttribute("open") ? { open: true } : {});
+const readDetails: AttributeReader = (element) => {
+  const attrs: Attrs = {};
+  if (element.hasAttribute("open")) attrs.open = true;
+  return attrs;
+};
 
 // Only GitHub's task-list checkbox survives, and it is always inert.
 const readCheckbox: AttributeReader = (element) => {
   if (element.getAttribute("type")?.toLowerCase() !== "checkbox") return null;
-  return element.hasAttribute("checked") ? { type: "checkbox", checked: true } : { type: "checkbox" };
+  const attrs: Attrs = { type: "checkbox" };
+  if (element.hasAttribute("checked")) attrs.checked = true;
+  return attrs;
 };
 
 const ATTRIBUTE_READERS: Partial<Record<CommentHtmlTag, AttributeReader>> = {
