@@ -935,7 +935,7 @@ function serverUserNotice(message: Message): ReactNode {
   if (message.systemNotice?.kind === "delegated-task") {
     if (message.pullRequestWake) {
       const tasks = message.systemNotice.delegatedTasks;
-      return <>{tasks && <DelegatedTaskWakeUp tasks={tasks} />}<PullRequestWakeNotes entries={message.pullRequestWake} threadId={message.thread_id} /></>;
+      return <>{tasks && <DelegatedTaskWakeUp tasks={tasks} />}<PullRequestWakeNotes entries={message.pullRequestWake} /></>;
     }
     return <DelegatedTaskWakeUp tasks={message.systemNotice.delegatedTasks ?? []} prompt={message.content} />;
   }
