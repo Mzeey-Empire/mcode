@@ -194,6 +194,8 @@ import {
   PullRequestLabelCandidatesResultSchema,
   PullRequestRequestReviewRequestSchema,
   PullRequestRequestReviewResultSchema,
+  PullRequestRemoveReviewRequestRequestSchema,
+  PullRequestRemoveReviewRequestResultSchema,
   PullRequestAddLabelRequestSchema,
   PullRequestAddLabelResultSchema,
   PullRequestRemoveLabelRequestSchema,
@@ -1489,6 +1491,10 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.requestReview": {
     params: PullRequestRequestReviewRequestSchema(),
     result: PullRequestRequestReviewResultSchema(),
+  },
+  "pullRequest.removeReviewRequest": {
+    params: PullRequestRemoveReviewRequestRequestSchema(),
+    result: PullRequestRemoveReviewRequestResultSchema(),
   },
   "pullRequest.addLabel": {
     params: PullRequestAddLabelRequestSchema(),

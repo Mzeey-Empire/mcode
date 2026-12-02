@@ -6,6 +6,8 @@ import {
   PullRequestDetailSchema,
   PullRequestLabelCandidatesResultSchema,
   PullRequestRemoveLabelResultSchema,
+  PullRequestRemoveReviewRequestRequestSchema,
+  PullRequestRemoveReviewRequestResultSchema,
   PullRequestRequestReviewRequestSchema,
   PullRequestRequestReviewResultSchema,
   PullRequestReviewerCandidatesResultSchema,
@@ -45,7 +47,7 @@ const detailInput = {
 
 describe("pull request reviewers and labels contracts", () => {
   it("registers the candidate reads and the three writes", () => {
-    for (const method of ["reviewerCandidates", "labelCandidates", "requestReview", "addLabel", "removeLabel"] as const) {
+    for (const method of ["reviewerCandidates", "labelCandidates", "requestReview", "removeReviewRequest", "addLabel", "removeLabel"] as const) {
       expect(WS_METHODS()[`pullRequest.${method}`]).toBeDefined();
     }
   });
@@ -65,6 +67,27 @@ describe("pull request reviewers and labels contracts", () => {
     expect(schema.safeParse({ ...base, reviewer: { kind: "bot", providerNodeId: "B_1" } }).success).toBe(false);
     expect(PullRequestRequestReviewResultSchema().safeParse({
       ok: true, effect: "requestReview", idempotencyKey: base.idempotencyKey, reviewer: team,
+    }).success).toBe(true);
+  });
+
+  it("withdraws one user or team, and holds the login and slug that travel in the body to GitHub's character rules", () => {
+    const schema = PullRequestRemoveReviewRequestRequestSchema();
+    expect(schema.safeParse({ ...base, reviewer: user }).success).toBe(true);
+    expect(schema.safeParse({ ...base, reviewer: team }).success).toBe(true);
+    expect(schema.safeParse(base).success).toBe(false);
+    const withLogin = (login: string) => ({ ...user, actor: { ...user.actor, login } });
+    for (const login of ["", "-ada", "ada lovelace", 'ada"', "ada/../x", "a".repeat(40), "bot[bot]"]) {
+      expect(schema.safeParse({ ...base, reviewer: withLogin(login) }).success, login).toBe(false);
+    }
+    expect(schema.safeParse({ ...base, reviewer: withLogin("octo_acme-1") }).success).toBe(true);
+    for (const slug of ["", " core", "core team", "core/ops", "x".repeat(101)]) {
+      expect(schema.safeParse({ ...base, reviewer: { ...team, slug } }).success, slug).toBe(false);
+    }
+    expect(PullRequestRemoveReviewRequestResultSchema().safeParse({
+      ok: true, effect: "requestReview", idempotencyKey: base.idempotencyKey, reviewer: team,
+    }).success).toBe(false);
+    expect(PullRequestRemoveReviewRequestResultSchema().safeParse({
+      ok: true, effect: "removeReviewRequest", idempotencyKey: base.idempotencyKey, reviewer: team,
     }).success).toBe(true);
   });
 
