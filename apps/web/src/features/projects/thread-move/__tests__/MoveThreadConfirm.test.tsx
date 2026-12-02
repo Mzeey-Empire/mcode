@@ -414,7 +414,7 @@ describe("MoveThreadDialog confirm step", () => {
       const user = await openConfirm();
       await chooseNewWorktree(user);
       await user.click(await moveButton());
-      expect(await screen.findByRole("alert")).toHaveTextContent("Try again, or pick another branch.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Check Details, then try again or pick another branch.");
       // Pick branch is the quiet way past the failure; Try again stays the one action.
       expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 

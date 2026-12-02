@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { Fragment, useId, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field-error";
 import { Input } from "@/components/ui/input";
@@ -33,6 +33,17 @@ function FieldLabel({ htmlFor, children }: { readonly htmlFor?: string; readonly
   return <label htmlFor={htmlFor} className="mb-1.5 block text-label text-ink">{children}</label>;
 }
 
+/** A path that prefers to wrap after a separator, so a folder name stays whole unless it alone is wider than the line. */
+function PathWithBreaks({ path }: { readonly path: string }) {
+  const parts = path.split(/(?<=[\\/])/);
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {part}
+      {index < parts.length - 1 ? <wbr /> : null}
+    </Fragment>
+  ));
+}
+
 function LocationBox({ location, invalid, onPick }: { readonly location: string; readonly invalid: boolean; readonly onPick: () => void }) {
   const chosen = location.trim();
   return (
@@ -41,7 +52,7 @@ function LocationBox({ location, invalid, onPick }: { readonly location: string;
       className={cn("flex min-h-10 items-start justify-between gap-3 rounded-control border bg-panel py-1.25 pr-1.25 pl-3 max-[560px]:min-h-11 max-[560px]:py-0.75", invalid ? "border-error" : "border-control-border")}
     >
       <span className="flex min-h-7 min-w-0 flex-1 items-center max-[560px]:min-h-9">
-        {chosen === "" ? <span className="text-body-small text-muted">None yet</span> : <span className="min-w-0 break-all font-mono text-code-small text-ink">{chosen}</span>}
+        {chosen === "" ? <span className="text-body-small text-muted">None yet</span> : <span className="min-w-0 wrap-anywhere font-mono text-code-small text-ink"><PathWithBreaks path={chosen} /></span>}
       </span>
       <Button type="button" variant="secondary" className="h-7 shrink-0 rounded-badge px-2 max-[560px]:h-9" onClick={onPick}>{chosen === "" ? "Choose location" : "Change"}</Button>
     </div>

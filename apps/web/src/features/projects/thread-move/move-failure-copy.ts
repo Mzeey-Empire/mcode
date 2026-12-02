@@ -103,7 +103,7 @@ export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "mov
       return { copy: lostContactCopy(destination ?? "that project"), retryable: false, closeOnly: true, pickBranch: false };
     case "failed":
       if (result.cause === "database-busy") return retryable(plain("Mcode's database was busy.", `${NOT_MOVED} Try again in a moment.`, result.error));
-      return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Try again, or pick another branch." : "Check Details, then try again."}`, result.error), worktree);
+      return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Check Details, then try again or pick another branch." : "Check Details, then try again."}`, result.error), worktree);
   }
 }
 
