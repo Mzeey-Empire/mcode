@@ -99,16 +99,30 @@ function NumberOnlyRow({ number }: { number: number }) {
   );
 }
 
+/** Three placeholder rows, the middle one indented, so a first load already shows how a stack will nest. */
+const SKELETON_ROWS = [
+  { width: 72, depth: 0 },
+  { width: 56, depth: 1 },
+  { width: 64, depth: 0 },
+] as const;
+
 function ListSkeleton() {
   return (
     <div role="status" aria-busy="true" aria-label="Loading pull requests">
       <ul className="flex flex-col gap-0.5 px-2 pt-1 pb-2">
-        {["72%", "56%", "64%"].map((width) => (
-          <li key={width} className="flex min-h-13 items-start gap-2.5 px-2.5 py-2">
-            <Skeleton className="mt-0.5 size-4 shrink-0 rounded-full" />
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <Skeleton className="h-3" style={{ width }} />
-              <Skeleton className="h-2.5 w-2/5" />
+        {SKELETON_ROWS.map(({ width, depth }) => (
+          <li key={width}>
+            <div
+              style={depth > 0 ? { paddingInlineStart: `calc(var(--spacing) * 1 + ${depth * 2}rem)` } : undefined}
+              className="flex min-h-13 items-center gap-1.5 rounded-lg py-1.5 pr-2.5 pl-1"
+            >
+              <div className="grid h-5 w-7 shrink-0 place-items-center self-start">
+                <Skeleton className="size-3.5 rounded-full" />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <Skeleton className="mt-0.5 h-3" style={{ width: `${width}%` }} />
+                <Skeleton className="mt-1.5 h-2.5" style={{ width: `${width - 20}%` }} />
+              </div>
             </div>
           </li>
         ))}
