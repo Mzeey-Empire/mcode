@@ -1,4 +1,5 @@
 import { useRef, type RefObject } from "react";
+import { FadePresence, Reveal } from "@/components/palette/motion/Reveal";
 import { useSmoothedProgress } from "@/components/palette/motion/use-smoothed-progress";
 import { cn } from "@/lib/utils";
 import type { RunStep } from "./move-run";
@@ -77,9 +78,9 @@ function StepRow({ step, last }: { readonly step: RunStep; readonly last: boolea
         <span className="sr-only">{STATE_PREFIX[step.state]}</span>
         <span className={cn("flex items-baseline justify-between gap-2 text-body-small", step.state === "running" && "font-medium")}>
           <span className="min-w-0 text-fade">{step.label}</span>
-          {step.percent === undefined ? null : <span ref={percentRef} aria-hidden className="shrink-0 text-caption font-normal text-muted tabular-nums" />}
+          {step.percent === undefined ? null : <FadePresence><span ref={percentRef} aria-hidden className="shrink-0 text-caption font-normal text-muted tabular-nums" /></FadePresence>}
         </span>
-        {step.percent === undefined ? null : <CopyProgress percent={step.percent} barRef={barRef} />}
+        {step.percent === undefined ? null : <Reveal><CopyProgress percent={step.percent} barRef={barRef} /></Reveal>}
       </span>
     </li>
   );

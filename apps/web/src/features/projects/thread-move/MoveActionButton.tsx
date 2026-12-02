@@ -13,13 +13,15 @@ interface MoveActionButtonProps {
   readonly ariaLabel?: string;
   /** The key that presses it from anywhere on the step, as `aria-keyshortcuts` names it. */
   readonly keyShortcuts?: string;
+  /** A popover is over the button: it fades out as the popover opens and back once the popover has cleared. */
+  readonly covered?: boolean;
 }
 
 /**
  * The footer's one action: Move, Create, Create here. While it cannot act it stays focusable and says so with
  * `aria-disabled`: a button that vanished would lose the focus, and one that lost its label would jump.
  */
-export function MoveActionButton({ label, shortcut, enabled, onClick, buttonRef, ariaLabel, keyShortcuts = "Enter" }: MoveActionButtonProps) {
+export function MoveActionButton({ label, shortcut, enabled, onClick, buttonRef, ariaLabel, keyShortcuts = "Enter", covered = false }: MoveActionButtonProps) {
   return (
     <Button
       ref={buttonRef}
@@ -29,7 +31,9 @@ export function MoveActionButton({ label, shortcut, enabled, onClick, buttonRef,
       focusableWhenDisabled
       aria-label={ariaLabel}
       aria-keyshortcuts={keyShortcuts}
-      className="data-disabled:opacity-50 data-disabled:hover:bg-button-secondary data-disabled:active:inset-ring-0 max-[560px]:h-10"
+      className="transition-[opacity,color,background-color,box-shadow] ease-(--ease-standard) data-disabled:opacity-50 data-disabled:hover:bg-button-secondary data-disabled:active:inset-ring-0 max-[560px]:h-10"
+      // Inline, because the disabled style sets an opacity of its own. It leaves with the popover's open and returns after its close.
+      style={covered ? { opacity: 0, transitionDuration: "calc(var(--duration-fast) * 0.6)" } : { transitionDuration: "var(--duration-fast)", transitionDelay: "calc(var(--duration-fast) * 0.6)" }}
       // Held Enter would repeat on this button as soon as Enter on a project put focus here, and press it in one go.
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.repeat) event.preventDefault();

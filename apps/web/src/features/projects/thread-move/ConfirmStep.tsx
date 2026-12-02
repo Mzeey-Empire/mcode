@@ -31,6 +31,7 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
   const { preflight, target, run } = ctx;
   const moveRef = useRef<HTMLButtonElement>(null);
   const [branchOpen, setBranchOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const pickBranch = run.kind === "failed" && run.pickBranch;
   const request = target.request();
   const canMove = moveReady(ctx) && request !== null;
@@ -59,13 +60,13 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
       footer={
         <MoveFooter left={checking ? <CheckingFolder /> : null}>
           {pickBranch ? <FadePresence><Button type="button" variant="ghost" className="h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={() => setBranchOpen(true)}>Pick branch</Button></FadePresence> : null}
-          <MoveActionButton buttonRef={moveRef} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
+          <MoveActionButton buttonRef={moveRef} covered={branchOpen || menuOpen} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
         </MoveFooter>
       }
     >
       <div className="px-2.5 pt-1 pb-4" onKeyDown={shortcut}>
         <ProjectHeading project={project} onBack={ctx.back} />
-        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} branch={{ open: branchOpen, setOpen: setBranchOpen, failed: pickBranch }} />
+        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} branch={{ open: branchOpen, setOpen: setBranchOpen, failed: pickBranch }} onMenuOpenChange={setMenuOpen} />
       </div>
     </MoveStepFrame>
   );
@@ -100,6 +101,8 @@ interface ControlRowProps {
   readonly dimmed: boolean;
   readonly moveRef: RefObject<HTMLButtonElement | null>;
   readonly branch: BranchPickerState;
+  /** Called when the workspace menu opens or closes. */
+  readonly onMenuOpenChange: (open: boolean) => void;
 }
 
 /** The base-branch picker's open state, held by the step so Pick branch can open it, and whether its base is what failed. */
@@ -114,7 +117,7 @@ interface BranchPickerState {
  * Local shows the branch the project is on as plain text, since moving a thread must not switch the shared folder's
  * branch; a new worktree shows the base-branch trigger.
  */
-function ControlRow({ ctx, project, dimmed, moveRef, branch }: ControlRowProps) {
+function ControlRow({ ctx, project, dimmed, moveRef, branch, onMenuOpenChange }: ControlRowProps) {
   const { target } = ctx;
   // After a menu pick the user's next key is Enter on Move; after Esc they stay on the trigger they left.
   const picked = useRef(false);
@@ -128,6 +131,7 @@ function ControlRow({ ctx, project, dimmed, moveRef, branch }: ControlRowProps) 
         side="bottom"
         disabled={dimmed}
         contentClassName={PALETTE_POPOVER_MOTION_CLASS}
+        onOpenChange={onMenuOpenChange}
         finalFocus={() => {
           const afterPick = picked.current;
           picked.current = false;

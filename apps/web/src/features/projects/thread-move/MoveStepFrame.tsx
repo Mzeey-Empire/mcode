@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import { PaletteFooterHints, type PaletteHint } from "@/components/palette/PaletteFooterHints";
+import { Reveal } from "@/components/palette/motion/Reveal";
 import { useFinishSequence } from "@/components/palette/motion/use-finish-sequence";
 import { PaletteInput, type PaletteInputProps } from "@/components/palette/PaletteShell";
 import { Button } from "@/components/ui/button";
@@ -194,10 +195,12 @@ function RunningFrame({ threadTitle, run }: { readonly threadTitle: string; read
         <MoveTimeline steps={run.steps} />
       </div>
       {cancel ? (
-        <MoveFooter>
-          {/* The label, not the button's hover box, lines up with the right edge of the other footers' buttons. */}
-          <Button ref={cancelRef} type="button" variant="ghost" className="-mr-2 h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={cancel}>Cancel</Button>
-        </MoveFooter>
+        <Reveal>
+          <MoveFooter>
+            {/* The label, not the button's hover box, lines up with the right edge of the other footers' buttons. */}
+            <Button ref={cancelRef} type="button" variant="ghost" className="-mr-2 h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={cancel}>Cancel</Button>
+          </MoveFooter>
+        </Reveal>
       ) : null}
     </div>
   );
