@@ -1,5 +1,6 @@
 import type { PullRequestIdentity, PullRequestSummary } from "@mcode/contracts/pull-requests";
 import type { ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
+import { Ban, ExternalLink } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { cn } from "@/lib/utils";
@@ -32,6 +33,8 @@ export interface PullRequestIdentityLeadProps {
    * any other repository's name always stays. Null outside a thread.
    */
   ownRepository: string | null;
+  /** The pull request could not be read: a ban stands in for the state icon. */
+  unavailable?: boolean;
 }
 
 function useYieldingOwnRepository(enabled: boolean, hasTitle: boolean) {
@@ -68,43 +71,50 @@ function useYieldingOwnRepository(enabled: boolean, hasTitle: boolean) {
  * pushing the controls out. The repository of the thread's own project gives way first when the title would be
  * cut; another repository's name never does, because it is what tells the pull request apart.
  */
-export function PullRequestIdentityLead({ identity, title, state, url, ownRepository }: PullRequestIdentityLeadProps) {
+export function PullRequestIdentityLead({ identity, title, state, url, ownRepository, unavailable = false }: PullRequestIdentityLeadProps) {
   const { Icon, color } = getPullRequestStateVisual(state);
   const repository = pullRequestRepositoryName(identity);
   const isOwn = ownRepository !== null && repository.toLowerCase() === ownRepository;
   const { titleRef, repositoryRef, hidden } = useYieldingOwnRepository(isOwn, title !== null);
   const href = url ? safePullRequestHttpUrl(url) : null;
+  // The repository, number and title read as one link, so the whole name is the target and hover underlines only the name.
   const label = (
     <>
-      <span className="shrink-0 font-mono text-caption tabular-nums text-muted">#{identity.number}</span>
+      {hidden ? null : (
+        <span ref={repositoryRef} className="shrink-0 whitespace-nowrap text-body-small font-medium text-muted group-hover/identity:underline group-hover/identity:underline-offset-3">
+          {repository}
+        </span>
+      )}
+      <span className="shrink-0 font-mono text-caption tabular-nums text-link group-hover/identity:underline group-hover/identity:underline-offset-3">
+        #{identity.number}
+      </span>
       {title !== null ? (
         <span ref={titleRef} className="min-w-0 text-fade text-body-small font-medium text-ink">
           {title}
         </span>
       ) : null}
+      {href ? <ExternalLink aria-hidden className="size-3 shrink-0 text-muted" /> : null}
     </>
   );
+  const labelClass = "group/identity -ml-1 flex h-8 min-w-0 items-center gap-1.5 rounded-sm px-1";
 
   return (
-    <div data-testid="pull-request-identity" className="flex min-w-0 flex-1 items-center gap-2">
-      <Icon aria-hidden className={cn("size-4 shrink-0", color)} />
-      {hidden ? null : (
-        <span ref={repositoryRef} className="shrink-0 whitespace-nowrap font-mono text-caption text-muted">
-          {repository}
-        </span>
-      )}
+    <div data-testid="pull-request-identity" className="flex min-w-0 flex-1 items-center">
+      <span className="grid size-8 shrink-0 place-items-center">
+        {unavailable ? <Ban aria-hidden className="size-4 text-muted" /> : <Icon aria-hidden className={cn("size-4", color)} />}
+      </span>
       {href ? (
         <a
           href={href}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={title !== null ? `${repository}#${identity.number} ${title}, open on GitHub` : `${repository}#${identity.number}, open on GitHub`}
-          className="flex min-w-0 items-center gap-2 rounded-sm hover:underline"
+          className={labelClass}
         >
           {label}
         </a>
       ) : (
-        <span className="flex min-w-0 items-center gap-2">{label}</span>
+        <span className={labelClass}>{label}</span>
       )}
     </div>
   );
