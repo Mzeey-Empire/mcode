@@ -48,6 +48,7 @@ function preflight(
     allowedMergeMethods: ["merge", "squash"],
     viewerCanUpdate: true,
     viewerCanClose: true,
+    viewerCanReopen: true,
     viewerCanMergeAsAdmin: false,
     viewerDidAuthor: false,
     mergeability: "mergeable",
@@ -107,6 +108,7 @@ function fakeService(options: {
   const deletePendingReview = vi.fn(async () => undefined);
   const setReadiness = vi.fn(async (input: { readiness: "draft" | "ready" }) => input.readiness);
   const close = vi.fn(async () => "closed" as const);
+  const reopen = vi.fn(async () => "open" as const);
   const merge = vi.fn(async () => ({
     oid: "c".repeat(40),
     url: "https://github.com/Mzeey-Empire/mcode/commit/cccc",
@@ -121,6 +123,7 @@ function fakeService(options: {
     deletePendingReview,
     setReadiness,
     close,
+    reopen,
     merge,
   } as unknown as PullRequestRemoteClient & PullRequestRemoteMutationClient;
   const invalidateAfterMutation = vi.fn();
@@ -141,6 +144,7 @@ function fakeService(options: {
     deletePendingReview,
     setReadiness,
     close,
+    reopen,
     merge,
     invalidateAfterMutation,
   };
@@ -563,6 +567,52 @@ describe("PullRequestMutationService", () => {
       bypassRequirements: true,
     })).toMatchObject({ error: { conflictReason: "merge_blocked" } });
     expect(conflicting.merge).not.toHaveBeenCalled();
+  });
+
+  describe("reopen", () => {
+    const closed = { ...expected, state: "closed" as const };
+    const reopenRequest = {
+      identity,
+      idempotencyKey: "77777777-7777-4777-8777-777777777777",
+      expected: closed,
+    };
+
+    it("reopens a closed pull request and drops cached reads", async () => {
+      const fake = fakeService({ preflight: preflight({ snapshot: closed }) });
+
+      expect(await fake.service.reopen(reopenRequest)).toMatchObject({ ok: true, effect: "reopen", state: "open" });
+      expect(fake.reopen).toHaveBeenCalledWith(expect.objectContaining({ pullRequestProviderNodeId: "PR_node" }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledWith("U_viewer", identity);
+    });
+
+    it("refuses an open or merged pull request without calling GitHub", async () => {
+      for (const state of ["open", "merged"] as const) {
+        const fake = fakeService({ preflight: preflight({ snapshot: { ...expected, state } }) });
+        expect(await fake.service.reopen(reopenRequest)).toMatchObject({
+          ok: false, error: { conflictReason: "state_changed" },
+        });
+        expect(fake.reopen).not.toHaveBeenCalled();
+      }
+    });
+
+    it("refuses when GitHub no longer lets the viewer reopen", async () => {
+      const fake = fakeService({ preflight: preflight({ snapshot: closed, viewerCanReopen: false }) });
+
+      expect(await fake.service.reopen(reopenRequest)).toMatchObject({
+        ok: false, error: { conflictReason: "permission_changed" },
+      });
+      expect(fake.reopen).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed write as a failure and leaves the cache alone", async () => {
+      const fake = fakeService({ preflight: preflight({ snapshot: closed }) });
+      fake.reopen.mockRejectedValueOnce(new GithubPullRequestMutationClientError(
+        "forbidden", "Not allowed.", "definite", "permission",
+      ));
+
+      expect(await fake.service.reopen(reopenRequest)).toMatchObject({ ok: false });
+      expect(fake.invalidateAfterMutation).not.toHaveBeenCalled();
+    });
   });
 
   it("invalidates exactly once for each of the five successful effects", async () => {

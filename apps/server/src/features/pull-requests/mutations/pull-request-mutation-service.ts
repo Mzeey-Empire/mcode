@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -21,14 +21,16 @@ type PullRequestMutationRequest =
   | PullRequestSubmitReviewRequest
   | PullRequestSetReadinessRequest
   | PullRequestCloseRequest
+  | PullRequestReopenRequest
   | PullRequestMergeRequest;
 type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
   | PullRequestSetReadinessResult
   | PullRequestCloseResult
+  | PullRequestReopenResult
   | PullRequestMergeResult;
-type PullRequestMutationEffect = "comment" | "review" | "readiness" | "close" | "merge";
+type PullRequestMutationEffect = "comment" | "review" | "readiness" | "close" | "reopen" | "merge";
 
 interface PullRequestMutationServiceOptions {
   now?: () => number;
@@ -353,6 +355,30 @@ export class PullRequestMutationService {
     }) as Promise<PullRequestCloseResult>;
   }
 
+  /** Reopen one user-confirmed closed pull request. A merged pull request cannot be reopened. */
+  async reopen(request: PullRequestReopenRequest): Promise<PullRequestReopenResult> {
+    return this.runIdempotent("reopen", request, async (viewer, preflight, signal) => {
+      const policy = this.checkReopenPolicy(preflight);
+      if (policy) return policy;
+      try {
+        const state = await this.client.reopen({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          clientMutationId: `${request.idempotencyKey}:reopen`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return {
+          ok: true,
+          effect: "reopen",
+          idempotencyKey: request.idempotencyKey,
+          state,
+        };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestReopenResult>;
+  }
+
   /** Merge one user-confirmed pull request through an atomic expected-head guard. */
   async merge(request: PullRequestMergeRequest): Promise<PullRequestMergeResult> {
     return this.runIdempotent("merge", request, async (viewer, preflight, signal) => {
@@ -587,6 +613,22 @@ export class PullRequestMutationService {
       return conflict(
         "permission_changed",
         "GitHub no longer permits this viewer to close the pull request.",
+        preflight.snapshot,
+      );
+    }
+    return null;
+  }
+
+  private checkReopenPolicy(
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult | null {
+    if (preflight.snapshot.state !== "closed") {
+      return conflict("state_changed", "Only closed pull requests can be reopened.", preflight.snapshot);
+    }
+    if (!preflight.viewerCanReopen) {
+      return conflict(
+        "permission_changed",
+        "GitHub no longer permits this viewer to reopen the pull request.",
         preflight.snapshot,
       );
     }

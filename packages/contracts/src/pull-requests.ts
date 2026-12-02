@@ -820,6 +820,15 @@ export const PullRequestDetailSchema = lazySchema(() =>
     changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
+    /** When GitHub closed or merged the pull request; absent from older servers and while open. */
+    closedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    /** When GitHub merged the pull request; absent from older servers and unless merged. */
+    mergedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    /** The merge commit GitHub recorded, which a merged header links to. */
+    mergeCommit: z
+      .object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i), url: pullRequestHttpUrlSchema })
+      .nullable()
+      .optional(),
     mergeability: PullRequestMergeabilitySchema(),
     mergeMethods: z
       .array(PullRequestMergeMethodSchema())
@@ -1065,6 +1074,43 @@ export const PullRequestGetResultSchema = lazySchema(() => {
 
 /** Result of loading pull request detail, one checks page, or one comments page. */
 export type PullRequestGetResult = z.infer<ReturnType<typeof PullRequestGetResultSchema>>;
+
+/** Request to turn a repository owner, name, and number into a full stable identity. */
+export const PullRequestResolveRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    provider: PullRequestProviderSchema(),
+    owner: PullRequestIdentitySchema().shape.owner,
+    repository: PullRequestIdentitySchema().shape.repository,
+    number: PullRequestIdentitySchema().shape.number,
+  }),
+);
+
+/** Request to turn a repository owner, name, and number into a full stable identity. */
+export type PullRequestResolveRequest = z.infer<ReturnType<typeof PullRequestResolveRequestSchema>>;
+
+/**
+ * Identity plus the few fields a hover card or a tab header can paint before any detail read lands.
+ * Read-only: it never writes to GitHub or to a thread link.
+ */
+export const PullRequestResolveResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      identity: PullRequestIdentitySchema(),
+      url: pullRequestHttpUrlSchema,
+      title: z.string().max(512),
+      state: PullRequestStateSchema(),
+      readiness: PullRequestReadinessSchema(),
+      author: PullRequestActorSchema().nullable(),
+      openedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of resolving one repository owner, name, and number into a stable identity. */
+export type PullRequestResolveResult = z.infer<ReturnType<typeof PullRequestResolveResultSchema>>;
 
 /** Direction represented by one pull request Timeline read. */
 export const PullRequestTimelineLaneSchema = lazySchema(() =>
@@ -1774,6 +1820,38 @@ export const PullRequestCloseResultSchema = lazySchema(() =>
 /** Result of explicitly closing one pull request. */
 export type PullRequestCloseResult = z.infer<
   ReturnType<typeof PullRequestCloseResultSchema>
+>;
+
+/** Request to explicitly reopen one closed, unmerged pull request. */
+export const PullRequestReopenRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    /** Thread whose stored link should show the reopened state at once instead of after the next poll. */
+    threadId: z.string().min(1).max(128).optional(),
+  }),
+);
+
+/** Request to explicitly reopen one closed, unmerged pull request. */
+export type PullRequestReopenRequest = z.infer<
+  ReturnType<typeof PullRequestReopenRequestSchema>
+>;
+
+/** Result of explicitly reopening one pull request. */
+export const PullRequestReopenResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("reopen"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      state: z.literal("open"),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of explicitly reopening one pull request. */
+export type PullRequestReopenResult = z.infer<
+  ReturnType<typeof PullRequestReopenResultSchema>
 >;
 
 /** Request to explicitly merge one pull request at its confirmed head. */

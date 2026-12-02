@@ -1,4 +1,4 @@
-import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent } from "@mcode/contracts/pull-requests";
 
 /** Fixed remote query buckets used to load all inbox relationships without per-item requests. */
 export type PullRequestRemoteBucket = "authored" | "reviewRequested" | "reviewed";
@@ -48,6 +48,18 @@ export interface PullRequestRemoteIdentityRequest {
   signal: AbortSignal;
 }
 
+/** Input for looking up one pull request by owner, repository name, and number. */
+export interface PullRequestRemoteResolveRequest {
+  viewer: PullRequestViewerContext;
+  owner: string;
+  repository: string;
+  number: number;
+  signal: AbortSignal;
+}
+
+/** A pull request's full identity and its first-paint fields. */
+export type PullRequestRemoteResolveResult = Extract<PullRequestResolveResult, { ok: true }>;
+
 /** Input for the bounded core pull request detail read. */
 export interface PullRequestRemoteDetailRequest extends PullRequestRemoteIdentityRequest {}
 
@@ -55,7 +67,7 @@ export interface PullRequestRemoteDetailRequest extends PullRequestRemoteIdentit
 export interface PullRequestRemoteDetailResult {
   item: PullRequestDetail;
   /** Provider repository identity for the head fork, used only by local Review worktree setup. */
-  headRepositoryNodeId?: string;
+  headRepositoryNodeId?: string | null;
   snapshotMarker: string;
   boundedData: PullRequestBoundedDataMarker | null;
 }
@@ -205,6 +217,7 @@ export interface PullRequestRemoteMutationPreflight {
   allowedMergeMethods: PullRequestMergeMethod[];
   viewerCanUpdate: boolean;
   viewerCanClose: boolean;
+  viewerCanReopen: boolean;
   viewerCanMergeAsAdmin: boolean;
   viewerDidAuthor: boolean;
   mergeability: PullRequestMergeability;
@@ -285,6 +298,11 @@ export interface PullRequestRemoteMutationClient {
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<"closed">;
+  reopen(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<"open">;
   merge(input: {
     pullRequestProviderNodeId: string;
     expectedHeadOid: string;
@@ -301,6 +319,7 @@ export interface PullRequestRemoteClient {
   getViewer(signal: AbortSignal): Promise<PullRequestViewerContext>;
   listPage(request: PullRequestRemoteListRequest): Promise<PullRequestRemotePage>;
   getDetail(request: PullRequestRemoteDetailRequest): Promise<PullRequestRemoteDetailResult>;
+  resolvePullRequest(request: PullRequestRemoteResolveRequest): Promise<PullRequestRemoteResolveResult>;
   listChecks(request: PullRequestRemoteChecksRequest): Promise<PullRequestRemoteChecksPage>;
   listComments(request: PullRequestRemoteCommentsRequest): Promise<PullRequestRemoteCommentsPage>;
   listTimeline(request: PullRequestRemoteTimelineRequest): Promise<PullRequestRemoteTimelinePage>;

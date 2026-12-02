@@ -506,6 +506,7 @@ describe("GithubPullRequestClient", () => {
               mergeStateStatus: "CLEAN",
               viewerCanUpdate: true,
               viewerCanClose: true,
+              viewerCanReopen: true,
               viewerCanMergeAsAdmin: false,
               viewerDidAuthor: false,
             },
@@ -653,6 +654,98 @@ describe("GithubPullRequestClient", () => {
       expect(args.join(" ")).not.toContain(commitBody);
     }
     expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it("reopens through stdin and refuses a receipt that is not an open pull request", async () => {
+    const respond = (state: "OPEN" | "CLOSED") => vi.fn(async (args: readonly string[], options: { stdin?: string }) => {
+      expect(args).toEqual(["api", "graphql", "--input", "-"]);
+      expect(JSON.parse(options.stdin ?? "{}").query).toContain("reopenPullRequest");
+      return {
+        stdout: JSON.stringify({ data: { reopenPullRequest: { pullRequest: { id: "PR_node", state, isDraft: false } } } }),
+        stderr: "",
+      };
+    });
+    const input = {
+      pullRequestProviderNodeId: "PR_node",
+      clientMutationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+    };
+
+    expect(await new GithubPullRequestClient({ run: respond("OPEN") }).reopen(input)).toBe("open");
+    await expect(new GithubPullRequestClient({ run: respond("CLOSED") }).reopen(input)).rejects.toMatchObject({
+      outcome: "unknown",
+    });
+  });
+
+  it("resolves owner, name, and number into the identity the detail reads need", async () => {
+    const run = vi.fn(async (_args: readonly string[]) => ({
+      stdout: JSON.stringify({ data: { repository: {
+        id: "R_repo",
+        name: "mcode",
+        owner: { login: "Mzeey-Empire" },
+        pullRequest: {
+          number: 42,
+          url: "https://github.com/Mzeey-Empire/mcode/pull/42",
+          title: "Pull request inbox",
+          state: "MERGED",
+          isDraft: false,
+          createdAt: "2026-07-10T12:00:00.000Z",
+          author: actor(),
+        },
+      } } }),
+      stderr: "",
+    }));
+    const client = new GithubPullRequestClient({ run });
+
+    const result = await client.resolvePullRequest({
+      viewer: viewer(), owner: "Mzeey-Empire", repository: "mcode", number: 42, signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      identity: { repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+      state: "merged",
+      title: "Pull request inbox",
+      openedAt: "2026-07-10T12:00:00.000Z",
+      author: { login: "author" },
+    });
+    const args = run.mock.calls[0][0].join(" ");
+    expect(args).toContain("query ResolvePullRequest");
+    expect(args).not.toMatch(/\bmutation\b/i);
+  });
+
+  it("reports an unknown repository or number as not found, not as invalid data", async () => {
+    const run = vi.fn(async () => ({ stdout: JSON.stringify({ data: { repository: null } }), stderr: "" }));
+    const client = new GithubPullRequestClient({ run });
+
+    await expect(client.resolvePullRequest({
+      viewer: viewer(), owner: "gone", repository: "repo", number: 7, signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("keeps a merged pull request readable after its fork was deleted", async () => {
+    const run = vi.fn(async () => ({
+      stdout: JSON.stringify({ data: { repositoryNode: repositoryNode({
+        ...detailNode(),
+        state: "MERGED",
+        headRepository: null,
+        closedAt: "2026-07-12T12:00:00.000Z",
+        mergedAt: "2026-07-12T12:00:00.000Z",
+        mergeCommit: { oid: "c".repeat(40), url: "https://github.com/Mzeey-Empire/mcode/commit/cccc" },
+      }) } }),
+      stderr: "",
+    }));
+    const client = new GithubPullRequestClient({ run });
+
+    const result = await client.getDetail({ viewer: viewer(), identity: identity(), signal: new AbortController().signal });
+
+    expect(result.headRepositoryNodeId).toBeNull();
+    expect(result.item).toMatchObject({
+      state: "merged",
+      head: { owner: null, repository: null, name: "codex/pull-request-detail" },
+      mergedAt: "2026-07-12T12:00:00.000Z",
+      mergeCommit: { oid: "c".repeat(40), url: "https://github.com/Mzeey-Empire/mcode/commit/cccc" },
+    });
   });
 
   it("batches inline threads and replies as aliased stdin variables", async () => {

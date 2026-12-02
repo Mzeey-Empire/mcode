@@ -228,6 +228,17 @@ function page(
   };
 }
 
+const resolvedPullRequest: PullRequestRemoteClient["resolvePullRequest"] = async (request) => ({
+  ok: true,
+  identity: { provider: "github", repositoryNodeId: "R_repo", owner: request.owner, repository: request.repository, number: request.number },
+  url: `https://github.com/${request.owner}/${request.repository}/pull/${request.number}`,
+  title: "Resolved",
+  state: "open",
+  readiness: "ready",
+  author: null,
+  openedAt: "2026-07-10T12:00:00.000Z",
+});
+
 function fakeClient(options: {
   viewer?: PullRequestViewerContext;
   getViewer?: (signal: AbortSignal) => Promise<PullRequestViewerContext>;
@@ -293,6 +304,7 @@ function fakeClient(options: {
       headOid: "a".repeat(40),
     })),
   );
+  const resolvePullRequest = vi.fn(resolvedPullRequest);
   const getPatch = vi.fn(
     options.getPatch ?? (async (request) => ({
       kind: "patch" as const,
@@ -324,6 +336,7 @@ function fakeClient(options: {
       listTimeline,
       listFiles,
       getPatch,
+      resolvePullRequest,
     } satisfies PullRequestRemoteClient,
     getViewer,
     listPage,
@@ -333,10 +346,34 @@ function fakeClient(options: {
     listTimeline,
     listFiles,
     getPatch,
+    resolvePullRequest,
   };
 }
 
 describe("PullRequestService", () => {
+  describe("resolve", () => {
+    const request = { operationId: "resolve-1", provider: "github" as const, owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+
+    it("returns the identity the detail reads need and reads GitHub every time", async () => {
+      const fake = fakeClient();
+      const service = new PullRequestService(fake.client);
+
+      expect(await service.resolve(request)).toMatchObject({ ok: true, identity: { repositoryNodeId: "R_repo", number: 42 } });
+      await service.resolve({ ...request, operationId: "resolve-2" });
+
+      expect(fake.resolvePullRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it("returns a failed lookup as a typed error instead of throwing", async () => {
+      const fake = fakeClient();
+      fake.resolvePullRequest.mockRejectedValueOnce(new GithubPullRequestClientError("not_found", "The pull request was not found."));
+
+      expect(await new PullRequestService(fake.client).resolve(request)).toMatchObject({
+        ok: false, error: { code: "not_found" },
+      });
+    });
+  });
+
   it("resolves provider write support independently from team-request scope", async () => {
     const context = viewer("U_scopeless", ["repo"]);
     const { client } = fakeClient({ viewer: context });

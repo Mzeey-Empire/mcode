@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -1133,6 +1133,86 @@ describe("pull request mutation contracts", () => {
     expect(PullRequestMutationErrorSchema().safeParse({
       code: "conflict",
       message: "Missing typed reason.",
+    }).success).toBe(false);
+  });
+});
+
+describe("pull request resolve and reopen contracts", () => {
+  const identity = {
+    provider: "github" as const,
+    repositoryNodeId: "R_repo",
+    owner: "Mzeey-Empire",
+    repository: "mcode",
+    number: 42,
+  };
+
+  it("registers a read-only resolve method and a reopen write", () => {
+    expect(WS_METHODS()["pullRequest.resolve"]).toBeDefined();
+    expect(WS_METHODS()["pullRequest.reopen"]).toBeDefined();
+  });
+
+  it("accepts a lookup by owner, name, and number but not by node id alone", () => {
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 42,
+    }).success).toBe(true);
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", number: 42,
+    }).success).toBe(false);
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 0,
+    }).success).toBe(false);
+  });
+
+  it("returns the identity with the first-paint fields, or a typed error", () => {
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: true, identity, url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "Inbox",
+      state: "open", readiness: "draft", author: null, openedAt: "2026-07-10T12:00:00.000Z",
+    }).success).toBe(true);
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: true, identity, url: "javascript:alert(1)", title: "Inbox",
+      state: "open", readiness: "draft", author: null, openedAt: "2026-07-10T12:00:00.000Z",
+    }).success).toBe(false);
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: false, error: { code: "not_found", message: "The pull request was not found." },
+    }).success).toBe(true);
+  });
+
+  it("reopens with an optional thread to refresh and reports the open state", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "closed", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+    };
+    expect(PullRequestReopenRequestSchema().safeParse(base).success).toBe(true);
+    expect(PullRequestReopenRequestSchema().parse({ ...base, threadId: "thread-1" }).threadId).toBe("thread-1");
+    expect(PullRequestReopenResultSchema().safeParse({
+      ok: true, effect: "reopen", idempotencyKey: base.idempotencyKey, state: "open",
+    }).success).toBe(true);
+    expect(PullRequestReopenResultSchema().safeParse({
+      ok: true, effect: "reopen", idempotencyKey: base.idempotencyKey, state: "closed",
+    }).success).toBe(false);
+  });
+
+  it("keeps merged and closed times and the merge commit optional so older servers still parse", () => {
+    const input = {
+      identity, providerNodeId: "PR_42", url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "t", body: "",
+      author: null, state: "merged", readiness: "ready",
+      head: { owner: null, repository: null, name: "feature", oid: "a".repeat(40) },
+      base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: "b".repeat(40) },
+      additions: 1, deletions: 1, changedFiles: 1,
+      createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-11T12:00:00.000Z",
+      mergeability: "unknown", mergeMethods: ["merge"], defaultMergeMethod: "merge",
+      reviewDecision: "unknown", reviewers: [], checks: { state: "passing" }, checkCount: 0, commentCount: 0, reviewThreadCount: 0,
+    };
+    expect(PullRequestDetailSchema().safeParse(input).success).toBe(true);
+    expect(PullRequestDetailSchema().parse({
+      ...input,
+      mergedAt: "2026-07-12T12:00:00.000Z",
+      closedAt: "2026-07-12T12:00:00.000Z",
+      mergeCommit: { oid: "c".repeat(40), url: "https://github.com/Mzeey-Empire/mcode/commit/cccc" },
+    }).mergeCommit?.oid).toBe("c".repeat(40));
+    expect(PullRequestDetailSchema().safeParse({
+      ...input, mergeCommit: { oid: "c".repeat(40), url: "javascript:alert(1)" },
     }).success).toBe(false);
   });
 });
