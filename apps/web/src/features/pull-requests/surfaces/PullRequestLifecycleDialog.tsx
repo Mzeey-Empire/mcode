@@ -119,20 +119,23 @@ function lifecycleUnavailableReason(
 ): string | null {
   const capabilityReason = pullRequestCapabilityReason(capability);
   if (capabilityReason) return capabilityReason;
-  if (effect === "reopen") {
-    if (detail.state === "merged") return "A merged pull request cannot be reopened.";
-    if (detail.state === "open") return "This pull request is already open.";
-  } else if (detail.state !== "open") {
-    return `This pull request is already ${detail.state}.`;
-  }
+  const stateReason = lifecycleStateReason(detail, effect);
+  if (stateReason) return stateReason;
   if (!expected) return "Base or head commit identity is unavailable.";
-  if (effect === "merge" && detail.readiness === "draft") {
-    return "Mark this pull request ready before merging it.";
+  return effect === "merge" ? mergeBlockedReason(detail) : null;
+}
+
+function lifecycleStateReason(detail: PullRequestDetail, effect: LifecycleEffect): string | null {
+  if (effect !== "reopen") {
+    return detail.state === "open" ? null : `This pull request is already ${detail.state}.`;
   }
-  if (effect === "merge" && detail.mergeability === "conflicting") {
-    return "The change stack has merge conflicts.";
-  }
-  return null;
+  if (detail.state === "merged") return "A merged pull request cannot be reopened.";
+  return detail.state === "open" ? "This pull request is already open." : null;
+}
+
+function mergeBlockedReason(detail: PullRequestDetail): string | null {
+  if (detail.readiness === "draft") return "Mark this pull request ready before merging it.";
+  return detail.mergeability === "conflicting" ? "The change stack has merge conflicts." : null;
 }
 
 interface LifecycleMutationInput {
