@@ -34,6 +34,11 @@ function entryAt(index: number): CatalogueMigration {
   return entry;
 }
 
+function catalogueUpTo(index: number): MigrationCatalogue {
+  const entries = catalogue.entries.filter((entry) => entry.index <= index);
+  return { ...catalogue, entries, byWhen: new Map(entries.map((entry) => [entry.when, entry])), newestWhen: entryAt(index).when };
+}
+
 function receiptFor(entry: CatalogueMigration): LedgerReceipt {
   return { hash: entry.hash, createdAt: entry.when };
 }
@@ -83,13 +88,10 @@ const anchorReceipt: LedgerReceipt = {
 describe("classifyLedger", () => {
   it("requires the settled-rule marker when the cutover floor names it", () => {
     const marker = entryAt(114);
-    const storage = entryAt(113);
-    const oldEntries = catalogue.entries.filter((entry) => entry.index <= 113);
-    const oldCatalogue: MigrationCatalogue = { ...catalogue, entries: oldEntries,
-      byWhen: new Map(oldEntries.map((entry) => [entry.when, entry])), newestWhen: storage.when };
     const inspection = present(receiptsUpTo(114), { floor: { floorWhen: marker.when, raisedBy: "cutover" } });
-    expect(classifyLedger(inspection, oldCatalogue)).toMatchObject({ kind: "ahead", raisedBy: "cutover" });
-    expect(classifyLedger(inspection, catalogue)).toEqual({ kind: "behind", pending: ["0115_pr_links_cutover"] });
+    expect(classifyLedger(inspection, catalogueUpTo(113))).toMatchObject({ kind: "ahead", raisedBy: "cutover" });
+    // Ends the catalogue at the cutover so later migrations do not join the pending list this case asserts.
+    expect(classifyLedger(inspection, catalogueUpTo(115))).toEqual({ kind: "behind", pending: ["0115_pr_links_cutover"] });
   });
   it("treats a missing file and an empty database as fresh", () => {
     expect(classifyLedger({ kind: "missing" }, catalogue)).toEqual({ kind: "fresh" });
