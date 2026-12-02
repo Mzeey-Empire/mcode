@@ -45,7 +45,7 @@ import {
 
 type LifecycleEffect = Extract<
   PullRequestMutationEffect,
-  "readiness" | "close" | "merge"
+  "readiness" | "close" | "reopen" | "merge"
 >;
 
 const textEncoder = new TextEncoder();
@@ -58,6 +58,8 @@ export interface PullRequestLifecycleDialogProps {
   effect: LifecycleEffect;
   targetReadiness?: PullRequestReadiness;
   initialMergeMethod?: PullRequestMergeMethod;
+  /** The thread whose stored link a Reopen refreshes at once; absent on the Pull requests screen. */
+  threadId?: string;
   capability: PullRequestCapability | null | undefined;
   mutationTransport?: PullRequestMutationTransport;
   readTransport?: PullRequestTransport;
@@ -70,6 +72,7 @@ function effectTitle(
 ): string {
   if (effect === "merge") return "Merge pull request";
   if (effect === "close") return "Close pull request";
+  if (effect === "reopen") return "Reopen pull request";
   return targetReadiness === "ready"
     ? "Mark ready for review"
     : "Convert to draft";
@@ -83,6 +86,7 @@ function effectDescription(
     return "Merge the confirmed head into the base branch on GitHub.";
   if (effect === "close")
     return "Close this pull request on GitHub without deleting its local Review task.";
+  if (effect === "reopen") return "Reopen this closed pull request on GitHub.";
   return targetReadiness === "ready"
     ? "Publish this draft as ready for review on GitHub."
     : "Move this pull request back to draft state on GitHub.";
@@ -97,6 +101,7 @@ function confirmLabel(
     return bypassRequirements ? "Bypass and merge" : "Merge pull request";
   }
   if (effect === "close") return "Close pull request";
+  if (effect === "reopen") return "Reopen pull request";
   return targetReadiness === "ready" ? "Mark ready" : "Convert to draft";
 }
 
@@ -114,7 +119,12 @@ function lifecycleUnavailableReason(
 ): string | null {
   const capabilityReason = pullRequestCapabilityReason(capability);
   if (capabilityReason) return capabilityReason;
-  if (detail.state !== "open") return `This pull request is already ${detail.state}.`;
+  if (effect === "reopen") {
+    if (detail.state === "merged") return "A merged pull request cannot be reopened.";
+    if (detail.state === "open") return "This pull request is already open.";
+  } else if (detail.state !== "open") {
+    return `This pull request is already ${detail.state}.`;
+  }
   if (!expected) return "Base or head commit identity is unavailable.";
   if (effect === "merge" && detail.readiness === "draft") {
     return "Mark this pull request ready before merging it.";
@@ -134,12 +144,14 @@ interface LifecycleMutationInput {
   bypassRequirements: boolean;
   commitHeadline: string;
   commitBody: string;
+  threadId?: string;
   mutationTransport?: PullRequestMutationTransport;
   readTransport?: PullRequestTransport;
 }
 
 async function submitLifecycleEffect({
   effect,
+  threadId,
   detail,
   expected,
   targetReadiness,
@@ -160,6 +172,9 @@ async function submitLifecycleEffect({
   }
   if (effect === "close") {
     return store.close({ identity: detail.identity, expected }, dependencies);
+  }
+  if (effect === "reopen") {
+    return store.reopen({ identity: detail.identity, expected, ...(threadId ? { threadId } : {}) }, dependencies);
   }
   const headline = commitHeadline.trim();
   return store.merge(
@@ -501,7 +516,7 @@ function LifecycleDialogFooter({
   );
 }
 
-/** Confirm one readiness, close, or merge effect against the visible snapshot. */
+/** Confirm one readiness, close, reopen, or merge effect against the visible snapshot. */
 export function PullRequestLifecycleDialog({
   open,
   onOpenChange,
@@ -509,6 +524,7 @@ export function PullRequestLifecycleDialog({
   effect,
   targetReadiness,
   initialMergeMethod,
+  threadId,
   capability,
   mutationTransport,
   readTransport,
@@ -586,6 +602,7 @@ export function PullRequestLifecycleDialog({
       bypassRequirements,
       commitHeadline,
       commitBody,
+      threadId,
       mutationTransport,
       readTransport,
     });

@@ -13,6 +13,7 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   review: emptyLane("review"),
   readiness: emptyLane("readiness"),
   close: emptyLane("close"),
+  reopen: emptyLane("reopen"),
   merge: emptyLane("merge"),
 };
 
