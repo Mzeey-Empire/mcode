@@ -98,6 +98,7 @@ function ToolbarIdentity(props: PullRequestDetailToolbarProps) {
       state={known ? pullRequestVisualState(known.state, known.readiness) : "unresolved"}
       url={model?.url ?? null}
       ownRepository={ownRepository ?? null}
+      unavailable={unavailable === true}
     />
   );
 }
