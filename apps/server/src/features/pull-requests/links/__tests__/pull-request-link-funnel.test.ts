@@ -16,6 +16,8 @@ const databasePathSchema = z.object({ file: z.string() });
 
 async function setup() {
   const runtime = createThreadPersistenceTestRuntime();
+  // Exercise the expand release and its guarded legacy writers before cutover.
+  runtime.database.exec("DELETE FROM pull_request_link_cutover; DROP TRIGGER pr_links_ignore_legacy_insert; DROP TRIGGER pr_links_ignore_legacy_delete;");
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("PR links", "/fixture");
   const thread = await threads.create(workspace.id, "Feature", "worktree", "feature");
@@ -244,13 +246,13 @@ describe("PullRequestLinkFunnel", () => {
     expect(watchSets).toEqual([]);
   });
 
-  it("publishes a checkout clear only after its new branch and empty links commit", async () => {
+  it("preserves links and watch sets when the checkout changes", async () => {
     const { funnel, thread, threads, published, watchSets } = await setup();
     await funnel.followBranch(thread.id, [createMockThreadPullRequest()]);
     await threads.updateCheckoutFromHead(thread.id, "new-feature", "named", null, null);
     expect(threads.findById(thread.id)?.branch).toBe("new-feature");
-    expect(threads.findById(thread.id)?.pull_requests).toEqual([]);
-    expect(published).toMatchObject([[createMockThreadPullRequest()], []]);
-    expect(watchSets).toEqual([[42], []]);
+    expect(threads.findById(thread.id)?.pull_requests).toMatchObject([createMockThreadPullRequest()]);
+    expect(published).toMatchObject([[createMockThreadPullRequest()]]);
+    expect(watchSets).toEqual([[42]]);
   });
 });

@@ -161,12 +161,7 @@ describe("PullRequestReviewTaskDialog", () => {
       worktreeName: "pr-42-local",
       intent: "Review this change stack.",
     });
-    expect(workspaceState.recordPullRequestLink).toHaveBeenCalledWith(
-      reviewLink.threadId,
-      identity.number,
-      source.url,
-      "open",
-    );
+    expect(workspaceState.recordPullRequestLink).not.toHaveBeenCalled();
     expect(workspaceState.setActiveWorkspace).toHaveBeenCalledWith(
       workspace.id,
     );

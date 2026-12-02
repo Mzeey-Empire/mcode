@@ -61,8 +61,8 @@ export interface WorkspaceThreadRouterDeps {
   threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll">;
   workspaceRepo: Pick<WorkspaceRepo, "findById" | "removeRecent" | "setPinned" | "touchLastOpened">;
   gitWatcherService: Pick<GitWatcherService, "retryWatch" | "unwatchThreadWorktree" | "unwatchWorkspace" | "watchThreadWorktree" | "watchWorkspace">;
-  githubService: Pick<GithubService, "cancelForRepoPath" | "listBranchPrs" | "getPullRequestWatchSnapshots">;
-  pullRequestLinkFunnel: Pick<PullRequestLinkFunnel, "followBranch" | "refresh">;
+  githubService: Pick<GithubService, "cancelForRepoPath" | "getPullRequestWatchSnapshots">;
+  pullRequestLinkFunnel: Pick<PullRequestLinkFunnel, "refresh">;
   ciWatcherService: Pick<CiWatcherService, "refresh" | "teardownThread" | "unwatch" | "watch">;
   enricher: Pick<WorkspaceEnricher, "enrich">;
   filesystemBrowser: Pick<FilesystemBrowser, "browse">;
@@ -310,8 +310,8 @@ export function updateThreadSettings(
 type PrSyncDeps = {
   threadRepo: Pick<ThreadRepo, "listAll" | "findById">;
   workspaceService: Pick<WorkspaceService, "findById">;
-  githubService: Pick<GithubService, "listBranchPrs" | "getPullRequestWatchSnapshots">;
-  pullRequestLinkFunnel: Pick<PullRequestLinkFunnel, "followBranch" | "refresh">;
+  githubService: Pick<GithubService, "getPullRequestWatchSnapshots">;
+  pullRequestLinkFunnel: Pick<PullRequestLinkFunnel, "refresh">;
   ciWatcherService: Pick<CiWatcherService, "refresh">;
 };
 
@@ -363,11 +363,6 @@ async function syncWorkspacePullRequests(
     }, linkVersion);
     if (stillCurrent && linkVersion) deps.ciWatcherService.refresh(current.id, snapshot.prNumber, linkVersion, snapshot.checks);
   }
-  await Promise.all(threads.map(async (thread) => {
-    const prs = await deps.githubService.listBranchPrs(thread.branch, repoPath);
-    if (!unchangedCheckout(deps, thread)) return;
-    await deps.pullRequestLinkFunnel.followBranch(thread.id, prs);
-  }));
 }
 
 async function teardownWorkspaceThreads(

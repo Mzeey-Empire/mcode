@@ -141,7 +141,7 @@ describe("ThreadOverview branch create and commit", () => {
     expect(within(picker).queryByRole("button", { name: "HEAD" })).not.toBeInTheDocument();
   });
 
-  it("clears stale PR metadata and caches when creating a named branch", async () => {
+  it("preserves linked PRs and caches when creating a named branch", async () => {
     mockWorkspaceState.threads = [
       branchlessThread({
         pull_requests: [createMockThreadPullRequest({ number: 42, state: "open" })],
@@ -170,13 +170,15 @@ describe("ThreadOverview branch create and commit", () => {
         branch: "feat/issue-801",
         checkout_state: "named",
         base_branch: "release",
-        
+        pull_requests: [createMockThreadPullRequest({ number: 42, state: "open" })],
       });
     });
     expect(mockWorkspaceState.prUrlsByThreadId).toEqual({
+      "thread-1": "https://example.test/pr/42",
       other: "https://example.test/pr/7",
     });
     expect(mockWorkspaceState.linkChecks).toEqual({
+      "thread-1": { 42: createMockLinkChecks({ prNumber: 42 }) },
       other: { 7: createMockLinkChecks({ prNumber: 7 }) },
     });
   });
