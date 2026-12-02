@@ -105,7 +105,6 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
   const enter = enterLabel(ctx, showOthers);
   return (
     <MoveStepFrame
-      job={ctx.job}
       threadTitle={ctx.threadTitle}
       input={input}
       run={ctx.run}
@@ -127,7 +126,7 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
           id={CHOOSE_ROW}
           lead={<Folder aria-hidden className="size-[1.4rem]" />}
           label={hasLocation ? "Choose another location" : "Choose a location"}
-          chevron="always"
+          chevron
           onSelect={() => ctx.open({ kind: "folders" }, browseStart(values.location))}
         />
         {sharers ? <OtherThreads titles={sharers.titles} count={sharers.count} shown={showOthers} onToggle={() => setShowOthers((shown) => !shown)} /> : null}

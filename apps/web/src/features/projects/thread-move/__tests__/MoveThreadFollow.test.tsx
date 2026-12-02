@@ -116,8 +116,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       await openDialog();
 
       expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.getByText("Move to a new project")).toBeVisible();
-      expect(screen.queryByText("Move to a project")).toBeNull();
+      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
       expect(screen.queryByRole("option")).toBeNull();
     });
 
@@ -126,12 +125,12 @@ describe("MoveThreadDialog following a new-project move", () => {
       read().mockImplementation((input) => "threadId" in input ? new Promise((resolve) => { endLookup = resolve; }) : Promise.resolve(frame(1)));
       const user = await openDialog();
       await user.click(await option("alpha"));
-      await option("Move to alpha");
+      await screen.findByRole("heading", { name: "Move to alpha" });
 
       await act(async () => endLookup(frame(1)));
 
       expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.getByText("Move to a new project")).toBeVisible();
+      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
       expect(screen.queryByRole("option")).toBeNull();
     });
 
@@ -144,7 +143,6 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent(IN_USE_LINE);
       expect(nameField()).toHaveValue(SUGGESTED_NAME);
-      expect(screen.getByText("Move to a new project")).toBeVisible();
 
       await user.click(screen.getByRole("button", { name: "Back" }));
       expect(await option("alpha")).toBeVisible();

@@ -4,13 +4,11 @@ import { PaletteShell } from "@/components/palette/PaletteShell";
 import { useProjectWorkspaces } from "../state/workspace-selectors";
 import { isNoProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
-import { BranchStep } from "./BranchStep";
+import { ConfirmStep } from "./ConfirmStep";
 import { FoldersStep } from "./FoldersStep";
 import { MoveThreadCommand } from "./MoveThreadCommand";
 import { NewStep } from "./NewStep";
 import { ProjectsStep } from "./ProjectsStep";
-import { WhereStep } from "./WhereStep";
-import { WorktreesStep } from "./WorktreesStep";
 import { currentView, chosenProjectId, initialMoveDialogState, isAtRoot, isNewProjectFlow, moveDialogReducer, type MoveDialogAction, type MoveView } from "./move-dialog-state";
 import { isLocked, moveRunOf } from "./move-run";
 import type { MoveStepContext } from "./move-step-context";
@@ -87,10 +85,9 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
     if (atRoot) closeMoveThreadDialog();
     else navigate({ type: "pop" });
   };
-  const moveInto = (destination: Workspace, row: string, request: MoveTarget | null) => {
+  const moveInto = (destination: Workspace, request: MoveTarget | null) => {
     // Without the folder check the move would hide what the user is agreeing to: the old folder is deleted later.
     if (locked || request === null || preflight.read.status !== "ready") return;
-    dispatch({ type: "attempt", row });
     void existing.move(destination.id, request).then((failure) => {
       // A destination that cannot be tried again is not worth staying on; the failure line stays on the list.
       if (failure && !failure.retryable) dispatch({ type: "root" });
@@ -99,7 +96,6 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
 
   const view: MoveView = projectGone ? { kind: "projects" } : currentView(state);
   const ctx: MoveStepContext = {
-    job: isNewProjectFlow(state) ? "Move to a new project" : "Move to a project",
     threadTitle: thread.title,
     run,
     query: state.query,
@@ -109,12 +105,12 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
     },
     highlight: state.top.highlight,
     setHighlight: (id) => dispatch({ type: "highlight", id }),
-    attempt: state.attempt,
     atRoot,
     back,
     canBack: !atRoot && !locked,
     open: (next, query) => navigate({ type: "push", view: next, query }),
     moveInto,
+    clearFailure: existing.clearFailure,
     newProject,
     preflight,
     target,
@@ -146,11 +142,7 @@ function MoveStep({ view, project, ctx }: { readonly view: MoveView; readonly pr
       return <NewStep ctx={ctx} />;
     case "folders":
       return <FoldersStep ctx={ctx} />;
-    case "where":
-      return project ? <WhereStep ctx={ctx} project={project} /> : null;
-    case "worktrees":
-      return project ? <WorktreesStep ctx={ctx} project={project} /> : null;
-    case "branch":
-      return project ? <BranchStep ctx={ctx} project={project} baseFor={view.baseFor} /> : null;
+    case "confirm":
+      return project ? <ConfirmStep ctx={ctx} project={project} /> : null;
   }
 }

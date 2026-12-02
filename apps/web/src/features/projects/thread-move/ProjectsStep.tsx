@@ -4,7 +4,7 @@ import { ProjectIcon } from "../icons/ProjectIcon";
 import { useProjectWorkspaces } from "../state/workspace-selectors";
 import { EmptyNote, MoveRow } from "./MoveRow";
 import { MoveStepFrame } from "./MoveStepFrame";
-import { backOnEmptyBackspace, moveHints, stepInput, type MoveStepContext } from "./move-step-context";
+import { backOnEmptyBackspace, stepInput, type MoveStepContext } from "./move-step-context";
 
 const NEW_PROJECT_ROW = "new-project";
 
@@ -22,7 +22,7 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
     onKeyDown: (event) => { backOnEmptyBackspace(ctx, event); },
   });
   return (
-    <MoveStepFrame job={ctx.job} threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={null} hints={moveHints(ctx, { enter: "Select" })}>
+    <MoveStepFrame threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={null}>
       <CommandList className="max-h-80">
         {shown.length === 0 && projects.length > 0 ? <EmptyNote>{`No projects match "${ctx.query.trim()}".`}</EmptyNote> : null}
         {shown.map((project) => (
@@ -31,8 +31,7 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
             id={`project:${project.id}`}
             lead={<ProjectIcon workspaceId={project.id} name={project.name} size={16} />}
             label={project.name}
-            chevron="hover"
-            onSelect={() => ctx.open({ kind: "where", projectId: project.id })}
+            onSelect={() => ctx.open({ kind: "confirm", projectId: project.id })}
           />
         ))}
         {/* Pinned, so the way to make a project stays in reach however long the list is. */}
@@ -41,7 +40,7 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
             id={NEW_PROJECT_ROW}
             lead={<FolderPlus aria-hidden className="size-[1.4rem]" />}
             label="New project"
-            chevron="always"
+            chevron
             onSelect={() => ctx.open({ kind: "new" })}
           />
         </CommandGroup>

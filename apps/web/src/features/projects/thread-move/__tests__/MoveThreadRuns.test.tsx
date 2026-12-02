@@ -74,6 +74,7 @@ function seed(): void {
 }
 
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
+const moveButton = () => screen.findByRole("button", { name: "Move" });
 
 async function openDialog(droppedOn: string | null): Promise<UserEvent> {
   const user = userEvent.setup();
@@ -110,17 +111,19 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
   });
 
   describe("an existing project", () => {
-    it("replaces the rows with a status and ignores Esc and the keys until the move ends", async () => {
+    it("replaces the step with a status and ignores Esc and the keys until the move ends", async () => {
       let finish: (result: ThreadMoveResult) => void = () => {};
       vi.mocked(mockTransport.moveThreadToProject).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
       const user = await openDialog(ALPHA.id);
 
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.queryByRole("option")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-      expect(screen.getByLabelText("Where should the thread run")).toHaveAttribute("readonly");
+      const status = await screen.findByRole("status");
+      expect(status).toHaveTextContent("Moving thread");
+      // Move left the page, so the status holds the focus: Esc and a click outside must still reach the dialog.
+      expect(status).toHaveFocus();
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
       await user.keyboard("{Escape}{Backspace}{Enter}");
       expect(await screen.findByRole("dialog", { name: "Move to project" })).toBeVisible();
       expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
@@ -133,12 +136,11 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       vi.mocked(mockTransport.moveThreadToProject).mockResolvedValue({ status: "unconfirmed", error: "database is locked" });
       const user = await openDialog(ALPHA.id);
 
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
       expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
-      expect(screen.queryByRole("option")).toBeNull();
-      expect(screen.getByRole("combobox")).toHaveAttribute("readonly");
+      expect(screen.queryByRole("button", { name: /^(Move|Try again)$/ })).toBeNull();
       await user.keyboard("{Enter}");
       expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
 
@@ -150,104 +152,20 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       vi.mocked(mockTransport.moveThreadToProject).mockRejectedValueOnce(new Error("socket closed"));
       const user = await openDialog(ALPHA.id);
 
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
-      // The row can move again, so what happens to the old folder must still be on screen.
-      expect(screen.getByText(/^Old folder deleted after/)).toBeVisible();
-      await user.click(await option("Move to alpha"));
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(2));
     });
 
-    it("moves into a repository's own checkout, naming its branch on the row", async () => {
+    it("names the branch a repository's own checkout is on, and moves into it", async () => {
       const user = await openDialog(GIT.id);
 
-      const row = await option(/^Move to gitty/);
-      await waitFor(() => expect(row).toHaveTextContent("Local, on main"));
-      await user.click(row);
+      expect(await screen.findByText("On main")).toBeVisible();
+      await user.click(await moveButton());
 
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, workspaceId: GIT.id, target: { kind: "local" } }));
-    });
-
-    it("hints the right arrow on the worktree row, which opens the worktrees", async () => {
-      const user = await openDialog(GIT.id);
-      const footer = () => Array.from(document.querySelector('[data-slot="palette-footer"]')?.children ?? []).map((hint) => hint.textContent);
-      await option("Run in a worktree");
-      // The keyboard starts on the move row once the folder check ends, not on the row it passed through meanwhile.
-      await waitFor(() => expect(footer()).toContain("EnterMove"));
-      expect(footer()).not.toContain("→Worktrees");
-
-      await user.keyboard("{ArrowDown}");
-      expect(footer()).toContain("→Worktrees");
-
-      await user.keyboard("{ArrowRight}");
-      expect(await option(/^New worktree/)).toBeVisible();
-    });
-
-    it("keeps the keyboard on the row the user chose while the folder check ran, so Enter opens it and moves nothing", async () => {
-      let finish: (read: ThreadMovePreflight) => void = () => {};
-      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-      const user = await openDialog(GIT.id);
-      expect(await option(/^Move to /)).toHaveAttribute("aria-selected", "true");
-
-      await user.keyboard("{ArrowDown}");
-      expect(await option("Run in a worktree")).toHaveAttribute("aria-selected", "true");
-      await act(async () => finish(preflight("D:\\src")));
-      await screen.findByText(/^Old folder deleted/);
-      await user.keyboard("{Enter}");
-
-      expect(await option(/^New worktree/)).toBeVisible();
-      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
-    });
-
-    it("offers a worktree only for a repository", async () => {
-      await openDialog(ALPHA.id);
-
-      await option("Move to alpha");
-      expect(screen.queryByRole("option", { name: "Run in a worktree" })).toBeNull();
-    });
-
-    it("starts a new worktree from the project's branch with one Enter on its row", async () => {
-      const user = await openDialog(GIT.id);
-      await user.click(await option("Run in a worktree"));
-
-      const row = await option(/^New worktree/);
-      await waitFor(() => expect(row).toHaveTextContent("from main"));
-      await user.keyboard("{Enter}");
-
-      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({
-        threadId: THREAD.id,
-        workspaceId: GIT.id,
-        target: { kind: "new-worktree", source: { kind: "branch", baseBranch: "main", startFromOrigin: false } },
-      }));
-    });
-
-    it("opens the branch list with the right arrow, and a branch picked there is the move", async () => {
-      const user = await openDialog(GIT.id);
-      await user.click(await option("Run in a worktree"));
-      await waitFor(() => expect(screen.getByRole("option", { name: /^New worktree/ })).toHaveTextContent("from main"));
-
-      await user.keyboard("{ArrowRight}");
-      await user.click(await option("feature/palette"));
-
-      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({
-        threadId: THREAD.id,
-        workspaceId: GIT.id,
-        target: { kind: "new-worktree", source: { kind: "branch", baseBranch: "feature/palette", startFromOrigin: false } },
-      }));
-    });
-
-    it("moves into a worktree the project already has", async () => {
-      const user = await openDialog(GIT.id);
-      await user.click(await option("Run in a worktree"));
-
-      await user.click(await option(/^gitty-journal/));
-
-      await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({
-        threadId: THREAD.id,
-        workspaceId: GIT.id,
-        target: { kind: "existing-worktree", worktreePath: "/work/gitty-journal" },
-      }));
     });
   });
 

@@ -1,6 +1,6 @@
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import type { FilesystemBrowseResult, ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -50,6 +50,7 @@ function seed(): void {
 const dialog = () => screen.findByRole("dialog", { name: "Move to project" });
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
 const noOption = (name: RegExp) => expect(screen.queryByRole("option", { name })).toBeNull();
+const moveButton = () => screen.findByRole("button", { name: "Move" });
 
 /** Each key hint under the list as the user reads it: its keys, then its label. */
 async function footerHints(): Promise<string[]> {
@@ -100,16 +101,17 @@ describe("MoveThreadDialog", () => {
   });
 
   describe("steps", () => {
-    it("offers no move until a project is chosen, and the move is one Enter after it", async () => {
+    it("opens the confirm step on Enter and moves nothing, and the move is one Enter on Move", async () => {
       const user = await openDialog();
+      await waitFor(async () => expect(await option("alpha")).toHaveAttribute("aria-selected", "true"));
+      expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 
-      await option("alpha");
-      noOption(/^Move to /);
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByRole("heading", { name: "Move to alpha" })).toBeVisible();
+      expect(await moveButton()).toHaveFocus();
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
 
-      await user.click(await option("alpha"));
-      await option("Move to alpha");
-      expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
       await user.keyboard("{Enter}");
 
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, workspaceId: ALPHA.id, target: { kind: "local" } }));
@@ -120,7 +122,7 @@ describe("MoveThreadDialog", () => {
     it("walks back one view on Esc, and closes only from the first view", async () => {
       const user = await openDialog();
       await user.click(await option("alpha"));
-      await option("Move to alpha");
+      await screen.findByRole("heading", { name: "Move to alpha" });
 
       await user.keyboard("{Escape}");
 
@@ -132,33 +134,46 @@ describe("MoveThreadDialog", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
 
-    it("steps back with the back arrow as it does with Esc, and the first view has none", async () => {
+    it("steps back with the back arrow, the Projects row and the project's name as it does with Esc, and the first view has none", async () => {
       const user = await openDialog();
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
       await user.click(await option("alpha"));
       await user.click(await screen.findByRole("button", { name: "Back" }));
-
       await option("beta");
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+
+      await user.click(await option("alpha"));
+      await user.click(await screen.findByRole("button", { name: "Projects" }));
+      await option("beta");
+
+      await user.click(await option("alpha"));
+      await user.click(await screen.findByRole("button", { name: /^alpha, back to the project list/ }));
+      await option("beta");
     });
 
-    it("names the job on the top line, and the new project's job once that row is chosen", async () => {
+    it("names the thread on the top line of every step", async () => {
       const user = await openDialog();
       const open = await dialog();
-      expect(within(open).getByText("Move to a project")).toBeVisible();
+      expect(within(open).getByText("Moving")).toBeVisible();
       expect(open).toHaveTextContent("SQLite WAL vs rollback journal");
 
-      await user.click(await option("New project"));
+      await user.click(await option("alpha"));
+      await screen.findByRole("heading", { name: "Move to alpha" });
+      expect(within(open).getByText("Moving")).toBeVisible();
+      expect(open).toHaveTextContent("SQLite WAL vs rollback journal");
+      await user.keyboard("{Escape}");
 
-      expect(within(open).getByText("Move to a new project")).toBeVisible();
-      expect(within(open).queryByText("Move to a project")).toBeNull();
+      await user.click(await option("New project"));
+      await screen.findByLabelText("Project name");
+      expect(within(open).getByText("Moving")).toBeVisible();
+      expect(open).toHaveTextContent("SQLite WAL vs rollback journal");
     });
 
-    it("opens a dropped thread straight on the project's view, one step back from the list", async () => {
+    it("opens a dropped thread straight on the project's confirm step, one step back from the list", async () => {
       const user = await openDialog(BETA.id);
 
-      await option("Move to beta");
+      await screen.findByRole("heading", { name: "Move to beta" });
       noOption(/^alpha$/);
 
       await user.keyboard("{Escape}");
@@ -171,117 +186,70 @@ describe("MoveThreadDialog", () => {
       await openDialog(HIDDEN.id);
 
       await option("alpha");
-      noOption(/^Move to /);
+      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
     });
-  });
 
-  describe("the thread's old folder", () => {
-    const REMOVAL_NOTE = /^Old folder deleted after (3 Dec|Dec 3)$/;
+    it("leaves the project list without a key-hint footer", async () => {
+      await openDialog();
 
-    it("says when the old folder is deleted once a project is chosen, and not on the list before", async () => {
-      const user = await openDialog();
       await option("alpha");
-      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
-
-      await user.click(await option("alpha"));
-
-      expect(await screen.findByText(REMOVAL_NOTE)).toBeVisible();
-    });
-
-    it("says it is deleted once unused while another thread still works in the folder", async () => {
-      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...preflight("~/src"), otherThreadsInFolder: { count: 1, titles: ["A fork"] } });
-      await openDialog(ALPHA.id);
-
-      expect(await screen.findByText("Old folder deleted once unused")).toBeVisible();
-    });
-
-    it("says nothing when the old folder holds no files", async () => {
-      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue({ ...preflight("~/src"), hasFiles: false });
-      await openDialog(ALPHA.id);
-
-      await option("Move to alpha");
-      await waitFor(() => expect(mockTransport.readThreadMovePreflight).toHaveBeenCalled());
-      expect(screen.queryByText(/^Old folder deleted/)).toBeNull();
-    });
-
-    it("keeps the note under a failure the user can retry, since the row still moves", async () => {
-      vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "write failed" });
-      const user = await openDialog(ALPHA.id);
-      await screen.findByText(REMOVAL_NOTE);
-
-      await user.keyboard("{Enter}");
-
-      expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a moment.");
-      expect(screen.getByText(REMOVAL_NOTE)).toBeVisible();
-      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
+      expect((await dialog()).querySelector('[data-slot="palette-footer"]')).toBeNull();
     });
   });
 
   describe("the check of the thread's folder", () => {
-    it("starts no move while the check is pending, and the same row moves once it ends", async () => {
-      let finish: (read: ThreadMovePreflight) => void = () => {};
-      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    function holdCheck(): { finish: (read: ThreadMovePreflight | null) => void } {
+      const held = { finish: (_read: ThreadMovePreflight | null) => {} };
+      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { held.finish = resolve; }));
+      return held;
+    }
+
+    it("starts no move while the check is pending, keeps focus on Move, and moves once it ends", async () => {
+      const held = holdCheck();
       const user = await openDialog(ALPHA.id);
-      await option("Move to alpha");
+      const move = await moveButton();
 
+      expect(move).toHaveAttribute("aria-disabled", "true");
+      expect(move).toHaveFocus();
       await user.keyboard("{Enter}");
+      await user.click(move);
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+      expect(move).toHaveFocus();
 
-      await act(async () => finish(preflight("~/src")));
-      await screen.findByText(/^Old folder deleted/);
+      await act(async () => held.finish(preflight("~/src")));
+      await waitFor(() => expect(move).not.toHaveAttribute("aria-disabled", "true"));
       await user.keyboard("{Enter}");
 
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1));
     });
 
-    it("shows the move row disabled, with no Enter hint and a Checking folder line, until the check ends", async () => {
-      let finish: (read: ThreadMovePreflight) => void = () => {};
-      vi.mocked(mockTransport.readThreadMovePreflight).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    it("says Checking folder in the footer until the check ends", async () => {
+      const held = holdCheck();
       await openDialog(ALPHA.id);
+      await moveButton();
 
-      expect(await option("Move to alpha")).toHaveAttribute("aria-disabled", "true");
       expect(screen.getByRole("status")).toHaveTextContent("Checking folder");
-      expect(await footerHints()).not.toContain("EnterMove");
-      expect(await footerHints()).toContain("EscBack");
 
-      await act(async () => finish(preflight("~/src")));
+      await act(async () => held.finish(preflight("~/src")));
 
-      await screen.findByText(/^Old folder deleted/);
-      expect(screen.queryByText("Checking folder")).toBeNull();
-      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
-      await waitFor(async () => expect(await footerHints()).toContain("EnterMove"));
+      await waitFor(() => expect(screen.queryByText("Checking folder")).toBeNull());
     });
 
-    it("keeps the move row disabled and its Enter hint away when the check fails, until a retry succeeds", async () => {
-      vi.mocked(mockTransport.readThreadMovePreflight).mockRejectedValueOnce(new Error("socket closed"));
-      const user = await openDialog(ALPHA.id);
-
-      const line = await screen.findByRole("alert");
-      expect(await option("Move to alpha")).toHaveAttribute("aria-disabled", "true");
-      expect(await footerHints()).not.toContain("EnterMove");
-      expect(within(line).getByRole("button", { name: "Retry" })).toBeVisible();
-
-      await user.click(within(line).getByRole("button", { name: "Retry" }));
-
-      await screen.findByText(/^Old folder deleted/);
-      expect(await option("Move to alpha")).not.toHaveAttribute("aria-disabled", "true");
-      await waitFor(async () => expect(await footerHints()).toContain("EnterMove"));
-    });
-
-    it("shows one line with Retry when the check fails, starts no move, and moves after a retry succeeds", async () => {
+    it("holds Move and shows one line with Retry when the check fails, and moves after a retry succeeds", async () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockRejectedValueOnce(new Error("socket closed"));
       const user = await openDialog(ALPHA.id);
 
       const line = await screen.findByRole("alert");
       expect(line).toHaveTextContent("Couldn't check this thread's folder.");
-      await user.click(await option("Move to alpha"));
+      expect(await moveButton()).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
 
       await user.click(within(line).getByRole("button", { name: "Retry" }));
 
-      expect(await screen.findByText(/^Old folder deleted/)).toBeVisible();
-      expect(screen.queryByRole("alert")).toBeNull();
-      await user.click(await option("Move to alpha"));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(await moveButton()).not.toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1));
     });
 
@@ -290,23 +258,34 @@ describe("MoveThreadDialog", () => {
       const user = await openDialog(ALPHA.id);
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
     });
   });
 
   describe("keys on the controls", () => {
-    it("presses Back when Enter is pressed on it, and sends no move for the row the keyboard was on", async () => {
+    it("presses Back when Enter is pressed on it, and sends no move", async () => {
       const user = await openDialog(ALPHA.id);
-      await screen.findByText(/^Old folder deleted/);
-      await option("Move to alpha");
+      await moveButton();
 
+      // Move, then the project's name, the Projects row and the arrow: a non-git project has no workspace menu to cross.
+      await user.tab({ shift: true });
+      await user.tab({ shift: true });
       await user.tab({ shift: true });
       expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
       await user.keyboard("{Enter}");
 
       await option("beta");
       expect(mockTransport.moveThreadToProject).not.toHaveBeenCalled();
+    });
+
+    it("ignores a held Enter on Move, so Enter held on a project cannot open the step and move the thread in one press", async () => {
+      await openDialog(ALPHA.id);
+      const move = await moveButton();
+
+      // A cancelled keydown is the one a browser does not turn into a click.
+      expect(fireEvent.keyDown(move, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(move, { key: "Enter" })).toBe(true);
     });
 
     it("presses Create here when Enter is pressed on it, instead of opening the highlighted folder", async () => {
@@ -522,27 +501,30 @@ describe("MoveThreadDialog", () => {
   });
 
   describe("a move that fails", () => {
-    it("shows one line with Details at its control, keeps the row, and tries the same row again", async () => {
+    it("shows one line with Details at its control, keeps the step, and sends the same move again from Try again", async () => {
       const refused: ThreadMoveResult = { status: "failed", cause: "database-busy", error: "SQLITE_BUSY: database is locked" };
       vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce(refused);
       const user = await openDialog(ALPHA.id);
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
 
       const line = await screen.findByRole("alert");
       expect(line).toHaveTextContent("Mcode's database was busy. Try again in a moment.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
-      expect(screen.getByText("Try again")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+      expect(await screen.findByRole("button", { name: "Try again" })).toHaveFocus();
 
       await user.click(within(line).getByRole("button", { name: "Details" }));
       expect(screen.getByText("SQLITE_BUSY: database is locked")).toBeVisible();
       await user.click(within(line).getByRole("button", { name: "Details" }));
       expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
 
-      await user.click(await option("Move to alpha"));
+      await user.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(mockTransport.moveThreadToProject).mock.calls[1]).toEqual(vi.mocked(mockTransport.moveThreadToProject).mock.calls[0]);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
+
 
     it("keeps the name and the location the user chose when creating the project fails", async () => {
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValue({
@@ -568,11 +550,12 @@ describe("MoveThreadDialog", () => {
       vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "destination-missing" });
       const user = await openDialog(ALPHA.id);
 
-      await user.click(await option("Move to alpha"));
+      await user.click(await moveButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent("That project is no longer in Mcode. Choose another project.");
       await option("beta");
-      noOption(/^Move to /);
+      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
     });
+
   });
 });

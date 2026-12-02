@@ -65,7 +65,6 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
   const busyText = newProject.busy ? busyLine(newProject.busy) : null;
   return (
     <MoveStepFrame
-      job={ctx.job}
       threadTitle={ctx.threadTitle}
       input={input}
       run={ctx.run}
