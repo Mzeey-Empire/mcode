@@ -52,6 +52,7 @@ export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange }: 
         <BranchTargetPicker
           workspaceId={workspaceId}
           list="branches-and-pull-requests"
+          tall
           value={target.source === "pr" && target.pullRequestNumber !== undefined ? { kind: "pull-request", number: target.pullRequestNumber } : target.branch.name ? { kind: "branch", name: target.branch.name } : null}
           footer={<StartFromOriginSwitch origin={{ checked: target.originOn, forced: target.originForced, set: (on) => { onChange(); target.setStartFromOrigin(on); } }} />}
           onSelect={pick}

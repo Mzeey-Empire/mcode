@@ -65,7 +65,7 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
 /** `Move to <project>`: the name is the composer's project slot, and it is the way back to the project list. */
 function ProjectHeading({ project, onBack }: { readonly project: Workspace; readonly onBack: () => void }) {
   return (
-    <h2 aria-label={`Move to ${project.name}`} className="mt-2 mb-2.5 flex min-w-0 items-baseline text-lg font-semibold text-ink">
+    <h2 aria-label={`Move to ${project.name}`} className="mt-2 mb-2.5 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink">
       <span className="shrink-0">Move to&nbsp;</span>
       <button type="button" aria-label={`${project.name}, back to the project list`} className={PROJECT_SLOT_CLASS} onClick={onBack}>
         {/* The fade masks only the name; masking the button would clip its focus outline. */}

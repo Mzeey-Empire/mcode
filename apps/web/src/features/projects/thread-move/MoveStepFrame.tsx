@@ -27,13 +27,13 @@ function Subject({ threadTitle }: { readonly threadTitle: string }) {
  */
 function Trail({ label, onBack }: { readonly label: string; readonly onBack: () => void }) {
   return (
-    <div className="flex min-h-8 items-center gap-1 pr-1.5 pb-1 pl-1">
+    <div className="flex min-h-8 items-center pr-1.5 pb-1 pl-1">
       <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge" onClick={onBack}>
         <ArrowLeft aria-hidden className="size-[1.4rem]" />
       </Button>
       <button
         type="button"
-        className="rounded-badge px-1 text-body-small text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+        className="h-6 rounded-badge px-1 text-body-small text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         onClick={onBack}
       >
         {label}
@@ -193,7 +193,8 @@ export function MoveStepFrame({ threadTitle, input, trail, run, message, hints, 
   const body = useHeldHeight(running);
   const notice = <RunNotice run={run} message={message} />;
   return (
-    <>
+    // The shell spaces its children by a hairline; one wrapper keeps the frame's own rhythm.
+    <div className="flex min-h-0 flex-col">
       <Subject threadTitle={threadTitle} />
       <FrameHead input={input} trail={trail} locked={locked} />
       <div ref={body.ref} style={body.style} className="flex min-h-0 flex-col">
@@ -202,7 +203,7 @@ export function MoveStepFrame({ threadTitle, input, trail, run, message, hints, 
         {noticeBelow ? notice : null}
       </div>
       <FrameFooter running={running} locked={locked} hints={hints} footer={footer} />
-    </>
+    </div>
   );
 }
 
@@ -225,7 +226,7 @@ function FrameFooter({ running, locked, hints, footer }: { readonly running: boo
  */
 export function MoveFooter({ left, children }: { readonly left?: ReactNode; readonly children: ReactNode }) {
   return (
-    <div data-slot="palette-footer" className="flex min-h-11 items-center justify-between gap-3 pr-1 pl-2.5">
+    <div data-slot="palette-footer" className="flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5">
       <div className="flex min-w-0 items-center gap-2 text-body-small text-muted">{left}</div>
       <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>
     </div>
