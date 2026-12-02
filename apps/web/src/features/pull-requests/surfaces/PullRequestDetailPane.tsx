@@ -355,7 +355,6 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
             .getState()
             .catchUpTimeline(identityKey, transport)
         }
-        onShowInCode={onShowInCode}
       />
       <PullRequestIssueCommentComposer
         identity={detail.identity}
