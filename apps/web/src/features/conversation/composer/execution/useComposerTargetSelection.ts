@@ -4,6 +4,8 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { attachedWorktreeFromTarget, isDetachedWorktree, normalizeWorktreePath, type AttachedWorktree } from "@/lib/worktree";
 import type { BranchTargetList } from "./BranchTargetPicker";
 import { newThreadTargetLabel, placeholderTargetLabel, type TargetLabel } from "./new-thread-target-copy";
+import { pullRequestPickProblem, type PullRequestPickProblem } from "./pull-request-pick";
+import { useWorkspaceRepository } from "./useWorkspaceRepository";
 import type { BranchTarget, BranchTargetValue } from "./targets/branch-target";
 import { useForkTargetBranch, useNewThreadTargetBranch, type ForkSourceThread, type TargetBranch } from "./useTargetBranch";
 
@@ -31,6 +33,15 @@ export interface OriginSwitch {
   readonly set: (on: boolean) => void;
 }
 
+/** The pull request a New worktree pick holds, with what the rail needs to show it and take it back. */
+export interface PickedPullRequest {
+  readonly number: number;
+  /** Why the pick cannot start a thread, or null when it can. */
+  readonly problem: PullRequestPickProblem | null;
+  /** Removes the pick in one step; the thread then starts from the project's default branch. */
+  readonly clear: () => void;
+}
+
 /** One trigger and the picker list it opens. */
 export interface TargetPick {
   readonly label: TargetLabel;
@@ -39,6 +50,8 @@ export interface TargetPick {
   readonly select: (target: BranchTarget) => void;
   /** Present only where a pick creates a new worktree from a branch. */
   readonly origin?: OriginSwitch;
+  /** Present only while a pull request is picked. */
+  readonly pullRequest?: PickedPullRequest;
 }
 
 /** State and actions that drive a Composer execution target picker. */
@@ -83,8 +96,8 @@ function worktreePick(worktree: AttachedWorktree | null, path: string, select: (
 }
 
 interface PullRequestSource {
-  readonly number: number | undefined;
-  readonly select: (headRefName: string, number: number) => void;
+  readonly pick: PickedPullRequest | undefined;
+  readonly select: (headRefName: string, pullRequest: { number: number; repository?: string }) => void;
 }
 
 /** New worktree also offers pull requests; a picked one names the trigger and the selected row by number. */
@@ -95,10 +108,11 @@ function newWorktreePick(
   origin: OriginSwitch,
 ): TargetPick {
   const branchTarget = branchPick("worktree", branch, selectBranch);
-  const number = pullRequest.number;
+  const number = pullRequest.pick?.number;
   const fromOrigin = number === undefined && origin.checked;
   return {
     origin,
+    pullRequest: pullRequest.pick,
     label: newThreadTargetLabel({
       mode: "worktree",
       branch: branch.name,
@@ -110,8 +124,11 @@ function newWorktreePick(
     list: "branches-and-pull-requests",
     value: number === undefined ? branchTarget.value : { kind: "pull-request", number },
     select: (target) => {
-      if (target.kind === "pull-request") pullRequest.select(target.headRefName, target.number);
-      else branchTarget.select(target);
+      if (target.kind === "pull-request") {
+        pullRequest.select(target.headRefName, { number: target.number, repository: target.repository ?? undefined });
+      } else {
+        branchTarget.select(target);
+      }
     },
   };
 }
@@ -121,6 +138,11 @@ export function useNewThreadTargetSelection(workspaceId: string | undefined, mod
   const branch = useNewThreadTargetBranch(workspaceId);
   const branchSource = useWorkspaceStore((state) => state.newThreadBranchSource);
   const pullRequestNumber = useWorkspaceStore((state) => state.newThreadPullRequestNumber);
+  const pullRequestRepository = useWorkspaceStore((state) => state.newThreadPullRequestRepository);
+  const pullRequestRejected = useWorkspaceStore((state) => state.newThreadPullRequestRejected);
+  const clearNewThreadPullRequest = useWorkspaceStore((state) => state.clearNewThreadPullRequest);
+  const pickedNumber = branchSource === "pr" ? pullRequestNumber : undefined;
+  const workspaceRepository = useWorkspaceRepository(workspaceId, pickedNumber !== undefined);
   const selectedWorktree = useWorkspaceStore((state) => state.selectedWorktree);
   const startFromOrigin = useWorkspaceStore((state) => state.newThreadStartFromOrigin);
   const setNewThreadStartFromOrigin = useWorkspaceStore((state) => state.setNewThreadStartFromOrigin);
@@ -137,8 +159,15 @@ export function useNewThreadTargetSelection(workspaceId: string | undefined, mod
     };
   }
   if (mode === "worktree") {
-    const pullRequest = {
-      number: branchSource === "pr" ? pullRequestNumber : undefined,
+    const pullRequest: PullRequestSource = {
+      pick: pickedNumber === undefined ? undefined : {
+        number: pickedNumber,
+        problem: pullRequestPickProblem(
+          { number: pickedNumber, repository: pullRequestRepository, rejected: pullRequestRejected },
+          workspaceRepository,
+        ),
+        clear: clearNewThreadPullRequest,
+      },
       select: setNewThreadBranchFromPr,
     };
     const forced = branchSource === "branch" && branch.remote === "origin";

@@ -216,7 +216,7 @@ describe("PullRequestForkDialog", () => {
     expect(workspaceState.setNewThreadMode).toHaveBeenCalledWith("worktree");
     expect(workspaceState.setNewThreadBranchFromPr).toHaveBeenCalledWith(
       "feature/review",
-      42,
+      { number: 42, repository: "Mzeey-Empire/mcode" },
     );
     expect(draftState.setPendingPrefill).toHaveBeenCalledWith(
       "Review PR #42: Refine pull request workspace",

@@ -151,6 +151,7 @@ describe("Composer on the No project target", () => {
       newThreadBranch: "feature/base",
       newThreadBranchSource: "pr",
       newThreadPullRequestNumber: 42,
+      newThreadPullRequestRepository: "acme/app",
       selectedWorktree: { name: "existing", path: "/repo/.worktrees/existing", branch: "feature/base" },
     });
     vi.mocked(mockTransport.createAndSendMessage).mockImplementation(async (params) => ({
@@ -174,7 +175,7 @@ describe("Composer on the No project target", () => {
     const sent = vi.mocked(mockTransport.createAndSendMessage).mock.calls[0]![0];
     expect(sent).toMatchObject({ workspaceId: hiddenId, mode: "direct", content: "Build this" });
     expect(sent.branch).toBeUndefined();
-    expect(sent.pullRequestNumber).toBeUndefined();
+    expect(sent.pullRequest).toBeUndefined();
     expect(sent.existingWorktreePath).toBeUndefined();
     expect(useWorkspaceStore.getState().workspaces.map((workspace) => workspace.id)).toEqual([PROJECT.id, hiddenId]);
   });

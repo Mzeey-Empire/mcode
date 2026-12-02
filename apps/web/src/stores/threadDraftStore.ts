@@ -27,6 +27,10 @@ export interface ThreadDraftTarget {
   branch: string;
   branchSource: "branch" | "pr";
   pullRequestNumber?: number;
+  /** Repository (`owner/name`) of the picked pull request. A draft saved with only a number needs a re-pick. */
+  pullRequestRepository?: string;
+  /** The server refused the pick because the project's repository no longer matches it. */
+  pullRequestRejected?: boolean;
   /** Remote of a remote-only branch pick, such as `origin`; null for a local branch. */
   branchRemote: string | null;
   /** The "Start from origin" switch as it stood when the draft was saved. */
@@ -124,17 +128,32 @@ function isStoredWorktree(value: unknown): value is AttachedWorktree | null {
   return value === null || (value !== undefined && typeof value === "object");
 }
 
+/**
+ * The saved pull request pick. A draft saved before picks carried a repository loads without one, and the
+ * composer asks for a re-pick; a stored value of the wrong type is dropped rather than trusted.
+ */
+function parseStoredPullRequest(
+  target: Partial<ThreadDraftTarget>,
+): Pick<ThreadDraftTarget, "pullRequestNumber" | "pullRequestRepository" | "pullRequestRejected"> {
+  const { pullRequestNumber, pullRequestRepository, pullRequestRejected } = target;
+  return {
+    ...(pullRequestNumber === undefined ? {} : { pullRequestNumber }),
+    ...(typeof pullRequestRepository === "string" ? { pullRequestRepository } : {}),
+    ...(pullRequestRejected === true ? { pullRequestRejected } : {}),
+  };
+}
+
 function parseStoredTarget(raw: unknown): ThreadDraftTarget | null {
   if (!raw || typeof raw !== "object") return null;
-  const { mode, branch, branchSource, pullRequestNumber, branchRemote, startFromOrigin, selectedWorktree } =
-    raw as Partial<ThreadDraftTarget>;
+  const stored = raw as Partial<ThreadDraftTarget>;
+  const { mode, branch, branchSource, pullRequestNumber, branchRemote, startFromOrigin, selectedWorktree } = stored;
   if (!isTargetMode(mode) || typeof branch !== "string" || !isBranchSource(branchSource)) return null;
   if (!isOptionalNumber(pullRequestNumber) || !isStoredWorktree(selectedWorktree)) return null;
   return {
     mode,
     branch,
     branchSource,
-    ...(pullRequestNumber === undefined ? {} : { pullRequestNumber }),
+    ...parseStoredPullRequest(stored),
     branchRemote: typeof branchRemote === "string" ? branchRemote : null,
     startFromOrigin: startFromOrigin === true,
     selectedWorktree,

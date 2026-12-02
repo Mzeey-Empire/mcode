@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { reportLaunchMark } from "@/transport/launch-marks";
-import { type ThreadPullRequest, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
+import { type PullRequestPick, type ThreadPullRequest, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
 import type { Workspace, Thread, PermissionMode, WorktreeInfo, AttachmentMeta } from "@/transport";
 import {
   type WorkspaceThread,
@@ -20,6 +20,7 @@ import { type PreviewAnnotationBundle } from "@mcode/contracts/models/browser-pr
 import { type SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
 import { type ThreadStartup } from "@mcode/contracts/thread-startup";
 import { getTransport } from "@/transport";
+import { isPullRequestRepositoryMismatch } from "@/features/conversation/composer/execution/pull-request-pick";
 import { useProjectIconStore } from "@/features/projects/icons/projectIconStore";
 import { useThreadStartupStore } from "@/features/thread-startup/state/thread-startup-store";
 import { scheduleDrainAfterEdit, useThreadStore } from "@/stores/threadStore";
@@ -278,7 +279,8 @@ interface PendingThreadCreation {
   approvalReviewMode?: ApprovalReviewMode;
   transportMode: "direct" | "worktree";
   branch: string;
-  pullRequestNumber?: number;
+  /** The picked pull request the thread starts from, with its repository. */
+  pullRequest?: PullRequestPick;
   worktreeBranchMode?: "branchless" | "named";
   startFromOrigin?: boolean;
   existingWorktreePath?: string;
@@ -304,7 +306,7 @@ interface PendingThreadCreation {
 interface ThreadCreationTarget {
   transportMode: "direct" | "worktree";
   branch: string;
-  pullRequestNumber?: number;
+  pullRequest?: PullRequestPick;
   worktreeBranchMode?: "branchless" | "named";
   startFromOrigin?: boolean;
   existingWorktreePath?: string;
@@ -423,6 +425,8 @@ export type NewThreadTargetState = Pick<
   | "newThreadBranchSource"
   | "newThreadBranchRemote"
   | "newThreadPullRequestNumber"
+  | "newThreadPullRequestRepository"
+  | "newThreadPullRequestRejected"
   | "newThreadStartFromOrigin"
   | "selectedWorktree"
 >;
@@ -443,19 +447,31 @@ function newWorktreeBranch(state: NewThreadTargetState): string {
   return prefix && branch.startsWith(prefix) ? branch.slice(prefix.length) : branch;
 }
 
+/**
+ * The pull request a first send starts from. A pick without its repository, or one the server refused, cannot
+ * be sent: the composer blocks Send for it, so reaching here is a caller bug, and dropping the pick would start
+ * a thread without the link it was opened for.
+ */
+function pickedPullRequest(state: NewThreadTargetState): PullRequestPick | undefined {
+  if (state.newThreadBranchSource !== "pr" || state.newThreadPullRequestNumber === undefined) return undefined;
+  if (state.newThreadPullRequestRepository === undefined || state.newThreadPullRequestRejected) {
+    throw new Error(`Pick #${state.newThreadPullRequestNumber} again before sending`);
+  }
+  return { repository: state.newThreadPullRequestRepository, number: state.newThreadPullRequestNumber };
+}
+
 function newThreadCreationTarget(state: NewThreadTargetState): ThreadCreationTarget {
   const branch = state.newThreadBranch;
   const branchSource = state.newThreadBranchSource;
-  const selectedPullRequestNumber = branchSource === "pr" ? state.newThreadPullRequestNumber : undefined;
   if (state.newThreadMode === "direct") {
-    return { transportMode: "direct", branch, pullRequestNumber: selectedPullRequestNumber };
+    return { transportMode: "direct", branch, pullRequest: pickedPullRequest(state) };
   }
   if (state.newThreadMode === "worktree") {
     const startFromOrigin = newThreadStartsFromOrigin(state);
     return {
       transportMode: "worktree",
       branch: startFromOrigin ? newWorktreeBranch(state) : requireBranch(branch),
-      pullRequestNumber: selectedPullRequestNumber,
+      pullRequest: pickedPullRequest(state),
       worktreeBranchMode: branchSource === "pr" ? "named" : "branchless",
       ...(startFromOrigin ? { startFromOrigin } : {}),
     };
@@ -571,7 +587,7 @@ async function runCreateAndSend(pending: PendingThreadCreation): Promise<CreateA
     mode: pending.transportMode,
     // A project without git has no branch; the server records its own placeholder.
     branch: pending.branch || undefined,
-    pullRequestNumber: pending.pullRequestNumber,
+    pullRequest: pending.pullRequest,
     worktreeBranchMode: pending.worktreeBranchMode,
     startFromOrigin: pending.startFromOrigin,
     existingWorktreePath: pending.existingWorktreePath,
@@ -700,6 +716,10 @@ interface WorkspaceState {
   /** Remote of a remote-only branch pick, such as `origin` for `origin/x`; null for a local branch. */
   newThreadBranchRemote: string | null;
   newThreadPullRequestNumber: number | undefined;
+  /** Repository of the picked pull request; undefined for a draft saved with only a number. */
+  newThreadPullRequestRepository: string | undefined;
+  /** The server refused the picked pull request because the project's repository no longer matches it. */
+  newThreadPullRequestRejected: boolean;
   /** The "Start from origin" switch, remembered per project. Applies to New worktree mode only. */
   newThreadStartFromOrigin: boolean;
   /** The active project's git worktrees. Ask `worktreePresence` whether a thread's worktree exists. */
@@ -858,7 +878,9 @@ interface WorkspaceState {
   setNewThreadMode: (mode: "direct" | "worktree" | "existing-worktree") => void;
   /** Picks a branch; `remote` is set only for a remote-only row such as `origin/x`. */
   setNewThreadBranch: (branch: string, remote: string | null) => void;
-  setNewThreadBranchFromPr: (branch: string, pullRequestNumber: number) => void;
+  setNewThreadBranchFromPr: (branch: string, pullRequest: { number: number; repository?: string }) => void;
+  /** Removes the picked pull request in one step; the thread then starts from the project's default branch. */
+  clearNewThreadPullRequest: () => void;
 
   // Worktree actions
   loadWorktrees: (workspaceId: string) => Promise<void>;
@@ -1011,6 +1033,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     }));
   };
 
+  /**
+   * Settles a failed create call. A refused pull request pick sends the message back to the composer as a draft,
+   * because the thread never existed and only a new pick can fix it; any other failure keeps the failed placeholder.
+   */
+  const settleCreationFailure = async (placeholderId: string, err: unknown, attempt: PendingThreadCreation) => {
+    if (attempt.pullRequest && isPullRequestRepositoryMismatch(err)) {
+      const { returnRejectedPickToComposer } = await import("@/features/thread-startup/edit-startup-message");
+      const stillCurrent = pendingThreadCreationByPlaceholderId.get(placeholderId) === attempt;
+      if (stillCurrent && returnRejectedPickToComposer(placeholderId, {
+        transportMode: attempt.transportMode,
+        branch: attempt.branch,
+        pullRequest: attempt.pullRequest,
+      })) return;
+    }
+    applyOptimisticFailure(placeholderId, err, attempt);
+  };
+
   const markPlaceholderRunning = (placeholderId: string) => {
     useThreadStore.setState((state) => ({
       runningThreadIds: new Set([...state.runningThreadIds, placeholderId]),
@@ -1069,6 +1108,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       newThreadTarget: PROJECT_NEW_THREAD_TARGET,
       newThreadBranchSource: "branch",
       newThreadPullRequestNumber: undefined,
+      newThreadPullRequestRepository: undefined,
+      newThreadPullRequestRejected: false,
       error: null,
     }));
     reconcileSelectedConversation();
@@ -1091,7 +1132,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       );
       return result;
     } catch (error) {
-      applyOptimisticFailure(placeholderId, error, attempt);
+      await settleCreationFailure(placeholderId, error, attempt);
       throw error;
     }
   };
@@ -1262,6 +1303,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   newThreadBranchSource: "branch" as const,
   newThreadBranchRemote: null,
   newThreadPullRequestNumber: undefined,
+  newThreadPullRequestRepository: undefined,
+  newThreadPullRequestRejected: false,
   newThreadStartFromOrigin: false,
   worktreeListing: emptyWorktreeListing(null),
   selectedWorktree: null,
@@ -1715,7 +1758,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         );
         return result;
       } catch (error) {
-        applyOptimisticFailure(placeholderId, error, currentPending);
+        await settleCreationFailure(placeholderId, error, currentPending);
         throw error;
       }
     })();
@@ -2025,6 +2068,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       newThreadBranchSource: entity.target.branchSource,
       newThreadBranchRemote: entity.target.branchRemote,
       newThreadPullRequestNumber: entity.target.pullRequestNumber,
+      newThreadPullRequestRepository: entity.target.pullRequestRepository,
+      newThreadPullRequestRejected: entity.target.pullRequestRejected === true,
       newThreadStartFromOrigin: entity.target.startFromOrigin,
       selectedWorktree: entity.target.selectedWorktree,
     });
@@ -2050,6 +2095,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
             newThreadBranchSource: "branch" as const,
             newThreadBranchRemote: null,
             newThreadPullRequestNumber: undefined,
+            newThreadPullRequestRepository: undefined,
+            newThreadPullRequestRejected: false,
             newThreadStartFromOrigin: readRememberedStartFromOrigin(workspaceId),
             selectedWorktree: null,
           }
@@ -2098,16 +2145,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       newThreadBranchSource: "branch",
       newThreadBranchRemote: remote,
       newThreadPullRequestNumber: undefined,
+      newThreadPullRequestRepository: undefined,
+      newThreadPullRequestRejected: false,
     });
   },
 
-  setNewThreadBranchFromPr: (branch, pullRequestNumber) => {
+  setNewThreadBranchFromPr: (branch, pullRequest) => {
+    // A fresh pick always clears a refusal: picking again is how the red pill is fixed.
     set({
       newThreadBranch: branch,
       newThreadBranchSource: "pr",
       newThreadBranchRemote: null,
-      newThreadPullRequestNumber: pullRequestNumber,
+      newThreadPullRequestNumber: pullRequest.number,
+      newThreadPullRequestRepository: pullRequest.repository,
+      newThreadPullRequestRejected: false,
     });
+  },
+
+  clearNewThreadPullRequest: () => {
+    // An empty branch follows the project's current-else-default branch, so no PR branch name lingers.
+    get().setNewThreadBranch("", null);
   },
 
   loadWorktrees: async (workspaceId) => {
