@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   PullRequestCheckSummary,
   summaryFromChecks,
-  summaryFromState,
 } from "../PullRequestCheckSummary";
 
 afterEach(cleanup);
@@ -61,20 +60,6 @@ describe("PullRequestCheckSummary", () => {
 
   it("renders nothing when the PR has no checks", () => {
     renderSummary({});
-
-    expect(screen.queryByTestId("pull-request-check-summary")).toBeNull();
-  });
-
-  it("draws icons without counts for a source that knows only the aggregate state", () => {
-    render(<PullRequestCheckSummary summary={summaryFromState("failing")} />);
-
-    const summary = screen.getByRole("img", { name: "Checks failing" });
-    expect(summary.textContent).toBe("");
-    expect(summary.querySelector("[data-check-group='failing']")).not.toBeNull();
-  });
-
-  it.each(["neutral", "unknown"] as const)("draws nothing for a %s aggregate state", (state) => {
-    render(<PullRequestCheckSummary summary={summaryFromState(state)} />);
 
     expect(screen.queryByTestId("pull-request-check-summary")).toBeNull();
   });

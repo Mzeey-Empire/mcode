@@ -1,39 +1,24 @@
 import { CircleCheck, CircleX } from "lucide-react";
 import type { ChecksStatus } from "@mcode/contracts/github";
-import type { PullRequestChecksSummary } from "@mcode/contracts/pull-requests";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getBreakdown } from "@/lib/ci-status";
 import { cn } from "@/lib/utils";
 
-/**
- * What the shared summary draws. `countsKnown` is false when a source such as a Pull requests screen row
- * knows only the aggregate state, in which case icons show without numbers.
- */
+/** What the shared summary draws: how many checks fail, run and pass. */
 export interface CheckSummary {
   failing: number;
   running: number;
   passing: number;
-  countsKnown: boolean;
 }
 
 /** Counts every run of a thread-link read. Cancelled and skipped runs count in no group. */
 export function summaryFromChecks(checks: ChecksStatus): CheckSummary {
   const { failing, running, passing } = getBreakdown(checks);
-  return { failing, running, passing, countsKnown: true };
+  return { failing, running, passing };
 }
 
-/** Reads a read-model row that carries only an aggregate state, so it draws an icon without a count. */
-export function summaryFromState(state: PullRequestChecksSummary["state"]): CheckSummary {
-  return {
-    failing: state === "failing" ? 1 : 0,
-    running: state === "pending" ? 1 : 0,
-    passing: state === "passing" ? 1 : 0,
-    countsKnown: false,
-  };
-}
-
-/** "1 failing · 3 running · 9 passing", skipping empty groups. With unknown counts, "Checks failing". */
+/** "1 failing · 3 running · 9 passing", skipping empty groups. Null when there are no checks to show. */
 export function describeCheckSummary(summary: CheckSummary): string | null {
   const groups = [
     ["failing", summary.failing],
@@ -42,9 +27,7 @@ export function describeCheckSummary(summary: CheckSummary): string | null {
   ] as const;
   const present = groups.filter(([, count]) => count > 0);
   if (present.length === 0) return null;
-  return summary.countsKnown
-    ? present.map(([word, count]) => `${count} ${word}`).join(" · ")
-    : `Checks ${present[0]?.[0]}`;
+  return present.map(([word, count]) => `${count} ${word}`).join(" · ");
 }
 
 interface PullRequestCheckSummaryProps {
@@ -63,7 +46,6 @@ export function PullRequestCheckSummary({ summary, lifecycle, className }: PullR
   if (lifecycle === "merged" || lifecycle === "closed") return null;
   const label = describeCheckSummary(summary);
   if (label === null) return null;
-  const showCount = summary.countsKnown;
   const allPassed = summary.failing === 0 && summary.running === 0;
   return (
     <Tooltip>
@@ -83,13 +65,13 @@ export function PullRequestCheckSummary({ summary, lifecycle, className }: PullR
         {summary.failing > 0 && (
           <span data-check-group="failing" className="inline-flex items-center gap-[3px] text-error">
             <CircleX aria-hidden className="size-3.5" />
-            {showCount && <span>{summary.failing}</span>}
+            <span>{summary.failing}</span>
           </span>
         )}
         {summary.running > 0 && (
           <span data-check-group="running" className="inline-flex items-center gap-[3px] text-warning">
             <Spinner size={12} />
-            {showCount && <span>{summary.running}</span>}
+            <span>{summary.running}</span>
           </span>
         )}
         {allPassed && (

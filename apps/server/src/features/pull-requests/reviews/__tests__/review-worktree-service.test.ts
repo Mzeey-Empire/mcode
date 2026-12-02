@@ -1,4 +1,4 @@
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockThreadPullRequest, createMockPullRequestChecks } from "@mcode/contracts/testing";
 import "reflect-metadata";
 import { followBranchPullRequests } from "../../links/pull-request-link-funnel.js";
 import * as NodeCrypto from "node:crypto";
@@ -71,7 +71,7 @@ function reviewSource(): PullRequestReviewTaskSource {
       defaultMergeMethod: "squash",
       reviewDecision: "review_required",
       reviewers: [],
-      checks: { state: "passing" },
+      checks: createMockPullRequestChecks("passing"),
       checkCount: 1,
       commentCount: 1,
       reviewThreadCount: 1,

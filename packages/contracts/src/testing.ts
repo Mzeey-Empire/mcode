@@ -8,6 +8,7 @@ import type { ThreadStartup } from "./thread-startup.js";
 import type { BackgroundCommand } from "./models/tool-call-record.js";
 import type { ReviewState } from "./models/review-comparison.js";
 import type { CheckRun, ChecksStatus, LinkChecks } from "./github.js";
+import type { PullRequestChecksSummary } from "./pull-requests.js";
 
 const DEFAULT_TIMESTAMP = "2026-01-01T00:00:00.000Z";
 
@@ -69,6 +70,23 @@ export function createMockChecksStatus(
   ];
   const aggregate = failing > 0 ? "failing" : running > 0 ? "pending" : passing > 0 ? "passing" : "no_checks";
   return { aggregate, runs, fetchedAt };
+}
+
+/**
+ * Build the checks summary of a Pull requests screen row. The counts default to one run in the group the
+ * state names (neutral and unknown have none) and `counts` overrides them.
+ */
+export function createMockPullRequestChecks(
+  state: PullRequestChecksSummary["state"] = "passing",
+  counts: Partial<Pick<PullRequestChecksSummary, "failing" | "running" | "passing">> = {},
+): PullRequestChecksSummary {
+  return {
+    state,
+    failing: state === "failing" ? 1 : 0,
+    running: state === "pending" ? 1 : 0,
+    passing: state === "passing" ? 1 : 0,
+    ...counts,
+  };
 }
 
 /** Build one link's checks read at generation `g1` unless a test names another. */
