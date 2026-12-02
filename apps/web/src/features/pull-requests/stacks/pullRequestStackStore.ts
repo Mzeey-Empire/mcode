@@ -24,11 +24,17 @@ export interface PullRequestStackStoreState {
   /** The set each thread most recently asked about, so an answer for an older set is dropped on arrival. */
   readonly asked: Readonly<Record<string, string>>;
   /**
-   * Read the stacks of a thread's linked pull requests. It reads again only when the set of unmerged links
-   * changed, which includes a merge that moved a link to merged. A failed read keeps what was known: the
-   * list then falls back to chains derived from branches, never to a made-up membership.
+   * Read the stacks of the linked pull requests held under `scope`, a thread id or any other key. It reads again
+   * only when the set of unmerged links or the caller's `version` changed, which includes a merge that moved a
+   * link to merged. A failed read keeps what was known: the list then falls back to chains derived from
+   * branches, never to a made-up membership.
    */
-  load: (threadId: string, links: readonly ThreadPullRequest[], transport?: PullRequestStacksTransport) => Promise<void>;
+  load: (
+    scope: string,
+    links: readonly ThreadPullRequest[],
+    transport?: PullRequestStacksTransport,
+    version?: string,
+  ) => Promise<void>;
 }
 
 const NO_MEMBERSHIPS: StackMemberships = new Map();
@@ -54,9 +60,11 @@ export const usePullRequestStackStore = create<PullRequestStackStoreState>((set,
   byThread: {},
   asked: {},
 
-  load: async (threadId, links, transport) => {
+  load: async (threadId, links, transport, version = "") => {
     const targets = stackReadTargets(links);
-    const key = stackReadKey(targets);
+    // A version stands for a change GitHub's answer can show though the asked-about set did not: a lower pull
+    // request merging moves the others up the stack.
+    const key = `${stackReadKey(targets)}@${version}`;
     if (get().byThread[threadId]?.key === key || get().asked[threadId] === key) return;
     set((state) => ({ asked: { ...state.asked, [threadId]: key } }));
     const memberships = await readMemberships(links, targets, transport);
@@ -74,11 +82,15 @@ export const usePullRequestStackStore = create<PullRequestStackStoreState>((set,
  * GitHub's stack membership for a thread's linked pull requests, read once per change of the thread's open
  * links. Empty until the read lands and whenever GitHub puts none of them in a stack.
  */
-export function usePullRequestStackMemberships(threadId: string, links: readonly ThreadPullRequest[]): StackMemberships {
+export function usePullRequestStackMemberships(
+  threadId: string,
+  links: readonly ThreadPullRequest[],
+  version = "",
+): StackMemberships {
   useEffect(() => {
     // The store compares the asked-about set itself, so a refreshed list with the same open links reads nothing.
-    void usePullRequestStackStore.getState().load(threadId, links);
-  }, [threadId, links]);
+    void usePullRequestStackStore.getState().load(threadId, links, undefined, version);
+  }, [threadId, links, version]);
   return usePullRequestStackStore((state) => state.byThread[threadId]?.memberships) ?? NO_MEMBERSHIPS;
 }
 
