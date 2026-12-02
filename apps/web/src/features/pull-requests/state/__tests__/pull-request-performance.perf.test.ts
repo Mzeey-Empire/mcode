@@ -49,6 +49,7 @@ function makeSummary(index: number): PullRequestSummary {
       name: "main",
       oid: "a".repeat(40),
     },
+    baseIsDefault: true,
     relationships: [index % 2 === 0 ? "direct_review_requested" : "reviewed"],
     checks: { state: index % 3 === 0 ? "pending" : "passing" },
     commentCount: index % 7,

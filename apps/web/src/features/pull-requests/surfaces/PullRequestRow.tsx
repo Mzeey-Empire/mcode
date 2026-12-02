@@ -51,15 +51,6 @@ const statePresentation = {
   },
 } as const;
 
-/**
- * Most pull requests target the default branch, so naming it on every row is
- * noise. The pull request contract carries no default branch yet, so the two
- * conventional names stand in for it.
- */
-export function isDefaultBaseName(name: string): boolean {
-  return name === "main" || name === "master";
-}
-
 function relativeTime(value: string, now = Date.now()): string {
   const elapsedSeconds = Math.max(
     0,
@@ -100,7 +91,7 @@ function PullRequestRowMeta({
 }) {
   const author = hideAuthor ? null : item.author;
   const avatarUrl = safeRemoteImageUrl(author?.avatarUrl);
-  const namedBase = isDefaultBaseName(item.base.name) ? null : item.base.name;
+  const namedBase = item.baseIsDefault ? null : item.base.name;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs font-normal leading-4 text-muted">
       {author && (
@@ -117,6 +108,9 @@ function PullRequestRowMeta({
           <span>{author.login}</span>
         </span>
       )}
+      <span className="text-fade">
+        {item.identity.owner}/{item.identity.repository}
+      </span>
       <span className="text-fade font-mono">{item.head.name}</span>
       {namedBase && (
         <>

@@ -87,6 +87,7 @@ function summary(
       name: "main",
       oid: null,
     },
+    baseIsDefault: true,
     relationships,
     checks: { state: "passing" },
     commentCount: 0,
@@ -746,21 +747,48 @@ describe("PullRequestInbox", () => {
     ).toBeNull();
   });
 
-  it("omits the default base and names any other base", () => {
-    const onBase = (number: number, name: string): PullRequestSummary => ({
+  it("hides the base only when the server marks it the repository default", () => {
+    const onBase = (
+      number: number,
+      name: string,
+      baseIsDefault: boolean,
+    ): PullRequestSummary => ({
       ...summary(number),
       base: { ...summary(number).base, name },
+      baseIsDefault,
     });
-    seedItems([onBase(1, "main"), onBase(2, "master"), onBase(3, "release/2.0")]);
+    seedItems([
+      onBase(1, "develop", true),
+      onBase(2, "main", false),
+      onBase(3, "release/2.0", false),
+    ]);
 
     render(<PullRequestInbox autoLoad={false} />);
 
     const rowOf = (number: number) =>
       screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
-    expect(within(rowOf(1)).queryByText("main")).toBeNull();
-    expect(within(rowOf(2)).queryByText("master")).toBeNull();
+    expect(within(rowOf(1)).queryByText("develop")).toBeNull();
+    expect(within(rowOf(2)).getByText("main")).toBeInTheDocument();
     expect(within(rowOf(3)).getByText("release/2.0")).toBeInTheDocument();
     expect(within(rowOf(1)).getByText("feature-1")).toBeInTheDocument();
+  });
+
+  it("shows each pull request's repository on its row, including under Authored", () => {
+    const inRepository = (number: number, repository: string, relationship: PullRequestRelationship) => {
+      const item = summary(number, [relationship]);
+      return { ...item, identity: { ...item.identity, repository } };
+    };
+    seedItems([
+      inRepository(1, "mcode", "direct_review_requested"),
+      inRepository(2, "docs-site", "authored"),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("Mzeey-Empire/mcode")).toBeVisible();
+    expect(within(rowOf(2)).getByText("Mzeey-Empire/docs-site")).toBeVisible();
   });
 
   it("keeps unrelated row renders isolated", () => {

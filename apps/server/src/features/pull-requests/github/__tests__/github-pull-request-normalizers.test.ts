@@ -1,5 +1,56 @@
 import { describe, expect, it } from "vitest";
-import { normalizeThreadPullRequestState, parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "../github-pull-request-normalizers.js";
+import {
+  normalizeGithubPullRequest,
+  normalizeThreadPullRequestState,
+  parseGithubBranchPullRequests,
+  parseGithubPullRequestNode,
+  parseGithubThreadPullRequest,
+} from "../github-pull-request-normalizers.js";
+
+function githubSummaryNode(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "PR_node",
+    number: 42,
+    url: "https://github.com/o/r/pull/42",
+    title: "Pull request inbox",
+    state: "OPEN",
+    isDraft: false,
+    additions: 1,
+    deletions: 0,
+    updatedAt: "2026-07-11T12:00:00.000Z",
+    author: null,
+    repository: { id: "R_repo", name: "r", owner: { login: "o" } },
+    headRefName: "feature",
+    headRefOid: "a".repeat(40),
+    headRepository: null,
+    baseRefName: "main",
+    baseRefOid: "b".repeat(40),
+    baseRepository: { defaultBranchRef: { name: "main" } },
+    comments: { totalCount: 0 },
+    commits: { nodes: [] },
+    reviewRequests: { nodes: [] },
+    ...overrides,
+  };
+}
+
+function baseIsDefaultFor(overrides: Record<string, unknown>): boolean | undefined {
+  const node = parseGithubPullRequestNode(githubSummaryNode(overrides));
+  if (!node) throw new Error("fixture node failed to parse");
+  return normalizeGithubPullRequest(node, ["authored"])?.baseIsDefault;
+}
+
+describe("pull request base branch", () => {
+  it("is the default only when it matches the base repository's default branch", () => {
+    const develop = { baseRepository: { defaultBranchRef: { name: "develop" } } };
+    expect(baseIsDefaultFor({ ...develop, baseRefName: "develop" })).toBe(true);
+    expect(baseIsDefaultFor({ ...develop, baseRefName: "main" })).toBe(false);
+  });
+
+  it("is not the default when the repository reports no default branch", () => {
+    expect(baseIsDefaultFor({ baseRepository: { defaultBranchRef: null } })).toBe(false);
+    expect(baseIsDefaultFor({ baseRepository: null })).toBe(false);
+  });
+});
 
 describe("thread PR normalization", () => {
   it("maps an open draft to draft while a merged draft stays merged", () => {
