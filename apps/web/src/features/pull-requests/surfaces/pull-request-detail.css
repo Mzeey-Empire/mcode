@@ -43,3 +43,81 @@
 .pr-hunk-scroller[data-at-end="false"] {
   mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
+
+/*
+ * The description's rendered HTML, spaced as the prototype's .desc: 13px text on a 20px line, blocks 8px
+ * apart, and headings at body size in semibold, so a description reads as the author's note, not a document.
+ */
+.pr-description {
+  font-size: var(--text-compact);
+  line-height: var(--text-compact--line-height);
+  padding-bottom: 0.4rem;
+}
+
+.pr-description :is(p, ul, ol, pre, blockquote, table, details) {
+  margin: 0 0 0.8rem;
+}
+
+.pr-description :is(ul, ol) {
+  padding-left: 1.8rem;
+}
+
+.pr-description ul {
+  list-style: disc;
+}
+
+.pr-description ol {
+  list-style: decimal;
+}
+
+.pr-description li {
+  margin: 0.2rem 0;
+}
+
+.pr-description :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2rem 0 0.4rem;
+  font-size: var(--text-compact);
+  line-height: var(--text-compact--line-height);
+  font-weight: 600;
+}
+
+.pr-description :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+
+.pr-description hr {
+  margin: 1.2rem 0;
+  border-color: var(--border);
+}
+
+.pr-description a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.2rem;
+}
+
+.pr-description code {
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--hover) 35%, transparent);
+  padding: 0.2rem 0.4rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+}
+
+.pr-description pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.pr-description table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.pr-description :is(th, td) {
+  border: 1px solid color-mix(in oklch, var(--border) 40%, transparent);
+  padding: 0.4rem 0.8rem;
+  text-align: left;
+}

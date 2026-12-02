@@ -367,7 +367,7 @@ describe("PullRequestDetailPane", () => {
       nextCursor: null,
       ...freshness(),
     });
-    expect(await screen.findByText("No checks reported.")).toBeVisible();
+    expect(await screen.findByText("No checks ran on this pull request")).toBeVisible();
     await user.click(trigger);
     await user.click(trigger);
     expect(
