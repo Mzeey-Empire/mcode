@@ -51,7 +51,7 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
-import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestCandidatesRequest, PullRequestReviewerCandidatesResult, PullRequestLabelCandidatesResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
 import type { AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
 import type { TerminalCustomProfile, TerminalProfileReference, TerminalResolvedProfile } from "@mcode/contracts/models/terminal";
@@ -603,6 +603,16 @@ export interface McodeTransport {
   disableAutoMergePullRequest(
     request: PullRequestDisableAutoMergeRequest,
   ): Promise<PullRequestDisableAutoMergeResult>;
+  /** Ask one user or team to review, keeping the reviewers already requested. */
+  requestPullRequestReview(request: PullRequestRequestReviewRequest): Promise<PullRequestRequestReviewResult>;
+  /** Put one label on a pull request. */
+  addPullRequestLabel(request: PullRequestAddLabelRequest): Promise<PullRequestAddLabelResult>;
+  /** Take one label off a pull request. */
+  removePullRequestLabel(request: PullRequestRemoveLabelRequest): Promise<PullRequestRemoveLabelResult>;
+  /** The first users and teams of a repository that can be asked to review. */
+  getPullRequestReviewerCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestReviewerCandidatesResult>;
+  /** The first labels of a repository. */
+  getPullRequestLabelCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestLabelCandidatesResult>;
   /** Cancel a connection-owned pull request read operation. */
   cancelPullRequestOperation(
     request: PullRequestCancelRequest,

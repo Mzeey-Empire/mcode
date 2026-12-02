@@ -19,6 +19,9 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   enableAutoMerge: emptyLane("enableAutoMerge"),
   disableAutoMerge: emptyLane("disableAutoMerge"),
   merge: emptyLane("merge"),
+  requestReview: emptyLane("requestReview"),
+  addLabel: emptyLane("addLabel"),
+  removeLabel: emptyLane("removeLabel"),
 };
 
 function emptyLane(effect: PullRequestMutationEffect): PullRequestMutationLane {

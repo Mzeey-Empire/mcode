@@ -42,6 +42,11 @@ export interface PickerRow {
   readonly prefix?: string;
   /** Short muted detail on the right, such as a group or a source. */
   readonly tag?: string;
+  /**
+   * Marks the row selected on its own, for a list where several rows are selected at once, such as labels. A list
+   * where any row sets it is announced as multi-select, and `selectedKey` no longer decides for that row.
+   */
+  readonly selected?: boolean;
   /** Keeps the row listed and dimmed but not choosable. */
   readonly disabled?: boolean;
   /** Why a disabled row is unavailable, shown on hover and read as the row's description. */
@@ -881,6 +886,7 @@ function PickerList<T>(props: PickerListProps<T>) {
       ref={listRef}
       id={listId}
       role="listbox"
+      aria-multiselectable={rows.some(({ row }) => row.selected !== undefined) || undefined}
       onScroll={measure}
       className={cn("scroll-fade-y relative flex min-h-0 flex-col gap-px", LIST_FILL_CLASS[fill === false ? "capped" : fill])}
     >
@@ -895,7 +901,7 @@ function PickerList<T>(props: PickerListProps<T>) {
             digit={shortcutDigit(shortcutRows, index)}
             active={index === activeIndex}
             keyboard={keyboardRow && index === activeIndex}
-            selected={entry.row.key === selectedKey}
+            selected={entry.row.selected ?? entry.row.key === selectedKey}
             selectedCheck={selectedCheck}
             onHighlight={() => onHighlight(index)}
             onPick={() => onPick(entry)}
