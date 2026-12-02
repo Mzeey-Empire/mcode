@@ -20,6 +20,8 @@ export interface PullRequestCommentBodyProps {
   /** GitHub's rendered HTML for `body`. Untrusted; sanitised here before it is shown. */
   bodyHtml?: string | null;
   className?: string;
+  /** Typography for the rendered HTML, in place of the comment prose the thread bodies share. */
+  proseClassName?: string;
 }
 
 /**
@@ -30,12 +32,13 @@ export const PullRequestCommentBody = memo(function PullRequestCommentBody({
   body,
   bodyHtml,
   className,
+  proseClassName = REMOTE_PROSE_CLASS,
 }: PullRequestCommentBodyProps) {
   const nodes = useMemo(() => (bodyHtml ? sanitizeCommentHtml(bodyHtml) : null), [bodyHtml]);
   if (!nodes || isEmptyCommentHtml(nodes)) return <RemoteMarkdown content={body} className={className} />;
   return (
     <div className={cn("min-w-0 break-words text-sm leading-relaxed text-ink/90", className)}>
-      <div className={cn(REMOTE_PROSE_CLASS, HTML_BLOCK_CLASS)}>
+      <div className={cn(proseClassName, HTML_BLOCK_CLASS)}>
         <CommentHtml nodes={nodes} />
       </div>
     </div>
