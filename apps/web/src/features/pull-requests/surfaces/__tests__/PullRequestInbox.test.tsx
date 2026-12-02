@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -718,6 +719,48 @@ describe("PullRequestInbox", () => {
         .querySelector("[data-pull-request-state]")
         ?.getAttribute("data-pull-request-state");
     expect([1, 2, 3, 4].map(stateOf)).toEqual(["open", "draft", "closed", "merged"]);
+  });
+
+  it("omits the author under Authored and names it in every other section", () => {
+    seedItems([
+      summary(1, ["direct_review_requested"]),
+      summary(2, ["authored"]),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("reviewer")).toBeInTheDocument();
+    expect(within(rowOf(2)).queryByText("reviewer")).toBeNull();
+  });
+
+  it("omits the author on the Authored tab", () => {
+    seedItems([summary(2, ["authored"])]);
+    usePullRequestStore.setState({ relationship: "authored" });
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    expect(
+      within(screen.getByRole("option", { name: /pull request #2,/ })).queryByText("reviewer"),
+    ).toBeNull();
+  });
+
+  it("omits the default base and names any other base", () => {
+    const onBase = (number: number, name: string): PullRequestSummary => ({
+      ...summary(number),
+      base: { ...summary(number).base, name },
+    });
+    seedItems([onBase(1, "main"), onBase(2, "master"), onBase(3, "release/2.0")]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).queryByText("main")).toBeNull();
+    expect(within(rowOf(2)).queryByText("master")).toBeNull();
+    expect(within(rowOf(3)).getByText("release/2.0")).toBeInTheDocument();
+    expect(within(rowOf(1)).getByText("feature-1")).toBeInTheDocument();
   });
 
   it("keeps unrelated row renders isolated", () => {
