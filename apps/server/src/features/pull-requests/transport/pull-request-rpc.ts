@@ -1,4 +1,4 @@
-import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest, PullRequestMergeStackRequest, PullRequestStacksRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest, PullRequestMergeStackRequest, PullRequestStacksRequest, PullRequestSinceReviewRequest } from "@mcode/contracts/pull-requests";
 import type { PullRequestStageAttachmentRequest } from "@mcode/contracts/pull-request-attachments";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
@@ -44,6 +44,7 @@ type PullRequestOperationMethod =
   | "pullRequest.files"
   | "pullRequest.patch"
   | "pullRequest.commits"
+  | "pullRequest.sinceReview"
   | "pullRequest.viewedFiles"
   | "pullRequest.setFileViewed"
   | "pullRequest.cancel"
@@ -94,6 +95,7 @@ type PullRequestOperationParams = {
   "pullRequest.files": PullRequestFilesRequest;
   "pullRequest.patch": PullRequestPatchRequest;
   "pullRequest.commits": PullRequestCommitsRequest;
+  "pullRequest.sinceReview": PullRequestSinceReviewRequest;
   "pullRequest.viewedFiles": PullRequestViewedFilesRequest;
   "pullRequest.setFileViewed": PullRequestSetFileViewedRequest;
   "pullRequest.cancel": PullRequestCancelRequest;
@@ -160,6 +162,8 @@ const pullRequestOperationHandlers = {
     deps.pullRequestService.patch(operationParams<"pullRequest.patch">(params), connection),
   "pullRequest.commits": (deps, params, connection) =>
     deps.pullRequestService.commits(operationParams<"pullRequest.commits">(params), connection),
+  "pullRequest.sinceReview": (deps, params, connection) =>
+    deps.pullRequestService.sinceReview(operationParams<"pullRequest.sinceReview">(params), connection),
   "pullRequest.viewedFiles": (deps, params, connection) =>
     deps.pullRequestService.viewedFiles(operationParams<"pullRequest.viewedFiles">(params), connection),
   "pullRequest.setFileViewed": (deps, params) =>

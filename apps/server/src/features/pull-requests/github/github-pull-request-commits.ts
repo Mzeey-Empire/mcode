@@ -121,6 +121,91 @@ export const GITHUB_VIEWED_FILES_QUERY = `query PullRequestViewedFiles(
   }
 }`;
 
+const githubSinceReviewPullRequestSchema = z.object({
+  number: z.number().int().positive(),
+  headRefOid: oidSchema,
+  viewerDidAuthor: z.boolean(),
+  viewerLatestReview: z
+    .object({
+      state: z.enum(["PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"]),
+      submittedAt: z.string().datetime({ offset: true }).nullable(),
+      commit: z.object({ oid: oidSchema }).nullable(),
+    })
+    .nullable(),
+});
+
+/**
+ * Reads the pull request's head, whether the viewer wrote it, and the commit of the viewer's latest review.
+ * GitHub's field is the viewer's latest review of any state, so a review still in draft is told apart by its
+ * state and missing submission time.
+ */
+export const GITHUB_SINCE_REVIEW_QUERY = `query PullRequestSinceReview($repositoryId: ID!, $number: Int!) {
+  repositoryNode: node(id: $repositoryId) {
+    ... on Repository {
+      id
+      name
+      owner { login }
+      pullRequest(number: $number) {
+        number
+        headRefOid
+        viewerDidAuthor
+        viewerLatestReview {
+          state
+          submittedAt
+          commit { oid }
+        }
+      }
+    }
+  }
+}`;
+
+/** The projection that keeps a REST comparison response to the few fields the Since your last review check reads. */
+export const GITHUB_COMPARISON_SUMMARY_PROJECTION = `{
+  status: .status,
+  total_commits: .total_commits,
+  files: ((.files // []) | length)
+}`;
+
+const githubComparisonSummarySchema = z.object({
+  status: z.enum(["ahead", "behind", "diverged", "identical"]),
+  total_commits: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+});
+
+/** What GitHub's comparison of the reviewed commit to the head says. */
+export interface GithubComparisonSummary {
+  /** `ahead` means the head contains the baseline and has commits after it. */
+  status: "ahead" | "behind" | "diverged" | "identical";
+  /** Commits after the baseline as GitHub counts them, not the length of its capped commit list. */
+  totalCommits: number;
+  /** Files in the comparison's list, which GitHub cuts at 300. */
+  files: number;
+}
+
+/** Validate a projected comparison response, or return null when GitHub's data is malformed. */
+export function parseGithubComparisonSummary(raw: unknown): GithubComparisonSummary | null {
+  const parsed = githubComparisonSummarySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  return { status: parsed.data.status, totalCommits: parsed.data.total_commits, files: parsed.data.files };
+}
+
+/**
+ * Validate the viewer's review data. `reviewedOid` is the commit of a submitted review by a viewer who did not
+ * write the pull request, and null otherwise; the whole result is null when GitHub's data is malformed.
+ */
+export function parseGithubSinceReview(
+  rawPullRequest: unknown,
+  expectedNumber: number,
+): { headOid: string; reviewedOid: string | null } | null {
+  const parsed = githubSinceReviewPullRequestSchema.safeParse(rawPullRequest);
+  if (!parsed.success || parsed.data.number !== expectedNumber) return null;
+  const { headRefOid, viewerDidAuthor, viewerLatestReview: review } = parsed.data;
+  if (viewerDidAuthor || !review || review.state === "PENDING" || review.submittedAt === null) {
+    return { headOid: headRefOid, reviewedOid: null };
+  }
+  return { headOid: headRefOid, reviewedOid: review.commit?.oid ?? null };
+}
+
 /** Marks one file Viewed for the signed-in viewer. */
 export const GITHUB_MARK_FILE_VIEWED_MUTATION = `mutation MarkFileAsViewed($input: MarkFileAsViewedInput!) {
   markFileAsViewed(input: $input) { pullRequest { id } }

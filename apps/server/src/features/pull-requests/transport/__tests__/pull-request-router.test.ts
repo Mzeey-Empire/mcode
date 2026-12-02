@@ -440,6 +440,20 @@ describe("pull request WebSocket routing", () => {
       expect(setFileViewed).toHaveBeenCalledWith(expect.objectContaining({ path: "src/a.ts", viewed: true }));
     });
 
+    it("routes the Since your last review read to its service", async () => {
+      const connection = {} as WebSocket;
+      const sinceReview = vi.fn().mockResolvedValue({ ok: true });
+      const deps = { pullRequestService: { sinceReview } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "since",
+        method: "pullRequest.sinceReview",
+        params: { operationId: "since-1", identity: threadParams.identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+
+      expect(sinceReview).toHaveBeenCalledWith(expect.objectContaining({ operationId: "since-1" }), connection);
+    });
+
     it("rejects a blank reply before it reaches GitHub", async () => {
       const replyToThread = vi.fn();
       const deps = { pullRequestMutationService: { replyToThread } } as unknown as RouterDeps;
