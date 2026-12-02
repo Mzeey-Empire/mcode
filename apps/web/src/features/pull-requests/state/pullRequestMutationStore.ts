@@ -164,10 +164,15 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestMergeResult>;
-  /** Merge a stack all or nothing; the lane is the target's, so its bar shows the progress. */
+  /**
+   * Merge a stack all or nothing. The request names the highest pull request being merged, which may not be the
+   * one the user is looking at, so the lane belongs to `shownOn`: the pull request whose bar shows the progress
+   * and the failure. It defaults to the request's own pull request.
+   */
   mergeStack: (
     request: Omit<PullRequestMergeStackRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
+    shownOn?: PullRequestIdentity,
   ) => Promise<PullRequestMergeStackResult>;
   enableAutoMerge: (
     request: Omit<PullRequestEnableAutoMergeRequest, "idempotencyKey">,
@@ -752,9 +757,9 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         dependencies,
       ) as Promise<PullRequestMergeResult>,
 
-    mergeStack: (request, dependencies) =>
+    mergeStack: (request, dependencies, shownOn) =>
       dispatchMutation(
-        request.identity,
+        shownOn ?? request.identity,
         "mergeStack",
         { ...request, idempotencyKey: crypto.randomUUID() },
         null,

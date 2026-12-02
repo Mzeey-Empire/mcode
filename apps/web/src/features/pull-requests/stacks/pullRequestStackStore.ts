@@ -45,7 +45,6 @@ async function readMemberships(
   targets: ReturnType<typeof stackReadTargets>,
   transport: PullRequestStacksTransport | undefined,
 ): Promise<StackMemberships | null> {
-  if (targets.length === 0) return NO_MEMBERSHIPS;
   try {
     // Resolved here so a connection that is not ready counts as a read that failed, not as a crash.
     const result = await (transport ?? getPullRequestStacksTransport()).read(stackReadRequest(targets));
@@ -66,6 +65,14 @@ export const usePullRequestStackStore = create<PullRequestStackStoreState>((set,
     // request merging moves the others up the stack.
     const key = `${stackReadKey(targets)}@${version}`;
     if (get().byThread[threadId]?.key === key || get().asked[threadId] === key) return;
+    if (targets.length === 0) {
+      // Nothing open to ask about: settle at once, and mark the set as asked so an older answer still in flight is dropped.
+      set((state) => ({
+        asked: { ...state.asked, [threadId]: key },
+        byThread: { ...state.byThread, [threadId]: { key, memberships: NO_MEMBERSHIPS } },
+      }));
+      return;
+    }
     set((state) => ({ asked: { ...state.asked, [threadId]: key } }));
     const memberships = await readMemberships(links, targets, transport);
     if (get().asked[threadId] !== key) return;

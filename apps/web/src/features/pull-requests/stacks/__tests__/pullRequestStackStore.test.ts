@@ -45,6 +45,20 @@ describe("usePullRequestStackStore.load", () => {
     expect(usePullRequestStackStore.getState().byThread[THREAD]?.memberships.size).toBe(0);
   });
 
+  it("drops a late answer once every link has merged", async () => {
+    let finishOlder!: (result: PullRequestStacksResult) => void;
+    const read = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finishOlder = resolve; }));
+    const transport = transportOf(read);
+    const { load } = usePullRequestStackStore.getState();
+
+    const older = load(THREAD, [link(1), link(2)], transport);
+    await load(THREAD, [link(1, { state: "merged" }), link(2, { state: "merged" })], transport);
+    finishOlder(answer(1, 2));
+    await older;
+
+    expect(usePullRequestStackStore.getState().byThread[THREAD]?.memberships.size).toBe(0);
+  });
+
   it("keeps what it knew when a read fails, and asks again on the next call", async () => {
     const read = vi.fn()
       .mockResolvedValueOnce(answer(1, 2))

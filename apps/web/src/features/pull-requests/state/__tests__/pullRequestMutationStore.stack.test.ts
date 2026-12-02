@@ -79,6 +79,24 @@ describe("pullRequestMutationStore mergeStack", () => {
     expect(seen[1]).toMatchObject({ idempotencyKey: seen[0]?.idempotencyKey, members: [412, 417] });
   });
 
+  it("keeps the lane on the pull request being shown when the merge names a higher one", async () => {
+    const top = { ...identity, number: 417 };
+    const mergeStack = vi.fn().mockImplementation(async (request) => ({
+      ok: true, effect: "mergeStack", idempotencyKey: request.idempotencyKey, outcome: "merged", members: request.members,
+    }));
+
+    await usePullRequestMutationStore.getState().mergeStack(
+      { identity: top, expected, method: "squash", members: [412, 415, 417] },
+      { mutationTransport: transportWith(mergeStack), readTransport: readTransport() },
+      { ...identity, number: 412 },
+    );
+
+    const lanes = usePullRequestMutationStore.getState().lanes;
+    expect(lanes[getPullRequestMutationLaneKey({ ...identity, number: 412 }, "mergeStack")]?.status).toBe("accepted");
+    expect(lanes[getPullRequestMutationLaneKey(top, "mergeStack")]).toBeUndefined();
+    expect(mergeStack.mock.calls[0]?.[0].identity.number).toBe(417);
+  });
+
   it("keeps the blocking pull request on the lane when GitHub refuses the stack", async () => {
     const mergeStack = vi.fn().mockResolvedValue({
       ok: false,
