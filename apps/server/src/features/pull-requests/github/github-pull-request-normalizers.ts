@@ -103,6 +103,13 @@ const githubPullRequestNodeSchema = z.object({
     .nullable(),
   baseRefName: z.string().min(1).max(1_024),
   baseRefOid: z.string().regex(/^[0-9a-f]{40,64}$/i).nullable(),
+  baseRepository: z
+    .object({
+      defaultBranchRef: z
+        .object({ name: z.string().min(1).max(1_024) })
+        .nullable(),
+    })
+    .nullable(),
   comments: z.object({
     totalCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   }),
@@ -211,6 +218,11 @@ function normalizeGithubPullRequestAuthor(
   };
 }
 
+/** A repository with no default branch ref (empty, or unreadable) has no default to match. */
+function isDefaultBaseBranch(node: GithubPullRequestNode): boolean {
+  return node.baseRepository?.defaultBranchRef?.name === node.baseRefName;
+}
+
 /** Normalize one GitHub GraphQL node into the bounded provider-neutral inbox row. */
 export function normalizeGithubPullRequest(
   node: GithubPullRequestNode,
@@ -250,6 +262,7 @@ export function normalizeGithubPullRequest(
       name: node.baseRefName.slice(0, 255),
       oid: node.baseRefOid,
     },
+    baseIsDefault: isDefaultBaseBranch(node),
     relationships,
     checks: { state: normalizeGithubCheckState(statusRollup) },
     commentCount: node.comments.totalCount,

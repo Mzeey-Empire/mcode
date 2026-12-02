@@ -75,6 +75,7 @@ function summary(): PullRequestSummary {
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships: ["authored"],
     checks: { state: "pending" },
     commentCount: 0,

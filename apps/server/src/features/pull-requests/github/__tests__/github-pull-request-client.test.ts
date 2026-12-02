@@ -223,6 +223,7 @@ function githubNode(overrides: Record<string, unknown> = {}) {
     },
     baseRefName: "main",
     baseRefOid: "b".repeat(40),
+    baseRepository: { defaultBranchRef: { name: "main" } },
     comments: { totalCount: 5 },
     commits: {
       nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }],

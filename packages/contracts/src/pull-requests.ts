@@ -228,6 +228,8 @@ export const PullRequestSummarySchema = lazySchema(() =>
     readiness: PullRequestReadinessSchema(),
     head: PullRequestRefSchema(),
     base: PullRequestRefSchema(),
+    /** True when the base branch is the base repository's default branch. */
+    baseIsDefault: z.boolean(),
     relationships: uniqueRelationships,
     checks: PullRequestChecksSummarySchema(),
     commentCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

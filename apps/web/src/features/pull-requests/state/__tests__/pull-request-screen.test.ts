@@ -31,6 +31,7 @@ function listed(number: number): PullRequestSummary {
     readiness: "ready",
     head: { owner: "Mzeey-Empire", repository: "mcode", name: `topic-${number}`, oid: null },
     base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: null },
+    baseIsDefault: true,
     relationships: ["authored"],
     checks: { state: "passing" },
     commentCount: 0,
