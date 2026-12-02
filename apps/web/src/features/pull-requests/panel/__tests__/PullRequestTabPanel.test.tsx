@@ -1,6 +1,6 @@
 import type { PullRequestGetResult, PullRequestResolveResult } from "@mcode/contracts/pull-requests";
 import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -185,5 +185,105 @@ describe("PullRequestTabPanel", () => {
 
     await act(async () => release());
     await waitFor(() => expect(usePullRequestDetailStore.getState().entries[screenKey]?.detail?.title).toBe("Another change"));
+  });
+
+  describe("linking from the tab", () => {
+    const unlinkThreadPullRequest = vi.mocked(mockTransport.unlinkThreadPullRequest);
+    const linkThreadPullRequest = vi.mocked(mockTransport.linkThreadPullRequest);
+    const heldNumbers = () => useWorkspaceStore.getState().threads[0]?.pull_requests.map((link) => link.number);
+
+    function holdLinks(links: ReturnType<typeof createMockThreadPullRequest>[]): void {
+      useWorkspaceStore.setState({ threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, pull_requests: links })] });
+    }
+
+    it("shows Unlink beside Retry and Open on GitHub while the lookup fails, and Unlink removes the link", async () => {
+      const user = userEvent.setup();
+      unlinkThreadPullRequest.mockResolvedValue({ outcome: "wasLinked" });
+      resolvePullRequest.mockResolvedValue({ ok: false, error: { code: "not_found", message: "No access to this repository." } });
+      renderTab();
+
+      const row = (await screen.findByRole("button", { name: "Retry" })).parentElement as HTMLElement;
+      expect([...row.querySelectorAll("button, a")].map((control) => control.textContent)).toEqual(["Retry", "Open on GitHub", "Unlink"]);
+      expect(within(row).getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/Mzeey-Empire/mcode/pull/42");
+
+      await user.click(within(row).getByRole("button", { name: "Unlink" }));
+
+      expect(unlinkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+      expect(heldNumbers()).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
+    });
+
+    it("shows Unlink in the unavailable state of a failed detail read too", async () => {
+      getResource.mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub is unreachable." } });
+      renderTab();
+
+      expect(await screen.findByText("GitHub is unreachable.")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Unlink" })).toBeVisible();
+    });
+
+    it("shows no Unlink on an unavailable pull request the thread does not link", async () => {
+      holdLinks([]);
+      resolvePullRequest.mockResolvedValue({ ok: false, error: { code: "not_found", message: "No access to this repository." } });
+      renderTab();
+
+      expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
+    });
+
+    it("unlinks from the tab's menu", async () => {
+      const user = userEvent.setup();
+      unlinkThreadPullRequest.mockResolvedValue({ outcome: "wasLinked" });
+      renderTab();
+      await user.click(await screen.findByRole("button", { name: "Pull request actions" }));
+
+      await user.click(await screen.findByRole("menuitem", { name: "Unlink from this thread" }));
+
+      expect(unlinkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 42);
+      expect(heldNumbers()).toEqual([]);
+    });
+
+    it("offers Link to thread on an unlinked pull request, links it, and then offers Unlink", async () => {
+      const user = userEvent.setup();
+      holdLinks([]);
+      linkThreadPullRequest.mockResolvedValue({
+        outcome: "linked",
+        link: createMockThreadPullRequest({ number: 42, repository: "mzeey-empire/mcode", source: "manual", linkVersion: "g1" }),
+      });
+      renderTab();
+
+      await user.click(await screen.findByRole("button", { name: "Link to thread" }));
+
+      expect(linkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, "https://github.com/mzeey-empire/mcode/pull/42");
+      await waitFor(() => expect(heldNumbers()).toEqual([42]));
+      expect(screen.queryByRole("button", { name: "Link to thread" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Pull request actions" }));
+      expect(await screen.findByRole("menuitem", { name: "Unlink from this thread" })).toBeVisible();
+    });
+
+    it("says why Link to thread was refused beside the button", async () => {
+      const user = userEvent.setup();
+      holdLinks([]);
+      linkThreadPullRequest.mockResolvedValue({ outcome: "otherRepository", reason: "PR must belong to the workspace repository (acme/app)." });
+      renderTab();
+
+      await user.click(await screen.findByRole("button", { name: "Link to thread" }));
+
+      expect(await screen.findByText("Another repository")).toBeVisible();
+      expect(heldNumbers()).toEqual([]);
+      expect(screen.getByRole("button", { name: "Link to thread" })).toBeEnabled();
+    });
+
+    it("offers no link action on another repository's pull request, and says why", async () => {
+      const user = userEvent.setup();
+      holdLinks([createMockThreadPullRequest({ number: 7, repository: "acme/app" })]);
+      renderTab();
+
+      await screen.findByRole("tablist", { name: "Pull request detail views" });
+      expect(screen.getByText("Another repository")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Link to thread" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Pull request actions" }));
+      await screen.findByRole("menuitem", { name: "Copy link" });
+      expect(screen.queryByRole("menuitem", { name: /this thread/ })).not.toBeInTheDocument();
+    });
   });
 });
