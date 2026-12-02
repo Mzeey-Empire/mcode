@@ -3,6 +3,8 @@ import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-r
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
 import { getTransport } from "@/transport";
+import { githubPullRequestUrl } from "../surfaces/PullRequestUnavailable";
+import { linkOutcomeLabel, linkOutcomeNotice } from "./pull-request-link-query";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
 
 function linksOf(threadId: string): readonly ThreadPullRequest[] | undefined {
@@ -56,4 +58,29 @@ export async function unlinkPullRequestFromThread(threadId: string, number: numb
   // Both outcomes mean the thread no longer holds the link: `notLinked` is another client having removed it first.
   dropLink(threadId, number);
   return true;
+}
+
+/** Why a link did not happen, in two or three words and in full. */
+export interface LinkRefusal {
+  readonly label: string;
+  readonly reason: string;
+}
+
+/**
+ * Links a pull request, named by repository and number, as a manual link. Returns null when it is linked after
+ * the call, else why not.
+ */
+export async function tryLinkPullRequest(threadId: string, repository: string, number: number): Promise<LinkRefusal | null> {
+  try {
+    const result = await linkPullRequestToThread(threadId, githubPullRequestUrl(repository, number));
+    if (result.outcome === "linked" || result.outcome === "alreadyLinked") return null;
+    return { label: linkOutcomeLabel(result), reason: linkOutcomeNotice(result).text };
+  } catch (error) {
+    return { label: "Couldn’t link", reason: error instanceof Error && error.message ? error.message : "The server could not be reached." };
+  }
+}
+
+/** Tells the person why a link was refused, for a caller with no place of its own to say it. */
+export function showLinkRefusal(number: number, refusal: LinkRefusal): void {
+  useToastStore.getState().show({ kind: "failed", title: `Couldn’t link #${number}`, meta: refusal.reason });
 }
