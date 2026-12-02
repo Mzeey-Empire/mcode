@@ -39,6 +39,8 @@ function mutationTransport(overrides: Partial<PullRequestMutationTransport> = {}
     setThreadResolved: unavailable(),
     replyToThread: unavailable(),
     merge: unavailable(),
+    enableAutoMerge: unavailable(),
+    disableAutoMerge: unavailable(),
     ...overrides,
   };
 }

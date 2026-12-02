@@ -85,6 +85,8 @@ function mutationTransport(
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
     ...overrides,
   };
 }
