@@ -156,6 +156,13 @@ export interface PickerProps<T> {
   readonly hairlines?: boolean;
   /** Set false to mark the selected row by its fill alone, without the trailing check. Defaults to true. */
   readonly selectedCheck?: boolean;
+  /** Set false to mark the selected row by its trailing check alone, without the fill. Defaults to true. */
+  readonly selectedFill?: boolean;
+  /**
+   * Draws the search field as a 36px strip that spans a `p-1` panel and sits on a hairline, the way the pull request
+   * prototype's search popovers do. Defaults to false, the 32px field of Paper's picker.
+   */
+  readonly ruledSearch?: boolean;
   /** Ctrl/Cmd+1..9 pick the Nth selectable row, skipping disclosure rows; each such row shows its keycap. Defaults to false. */
   readonly numberedShortcuts?: boolean;
   /** A pane beside the list for the highlighted row. */
@@ -196,7 +203,7 @@ interface ListRow<T> {
  * `numberedShortcuts`, Ctrl/Cmd+1..9 pick the first nine selectable rows directly.
  */
 export function Picker<T>(props: PickerProps<T>) {
-  const { query, onQueryChange, searchPlaceholder = "Search", items, renderItem, selectedKey, hairlines = true, selectedCheck = true } = props;
+  const { query, onQueryChange, searchPlaceholder = "Search", items, renderItem, selectedKey, hairlines = true, selectedCheck = true, selectedFill = true } = props;
   const listId = useId();
   const rows = useMemo<ListRow<T>[]>(() => items.map((item) => ({ item, row: renderItem(item) })), [items, renderItem]);
   const shortcutRows = useShortcutRows(rows, props.numberedShortcuts === true);
@@ -316,6 +323,7 @@ export function Picker<T>(props: PickerProps<T>) {
       onNearEnd={loadMore}
       hairlines={hairlines}
       selectedCheck={selectedCheck}
+      selectedFill={selectedFill}
       fill={pickerListFill(props)}
       unmatched={props.unmatchedGroup === undefined ? undefined : { label: props.unmatchedGroup, query }}
     />
@@ -330,6 +338,7 @@ export function Picker<T>(props: PickerProps<T>) {
       expanded={hasRows}
       activeIndex={activeIndex}
       detail={props.detail}
+      ruled={props.ruledSearch === true}
       onKeyDown={handleKeyDown}
     />
   );
@@ -516,14 +525,15 @@ interface PickerSearchFieldProps {
   readonly activeIndex: number;
   /** Its hint, how to reach the pane, is read as the field's description. */
   readonly detail: Pick<PickerDetail<unknown>, "hint"> | undefined;
+  readonly ruled: boolean;
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }
 
-function PickerSearchField({ inputRef, listId, query, onQueryChange, placeholder, expanded, activeIndex, detail, onKeyDown }: PickerSearchFieldProps) {
+function PickerSearchField({ inputRef, listId, query, onQueryChange, placeholder, expanded, activeIndex, detail, ruled, onKeyDown }: PickerSearchFieldProps) {
   const hintId = `${listId}-detail-hint`;
   const hint = detail?.hint;
   return (
-    <div className="flex h-control-compact items-center gap-2 px-2">
+    <div className={cn("flex items-center gap-2", ruled ? "-mx-1 -mt-1 mb-1 h-9 border-b border-border px-3" : "h-control-compact px-2")}>
       <SearchIcon aria-hidden className="size-[1.4rem] shrink-0 text-muted" />
       {hint ? <span id={hintId} hidden>{hint}</span> : null}
       <input
@@ -539,7 +549,7 @@ function PickerSearchField({ inputRef, listId, query, onQueryChange, placeholder
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={onKeyDown}
-        className="min-w-0 flex-1 bg-transparent text-body-small text-ink outline-none placeholder:text-muted"
+        className={cn("min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-muted", ruled ? "text-compact" : "text-body-small")}
       />
     </div>
   );
@@ -833,6 +843,7 @@ interface PickerListProps<T> {
   readonly onNearEnd: () => void;
   readonly hairlines: boolean;
   readonly selectedCheck: boolean;
+  readonly selectedFill: boolean;
   /**
    * Instead of capping at five rows, fills its grid cell to match the detail pane ("pane"), or the frame's height
    * beside the rail ("frame").
@@ -856,7 +867,7 @@ const LIST_FILL_CLASS = {
 } as const;
 
 function PickerList<T>(props: PickerListProps<T>) {
-  const { listId, listKey, rows, shortcutRows, activeIndex, keyboardRow, selectedKey, onHighlight, onPick, onRunAction, onNearEnd, hairlines, selectedCheck, fill, unmatched } = props;
+  const { listId, listKey, rows, shortcutRows, activeIndex, keyboardRow, selectedKey, onHighlight, onPick, onRunAction, onNearEnd, hairlines, selectedCheck, selectedFill, fill, unmatched } = props;
   const listRef = useRef<HTMLUListElement>(null);
 
   const measure = useCallback(() => {
@@ -903,6 +914,7 @@ function PickerList<T>(props: PickerListProps<T>) {
             keyboard={keyboardRow && index === activeIndex}
             selected={entry.row.selected ?? entry.row.key === selectedKey}
             selectedCheck={selectedCheck}
+            selectedFill={selectedFill}
             onHighlight={() => onHighlight(index)}
             onPick={() => onPick(entry)}
             onRunAction={() => onRunAction(index)}
@@ -962,6 +974,7 @@ interface PickerOptionProps {
   readonly keyboard: boolean;
   readonly selected: boolean;
   readonly selectedCheck: boolean;
+  readonly selectedFill: boolean;
   readonly onHighlight: () => void;
   readonly onPick: () => void;
   readonly onRunAction: () => void;
@@ -1002,7 +1015,7 @@ function optionKeyShortcuts(digit: number | undefined, hasAction: boolean): stri
   return [pick, hasAction ? ROW_ACTION_SHORTCUT.aria : undefined].filter(Boolean).join(" ") || undefined;
 }
 
-function PickerOptionItem({ id, row, digit, active, keyboard, selected, selectedCheck, onHighlight, onPick, onRunAction, reason, ...triggerProps }: PickerOptionProps & { readonly reason: string | undefined }) {
+function PickerOptionItem({ id, row, digit, active, keyboard, selected, selectedCheck, selectedFill, onHighlight, onPick, onRunAction, reason, ...triggerProps }: PickerOptionProps & { readonly reason: string | undefined }) {
   const descriptions = optionDescriptions(id, row, reason, digit);
   return (
     <li
@@ -1022,7 +1035,8 @@ function PickerOptionItem({ id, row, digit, active, keyboard, selected, selected
       // Keeps focus in the search field so typing and arrow keys keep working after a click.
       onMouseDown={(event) => event.preventDefault()}
       className={cn(
-        "group/option relative flex shrink-0 snap-start cursor-pointer select-none items-center gap-2 rounded-sm px-2 text-body-small text-ink data-selected:bg-selected data-keyboard:outline-2 data-keyboard:-outline-offset-2 data-keyboard:outline-focus",
+        "group/option relative flex shrink-0 snap-start cursor-pointer select-none items-center gap-2 rounded-sm px-2 text-body-small text-ink data-keyboard:outline-2 data-keyboard:-outline-offset-2 data-keyboard:outline-focus",
+        selectedFill && "data-selected:bg-selected",
         row.description == null ? "h-8" : "min-h-8 py-1.5",
         row.disabled && "cursor-default opacity-50",
       )}

@@ -3,6 +3,7 @@ import { IconButton } from "@/components/ui/button";
 import { PICKER_PANEL_CLASS, Picker, type PickerRow, type PickerStatus } from "@/components/ui/picker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { matchesAllTokens, tokenizeSearch } from "@/lib/searchTokens";
+import { cn } from "@/lib/utils";
 import { PullRequestMutationError } from "./PullRequestMutationError";
 import { useCandidateLoad, type CandidateResult } from "./useCandidateLoad";
 import type { TargetMutations } from "./useTargetMutations";
@@ -82,7 +83,7 @@ export function PullRequestCandidateMenu<T>({
           </IconButton>
         }
       />
-      <PopoverContent align="start" side="bottom" sideOffset={4} className={PICKER_PANEL_CLASS}>
+      <PopoverContent align="start" side="bottom" sideOffset={4} className={cn(PICKER_PANEL_CLASS, "p-1")}>
         <Picker
           query={query}
           onQueryChange={setQuery}
@@ -103,6 +104,8 @@ export function PullRequestCandidateMenu<T>({
             ) : null
           }
           tall
+          selectedFill={false}
+          ruledSearch
           onSelect={onPick}
         />
       </PopoverContent>
