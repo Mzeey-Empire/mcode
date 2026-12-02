@@ -446,6 +446,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         url
         title
         body
+        bodyHTML
         state
         isDraft
         additions
