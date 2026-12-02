@@ -160,6 +160,8 @@ const transportDefaults: Partial<McodeTransport> = {
   getBranchPr: vi.fn().mockResolvedValue(null),
   cancelPullRequestOperation: vi.fn().mockResolvedValue({ ok: true, cancelled: false }),
   resolvePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "not_found", message: "The pull request was not found." } }),
+  mergePullRequestStack: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
+  readPullRequestStacks: vi.fn().mockResolvedValue({ ok: true, stacks: [] }),
   enableAutoMergePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   disableAutoMergePullRequest: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),
   requestPullRequestReview: vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "GitHub pull request data is unavailable." } }),

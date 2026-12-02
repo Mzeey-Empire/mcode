@@ -70,6 +70,7 @@ function mutationTransport(
     removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
+    mergeStack: unavailable,
     ...overrides,
   };
 }

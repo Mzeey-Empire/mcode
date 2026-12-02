@@ -1,4 +1,4 @@
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestMergeStackRequest, PullRequestMergeStackResult } from "@mcode/contracts/pull-requests";
 import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import { getTransport } from "./index";
 
@@ -31,6 +31,7 @@ export interface PullRequestMutationTransport {
   ): Promise<PullRequestSetThreadResolvedResult>;
   replyToThread(request: PullRequestReplyToThreadRequest): Promise<PullRequestReplyToThreadResult>;
   merge(request: PullRequestMergeRequest): Promise<PullRequestMergeResult>;
+  mergeStack(request: PullRequestMergeStackRequest): Promise<PullRequestMergeStackResult>;
   enableAutoMerge(
     request: PullRequestEnableAutoMergeRequest,
   ): Promise<PullRequestEnableAutoMergeResult>;
@@ -55,6 +56,7 @@ export function getPullRequestMutationTransport(): PullRequestMutationTransport 
     setThreadResolved: (request) => transport.setPullRequestThreadResolved(request),
     replyToThread: (request) => transport.replyToPullRequestThread(request),
     merge: (request) => transport.mergePullRequest(request),
+    mergeStack: (request) => transport.mergePullRequestStack(request),
     enableAutoMerge: (request) => transport.enableAutoMergePullRequest(request),
     disableAutoMerge: (request) => transport.disableAutoMergePullRequest(request),
     requestReview: (request) => transport.requestPullRequestReview(request),

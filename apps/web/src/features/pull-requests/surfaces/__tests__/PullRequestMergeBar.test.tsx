@@ -80,6 +80,13 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
       state: "merged",
       mergeCommit: null,
     })),
+    mergeStack: vi.fn().mockImplementation(async (request) => ({
+      ok: true,
+      effect: "mergeStack",
+      idempotencyKey: request.idempotencyKey,
+      outcome: "merged",
+      members: request.members,
+    })),
     enableAutoMerge: vi.fn().mockImplementation(async (request) => ({
       ok: true,
       effect: "enableAutoMerge",
