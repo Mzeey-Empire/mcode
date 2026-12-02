@@ -17,7 +17,14 @@ import {
   openUrlInPreview,
 } from "@/features/preview/navigation/open-url-in-preview";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
-import { destinationOf, isWebLink, linkKindOf, type LinkDestination, type LinkSettings } from "@/features/links/link-destinations";
+import {
+  destinationOf,
+  hasInAppBrowser,
+  isWebLink,
+  linkKindOf,
+  type LinkDestination,
+  type LinkSettings,
+} from "@/features/links/link-destinations";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
 import { openLink } from "@/features/links/open-link";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -104,19 +111,15 @@ const DESTINATION_PHRASE: Record<LinkDestination, string> = {
   system: "in the system browser",
 };
 
-/** Whether the desktop preview bridge is available. */
-function hasPreview(): boolean {
-  return !!window.desktopBridge?.preview;
-}
 
 /**
  * The tooltip for a link's Ctrl/Cmd+click, or null when it says nothing a person could not already see: in the
  * web app the in-app Browser and the system browser are both a new tab. A project file keeps its preview hint.
  */
 function modifiedClickHint(url: string, links: LinkSettings): string | null {
-  if (!isWebLink(url)) return hasPreview() ? previewHint : null;
+  if (!isWebLink(url)) return hasInAppBrowser() ? previewHint : null;
   const destination = destinationOf(linkKindOf(url), "modifiedClick", links);
-  if (destination !== "panel" && !hasPreview()) return null;
+  if (destination !== "panel" && !hasInAppBrowser()) return null;
   return `${MODIFIER_LABEL}+click to open ${DESTINATION_PHRASE[destination]}`;
 }
 
@@ -142,7 +145,7 @@ function handleLinkClick(e: React.MouseEvent | React.KeyboardEvent, url: string)
 
   const workspacePath = getActiveWorkspacePath();
 
-  if (isModifierClick(e) && hasPreview()) {
+  if (isModifierClick(e) && hasInAppBrowser()) {
     const threadId = useWorkspaceStore.getState().activeThreadId;
     if (threadId) {
       // No workspacePath: the preview scope resolves against the thread's own

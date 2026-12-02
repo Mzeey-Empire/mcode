@@ -8,6 +8,7 @@ import { useToastStore } from "@/stores/toastStore";
 import {
   clicksTo,
   destinationsOf,
+  hasInAppBrowser,
   isWebLink,
   linkKindOf,
   type LinkClickKind,
@@ -87,8 +88,7 @@ function copyLink(url: string): void {
  * already opens it there, then Copy link.
  */
 export function linkMenuItems(url: string, threadId: string | null | undefined, links: LinkSettings): ContextMenuItem[] {
-  const inAppBrowser = Boolean(window.desktopBridge?.preview);
-  const opens = menuDestinations(linkKindOf(url), links, inAppBrowser).map(
+  const opens = menuDestinations(linkKindOf(url), links, hasInAppBrowser()).map(
     ({ destination, label, clicks }): ContextMenuItem => ({
       label,
       icon: ICON[destination],

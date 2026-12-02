@@ -8,10 +8,12 @@ import type { Theme } from "@mcode/contracts/models/settings";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { SEARCH_HIT_CLASS, Setting, useSettingHit } from "../Setting";
-import { settingsPage } from "../setting-def";
+import { settingsGroup, settingsPage } from "../setting-def";
 import { settingsValue } from "../setting-value";
 import { SettingsGroup } from "../SettingsGroup";
 import { SettingsSelectPicker, type SettingsPickOption } from "../SettingsSelectPicker";
+import { hasInAppBrowser } from "@/features/links/link-destinations";
+import { linkChoiceRow } from "./LinkChoiceRow";
 import { ThemeTiles } from "./ThemeTiles";
 
 /** Empty `defaultEditor` selects tier-3 auto-resolution (the "Auto" option). */
@@ -101,6 +103,9 @@ function DefaultOpenInAppControl() {
   );
 }
 
+const PULL_REQUEST_LINKS = settingsGroup("Pull request links");
+const WEB_LINKS = settingsGroup("Other web links");
+
 /** Settings on the General page. */
 export const GENERAL = settingsPage("general", {
   theme: {
@@ -122,6 +127,37 @@ export const GENERAL = settingsPage("general", {
     synonyms: "open in editor vscode cursor ide external app explorer",
     value: settingsValue((s) => s.externalApps.defaultEditor, (defaultEditor) => ({ externalApps: { defaultEditor } })),
     Control: DefaultOpenInAppControl,
+  },
+  pullRequestClick: {
+    group: PULL_REQUEST_LINKS,
+    label: "Pull request link click",
+    synonyms: "links pull request pr click open right panel browser github tab",
+    value: settingsValue((s) => s.links.pullRequest.click, (click) => ({ links: { pullRequest: { click } } })),
+    Row: linkChoiceRow("pullRequest", "click"),
+  },
+  pullRequestModifiedClick: {
+    group: PULL_REQUEST_LINKS,
+    label: "Pull request link Ctrl/Cmd+click",
+    synonyms: "links pull request pr ctrl cmd command modifier click open right panel browser github tab",
+    value: settingsValue((s) => s.links.pullRequest.modifiedClick, (modifiedClick) => ({ links: { pullRequest: { modifiedClick } } })),
+    Row: linkChoiceRow("pullRequest", "modifiedClick"),
+  },
+  webClick: {
+    group: WEB_LINKS,
+    label: "Web link click",
+    synonyms: "links web url http click open browser system external tab",
+    value: settingsValue((s) => s.links.web.click, (click) => ({ links: { web: { click } } })),
+    // The web app has no in-app Browser to choose between, so its page says where every link opens instead.
+    exists: hasInAppBrowser,
+    Row: linkChoiceRow("web", "click"),
+  },
+  webModifiedClick: {
+    group: WEB_LINKS,
+    label: "Web link Ctrl/Cmd+click",
+    synonyms: "links web url http ctrl cmd command modifier click open browser system external tab",
+    value: settingsValue((s) => s.links.web.modifiedClick, (modifiedClick) => ({ links: { web: { modifiedClick } } })),
+    exists: hasInAppBrowser,
+    Row: linkChoiceRow("web", "modifiedClick"),
   },
 });
 
@@ -145,6 +181,17 @@ export function GeneralSection() {
       <SettingsGroup>
         <Setting def={GENERAL.notifications} />
         <Setting def={GENERAL.openIn} />
+      </SettingsGroup>
+      <SettingsGroup group={PULL_REQUEST_LINKS}>
+        <Setting def={GENERAL.pullRequestClick} />
+        <Setting def={GENERAL.pullRequestModifiedClick} />
+      </SettingsGroup>
+      <SettingsGroup group={WEB_LINKS}>
+        <Setting def={GENERAL.webClick} />
+        <Setting def={GENERAL.webModifiedClick} />
+        {hasInAppBrowser() ? null : (
+          <p className="min-h-13 px-4 py-4 text-body-small text-muted">Other web links open in a new browser tab.</p>
+        )}
       </SettingsGroup>
     </div>
   );

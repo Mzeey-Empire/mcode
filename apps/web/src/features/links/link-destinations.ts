@@ -22,6 +22,11 @@ export const PULL_REQUEST_DESTINATIONS: readonly LinkDestination[] = ["panel", "
 /** Every place any other web link can open, in the order menus list them. */
 export const WEB_DESTINATIONS: readonly LinkDestination[] = ["browser", "system"];
 
+/** Whether this client has an in-app Browser; the web app does not, so its "browser" is a new tab. */
+export function hasInAppBrowser(): boolean {
+  return Boolean(window.desktopBridge?.preview);
+}
+
 /** The places a link of this kind can open. */
 export function destinationsOf(kind: LinkKind): readonly LinkDestination[] {
   return kind === "pullRequest" ? PULL_REQUEST_DESTINATIONS : WEB_DESTINATIONS;
