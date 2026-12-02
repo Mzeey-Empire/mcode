@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Globe, Terminal, Files, Diff, FileText, Layers, Settings } from "lucide-react";
+import { Globe, Terminal, Files, Diff, FileText, GitPullRequest, Layers, Settings } from "lucide-react";
 import type { RightPanelTool } from "@/stores/diffStore";
 
 /**
@@ -40,6 +40,8 @@ export interface PanelTabType {
    * looks like the × on an item tab that ends the item.
    */
   readonly hideLabel?: string;
+  /** The rail shows no exit for this tool, because it anchors a group of item tabs and stays while any exist. */
+  readonly unclosable?: boolean;
 }
 
 /**
@@ -114,6 +116,18 @@ export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
     blurb: "Agents this thread delegated to",
     needsThread: true,
     commandId: "subagents.toggle",
+  },
+  {
+    id: "pull-requests",
+    label: "Pull requests",
+    icon: GitPullRequest,
+    blurb: "Pull requests linked to this thread",
+    needsThread: true,
+    // Links are pull requests of the project's repository, which a No project thread does not have.
+    projectOnly: true,
+    commandId: "pullRequests.toggle",
+    // The list is the group's anchor: only its PR tabs close, so the rail shows no exit for it.
+    unclosable: true,
   },
 ];
 
