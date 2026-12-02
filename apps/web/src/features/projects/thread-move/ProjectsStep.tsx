@@ -23,8 +23,8 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
   });
   return (
     <MoveStepFrame threadTitle={ctx.threadTitle} input={input} run={ctx.run} message={null}>
-      <CommandList className="max-h-80">
-        {shown.length === 0 && projects.length > 0 ? <EmptyNote>{`No projects match "${ctx.query.trim()}".`}</EmptyNote> : null}
+      <CommandList className="max-h-80 max-[560px]:max-h-[min(39.6rem,calc(100vh-30rem))]">
+        {shown.length === 0 && projects.length > 0 ? <EmptyNote>No project matches <span className="font-mono text-code-small font-medium">{ctx.query.trim()}</span></EmptyNote> : null}
         {shown.map((project) => (
           <MoveRow
             key={project.id}
@@ -36,11 +36,12 @@ export function ProjectsStep({ ctx }: { readonly ctx: MoveStepContext }) {
           />
         ))}
         {/* Pinned, so the way to make a project stays in reach however long the list is. */}
-        <CommandGroup className="sticky bottom-0 mt-1 border-t border-border bg-panel p-0 pt-1">
+        <CommandGroup className="sticky bottom-0 mt-1 border-t border-border bg-panel p-0 [&_[cmdk-group-items]]:pt-1">
           <MoveRow
             id={NEW_PROJECT_ROW}
             lead={<FolderPlus aria-hidden className="size-[1.4rem]" />}
             label="New project"
+            pinned
             chevron
             onSelect={() => ctx.open({ kind: "new" })}
           />

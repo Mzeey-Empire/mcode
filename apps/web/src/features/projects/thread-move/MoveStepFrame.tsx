@@ -37,10 +37,10 @@ export type FrameTrail =
  */
 function Trail({ trail }: { readonly trail: FrameTrail }) {
   const current = trail.current ? <span className="text-body-small font-medium text-ink">{trail.current}</span> : null;
-  if (!("onBack" in trail)) return <div data-view-part="lead" className="flex min-h-8 items-center px-2.5 pb-1">{current}</div>;
+  if (!("onBack" in trail)) return <div data-view-part="lead" className="flex min-h-8 items-center px-2.5 pb-1 max-[560px]:min-h-10">{current}</div>;
   return (
-    <div data-view-part="lead" className="flex min-h-8 items-center pr-1.5 pb-1 pl-1">
-      <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge" onClick={trail.onBack}>
+    <div data-view-part="lead" className="flex min-h-8 items-center pr-1.5 pb-1 pl-1 max-[560px]:min-h-10">
+      <Button type="button" variant="ghost" size="icon-inline-sm" aria-label="Back" className="rounded-badge max-[560px]:size-8" onClick={trail.onBack}>
         <ArrowLeft aria-hidden className="size-[1.4rem]" />
       </Button>
       <button
@@ -150,7 +150,7 @@ function StepBody({ threadTitle, input, trail, run, message, hints, footer, noti
  */
 export function MoveFooter({ left, divided = false, children }: { readonly left?: ReactNode; readonly divided?: boolean; readonly children: ReactNode }) {
   return (
-    <div data-slot="palette-footer" className={cn("flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5", divided && "mt-1 border-t border-border pt-2")}>
+    <div data-slot="palette-footer" className={cn("flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5 max-[560px]:min-h-14", divided && "mt-1 border-t border-border pt-2")}>
       <div className="flex min-w-0 items-center gap-2 text-body-small text-muted">
         <DetailsButton />
         {left}
@@ -219,7 +219,7 @@ function ClosedFrame({ threadTitle, run }: { readonly threadTitle: string; reado
         </div>
         <OutcomeBlock copy={run.copy} />
         <MoveFooter>
-          <Button ref={closeRef} type="button" variant="secondary" onClick={closeMoveThreadDialog}>Close</Button>
+          <Button ref={closeRef} type="button" variant="secondary" className="max-[560px]:h-10" onClick={closeMoveThreadDialog}>Close</Button>
         </MoveFooter>
       </div>
     </FailureDetails>

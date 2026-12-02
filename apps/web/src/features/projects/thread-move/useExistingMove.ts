@@ -27,7 +27,8 @@ export function useExistingMove(threadId: string): ExistingMove {
   const [destination, setDestination] = useState<string | null>(null);
 
   const move = async (projectId: string, target: MoveTarget): Promise<ExistingMoveFailure | null> => {
-    setDestination(useWorkspaceStore.getState().workspaces.find((workspace) => workspace.id === projectId)?.name ?? null);
+    const destinationName = useWorkspaceStore.getState().workspaces.find((workspace) => workspace.id === projectId)?.name ?? null;
+    setDestination(destinationName);
     setMoving(true);
     setFailure(null);
     let failed: ExistingMoveFailure;
@@ -39,7 +40,7 @@ export function useExistingMove(threadId: string): ExistingMove {
         setMoved(true);
         return null;
       }
-      failed = describeRefusal(result, target.kind === "new-worktree");
+      failed = describeRefusal(result, target.kind === "new-worktree", destinationName);
     } catch (error) {
       failed = describeException(error);
     }

@@ -130,6 +130,44 @@ describe("MoveThreadDialog confirm step", () => {
       expect(screen.getByRole("menuitemradio", { name: /Local/ })).toHaveAttribute("aria-checked", "true");
     });
 
+    describe("the Workspace menu and the Move button", () => {
+      const MENU = '[data-slot="dropdown-menu-content"]';
+      const rect = (left: number, top: number, size: number) => ({ left, top, right: left + size, bottom: top + size, width: size, height: size, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+
+      /** Lays the open menu over x 0 to 100 and Move at `moveLeft`, since jsdom does no layout. */
+      function placeMenuAndMove(moveLeft: number) {
+        vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+          return this.matches(MENU) ? rect(0, 0, 100) : rect(moveLeft, 0, 40);
+        });
+      }
+
+      afterEach(() => vi.restoreAllMocks());
+
+      it("fades Move out when the menu is over it", async () => {
+        placeMenuAndMove(50);
+        const user = await openConfirm();
+        const move = await moveButton();
+
+        await user.click(workspaceTrigger());
+
+        await waitFor(() => expect(move).toHaveStyle({ opacity: "0" }));
+      });
+
+      it("leaves Move alone when the menu clears it", async () => {
+        placeMenuAndMove(200);
+        const user = await openConfirm();
+        const move = await moveButton();
+
+        await user.click(workspaceTrigger());
+        await screen.findAllByRole("menuitemradio");
+        await act(async () => {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        });
+
+        expect(move).not.toHaveStyle({ opacity: "0" });
+      });
+    });
+
     it("sends a new worktree from the default branch once New worktree is chosen, and moves nothing before Move", async () => {
       const user = await openConfirm();
 

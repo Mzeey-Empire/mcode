@@ -65,7 +65,7 @@ export function DetailsButton() {
       <Button
         type="button"
         variant="ghost"
-        className="-ml-[9px] h-8 gap-1.5 px-2 text-muted hover:text-ink"
+        className="-ml-[9px] h-8 gap-1.5 px-2 text-muted hover:text-ink aria-expanded:bg-transparent max-[560px]:h-10"
         aria-expanded={details.open}
         aria-controls={details.rawId}
         onClick={details.toggle}

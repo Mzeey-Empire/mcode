@@ -90,10 +90,11 @@ function newProjectSteps(run: Extract<NewProjectRun, { kind: "moving" }>, locati
   // A move on the same drive has no copy, so until a checkpoint says there is one, the thread is all that moves.
   const stage = run.phase === null ? "before" : STAGE_OF_PHASE[run.phase];
   if (stage === "before") return [thread("running")];
-  if (stage === "after") return [{ id: "copy", label: "Copy files", state: "done" }, thread("running")];
-  // A move this dialog did not start does not know the Location, so the drive is not named.
+  // A move this dialog did not start does not know the Location, so the drive is not named. The name stays the same
+  // when the copy ends, so the line does not change under the user's eyes as it turns done.
   const drive = run.destination === null ? null : windowsDriveOf(location);
   const label = drive === null ? "Copy files" : `Copy files to ${drive}`;
+  if (stage === "after") return [{ id: "copy", label, state: "done" }, thread("running")];
   return [{ id: "copy", label, state: "running", percent: run.copy ? copiedPercent(run.copy) : 0 }, thread("todo")];
 }
 

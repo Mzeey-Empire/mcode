@@ -38,12 +38,21 @@ export function moveReady({ preflight }: Pick<MoveStepContext, "preflight">): bo
   return preflight.read.status === "ready";
 }
 
+/**
+ * What the confirm step adds to the composer's 28px triggers: the 1px border its Button draws, on the plain-text ones too so
+ * the three line up, and the 40px touch height on a narrow screen.
+ */
+export const MOVE_TRIGGER_CLASS = "border border-transparent max-[560px]:h-10";
+
+/** A touch-sized input row and back arrow on a narrow screen, where the shell's own row is the desktop size. */
+export const MOVE_INPUT_ROW_CLASS = "max-[560px]:h-11 max-[560px]:[&>button]:size-8";
+
 /** The input row every step shares: the back arrow, the lead, and the keys. A step adds its own placeholder and fields. */
 export function stepInput(
   ctx: Pick<MoveStepContext, "canBack" | "back" | "run">,
   own: Pick<PaletteInputProps, "placeholder" | "inputLabel" | "modeLabel" | "query" | "setQuery" | "onKeyDown"> & Partial<PaletteInputProps>,
 ): PaletteInputProps {
-  return { onBack: ctx.canBack ? ctx.back : undefined, ...own };
+  return { onBack: ctx.canBack ? ctx.back : undefined, className: MOVE_INPUT_ROW_CLASS, ...own };
 }
 
 /** Backspace on an empty filter steps back, as in the command palette. At the root there is no step to go back to. */

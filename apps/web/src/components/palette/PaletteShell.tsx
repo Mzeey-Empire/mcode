@@ -117,6 +117,8 @@ export interface PaletteInputProps {
   readonly chip?: PaletteChip;
   readonly readOnly?: boolean;
   readonly disabled?: boolean;
+  /** Classes for the row, for a host that sizes it, such as the move palette's taller touch row. */
+  readonly className?: string;
 }
 
 /** The palette's input row: lead or back arrow, optional crumbs, the input, and an optional chip, then the divider. */
@@ -134,6 +136,7 @@ export function PaletteInput({
   chip,
   readOnly,
   disabled,
+  className,
 }: PaletteInputProps) {
   const hasBack = onBack !== undefined;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -153,7 +156,7 @@ export function PaletteInput({
       <div
         data-slot="palette-input-wrapper"
         data-palette-mode={modeLabel}
-        className={cn("flex h-[3.4rem] shrink-0 items-center", hasBack ? "gap-1 px-1" : "gap-2 px-2.5")}
+        className={cn("flex h-[3.4rem] shrink-0 items-center", hasBack ? "gap-1 px-1" : "gap-2 px-2.5", className)}
       >
         {hasBack ? (
           <Button

@@ -17,9 +17,10 @@ const RING_CLASS = "absolute top-px left-px size-3.5 shrink-0 overflow-visible f
  * One node family: a 14px ring with a 1.5px stroke. The three states are stacked rings, and a step's state shows one,
  * so a change is a crossfade and not a re-render. Done adds a check and takes the muted ink, the running step carries
  * an ink arc over the ring's track, and a step not started is the bare track. Only the arc turns, as a layer of its
- * own, so a running step costs no repaint; reduced motion stops it.
+ * own, so a running step costs no repaint; reduced motion stops it. The folder check borrows the running ring, so
+ * one spinner serves the dialog.
  */
-function StepNode({ state }: { readonly state: RunStep["state"] }) {
+export function StepNode({ state }: { readonly state: RunStep["state"] }) {
   return (
     <span aria-hidden className="relative -mx-px my-0.5 flex size-4 items-center justify-center rounded-full bg-panel">
       <svg viewBox="0 0 14 14" className={cn(RING_CLASS, state === "todo" ? "opacity-100" : "opacity-0")}>

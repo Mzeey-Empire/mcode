@@ -100,6 +100,7 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
           <FieldLabel htmlFor={nameId}>Name</FieldLabel>
           <Input
             id={nameId}
+            className="max-[560px]:h-11"
             autoFocus
             autoComplete="off"
             spellCheck={false}

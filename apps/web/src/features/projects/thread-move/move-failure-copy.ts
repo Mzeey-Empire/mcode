@@ -81,11 +81,17 @@ function describeBusy(reason: Extract<ThreadMoveResult, { status: "busy" }>["rea
   }
 }
 
+/** The one place a lost connection is described, for a move into an existing project and into a new one. */
+function lostContactCopy(where: string): FailureCopy {
+  return { tone: "error", lead: { lead: "Lost contact during the move." }, sub: { lead: `If it finished, the thread is in ${where}. If not, it's still in No project. Check the sidebar once Mcode reconnects.` }, raw: null };
+}
+
 /**
  * The words for a request the server answered without moving the thread. `worktree` says the request asked for a
- * new worktree, which a failure the server did not explain may have come from.
+ * new worktree, which a failure the server did not explain may have come from. `destination` names the project the
+ * thread may already be in when the server could not confirm the move.
  */
-export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "moved" }>, worktree: boolean): ExistingMoveFailure {
+export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "moved" }>, worktree: boolean, destination: string | null): ExistingMoveFailure {
   switch (result.status) {
     case "busy":
       return describeBusy(result.reason);
@@ -94,7 +100,7 @@ export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "mov
     case "not-no-project":
       return settled(plain("This thread is no longer in No project.", "There is nothing to move."));
     case "unconfirmed":
-      return { copy: plain("Mcode could not confirm the move.", "Check the sidebar to see where the thread is.", result.error), retryable: false, closeOnly: true, pickBranch: false };
+      return { copy: lostContactCopy(destination ?? "that project"), retryable: false, closeOnly: true, pickBranch: false };
     case "failed":
       if (result.cause === "database-busy") return retryable(plain("Mcode's database was busy.", `${NOT_MOVED} Try again in a moment.`, result.error));
       return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Try again, or pick another branch." : "Try again in a moment."}`, result.error), worktree);
@@ -166,8 +172,7 @@ function rollbackPendingCopy({ folder, copyPath, error }: Extract<FailedRun, { k
  */
 export function describeRunFailure(run: FailedRun): FailureCopy {
   if (run.kind === "result-unknown") {
-    const where = run.destination ?? "the new project";
-    return { tone: "error", lead: { lead: "Lost contact during the move." }, sub: { lead: `If it finished, the thread is in ${where}. If not, it's still in No project. Check the sidebar once Mcode reconnects.` }, raw: null };
+    return lostContactCopy(run.destination ?? "the new project");
   }
   if (run.kind === "rollback-pending") return rollbackPendingCopy(run);
   if (run.cause.kind === "cancelled") return cancelledCopy(run);

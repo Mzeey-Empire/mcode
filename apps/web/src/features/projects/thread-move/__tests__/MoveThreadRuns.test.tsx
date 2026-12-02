@@ -148,8 +148,8 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
 
       await user.click(await moveButton());
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
-      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Lost contact during the move.");
+      expect(screen.getByText("If it finished, the thread is in alpha. If not, it's still in No project. Check the sidebar once Mcode reconnects.")).toBeVisible();
       expect(screen.queryByRole("button", { name: /^(Move|Try again)$/ })).toBeNull();
       expect(screen.getByRole("heading", { name: "Move to alpha" })).toBeVisible();
       // Close takes the focus the Move button had, so Enter closes instead of moving again.
@@ -207,7 +207,7 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       push(phaseFrame(4, "copied", 48));
 
       await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
-      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("Done: Copy files");
+      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("Done: Copy files to D:");
       expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("In progress: Move thread");
 
       push(endFrame(5, { status: "created", workspaceId: HIDDEN.id }));

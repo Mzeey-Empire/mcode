@@ -36,13 +36,13 @@ describe("moveRunOf", () => {
   });
 
   it("shows an existing-project failure when the new project has nothing to say", () => {
-    const failure = describeRefusal({ status: "failed", cause: "other", error: "boom" }, false);
+    const failure = describeRefusal({ status: "failed", cause: "other", error: "boom" }, false, null);
     expect(moveRunOf({ ...NO_EXISTING_MOVE, failure }, newProject(FORM_RUN, false))).toMatchObject({ kind: "failed", copy: failure.copy, closeOnly: false, pickBranch: false });
   });
 
   it("offers Pick branch only for a failure the server did not explain, of a move that asked for a new worktree", () => {
-    const unexplained = describeRefusal({ status: "failed", cause: "other", error: "boom" }, true);
-    const busy = describeRefusal({ status: "busy", reason: "running" }, true);
+    const unexplained = describeRefusal({ status: "failed", cause: "other", error: "boom" }, true, null);
+    const busy = describeRefusal({ status: "busy", reason: "running" }, true, null);
 
     expect(moveRunOf({ ...NO_EXISTING_MOVE, failure: unexplained }, newProject(FORM_RUN, false))).toMatchObject({ pickBranch: true });
     expect(moveRunOf({ ...NO_EXISTING_MOVE, failure: busy }, newProject(FORM_RUN, false))).toMatchObject({ pickBranch: false });
@@ -68,11 +68,11 @@ describe("the steps of a running move", () => {
       ["Move thread", "todo", undefined],
     ]);
     expect(at(moving("copied", { copiedBytes: 100, totalBytes: 100 }))).toEqual([
-      ["Copy files", "done", undefined],
+      ["Copy files to D:", "done", undefined],
       ["Move thread", "running", undefined],
     ]);
     expect(at(moving("published", { copiedBytes: 100, totalBytes: 100 }))).toEqual([
-      ["Copy files", "done", undefined],
+      ["Copy files to D:", "done", undefined],
       ["Move thread", "running", undefined],
     ]);
   });
@@ -88,6 +88,7 @@ describe("the steps of a running move", () => {
     const adopted: NewProjectRun = { kind: "moving", operationId: "op-1", revision: 1, phase: "copying", copy: { copiedBytes: 1, totalBytes: 2 }, destination: null };
 
     expect(stepsOf(moveRunOf(NO_EXISTING_MOVE, newProject(adopted, true)))[0]).toEqual(["Copy files", "running", 50]);
+    expect(stepsOf(moveRunOf(NO_EXISTING_MOVE, newProject({ ...adopted, phase: "copied" }, true)))[0]).toEqual(["Copy files", "done", undefined]);
   });
 
   it("offers Cancel only while the copy runs and the server still takes it", () => {

@@ -4,11 +4,12 @@ import { BrowseList, useBrowseFolders } from "@/components/palette/views/BrowseV
 import { Button } from "@/components/ui/button";
 import { ShortcutCombo } from "@/components/ui/shortcut-keys";
 import { isMac } from "@/lib/platform";
+import { cn } from "@/lib/utils";
 import { MoveActionButton } from "./MoveActionButton";
 import { FieldSentence, MoveFooter, MoveMessage, MoveStepFrame } from "./MoveStepFrame";
 import { browseStart } from "./browse-start";
 import { busyLine } from "./move-failure-copy";
-import { isConfirmShortcut, stepInput, type MoveStepContext } from "./move-step-context";
+import { MOVE_INPUT_ROW_CLASS, isConfirmShortcut, stepInput, type MoveStepContext } from "./move-step-context";
 import { alreadyExistsLine, type FieldText } from "./new-project-fields";
 
 /**
@@ -56,6 +57,8 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
     query: ctx.query,
     setQuery: ctx.setQuery,
     mono: true,
+    // A path row keeps its back arrow close to the path, as the glyph in front of a path is.
+    className: cn(MOVE_INPUT_ROW_CLASS, "gap-[0.3rem] pr-2.5 pl-1.25 max-[560px]:gap-0 max-[560px]:pl-px"),
     lead: <Folder aria-hidden className="size-[1.4rem] shrink-0 text-muted" />,
     onKeyDown: (event) => {
       if (isConfirmShortcut(event)) {
@@ -112,6 +115,7 @@ export function FoldersStep({ ctx }: { readonly ctx: MoveStepContext }) {
           filteredEntries={folders.filteredEntries}
           onSelect={folders.handleSelect}
           namesAnyFolder
+          roomy
         />
       ) : null}
     </MoveStepFrame>

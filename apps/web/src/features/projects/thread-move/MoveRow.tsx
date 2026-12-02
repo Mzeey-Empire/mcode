@@ -15,6 +15,8 @@ interface MoveRowProps {
   readonly metaFade?: "start";
   /** Shows a chevron, for a row that opens a step. */
   readonly chevron?: boolean;
+  /** Sets the name at weight 500 whether or not the row is highlighted, for the row that stands apart from a list. */
+  readonly pinned?: boolean;
   /** The id of the project the row's name glides into the heading as, once the row is picked. */
   readonly glideName?: string;
   readonly onSelect: () => void;
@@ -24,11 +26,13 @@ interface MoveRowProps {
  * One row of the move palette: a lead, a name that fades at the edge, optional muted words, and a chevron when the row
  * opens another step. The same row serves every list, so lead, name and chevron share one left and right edge.
  */
-export function MoveRow({ id, lead, label, meta, metaFade, chevron = false, glideName, onSelect }: MoveRowProps) {
+export function MoveRow({ id, lead, label, meta, metaFade, chevron = false, pinned = false, glideName, onSelect }: MoveRowProps) {
   return (
-    <CommandItem value={id} onSelect={onSelect} className="group/row gap-2 px-2 py-1.5 text-body-small">
+    // The shell tints a highlighted row by the hover fill for every palette; this one reads the selected fill, which the
+    // prototype's rows use, so the highlight stays visible against the panel. A touch screen gets a 44px row.
+    <CommandItem value={id} onSelect={onSelect} className="group/row gap-2 px-2 py-1.5 text-body-small aria-selected:bg-selected! max-[560px]:min-h-11">
       <span className="flex size-4 shrink-0 items-center justify-center text-muted group-aria-selected/row:text-ink">{lead}</span>
-      <span data-glide-name={glideName} className={cn("text-fade text-ink group-aria-selected/row:font-medium", metaFade && "max-w-[60%] shrink-0")}>{label}</span>
+      <span data-glide-name={glideName} className={cn("text-fade text-ink group-aria-selected/row:font-medium", pinned && "font-medium", metaFade && "max-w-[60%] shrink-0")}>{label}</span>
       {meta ? (
         <>
           {/* The literal space keeps the row's accessible name readable: flex gaps are not words. */}
@@ -38,12 +42,12 @@ export function MoveRow({ id, lead, label, meta, metaFade, chevron = false, glid
           </span>
         </>
       ) : <span className="ml-auto" />}
-      {chevron ? <ChevronRight aria-hidden className="size-[1.4rem] shrink-0 text-muted" /> : null}
+      {chevron ? <ChevronRight aria-hidden className="size-3 shrink-0 text-muted" /> : null}
     </CommandItem>
   );
 }
 
 /** The line a list shows when nothing matches. cmdk's own empty state never fires, because a pinned row is always there. */
 export function EmptyNote({ children }: { readonly children: ReactNode }) {
-  return <p className="px-2.5 py-6 text-center text-body-small text-muted">{children}</p>;
+  return <p role="status" className="block px-2 py-1.5 text-body-small font-medium text-ink">{children}</p>;
 }
