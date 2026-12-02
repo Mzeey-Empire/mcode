@@ -57,7 +57,19 @@ const githubDetailSchema = z.object({
     .nullable()
     .optional(),
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
+  mergeStateStatus: z
+    .enum(["CLEAN", "HAS_HOOKS", "UNSTABLE", "BLOCKED", "BEHIND", "DIRTY", "UNKNOWN"])
+    .optional()
+    .default("UNKNOWN"),
   viewerCanMergeAsAdmin: z.boolean().optional().default(false),
+  viewerCanEnableAutoMerge: z.boolean().optional().default(false),
+  viewerCanDisableAutoMerge: z.boolean().optional().default(false),
+  isMergeQueueEnabled: z.boolean().optional().default(false),
+  autoMergeRequest: z
+    .object({ mergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]) })
+    .nullable()
+    .optional()
+    .default(null),
   reviewDecision: z
     .enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"])
     .nullable(),
@@ -66,6 +78,12 @@ const githubDetailSchema = z.object({
     squashMergeAllowed: z.boolean(),
     rebaseMergeAllowed: z.boolean(),
     viewerDefaultMergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]),
+    viewerPermission: z
+      .enum(["READ", "TRIAGE", "WRITE", "MAINTAIN", "ADMIN"])
+      .nullable()
+      .optional()
+      .default(null),
+    autoMergeAllowed: z.boolean().optional().default(false),
   }),
   author: githubActorSchema.nullable(),
   headRefName: z.string().min(1).max(1_024),
@@ -328,6 +346,23 @@ function normalizeDetailMergeability(
   return mergeable === "CONFLICTING" ? "conflicting" : "unknown";
 }
 
+const WRITE_PERMISSIONS: ReadonlySet<string | null> = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
+/** What GitHub says about merging now, and what the viewer may do about it. */
+function normalizeDetailMergeState(node: GithubPullRequestDetailNode): NonNullable<PullRequestDetail["mergeState"]> {
+  return {
+    status: node.mergeStateStatus.toLowerCase() as NonNullable<PullRequestDetail["mergeState"]>["status"],
+    viewerCanMerge: WRITE_PERMISSIONS.has(node.repository.viewerPermission) || node.viewerCanMergeAsAdmin,
+    viewerCanEnableAutoMerge: node.viewerCanEnableAutoMerge,
+    viewerCanDisableAutoMerge: node.viewerCanDisableAutoMerge,
+    autoMergeAllowed: node.repository.autoMergeAllowed,
+    autoMerge: node.autoMergeRequest
+      ? { method: node.autoMergeRequest.mergeMethod.toLowerCase() as PullRequestMergeMethod }
+      : null,
+    queueRequired: node.isMergeQueueEnabled,
+  };
+}
+
 function normalizeDetailReviewDecision(
   reviewDecision: GithubPullRequestDetailNode["reviewDecision"],
 ): PullRequestDetail["reviewDecision"] {
@@ -384,6 +419,7 @@ function githubPullRequestDetailCandidate(
     mergeMethods,
     defaultMergeMethod: selectedMergeMethod,
     viewerCanBypassMergeRequirements: node.viewerCanMergeAsAdmin,
+    mergeState: normalizeDetailMergeState(node),
     reviewDecision: normalizeDetailReviewDecision(node.reviewDecision),
     reviewers: normalizeCurrentReviewers(node),
     checks: normalizeGithubChecksSummary(latestCommit.statusCheckRollup),

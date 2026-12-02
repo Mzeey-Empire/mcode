@@ -363,13 +363,20 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         mergedAt
         mergeCommit { oid url }
         mergeable
+        mergeStateStatus
         viewerCanMergeAsAdmin
+        viewerCanEnableAutoMerge
+        viewerCanDisableAutoMerge
+        isMergeQueueEnabled
+        autoMergeRequest { mergeMethod }
         reviewDecision
         repository {
           mergeCommitAllowed
           squashMergeAllowed
           rebaseMergeAllowed
           viewerDefaultMergeMethod
+          viewerPermission
+          autoMergeAllowed
         }
         author { ...PullRequestActorFields }
         headRefName
@@ -644,6 +651,7 @@ const githubMutationPreflightSchema = z.object({
       mergeCommitAllowed: z.boolean(),
       squashMergeAllowed: z.boolean(),
       rebaseMergeAllowed: z.boolean(),
+      autoMergeAllowed: z.boolean(),
       pullRequest: z
         .object({
           id: z.string().min(1).max(256),
@@ -659,6 +667,9 @@ const githubMutationPreflightSchema = z.object({
           viewerCanClose: z.boolean(),
           viewerCanReopen: z.boolean(),
           viewerCanMergeAsAdmin: z.boolean(),
+          viewerCanEnableAutoMerge: z.boolean(),
+          viewerCanDisableAutoMerge: z.boolean(),
+          isMergeQueueEnabled: z.boolean(),
           viewerDidAuthor: z.boolean(),
         })
         .nullable(),
@@ -732,6 +743,12 @@ const githubLifecycleMutationSchema = z.object({
     isDraft: z.boolean(),
   }),
 });
+const githubAutoMergeMutationSchema = z.object({
+  pullRequest: z.object({
+    id: z.string().min(1).max(256),
+    autoMergeRequest: z.object({ mergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]) }).nullable(),
+  }),
+});
 const githubMergeMutationSchema = z.object({
   pullRequest: z.object({
     id: z.string().min(1).max(256),
@@ -760,6 +777,7 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
       mergeCommitAllowed
       squashMergeAllowed
       rebaseMergeAllowed
+      autoMergeAllowed
       pullRequest(number: $number) {
         id
         number
@@ -774,6 +792,9 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
         viewerCanClose
         viewerCanReopen
         viewerCanMergeAsAdmin
+        viewerCanEnableAutoMerge
+        viewerCanDisableAutoMerge
+        isMergeQueueEnabled
         viewerDidAuthor
       }
     }
@@ -834,6 +855,16 @@ const GITHUB_CLOSE_MUTATION = `mutation ClosePullRequest($input: ClosePullReques
 }`;
 const GITHUB_REOPEN_MUTATION = `mutation ReopenPullRequest($input: ReopenPullRequestInput!) {
   reopenPullRequest(input: $input) { pullRequest { id state isDraft } }
+}`;
+const GITHUB_ENABLE_AUTO_MERGE_MUTATION = `mutation EnablePullRequestAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) {
+    pullRequest { id autoMergeRequest { mergeMethod } }
+  }
+}`;
+const GITHUB_DISABLE_AUTO_MERGE_MUTATION = `mutation DisablePullRequestAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+  disablePullRequestAutoMerge(input: $input) {
+    pullRequest { id autoMergeRequest { mergeMethod } }
+  }
 }`;
 const GITHUB_MERGE_MUTATION = `mutation MergePullRequest($input: MergePullRequestInput!) {
   mergePullRequest(input: $input) {
@@ -1859,6 +1890,10 @@ function githubMutationPreflightContract(
     viewerCanClose: pullRequest.viewerCanClose,
     viewerCanReopen: pullRequest.viewerCanReopen,
     viewerCanMergeAsAdmin: pullRequest.viewerCanMergeAsAdmin,
+    viewerCanEnableAutoMerge: pullRequest.viewerCanEnableAutoMerge,
+    viewerCanDisableAutoMerge: pullRequest.viewerCanDisableAutoMerge,
+    autoMergeAllowed: repository.autoMergeAllowed,
+    mergeQueueRequired: pullRequest.isMergeQueueEnabled,
     viewerDidAuthor: pullRequest.viewerDidAuthor,
     mergeability: githubMutationMergeability(pullRequest.mergeable),
     mergeStateStatus: pullRequest.mergeStateStatus.toLowerCase(),
@@ -2905,6 +2940,67 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return { providerNodeId: payload.comment.id, url, createdAt: payload.comment.createdAt };
+  }
+
+  /**
+   * Schedule a merge that GitHub performs once the required checks and reviews pass. GitHub's expected-head
+   * guard applies, so a push after the viewer looked cancels the schedule instead of merging new code.
+   */
+  async enableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    expectedHeadOid: string;
+    method: PullRequestMergeMethod;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestMergeMethod> {
+    const payload = await this.runMutationPayload(
+      GITHUB_ENABLE_AUTO_MERGE_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        expectedHeadOid: input.expectedHeadOid,
+        mergeMethod: githubMergeMethod(input.method),
+        clientMutationId: input.clientMutationId,
+      } },
+      "enablePullRequestAutoMerge",
+      githubAutoMergeMutationSchema,
+      input.signal,
+    );
+    const scheduled = payload.pullRequest.autoMergeRequest;
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || !scheduled) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return scheduled.mergeMethod.toLowerCase() as PullRequestMergeMethod;
+  }
+
+  /** Cancel a scheduled auto-merge. */
+  async disableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      GITHUB_DISABLE_AUTO_MERGE_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      "disablePullRequestAutoMerge",
+      githubAutoMergeMutationSchema,
+      input.signal,
+    );
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || payload.pullRequest.autoMergeRequest) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
   }
 
   /** Merge one pull request with GitHub's atomic expected-head guard. */
