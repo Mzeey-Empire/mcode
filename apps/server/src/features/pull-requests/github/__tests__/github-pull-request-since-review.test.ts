@@ -145,6 +145,16 @@ describe("GithubPullRequestClient Since your last review", () => {
   });
 
   it.each([
+    [299, 299],
+    [300, 300],
+    [301, 300],
+  ])("reports %i comparison files as %i, so the client can tell GitHub's cap was reached", async (listed, reported) => {
+    const run = runner(review(), comparison("ahead", 5, listed));
+
+    await expect(read(run)).resolves.toMatchObject({ baseline: { changedFiles: reported } });
+  });
+
+  it.each([
     ["an author", review({ viewerDidAuthor: true })],
     ["a viewer with no review", review({ viewerLatestReview: null })],
     [
