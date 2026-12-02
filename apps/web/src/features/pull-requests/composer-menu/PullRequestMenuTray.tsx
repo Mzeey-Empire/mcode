@@ -13,7 +13,7 @@ import type { PullRequestMenuItem, PullRequestMenuView } from "./pull-request-me
 const ROW_CLASS =
   "group/row relative flex h-8 w-full min-w-0 justify-start gap-2 overflow-hidden rounded-full border-0 pr-3 pl-2.5 text-left font-normal hover:bg-transparent [&_svg:not([class*='size-'])]:size-3.5";
 const NOTE_CLASS = "flex h-8 items-center gap-2 pr-3 pl-2.5 text-compact text-muted";
-const GROUP_LABEL_CLASS = "flex h-7 items-center pr-3 pl-2.5 text-caption text-muted";
+const GROUP_LABEL_CLASS = "flex h-7 items-center pr-3 pl-2.5 text-caption leading-5 text-muted";
 
 /** The query's first match in a title, in bold. Digits are a number prefix and highlight there instead. */
 function highlightTitle(title: string, query: string): ReactNode {
