@@ -603,10 +603,13 @@ describe("cross-drive project creation", () => {
     let cancelAccepted = false;
     let repeatedCancelAccepted = false;
     let partialSize = 0;
+    let asked = false;
     const { service, operationId } = await startCopy(f, {
       now: () => new Date(clock += 100),
       publishProgress(frame) {
-        if (frame.phase === "copying" && frame.copiedBytes === 1024 * 1024) {
+        // The small notes file may be copied before or after large.bin, since readdir order differs by file system.
+        if (!asked && frame.phase === "copying" && (frame.copiedBytes ?? 0) >= 1024 * 1024) {
+          asked = true;
           const staging = NodePath.join(f.parent, `.mcode-copy-${frame.operationId}`);
           partialSize = NodeFS.statSync(NodePath.join(staging, "large.bin")).size;
           cancelAccepted = service.cancel(frame.operationId);
