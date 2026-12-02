@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -22,6 +22,8 @@ type PullRequestMutationRequest =
   | PullRequestSetReadinessRequest
   | PullRequestCloseRequest
   | PullRequestReopenRequest
+  | PullRequestSetThreadResolvedRequest
+  | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest;
 type PullRequestMutationResult =
   | PullRequestPostCommentResult
@@ -29,8 +31,18 @@ type PullRequestMutationResult =
   | PullRequestSetReadinessResult
   | PullRequestCloseResult
   | PullRequestReopenResult
+  | PullRequestSetThreadResolvedResult
+  | PullRequestReplyToThreadResult
   | PullRequestMergeResult;
-type PullRequestMutationEffect = "comment" | "review" | "readiness" | "close" | "reopen" | "merge";
+type PullRequestMutationEffect =
+  | "comment"
+  | "review"
+  | "readiness"
+  | "close"
+  | "reopen"
+  | "threadResolution"
+  | "threadReply"
+  | "merge";
 
 interface PullRequestMutationServiceOptions {
   now?: () => number;
@@ -48,6 +60,14 @@ interface IdempotencyEntry {
 function requestFingerprint(request: PullRequestMutationRequest): string {
   const { idempotencyKey: _idempotencyKey, ...payload } = request;
   return NodeCrypto.createHash("sha256").update(JSON.stringify(payload)).digest("base64url");
+}
+
+/** The review threads a request acts on, so the preflight reads their current state and permissions. */
+function mutationThreadIds(request: PullRequestMutationRequest): string[] {
+  if ("drafts" in request) {
+    return request.drafts.flatMap((draft) => draft.kind === "reply" ? [draft.threadProviderNodeId] : []);
+  }
+  return "threadProviderNodeId" in request ? [request.threadProviderNodeId] : [];
 }
 
 function identityKey(identity: PullRequestIdentity): string {
@@ -379,6 +399,58 @@ export class PullRequestMutationService {
     }) as Promise<PullRequestReopenResult>;
   }
 
+  /** Resolve or unresolve one review thread of a pull request, per the viewer's GitHub permission. */
+  async setThreadResolved(
+    request: PullRequestSetThreadResolvedRequest,
+  ): Promise<PullRequestSetThreadResolvedResult> {
+    return this.runIdempotent("threadResolution", request, async (viewer, preflight, signal) => {
+      const policy = this.checkThreadResolutionPolicy(request, preflight);
+      if (policy) return policy;
+      try {
+        const thread = await this.client.setThreadResolved({
+          threadProviderNodeId: request.threadProviderNodeId,
+          resolved: request.resolved,
+          clientMutationId: `${request.idempotencyKey}:resolution`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return {
+          ok: true,
+          effect: "threadResolution",
+          idempotencyKey: request.idempotencyKey,
+          thread,
+        };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestSetThreadResolvedResult>;
+  }
+
+  /** Post one reply inside a review thread at once, outside any pending review. */
+  async replyToThread(request: PullRequestReplyToThreadRequest): Promise<PullRequestReplyToThreadResult> {
+    return this.runIdempotent("threadReply", request, async (viewer, preflight, signal) => {
+      const policy = this.checkThreadReplyPolicy(request, preflight);
+      if (policy) return policy;
+      try {
+        const comment = await this.client.replyToThread({
+          threadProviderNodeId: request.threadProviderNodeId,
+          body: request.body,
+          clientMutationId: `${request.idempotencyKey}:reply`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return {
+          ok: true,
+          effect: "threadReply",
+          idempotencyKey: request.idempotencyKey,
+          comment,
+        };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestReplyToThreadResult>;
+  }
+
   /** Merge one user-confirmed pull request through an atomic expected-head guard. */
   async merge(request: PullRequestMergeRequest): Promise<PullRequestMergeResult> {
     return this.runIdempotent("merge", request, async (viewer, preflight, signal) => {
@@ -485,10 +557,7 @@ export class PullRequestMutationService {
       preflight = await this.client.preflightMutation({
         viewer,
         identity: request.identity,
-        replyThreadIds: "drafts" in request
-          ? request.drafts.flatMap((draft) =>
-              draft.kind === "reply" ? [draft.threadProviderNodeId] : [])
-          : [],
+        replyThreadIds: mutationThreadIds(request),
         signal,
       });
     } catch (error) {
@@ -573,6 +642,66 @@ export class PullRequestMutationService {
       }
     }
     return null;
+  }
+
+  private checkThreadResolutionPolicy(
+    request: PullRequestSetThreadResolvedRequest,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult | null {
+    const thread = this.findOwnThread(request.threadProviderNodeId, preflight);
+    if (!thread) {
+      return conflict(
+        "state_changed",
+        "The review thread no longer belongs to this pull request.",
+        preflight.snapshot,
+      );
+    }
+    if (thread.isResolved === request.resolved) {
+      return conflict(
+        "state_changed",
+        request.resolved ? "The review thread is already resolved." : "The review thread is already unresolved.",
+        preflight.snapshot,
+      );
+    }
+    const allowed = request.resolved ? thread.viewerCanResolve : thread.viewerCanUnresolve;
+    return allowed
+      ? null
+      : conflict(
+        "permission_changed",
+        "GitHub no longer permits this viewer to change the review thread.",
+        preflight.snapshot,
+      );
+  }
+
+  private checkThreadReplyPolicy(
+    request: PullRequestReplyToThreadRequest,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult | null {
+    const thread = this.findOwnThread(request.threadProviderNodeId, preflight);
+    if (!thread) {
+      return conflict(
+        "state_changed",
+        "The review thread no longer belongs to this pull request.",
+        preflight.snapshot,
+      );
+    }
+    if (!thread.viewerCanReply) {
+      return conflict(
+        "permission_changed",
+        "GitHub no longer permits a reply to this review thread.",
+        preflight.snapshot,
+      );
+    }
+    return this.checkCommentPolicy(preflight);
+  }
+
+  private findOwnThread(
+    threadProviderNodeId: string,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestRemoteMutationPreflight["replyThreads"][number] | undefined {
+    return preflight.replyThreads.find((thread) =>
+      thread.providerNodeId === threadProviderNodeId
+      && thread.pullRequestProviderNodeId === preflight.snapshot.providerNodeId);
   }
 
   private checkReadinessPolicy(

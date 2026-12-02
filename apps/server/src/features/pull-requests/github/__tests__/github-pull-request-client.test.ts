@@ -8,7 +8,7 @@ import * as NodePath from "node:path";
 import { GithubService } from "../github-service.js";
 import { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
 import { RealGitExecutor } from "../../../projects/git/execution/real-git-executor.js";
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, type PullRequestIdentity } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, type PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import type { PullRequestRemoteListRequest, PullRequestViewerContext } from "../pull-request-remote.js";
 import {
   GithubPullRequestClient,
@@ -514,7 +514,10 @@ describe("GithubPullRequestClient", () => {
           replyNodes: [{
             id: "PRRT_thread",
             isOutdated: false,
+            isResolved: true,
             viewerCanReply: true,
+            viewerCanResolve: false,
+            viewerCanUnresolve: true,
             pullRequest: { id: "PR_node" },
           }],
         },
@@ -536,7 +539,13 @@ describe("GithubPullRequestClient", () => {
       viewerPermission: "write",
       allowedMergeMethods: ["merge", "squash"],
       snapshot: { providerNodeId: "PR_node", state: "open", readiness: "ready" },
-      replyThreads: [{ providerNodeId: "PRRT_thread", viewerCanReply: true }],
+      replyThreads: [{
+        providerNodeId: "PRRT_thread",
+        viewerCanReply: true,
+        isResolved: true,
+        viewerCanResolve: false,
+        viewerCanUnresolve: true,
+      }],
     });
     expect(run.mock.calls[0][0]).toEqual(["api", "graphql", "--input", "-"]);
     expect(JSON.parse(run.mock.calls[0][1].stdin ?? "{}").variables.replyThreadIds)
@@ -674,6 +683,94 @@ describe("GithubPullRequestClient", () => {
     expect(await new GithubPullRequestClient({ run: respond("OPEN") }).reopen(input)).toBe("open");
     await expect(new GithubPullRequestClient({ run: respond("CLOSED") }).reopen(input)).rejects.toMatchObject({
       outcome: "unknown",
+    });
+  });
+
+  describe("review thread writes", () => {
+    const base = {
+      threadProviderNodeId: "PRRT_thread",
+      clientMutationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+    };
+    const respondWith = (data: unknown) => vi.fn(async (args: readonly string[], options: { stdin?: string }) => {
+      expect(args).toEqual(["api", "graphql", "--input", "-"]);
+      return { stdout: JSON.stringify({ data }), stderr: "", receivedInput: options.stdin };
+    });
+    const sentQuery = (run: ReturnType<typeof respondWith>) =>
+      JSON.parse(run.mock.calls[0][1].stdin ?? "{}") as { query: string; variables: { input: Record<string, unknown> } };
+
+    it("resolves a thread through resolveReviewThread and reports who resolved it", async () => {
+      const run = respondWith({
+        resolveReviewThread: { thread: { id: "PRRT_thread", isResolved: true, resolvedBy: actor("U_viewer", "viewer") } },
+      });
+
+      const result = await new GithubPullRequestClient({ run }).setThreadResolved({ ...base, resolved: true });
+
+      expect(result).toMatchObject({ providerNodeId: "PRRT_thread", isResolved: true, resolvedBy: { login: "viewer" } });
+      expect(sentQuery(run).query).toContain("resolveReviewThread");
+      expect(sentQuery(run).variables.input).toEqual({
+        threadId: "PRRT_thread",
+        clientMutationId: base.clientMutationId,
+      });
+    });
+
+    it("unresolves a thread through unresolveReviewThread with no resolver", async () => {
+      const run = respondWith({
+        unresolveReviewThread: { thread: { id: "PRRT_thread", isResolved: false, resolvedBy: null } },
+      });
+
+      const result = await new GithubPullRequestClient({ run }).setThreadResolved({ ...base, resolved: false });
+
+      expect(result).toMatchObject({ isResolved: false, resolvedBy: null });
+      expect(sentQuery(run).query).toContain("unresolveReviewThread");
+    });
+
+    it("treats a receipt that disagrees with the request as an unknown outcome", async () => {
+      const wrongState = respondWith({
+        resolveReviewThread: { thread: { id: "PRRT_thread", isResolved: false, resolvedBy: null } },
+      });
+      const wrongThread = respondWith({
+        resolveReviewThread: { thread: { id: "PRRT_other", isResolved: true, resolvedBy: actor() } },
+      });
+
+      for (const run of [wrongState, wrongThread]) {
+        await expect(new GithubPullRequestClient({ run }).setThreadResolved({ ...base, resolved: true }))
+          .rejects.toMatchObject({ outcome: "unknown" });
+      }
+    });
+
+    it("replies at once, keeps the body out of argv, and omits any pending review", async () => {
+      const body = "Do not expose this reply in argv.";
+      const run = respondWith({
+        addPullRequestReviewThreadReply: { comment: {
+          id: "PRRC_reply",
+          url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r2",
+          createdAt: "2026-07-12T12:00:00.000Z",
+        } },
+      });
+
+      const result = await new GithubPullRequestClient({ run }).replyToThread({ ...base, body });
+
+      expect(result).toEqual({
+        providerNodeId: "PRRC_reply",
+        url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r2",
+        createdAt: "2026-07-12T12:00:00.000Z",
+      });
+      expect(run.mock.calls[0][0].join(" ")).not.toContain(body);
+      expect(sentQuery(run).variables.input).toEqual({
+        pullRequestReviewThreadId: "PRRT_thread",
+        body,
+        clientMutationId: base.clientMutationId,
+      });
+    });
+
+    it("treats a reply receipt without a usable URL as an unknown outcome", async () => {
+      const run = respondWith({
+        addPullRequestReviewThreadReply: { comment: { id: "PRRC_reply", url: "javascript:alert(1)", createdAt: "2026-07-12T12:00:00.000Z" } },
+      });
+
+      await expect(new GithubPullRequestClient({ run }).replyToThread({ ...base, body: "Hi" }))
+        .rejects.toMatchObject({ outcome: "unknown" });
     });
   });
 
@@ -1483,6 +1580,88 @@ describe("GithubPullRequestClient", () => {
     expect(thread?.kind === "review_thread" && thread.comments[0]?.body).toHaveLength(
       PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH,
     );
+  });
+
+  it("carries rendered comment HTML, the resolver, and the viewer's thread permissions", async () => {
+    const html = '<p>See <img src="https://private-user-images.githubusercontent.com/1/a.png?jwt=x"></p>';
+    const comment = (id: string, bodyHTML: string | null, body = "See the image.") => ({
+      id,
+      author: actor("U_reviewer", "reviewer"),
+      body,
+      bodyHTML,
+      createdAt: "2026-07-11T11:10:00.000Z",
+      updatedAt: "2026-07-11T11:11:00.000Z",
+      url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r1",
+      commit: { oid: "c".repeat(40) },
+      originalCommit: { oid: "d".repeat(40) },
+    });
+    const run = vi.fn(async (_args: readonly string[]) => ({
+      stdout: JSON.stringify({ data: { repositoryNode: repositoryNode({
+        number: 42,
+        headRefOid: "a".repeat(40),
+        updatedAt: "2026-07-11T12:00:00.000Z",
+        issueComments: {
+          nodes: [{
+            id: "IC_1",
+            author: actor(),
+            body: "Top-level.",
+            bodyHTML: html,
+            createdAt: "2026-07-11T11:00:00.000Z",
+            updatedAt: "2026-07-11T11:00:00.000Z",
+            url: "https://github.com/Mzeey-Empire/mcode/pull/42#issuecomment-1",
+          }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+        reviewThreads: {
+          nodes: [{
+            id: "RT_1",
+            path: "apps/web/src/App.tsx",
+            line: 20,
+            startLine: null,
+            diffSide: "RIGHT",
+            startDiffSide: null,
+            originalLine: 20,
+            originalStartLine: null,
+            subjectType: "LINE",
+            isResolved: true,
+            isOutdated: false,
+            resolvedBy: actor("U_viewer", "viewer"),
+            viewerCanResolve: false,
+            viewerCanUnresolve: true,
+            viewerCanReply: true,
+            comments: { totalCount: 2, nodes: [
+              comment("RC_1", html),
+              comment("RC_2", "<p>" + "x".repeat(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH) + "</p>"),
+            ] },
+          }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      }) } }),
+      stderr: "",
+    }));
+
+    const result = await new GithubPullRequestClient({ run }).listComments({
+      viewer: viewer(),
+      identity: identity(),
+      limit: 30,
+      cursors: {},
+      signal: new AbortController().signal,
+    });
+
+    const issue = result.items.find((item) => item.kind === "issue_comment");
+    const thread = result.items.find((item) => item.kind === "review_thread");
+    expect(issue).toMatchObject({ bodyHtml: html });
+    expect(thread).toMatchObject({
+      isResolved: true,
+      resolvedBy: { login: "viewer" },
+      viewerCanResolve: false,
+      viewerCanUnresolve: true,
+      viewerCanReply: true,
+    });
+    const comments = thread?.kind === "review_thread" ? thread.comments : [];
+    expect(comments[0]?.bodyHtml).toBe(html);
+    // An over-long rendering is dropped so the client falls back to the Markdown source.
+    expect(comments[1]?.bodyHtml).toBeNull();
   });
 
   it("sorts conversation timestamps by instant and ties by provider ID", async () => {
