@@ -4,6 +4,7 @@ import {
   CancelProjectMoveInputSchema, CancelProjectMoveResultSchema,
   WorkspaceMoveFrameSchema, WorkspaceMoveStatusInputSchema,
 } from "./workspace-move.js";
+import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestLinkResultSchema, ThreadPullRequestUnlinkParamsSchema, ThreadPullRequestUnlinkResultSchema } from "../thread-pull-request-links.js";
 import { HandoffAuditMetadataSchema } from "../handoff.js";
 import { BuildStageSchema } from "../build-stage.js";
 import { GitSearchCommitsParamsSchema, GitSearchCommitsResultSchema } from "../git.js";
@@ -1432,6 +1433,14 @@ export const WS_METHODS = lazySchema(() => ({
       threadId: z.string().optional(),
     }),
     result: z.void(),
+  },
+  "thread.pullRequest.link": {
+    params: ThreadPullRequestLinkParamsSchema(),
+    result: ThreadPullRequestLinkResultSchema(),
+  },
+  "thread.pullRequest.unlink": {
+    params: ThreadPullRequestUnlinkParamsSchema(),
+    result: ThreadPullRequestUnlinkResultSchema(),
   },
   "github.branchPr": {
     params: z.object({ branch: z.string(), cwd: z.string() }),

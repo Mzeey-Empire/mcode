@@ -3,6 +3,8 @@ import type { Thread } from "@mcode/contracts/models/thread";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import type { WsMethodName } from "@mcode/contracts/ws/methods";
 import type { PullRequestTargetsListParams } from "@mcode/contracts/github";
+import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestUnlinkParamsSchema } from "@mcode/contracts/thread-pull-request-links";
+import type { PullRequestLinkService } from "../links/pull-request-link-service.js";
 import { validateBranchName } from "@mcode/shared";
 import type { WebSocket } from "ws";
 import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
@@ -21,6 +23,8 @@ import type { ReviewWorktreeService } from "../reviews/review-worktree-service.j
 import type { CiWatcherService, WatchEntry } from "../status/ci-watcher.js";
 
 type GithubPullRequestMethod =
+  | "thread.pullRequest.link"
+  | "thread.pullRequest.unlink"
   | "github.branchPr"
   | "github.pullRequestTargets.list"
   | "github.checkStatus"
@@ -83,6 +87,8 @@ type PullRequestOperationHandler = (
 const DEFAULT_PULL_REQUEST_CONNECTION = {};
 
 const githubPullRequestMethods: Record<GithubPullRequestMethod, true> = {
+  "thread.pullRequest.link": true,
+  "thread.pullRequest.unlink": true,
   "github.branchPr": true,
   "github.pullRequestTargets.list": true,
   "github.checkStatus": true,
@@ -136,6 +142,7 @@ const pullRequestOperationHandlers = {
 
 /** Defines the services required to route validated pull-request RPC calls. */
 export interface PullRequestRouterDeps {
+  pullRequestLinkService: PullRequestLinkService;
   pullRequestLinkFunnel: PullRequestLinkFunnel;
   githubService: GithubService;
   pullRequestService: PullRequestService;
@@ -164,16 +171,20 @@ export async function routePullRequestRpc(
   deps: PullRequestRouterDeps,
   client: WebSocket | undefined,
 ): Promise<unknown> {
-  if (!isPullRequestRpcMethod(method)) {
-    throw new Error(`Unsupported pull request method: ${method}`);
-  }
-
   const connection = client ?? DEFAULT_PULL_REQUEST_CONNECTION;
   if (isPullRequestOperationMethod(method)) {
     return pullRequestOperationHandlers[method](deps, params, connection);
   }
 
   switch (method) {
+    case "thread.pullRequest.link": {
+      const request = ThreadPullRequestLinkParamsSchema().parse(params);
+      return deps.pullRequestLinkService.link(request.threadId, request.url, "manual");
+    }
+    case "thread.pullRequest.unlink": {
+      const request = ThreadPullRequestUnlinkParamsSchema().parse(params);
+      return deps.pullRequestLinkService.unlink(request.threadId, { number: request.number });
+    }
     case "github.branchPr": {
       const request = githubParams<GithubBranchPrParams>(params);
       return deps.githubService.getBranchPr(request.branch, request.cwd);
@@ -195,7 +206,7 @@ export async function routePullRequestRpc(
   }
 }
 
-function isPullRequestOperationMethod(method: PullRequestRpcMethod): method is PullRequestOperationMethod {
+function isPullRequestOperationMethod(method: WsMethodName): method is PullRequestOperationMethod {
   return Object.hasOwn(pullRequestOperationHandlers, method);
 }
 
