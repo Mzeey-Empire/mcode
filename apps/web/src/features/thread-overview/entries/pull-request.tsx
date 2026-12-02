@@ -22,10 +22,15 @@ import {
   type ThreadPullRequest,
   type ThreadPullRequestState,
 } from "@mcode/contracts/models/thread-pull-request";
-import { GitPullRequest, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
-import { OverviewRowIcon } from "@/features/thread-overview/overview-row";
+import { PullRequestStateIcon } from "@/features/pull-requests/tokens/PullRequestStateIcon";
+import {
+  OVERVIEW_ROW_CLASS,
+  OVERVIEW_SPLIT_MAIN_CLASS,
+  OverviewRowIcon,
+} from "@/features/thread-overview/overview-row";
 
 /** Shared ThreadOverviewPr used by the overview entries. */
 export type ThreadOverviewPr = { number: number; url: string; state: string } | null;
@@ -75,6 +80,19 @@ function LineChecksButton({
   );
 }
 
+/** The line's state glyph, number and title; the title is read aloud but hidden when only the number is known. */
+function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: string }) {
+  return (
+    <>
+      <OverviewRowIcon>
+        <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />
+      </OverviewRowIcon>
+      <span className="shrink-0 font-mono text-caption font-normal tabular-nums text-muted">#{entry.number}</span>
+      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && "sr-only")}>{name}</span>
+    </>
+  );
+}
+
 function PullRequestLine({
   entry,
   threadId,
@@ -97,19 +115,11 @@ function PullRequestLine({
   const { url, title, number } = entry;
   const { onContextMenu, menu } = useLinkContextMenu(url, threadId);
   const name = title?.trim() || `PR #${number}`;
-  const label = (
-    <>
-      <OverviewRowIcon>
-        <GitPullRequest />
-      </OverviewRowIcon>
-      <span className="shrink-0 font-mono text-caption tabular-nums text-muted">#{number}</span>
-      <span className={cn("text-fade min-w-0 flex-1", !title?.trim() && "sr-only")}>{name}</span>
-    </>
-  );
+  const label = <PullRequestLineLabel entry={entry} name={name} />;
   const actionProps = {
     "data-testid": "workspace-menu-open-pr",
     "aria-label": `Open pull request, ${name}`,
-    className: "min-w-0 flex-1 justify-start gap-2 px-3 text-body-small",
+    className: cn(OVERVIEW_ROW_CLASS, "min-w-0 flex-1 justify-start font-medium", withCreateMenu && OVERVIEW_SPLIT_MAIN_CLASS),
   } as const;
   const open = (event?: MouseEvent) => {
     if (url) onOpenPr(url, event);
@@ -120,7 +130,7 @@ function PullRequestLine({
       {withCreateMenu ? (
         <SplitButton
           variant="ghost"
-          size="default"
+          size="compact"
           className="min-w-0 flex-1"
           menuLabel="More pull request actions"
           menuBeside="left"
@@ -136,7 +146,7 @@ function PullRequestLine({
         <Button
           type="button"
           variant="ghost"
-          size="default"
+          size="compact"
           disabled={!url}
           onClick={open}
           {...actionProps}
