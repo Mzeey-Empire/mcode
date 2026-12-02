@@ -922,6 +922,24 @@ function stateQualifier(states: readonly PullRequestState[]): string {
   return "(is:open OR is:merged)";
 }
 
+function targetQueryVariables(request: RepositoryPullRequestTargetsRequest): GithubGraphqlVariables {
+  const query = request.query?.trim();
+  const paging = { first: request.limit ?? 30, after: request.cursor ?? null };
+  const states = request.states ?? ["open"];
+  if (query) {
+    return {
+      ...paging,
+      query: [`repo:${request.owner}/${request.name}`, "is:pr", stateQualifier(states), query].filter(Boolean).join(" "),
+    };
+  }
+  return {
+    ...paging,
+    owner: request.owner,
+    name: request.name,
+    states: states.map((state) => state.toUpperCase()),
+  };
+}
+
 function bucketField(bucket: PullRequestRemoteBucket): string {
   return `${bucket}: search(
       query: $${bucket}Query
@@ -1196,11 +1214,15 @@ function parseViewerTeamNodeIds(
   );
 }
 
-type GithubGraphqlVariables = Readonly<Record<string, string | number | boolean | null>>;
+type GithubGraphqlVariables = Readonly<Record<string, string | number | boolean | null | readonly string[]>>;
 
 function graphqlArgs(query: string, variables: GithubGraphqlVariables): string[] {
   const args = ["api", "graphql", "-i", "-f", `query=${query}`];
   for (const [name, value] of Object.entries(variables)) {
+    if (Array.isArray(value)) {
+      for (const item of value) args.push("-f", `${name}[]=${item}`);
+      continue;
+    }
     args.push(
       typeof value === "string" ? "-f" : "-F",
       `${name}=${value === null ? "null" : String(value)}`,
@@ -1930,16 +1952,13 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
   ) {}
 
-  /** List one repository's open PR targets with GitHub totals and continuation cursors. */
+  /** List one repository's PR targets with GitHub totals and continuation cursors. */
   async listRepositoryOpenPullRequests(request: RepositoryPullRequestTargetsRequest) {
     const query = request.query?.trim();
     const exact = await this.getExactPullRequestTarget(request);
-    const variables: GithubGraphqlVariables = query
-      ? { query: `repo:${request.owner}/${request.name} is:pr is:open ${query}`, first: request.limit ?? 30, after: request.cursor ?? null }
-      : { owner: request.owner, name: request.name, first: request.limit ?? 30, after: request.cursor ?? null };
     const data = await this.runGraphql(
       query ? searchPullRequestTargetsQuery : repositoryPullRequestTargetsQuery,
-      variables, request.signal,
+      targetQueryVariables(request), request.signal,
     );
     try {
       const page = parsePullRequestTargetPage(data, Boolean(query));
@@ -1962,7 +1981,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       const data = await this.runGraphql(exactPullRequestTargetQuery, {
         owner: request.owner, name: request.name, number,
       }, request.signal);
-      return parseExactPullRequestTarget(data);
+      return parseExactPullRequestTarget(data, request.states);
     } catch (error) {
       if (error instanceof GithubPullRequestClientError && error.code === "not_found") return null;
       if (error instanceof z.ZodError) {

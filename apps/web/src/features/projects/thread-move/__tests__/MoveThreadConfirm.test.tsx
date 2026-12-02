@@ -32,7 +32,7 @@ function ref(shortName: string, overrides: Partial<GitRef> = {}): GitRef {
 }
 
 function pullRequest(number: number, title: string, headRefName: string): PullRequestTarget {
-  return { number, title, headRefName, author: "octo", isCrossRepository: false, url: `https://github.com/acme/app/pull/${number}` };
+  return { number, title, headRefName, author: "octo", isCrossRepository: false, state: "open", url: `https://github.com/acme/app/pull/${number}` };
 }
 
 function pageOf<T>(items: readonly T[]) {

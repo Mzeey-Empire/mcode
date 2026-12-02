@@ -272,12 +272,13 @@ export class GithubService {
     });
   }
 
-  /** Page open PR targets using the normalized origin identity. */
+  /** Page PR targets in the requested repository, defaulting to origin. */
   async listPullRequestTargets(params: PullRequestTargetsListParams): Promise<PullRequestTargetsListResult> {
     const workspace = this.workspaceRepo.findById(params.workspaceId);
     if (!workspace) throw new Error(`Workspace not found: ${params.workspaceId}`);
-    const remote = await this.gitRepository.getRemoteUrl(workspace.path);
-    const identity = githubOriginIdentity(remote.webUrl);
+    const identity = params.repository
+      ? githubOriginIdentity(`https://github.com/${params.repository}`)
+      : githubOriginIdentity((await this.gitRepository.getRemoteUrl(workspace.path)).webUrl);
     if (!identity) {
       return { ok: false, error: { code: "remote_not_github", message: "The origin remote is not a GitHub repository." } };
     }

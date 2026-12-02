@@ -5,7 +5,7 @@ describe("github.pullRequestTargets.list", () => {
     const method = WS_METHODS()["github.pullRequestTargets.list"];
     const page = { ok: true, total: 42, nextCursor: "github-cursor", items: [{
       number: 12, title: "Fix navigation", headRefName: "fix/navigation", author: null,
-      isCrossRepository: true, url: "https://github.com/owner/repo/pull/12",
+      isCrossRepository: true, url: "https://github.com/owner/repo/pull/12", state: "draft",
     }] };
     expect(method.result.parse(page)).toEqual(page);
     expect(method.params.parse({ workspaceId: "project", query: "  navigation " })).toEqual({
@@ -13,6 +13,19 @@ describe("github.pullRequestTargets.list", () => {
     });
     expect(method.params.safeParse({ workspaceId: "project", limit: 51 }).success).toBe(false);
     expect(method.result.safeParse({ ...page, total: -1 }).success).toBe(false);
+  });
+
+  it("validates repository and lifecycle filters", () => {
+    const method = WS_METHODS()["github.pullRequestTargets.list"];
+    expect(method.params.parse({ workspaceId: "project", repository: "upstream/app", states: ["closed", "merged"] })).toEqual({
+      workspaceId: "project", repository: "upstream/app", states: ["closed", "merged"], limit: 30,
+    });
+    for (const repository of ["https://github.com/owner/repo", "owner/repo/extra", "owner repo/app"]) {
+      expect(method.params.safeParse({ workspaceId: "project", repository }).success).toBe(false);
+    }
+    for (const states of [[], ["unknown"]]) {
+      expect(method.params.safeParse({ workspaceId: "project", states }).success).toBe(false);
+    }
   });
 
   it("accepts a non-GitHub remote failure", () => {
