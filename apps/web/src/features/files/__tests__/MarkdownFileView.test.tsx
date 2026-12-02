@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { getDefaultSettings } from "@mcode/contracts/models/settings";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useDiffStore } from "@/stores/diffStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useToastStore } from "@/stores/toastStore";
 import { MarkdownFileView } from "../MarkdownFileView";
 import { resolveMarkdownHref } from "../markdown-links";
+
+const openUrlInPreview = vi.hoisted(() => vi.fn());
+vi.mock("@/features/preview/navigation/open-url-in-preview", () => ({ openUrlInPreview }));
 
 // jsdom has no layout, so render every virtual row of the Source view.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -15,7 +23,7 @@ vi.mock("@tanstack/react-virtual", () => ({
 
 const KNOWN = new Set(["CONTEXT.md", "docs/guide.md", "docs/other.md"]);
 
-function renderView(content: string, options: { path?: string; mode?: "rendered" | "source" } = {}) {
+function renderView(content: string, options: { path?: string; mode?: "rendered" | "source"; threadId?: string | null } = {}) {
   const onOpenFile = vi.fn();
   render(
     <MarkdownFileView
@@ -25,7 +33,7 @@ function renderView(content: string, options: { path?: string; mode?: "rendered"
       knownPaths={KNOWN}
       pathsTruncated={false}
       onOpenFile={onOpenFile}
-      threadId={null}
+      threadId={options.threadId ?? null}
       scopeId="test-scope"
     />,
   );
@@ -38,11 +46,21 @@ function toastTitles(): string[] {
 
 beforeEach(() => {
   useToastStore.setState({ toasts: [] });
+  openUrlInPreview.mockClear();
+  useSettingsStore.setState({ settings: getDefaultSettings() });
+  useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+  useWorkspaceStore.setState({
+    workspaces: [createMockWorkspace({ id: "ws-1" })],
+    threads: [createMockThread({ id: "t1", workspace_id: "ws-1" })],
+    activeWorkspaceId: "ws-1",
+    activeThreadId: "t1",
+  });
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  delete (window as unknown as Record<string, unknown>).desktopBridge;
 });
 
 describe("MarkdownFileView links", () => {
@@ -81,6 +99,32 @@ describe("MarkdownFileView links", () => {
     fireEvent.click(await screen.findByRole("link", { name: "site" }));
     expect(open).toHaveBeenCalledWith("https://example.com/a", "_blank", "noopener,noreferrer");
     expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("opens an external link in the in-app Browser on Ctrl+click, by default", async () => {
+    window.desktopBridge = { openExternalUrl: vi.fn(), preview: {} } as unknown as typeof window.desktopBridge;
+    renderView("[site](https://example.com/a)", { threadId: "t1" });
+    fireEvent.click(await screen.findByRole("link", { name: "site" }), { ctrlKey: true });
+    expect(openUrlInPreview).toHaveBeenCalledWith({ url: "https://example.com/a", threadId: "t1" });
+  });
+
+  it("opens a pull request link in the right panel on a plain click", async () => {
+    renderView("[the PR](https://github.com/acme/app/pull/12)", { threadId: "t1" });
+    fireEvent.click(await screen.findByRole("link", { name: "the PR" }));
+    expect(useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId).toBe("pull-request:acme/app#12");
+  });
+
+  it("leaves a project-file link alone whatever the Links settings say", async () => {
+    useSettingsStore.setState({
+      settings: {
+        ...getDefaultSettings(),
+        links: { pullRequest: { click: "system", modifiedClick: "system" }, web: { click: "browser", modifiedClick: "browser" } },
+      },
+    });
+    const { onOpenFile } = renderView("[context](../CONTEXT.md)", { threadId: "t1" });
+    fireEvent.click(await screen.findByRole("link", { name: "context" }));
+    expect(onOpenFile).toHaveBeenCalledWith("CONTEXT.md");
+    expect(openUrlInPreview).not.toHaveBeenCalled();
   });
 
   it("ignores a javascript: link", async () => {
