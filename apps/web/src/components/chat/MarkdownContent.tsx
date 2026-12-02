@@ -18,6 +18,7 @@ import {
 } from "@/features/preview/navigation/open-url-in-preview";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { destinationOf, isWebLink, linkKindOf, type LinkDestination, type LinkSettings } from "@/features/links/link-destinations";
+import { useLinkContextMenu } from "@/features/links/link-context-menu";
 import { openLink } from "@/features/links/open-link";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { EntityToken, type EntityKind } from "./EntityToken";
@@ -280,12 +281,16 @@ function MarkdownLinkAnchor({
   label,
   hint,
 }: MarkdownLinkAnchorProps) {
+  const threadId = useWorkspaceStore((state) => state.activeThreadId);
+  const { onContextMenu, menu } = useLinkContextMenu(safeHref, threadId);
   return (
+    <>
     <Tooltip>
       <TooltipTrigger
         render={
           <a
             href={safeHref}
+            onContextMenu={onContextMenu}
             className="inline-flex max-w-full items-center gap-1 align-baseline text-link no-underline transition-colors hover:underline"
             target="_blank"
             rel="noopener noreferrer"
@@ -313,6 +318,8 @@ function MarkdownLinkAnchor({
         {hint && <div className="text-xs text-muted">{hint}</div>}
       </TooltipContent>
     </Tooltip>
+    {menu}
+    </>
   );
 }
 
@@ -421,10 +428,13 @@ function PreviewHint({ url, children }: { url: string; children: React.ReactElem
 }
 
 function InlineUrlCode({ children, text, codeClass }: { children?: React.ReactNode; text: string; codeClass: string }) {
+  const threadId = useWorkspaceStore((state) => state.activeThreadId);
+  const { onContextMenu, menu } = useLinkContextMenu(text, threadId);
   const code = (
     <code
       role="link"
       tabIndex={0}
+      onContextMenu={onContextMenu}
       className={`${codeClass} text-link underline decoration-dotted hover:opacity-80 cursor-pointer whitespace-nowrap`}
       onClick={(event) => handleLinkClick(event, text)}
       onKeyDown={(event) => { if (event.key === "Enter") handleLinkClick(event, text); }}
@@ -432,7 +442,12 @@ function InlineUrlCode({ children, text, codeClass }: { children?: React.ReactNo
       {children}
     </code>
   );
-  return <PreviewHint url={text}>{code}</PreviewHint>;
+  return (
+    <>
+      <PreviewHint url={text}>{code}</PreviewHint>
+      {menu}
+    </>
+  );
 }
 
 function InlineWorkspaceFileCode({

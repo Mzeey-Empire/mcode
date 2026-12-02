@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useMemo, type MouseEvent } from "react";
+import { useLinkMenu } from "@/features/links/link-context-menu";
 import { isWebLink } from "@/features/links/link-destinations";
 import { openLink } from "@/features/links/open-link";
 import { reconstructWithChangeMap } from "@/lib/diff-preview-content";
@@ -41,6 +42,7 @@ export function DiffPreview({ lines, threadId = null }: DiffPreviewProps) {
     },
     [threadId],
   );
+  const { openMenu, menu } = useLinkMenu(threadId);
 
   return (
     <div className="p-4 text-sm leading-relaxed text-ink/85">
@@ -49,8 +51,9 @@ export function DiffPreview({ lines, threadId = null }: DiffPreviewProps) {
           <span className="text-muted text-sm">Loading preview…</span>
         }
       >
-        <PreviewMarkdown content={content} addedLines={addedLines} onLinkClick={onLinkClick} />
+        <PreviewMarkdown content={content} addedLines={addedLines} onLinkClick={onLinkClick} onLinkContextMenu={openMenu} />
       </Suspense>
+      {menu}
     </div>
   );
 }

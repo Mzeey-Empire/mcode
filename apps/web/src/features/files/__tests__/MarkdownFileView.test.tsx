@@ -114,6 +114,20 @@ describe("MarkdownFileView links", () => {
     expect(useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId).toBe("pull-request:acme/app#12");
   });
 
+  it("lists every place an external link can open when it is right-clicked, but not for a project file", async () => {
+    window.desktopBridge = { openExternalUrl: vi.fn(), preview: {} } as unknown as typeof window.desktopBridge;
+    renderView("[site](https://example.com/a) and [context](../CONTEXT.md)", { threadId: "t1" });
+
+    fireEvent.contextMenu(await screen.findByRole("link", { name: "site" }));
+    const names = screen.getAllByRole("menuitem").map((row) => row.textContent?.replace(/Click|Ctrl|⌘|\+/g, ""));
+    expect(names).toEqual(["Open in in-app Browser", "Open in system browser", "Copy link"]);
+
+    cleanup();
+    renderView("[context](../CONTEXT.md)", { threadId: "t1" });
+    fireEvent.contextMenu(await screen.findByRole("link", { name: "context" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("leaves a project-file link alone whatever the Links settings say", async () => {
     useSettingsStore.setState({
       settings: {

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useRef, type MouseEvent } from "react";
+import { useLinkMenu } from "@/features/links/link-context-menu";
 import { isWebLink } from "@/features/links/link-destinations";
 import { openLink } from "@/features/links/open-link";
 import { useToastStore } from "@/stores/toastStore";
@@ -60,6 +61,7 @@ export function MarkdownFileView({
   find = null,
 }: MarkdownFileViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const { openMenu, menu } = useLinkMenu(threadId);
   const onLinkClick = useCallback(
     (href: string, event: MouseEvent<HTMLAnchorElement>) => {
       event.preventDefault();
@@ -92,8 +94,9 @@ export function MarkdownFileView({
   return (
     <div ref={containerRef} data-testid="markdown-file-view" className="min-h-0 flex-1 overflow-auto bg-background px-6 py-4 text-body text-ink">
       <Suspense fallback={<p className="font-mono text-code-small text-muted">Loading…</p>}>
-        <PreviewMarkdown content={content} addedLines={NO_ADDED_LINES} onLinkClick={onLinkClick} />
+        <PreviewMarkdown content={content} addedLines={NO_ADDED_LINES} onLinkClick={onLinkClick} onLinkContextMenu={openMenu} />
       </Suspense>
+      {menu}
     </div>
   );
 }
