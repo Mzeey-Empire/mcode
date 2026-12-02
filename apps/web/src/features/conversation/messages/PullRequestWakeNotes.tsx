@@ -1,7 +1,7 @@
 import type { PullRequestWake } from "@mcode/contracts/models/message";
 import { TimelineNote } from "../narrative/TimelineNote";
 import { CircleCheck, CircleX, GitPullRequest } from "lucide-react";
-import { openGitHubUrl } from "@/features/preview/navigation/open-url-in-preview";
+import { openLink } from "@/features/links/open-link";
 
 function failedChecksText(entry: PullRequestWake[number]): string {
   if (entry.failedCheckCount < 1 || entry.failedCheckCount > 2 || entry.failedCheckNames.length < entry.failedCheckCount) {
@@ -37,7 +37,7 @@ export function PullRequestWakeNotes({ entries, threadId }: { entries: PullReque
     const url = `https://github.com/${entry.repository}/pull/${entry.number}`;
     return <TimelineNote key={`${entry.watchInstance}-${index}`}
       icon={entry.changeKind === "checks-failed" ? CircleX : entry.changeKind === "checks-passed" ? CircleCheck : undefined}
-      text={<>{text.slice(0, position)}<a href={url} className="inline-flex items-center gap-1 align-baseline text-inherit" onClick={(event) => { event.preventDefault(); openGitHubUrl(url, threadId, event); }}><GitPullRequest size={12} aria-hidden="true" />{token}</a>{text.slice(position + token.length)}</>}
+      text={<>{text.slice(0, position)}<a href={url} className="inline-flex items-center gap-1 align-baseline text-inherit" onClick={(event) => { event.preventDefault(); openLink({ url, threadId, event }); }}><GitPullRequest size={12} aria-hidden="true" />{token}</a>{text.slice(position + token.length)}</>}
       tone={entry.changeKind === "checks-failed" ? "error" : "neutral"} />;
   });
 }

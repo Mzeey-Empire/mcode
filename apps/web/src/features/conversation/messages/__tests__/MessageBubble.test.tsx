@@ -39,6 +39,12 @@ vi.mock("@/transport", async (importOriginal) => ({
   getTransport: () => mockTransport,
 }));
 
+const openUrlInPreview = vi.hoisted(() => vi.fn());
+vi.mock("@/features/preview/navigation/open-url-in-preview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/preview/navigation/open-url-in-preview")>()),
+  openUrlInPreview,
+}));
+
 // Mock MarkdownContent to detect when it's used
 vi.mock("@/components/chat/MarkdownContent", () => ({
   __esModule: true,
@@ -330,6 +336,16 @@ describe("MessageBubble user messages", () => {
     expect(view.getByRole("link", { name: "#412" })).toBeVisible();
     expect(view.queryByText("private provider prompt")).toBeNull();
     expect(view.queryByText("Prompt")).toBeNull();
+  });
+  it("opens a wake note's pull request by the click rule, in the in-app Browser on Ctrl+click", () => {
+    openUrlInPreview.mockClear();
+    const view = render(<MessageBubble message={createMockMessage({ role: "user", thread_id: "thread-1", content: "prompt",
+      systemNotice: { kind: "delegated-task", presentation: "timeline" },
+      pullRequestWake: [{ number: 412, repository: "o/r", watchInstance: "instance", changeKind: "review",
+        failedCheckCount: 0, failedCheckNames: [], endReason: null }],
+    })} />);
+    fireEvent.click(view.getByRole("link", { name: "#412" }), { ctrlKey: true });
+    expect(openUrlInPreview).toHaveBeenCalledWith({ url: "https://github.com/o/r/pull/412", threadId: "thread-1" });
   });
   it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", (mixed) => {
     const message = createMockMessage({
