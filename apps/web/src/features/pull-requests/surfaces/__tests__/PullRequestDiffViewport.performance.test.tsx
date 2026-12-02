@@ -30,6 +30,8 @@ vi.mock("@tanstack/react-virtual", () => ({
         })),
       getTotalSize: () => options.count * 26,
       scrollToIndex: vi.fn(),
+      scrollToOffset: vi.fn(),
+      getOffsetForIndex: () => [0, "start"],
       measureElement: performanceProbe.measureElement,
     };
   },
@@ -49,6 +51,8 @@ vi.mock("@/features/pull-requests/hooks/usePullRequestDiffHighlighter", () => ({
     pending: false,
   }),
 }));
+
+vi.mock("@/lib/material-icons", () => ({ resolveIcon: () => new Promise(() => undefined) }));
 
 vi.mock("@/hooks/useTheme", () => ({ useShikiTheme: () => "github-dark", useAppearance: () => "dark" }));
 
@@ -112,7 +116,13 @@ describe("PullRequestDiffViewport performance", () => {
         onToggleFile={vi.fn()}
         onActivePathChange={vi.fn()}
         onCreateDraft={vi.fn()}
-        onCreateReply={vi.fn()}
+        viewedPaths={{}}
+        viewedPending={{}}
+        viewedErrors={{}}
+        viewedLocked={false}
+        onViewedChange={vi.fn()}
+        target={null}
+        onTargetSettled={vi.fn()}
         onUpdateDraft={() => true}
         onRemoveDraft={vi.fn()}
         onTokenBytesChange={() => true}

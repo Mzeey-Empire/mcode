@@ -64,7 +64,8 @@ describe("pullRequestViewedStore", () => {
   it("marks a file Viewed at once and keeps it after GitHub confirms", async () => {
     let release: (result: PullRequestSetFileViewedResult) => void = () => undefined;
     const setFileViewed = vi.fn(
-      () => new Promise<PullRequestSetFileViewedResult>((resolve) => (release = resolve)),
+      (_request: { path: string; viewed: boolean; expected: unknown }) =>
+        new Promise<PullRequestSetFileViewedResult>((resolve) => (release = resolve)),
     );
     activate();
     const writing = usePullRequestViewedStore

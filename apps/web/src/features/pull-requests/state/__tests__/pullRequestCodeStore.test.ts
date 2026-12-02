@@ -43,13 +43,13 @@ function file(index: number): PullRequestFile {
 function filesResult(
   items: PullRequestFile[],
   nextCursor: string | null = null,
+  oids: { baseOid: string; headOid: string } = { baseOid: BASE_OID, headOid: HEAD_OID },
 ): PullRequestFilesResult {
   return {
     ok: true,
     items,
     nextCursor,
-    baseOid: BASE_OID,
-    headOid: HEAD_OID,
+    ...oids,
     boundedData: null,
     ...FRESHNESS,
   };
@@ -368,5 +368,151 @@ describe("pullRequestCodeStore", () => {
         usePullRequestReviewDraftStore.getState().drafts[draft.localId]?.outdated,
       ).toBe(true);
     }
+  });
+});
+
+describe("pullRequestCodeStore commit comparisons", () => {
+  const COMMIT_A = "c".repeat(40);
+  const COMMIT_B = "d".repeat(40);
+  const PARENT_A = "e".repeat(40);
+  const PARENT_B = COMMIT_A;
+
+  function activateCommit(transport: PullRequestTransport, commitOid: string, parentOid: string) {
+    return usePullRequestCodeStore.getState().activateSnapshot(
+      { viewerNodeId: "VIEWER_1", identity: IDENTITY, baseOid: parentOid, headOid: commitOid, commitOid },
+      transport,
+    );
+  }
+
+  function commitFiles(commitOid: string, parentOid: string, items: PullRequestFile[]): PullRequestFilesResult {
+    return filesResult(items, null, { baseOid: parentOid, headOid: commitOid });
+  }
+
+  beforeEach(() => {
+    usePullRequestCodeStore.setState({ entries: {}, patches: {}, activeSnapshotKey: null });
+    usePullRequestReviewDraftStore.getState().reset();
+  });
+
+  it("shows only each commit's own files and names the commit in every request", async () => {
+    const files = vi.fn().mockImplementation(async (request: { commitOid?: string }) =>
+      request.commitOid === COMMIT_A
+        ? commitFiles(COMMIT_A, PARENT_A, [file(1)])
+        : commitFiles(COMMIT_B, PARENT_B, [file(2), file(3)]),
+    );
+    const transport = fakeTransport({ files });
+
+    const keyA = activateCommit(transport, COMMIT_A, PARENT_A);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+    const keyB = activateCommit(transport, COMMIT_B, PARENT_B);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+
+    const { entries } = usePullRequestCodeStore.getState();
+    expect(entries[keyA]?.files.map((item) => item.locator)).toEqual(["file_1"]);
+    expect(entries[keyB]?.files.map((item) => item.locator)).toEqual(["file_2", "file_3"]);
+    expect(files).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ baseOid: PARENT_A, headOid: COMMIT_A, commitOid: COMMIT_A }),
+    );
+  });
+
+  it("never paints a slow response for a commit that is no longer selected", async () => {
+    let resolveA!: (result: PullRequestFilesResult) => void;
+    const files = vi.fn().mockImplementation((request: { commitOid?: string }) =>
+      request.commitOid === COMMIT_A
+        ? new Promise<PullRequestFilesResult>((resolve) => {
+            resolveA = resolve;
+          })
+        : Promise.resolve(commitFiles(COMMIT_B, PARENT_B, [file(2)])),
+    );
+    const transport = fakeTransport({ files });
+
+    const keyA = activateCommit(transport, COMMIT_A, PARENT_A);
+    const loadingA = usePullRequestCodeStore.getState().loadFiles({ transport });
+    const keyB = activateCommit(transport, COMMIT_B, PARENT_B);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+
+    resolveA(commitFiles(COMMIT_A, PARENT_A, [file(1)]));
+    await loadingA;
+
+    const { entries, activeSnapshotKey } = usePullRequestCodeStore.getState();
+    expect(activeSnapshotKey).toBe(keyB);
+    expect(entries[keyA]?.files).toEqual([]);
+    expect(entries[keyB]?.files.map((item) => item.locator)).toEqual(["file_2"]);
+  });
+
+  it("returns to All commits with the full diff still loaded", async () => {
+    const files = vi.fn().mockImplementation(async (request: { commitOid?: string }) =>
+      request.commitOid
+        ? commitFiles(COMMIT_A, PARENT_A, [file(1)])
+        : filesResult([file(1), file(2), file(3)]),
+    );
+    const transport = fakeTransport({ files });
+
+    const allKey = activate(transport);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+    activateCommit(transport, COMMIT_A, PARENT_A);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+    expect(activate(transport)).toBe(allKey);
+
+    const state = usePullRequestCodeStore.getState();
+    expect(state.activeSnapshotKey).toBe(allKey);
+    expect(state.entries[allKey]?.files).toHaveLength(3);
+    expect(state.entries[allKey]?.filesLane.status).toBe("ready");
+  });
+
+  it("keeps a one-commit pull request's commit view apart from All commits", () => {
+    const transport = fakeTransport();
+    const allKey = usePullRequestCodeStore.getState().activateSnapshot(
+      { viewerNodeId: "VIEWER_1", identity: IDENTITY, baseOid: PARENT_A, headOid: COMMIT_A },
+      transport,
+    );
+    const commitKey = activateCommit(transport, COMMIT_A, PARENT_A);
+    expect(commitKey).not.toBe(allKey);
+    expect(Object.keys(usePullRequestCodeStore.getState().entries)).toHaveLength(2);
+  });
+
+  it("does not reconcile review drafts against a commit view", () => {
+    const reconcile = vi.spyOn(usePullRequestReviewDraftStore.getState(), "reconcileActiveSnapshot");
+    activateCommit(fakeTransport(), COMMIT_A, PARENT_A);
+    expect(reconcile).not.toHaveBeenCalled();
+    activate(fakeTransport());
+    expect(reconcile).toHaveBeenCalledOnce();
+    reconcile.mockRestore();
+  });
+
+  it("sends the commit with every patch request and keeps patch lanes apart", async () => {
+    const item = file(1);
+    const patch = vi.fn().mockImplementation(async (request: { commitOid?: string }) => ({
+      ...patchResult(item),
+      baseOid: request.commitOid ? PARENT_A : BASE_OID,
+      headOid: request.commitOid ? COMMIT_A : HEAD_OID,
+    }));
+    const transport = fakeTransport({
+      files: vi.fn().mockResolvedValue(commitFiles(COMMIT_A, PARENT_A, [item])),
+      patch,
+    });
+    activateCommit(transport, COMMIT_A, PARENT_A);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+    await usePullRequestCodeStore.getState().ensurePatch(item, transport);
+    expect(patch).toHaveBeenCalledWith(expect.objectContaining({ commitOid: COMMIT_A }));
+    const lanes = Object.values(usePullRequestCodeStore.getState().patches);
+    expect(lanes).toHaveLength(1);
+    expect(lanes[0]?.status).toBe("ready");
+  });
+
+  it("opens and folds files without touching the others", async () => {
+    const transport = fakeTransport({
+      files: vi.fn().mockResolvedValue(filesResult([file(1), file(2), file(3)])),
+    });
+    const key = activate(transport);
+    await usePullRequestCodeStore.getState().loadFiles({ transport });
+    usePullRequestCodeStore.getState().revealPath(file(3).path);
+    expect(usePullRequestCodeStore.getState().entries[key]?.expandedPaths).toEqual({
+      [file(1).path]: true,
+      [file(3).path]: true,
+    });
+    expect(usePullRequestCodeStore.getState().entries[key]?.activePath).toBe(file(3).path);
+    usePullRequestCodeStore.getState().collapsePaths([file(1).path, file(2).path]);
+    expect(usePullRequestCodeStore.getState().entries[key]?.expandedPaths).toEqual({ [file(3).path]: true });
   });
 });

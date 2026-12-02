@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestDiffInlineRow } from "@/features/pull-requests/lib/pull-request-diff-row-model";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { PullRequestInlineThread } from "../PullRequestInlineThread";
+import { FIXTURE_IDENTITY, createPullRequestDetail } from "../../__tests__/fixtures";
+import { PullRequestInlineThread, type PullRequestInlineThreadProps } from "../PullRequestInlineThread";
+import { pullRequestMutationExpected } from "../PullRequestMutationError";
+import { PullRequestCodeThreadProvider } from "../pullRequestCodeThreadContext";
 
 vi.mock("../RemoteMarkdown", () => ({
   RemoteMarkdown: ({ content }: { content: string }) => <p>{content}</p>,
@@ -70,6 +73,27 @@ const row: PullRequestDiffInlineRow = {
   ],
 };
 
+function renderThread(
+  props: Omit<PullRequestInlineThreadProps, "getRemovedLines"> & Partial<Pick<PullRequestInlineThreadProps, "getRemovedLines">>,
+) {
+  return render(
+    <PullRequestCodeThreadProvider
+      value={{ identity: FIXTURE_IDENTITY, expected: pullRequestMutationExpected(createPullRequestDetail()) }}
+    >
+      <PullRequestInlineThread getRemovedLines={() => null} {...props} />
+    </PullRequestCodeThreadProvider>,
+  );
+}
+
+function withBody(body: string, overrides: Partial<(typeof row.threads)[number]> = {}): PullRequestDiffInlineRow {
+  const [thread] = row.threads;
+  return {
+    ...row,
+    drafts: [],
+    threads: [{ ...thread, ...overrides, comments: [{ ...thread.comments[0], body }] }],
+  };
+}
+
 describe("PullRequestInlineThread", () => {
   beforeEach(() => {
     usePullRequestReviewDraftStore.setState({
@@ -97,20 +121,18 @@ describe("PullRequestInlineThread", () => {
   });
 
   it("renders remote comments as inert content and labels outdated state", () => {
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={() => true}
-        onRemoveDraft={vi.fn()}
-        onRestoreFocus={vi.fn()}
-      />,
-    );
+    renderThread({
+      row,
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+      onRestoreFocus: vi.fn(),
+    });
 
     expect(screen.getByText("Remote body")).toBeVisible();
     expect(screen.getAllByText("Outdated")).toHaveLength(2);
-    expect(screen.getByText("Review thread")).toBeVisible();
+    expect(screen.getByRole("article", { name: /^Review thread on src\/a\.ts/ })).toBeVisible();
     expect(screen.getByText("Local comment")).toBeVisible();
-    expect(screen.getAllByText("Comment on line R8")).toHaveLength(2);
+    expect(screen.getByText("Comment on line R8")).toBeVisible();
     expect(
       screen.queryByText("Line conversation", { exact: true }),
     ).not.toBeInTheDocument();
@@ -128,14 +150,12 @@ describe("PullRequestInlineThread", () => {
       callback(0);
       return 1;
     });
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={update}
-        onRemoveDraft={remove}
-        onRestoreFocus={restore}
-      />,
-    );
+    renderThread({
+      row,
+      onUpdateDraft: update,
+      onRemoveDraft: remove,
+      onRestoreFocus: restore,
+    });
 
     const editor = screen.getByRole("textbox", { name: "Review draft" });
     expect(editor).toHaveAttribute("placeholder", "Request change");
@@ -150,18 +170,61 @@ describe("PullRequestInlineThread", () => {
     const user = userEvent.setup();
     const remove = vi.fn();
     const restore = vi.fn();
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={() => true}
-        onRemoveDraft={remove}
-        onRestoreFocus={restore}
-      />,
-    );
+    renderThread({
+      row,
+      onUpdateDraft: () => true,
+      onRemoveDraft: remove,
+      onRestoreFocus: restore,
+    });
 
     await user.click(screen.getByRole("button", { name: "Done" }));
 
     expect(remove).not.toHaveBeenCalled();
     expect(restore).toHaveBeenCalledWith("line-8");
+  });
+
+  it("folds a resolved thread to one line and opens it on request", async () => {
+    renderThread({
+      row: withBody("Settled remark", { isResolved: true }),
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+      onRestoreFocus: vi.fn(),
+    });
+
+    expect(screen.queryByText("Settled remark")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^Resolved thread on src\/a\.ts/ }));
+    expect(screen.getByText("Settled remark")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Fold resolved thread" }));
+    expect(screen.queryByText("Settled remark")).not.toBeInTheDocument();
+  });
+
+  it("shows a suggested change as removed and added lines without an Apply button", () => {
+    renderThread({
+      row: withBody("Prefer a constant.\n\n```suggestion\nconst limit = 2;\n```"),
+      getRemovedLines: () => ["const limit = 1;"],
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+      onRestoreFocus: vi.fn(),
+    });
+
+    const change = screen.getByRole("figure", { name: "Suggested change" });
+    expect(change.querySelector('[data-suggestion-line="remove"]')).toHaveTextContent("const limit = 1;");
+    expect(change.querySelector('[data-suggestion-line="add"]')).toHaveTextContent("const limit = 2;");
+    expect(screen.getByText("Prefer a constant.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /apply|commit suggestion/i })).not.toBeInTheDocument();
+  });
+
+  it("draws a suggestion's added lines alone when the diff does not hold the lines it replaces", () => {
+    renderThread({
+      row: withBody("```suggestion\nconst limit = 2;\n```"),
+      getRemovedLines: () => null,
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+      onRestoreFocus: vi.fn(),
+    });
+
+    const change = screen.getByRole("figure", { name: "Suggested change" });
+    expect(change.querySelectorAll('[data-suggestion-line="remove"]')).toHaveLength(0);
+    expect(change.querySelectorAll('[data-suggestion-line="add"]')).toHaveLength(1);
   });
 });
