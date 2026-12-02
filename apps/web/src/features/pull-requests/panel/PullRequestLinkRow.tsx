@@ -333,7 +333,7 @@ export function PullRequestLinkRow(props: Omit<LinkFieldProps, "onClose">) {
         type="button"
         variant="ghost"
         onClick={() => setOpen(true)}
-        className="h-10 w-full justify-start gap-1.5 rounded-lg py-0 pr-2.5 pl-1 text-compact font-normal text-muted hover:text-ink"
+        className="h-10 w-full justify-start gap-1.5 rounded-lg border-0 py-0 pr-2.5 pl-1 text-compact font-normal text-muted hover:text-ink"
       >
         <span className="grid w-7 shrink-0 place-items-center">
           <Plus aria-hidden className="size-3.5" />
