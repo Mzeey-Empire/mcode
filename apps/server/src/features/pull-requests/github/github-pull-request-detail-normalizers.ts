@@ -104,6 +104,10 @@ const githubDetailSchema = z.object({
       .array(z.object({ requestedReviewer: githubReviewerTargetSchema.nullable() }))
       .max(50),
   }),
+  labels: z
+    .object({ nodes: z.array(z.object({ id: z.string().min(1).max(256), name: z.string().min(1).max(1_024) })).max(100) })
+    .optional()
+    .default({ nodes: [] }),
   latestReviews: z.object({
     nodes: z
       .array(
@@ -434,6 +438,7 @@ function githubPullRequestDetailCandidate(
     mergeState: normalizeDetailMergeState(node),
     reviewDecision: normalizeDetailReviewDecision(node.reviewDecision),
     reviewers: normalizeCurrentReviewers(node),
+    labels: node.labels.nodes.map((label) => ({ providerNodeId: label.id, name: label.name.slice(0, 100) })),
     checks: normalizeGithubChecksSummary(latestCommit.statusCheckRollup),
     checkCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
     commentCount: node.comments.totalCount,

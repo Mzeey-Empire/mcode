@@ -769,6 +769,136 @@ describe("GithubPullRequestClient", () => {
     });
   });
 
+  describe("reviewer and label writes", () => {
+    const base = {
+      pullRequestProviderNodeId: "PR_node",
+      clientMutationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+    };
+    const respond = (field: string, payload: unknown, assertBody: (body: { query: string; variables: { input: Record<string, unknown> } }) => void) =>
+      vi.fn(async (args: readonly string[], options: { stdin?: string }) => {
+        expect(args).toEqual(["api", "graphql", "--input", "-"]);
+        const body = JSON.parse(options.stdin ?? "{}");
+        expect(body.query).toContain(field);
+        assertBody(body);
+        return { stdout: JSON.stringify({ data: { [field]: payload } }), stderr: "" };
+      });
+    const reviewReceipt = (...ids: string[]) => ({
+      pullRequest: { id: "PR_node", reviewRequests: { nodes: ids.map((id) => ({ requestedReviewer: { __typename: "User", id } })) } },
+    });
+    const labelReceipt = (...ids: string[]) => ({ labelable: { id: "PR_node", labels: { nodes: ids.map((id) => ({ id })) } } });
+    const user = { kind: "user" as const, actor: { providerNodeId: "U_ada", login: "ada", avatarUrl: null, profileUrl: null } };
+    const team = { kind: "team" as const, providerNodeId: "T_core", organization: "acme", slug: "core" };
+
+    it("requests a user with union kept on, and a team through teamIds", async () => {
+      const userRun = respond("requestReviews", reviewReceipt("U_other", "U_ada"), ({ variables }) => {
+        expect(variables.input).toMatchObject({ pullRequestId: "PR_node", userIds: ["U_ada"], union: true });
+        expect(variables.input).not.toHaveProperty("teamIds");
+      });
+      await expect(new GithubPullRequestClient({ run: userRun }).requestReview({ ...base, reviewer: user })).resolves.toBeUndefined();
+
+      const teamRun = respond("requestReviews", reviewReceipt("T_core"), ({ variables }) => {
+        expect(variables.input).toMatchObject({ teamIds: ["T_core"], union: true });
+        expect(variables.input).not.toHaveProperty("userIds");
+      });
+      await expect(new GithubPullRequestClient({ run: teamRun }).requestReview({ ...base, reviewer: team })).resolves.toBeUndefined();
+    });
+
+    it("refuses a review receipt that does not list the reviewer GitHub was asked for", async () => {
+      const run = respond("requestReviews", reviewReceipt("U_other"), () => undefined);
+      await expect(new GithubPullRequestClient({ run }).requestReview({ ...base, reviewer: user })).rejects.toMatchObject({
+        outcome: "unknown",
+      });
+    });
+
+    it("adds a label and refuses a receipt that does not carry it", async () => {
+      const input = { ...base, labelProviderNodeId: "LA_ui" };
+      const check = ({ variables }: { variables: { input: Record<string, unknown> } }) => {
+        expect(variables.input).toMatchObject({ labelableId: "PR_node", labelIds: ["LA_ui"] });
+      };
+      await expect(new GithubPullRequestClient({ run: respond("addLabelsToLabelable", labelReceipt("LA_ui"), check) }).addLabel(input))
+        .resolves.toBeUndefined();
+      await expect(new GithubPullRequestClient({ run: respond("addLabelsToLabelable", labelReceipt("LA_bug"), check) }).addLabel(input))
+        .rejects.toMatchObject({ outcome: "unknown" });
+    });
+
+    it("removes a label and refuses a receipt that still carries it", async () => {
+      const input = { ...base, labelProviderNodeId: "LA_ui" };
+      const check = ({ variables }: { variables: { input: Record<string, unknown> } }) => {
+        expect(variables.input).toMatchObject({ labelableId: "PR_node", labelIds: ["LA_ui"] });
+      };
+      await expect(new GithubPullRequestClient({ run: respond("removeLabelsFromLabelable", labelReceipt("LA_bug"), check) }).removeLabel(input))
+        .resolves.toBeUndefined();
+      await expect(new GithubPullRequestClient({ run: respond("removeLabelsFromLabelable", labelReceipt("LA_ui"), check) }).removeLabel(input))
+        .rejects.toMatchObject({ outcome: "unknown" });
+    });
+  });
+
+  describe("candidate reads", () => {
+    const signal = new AbortController().signal;
+    const read = (data: unknown) => vi.fn(async (_args: readonly string[]) => ({ stdout: JSON.stringify({ data }), stderr: "" }));
+    const team = (id: string, slug: string, repositoryIds: string[]) => ({
+      __typename: "Team", id, slug, organization: { login: "acme" }, repositories: { nodes: repositoryIds.map((repoId) => ({ id: repoId })) },
+    });
+    const reviewerData = (teams: unknown[]) => ({
+      repositoryNode: {
+        id: "R_repo",
+        assignableUsers: { nodes: [{ __typename: "User", ...actor("U_ada", "ada") }] },
+        owner: { __typename: "Organization", teams: { nodes: teams } },
+      },
+    });
+
+    it("lists assignable users, and only the teams that have this repository", async () => {
+      const run = read(reviewerData([team("T_core", "core", ["R_repo"]), team("T_other", "other", ["R_elsewhere"])]));
+
+      const candidates = await new GithubPullRequestClient({ run }).listReviewerCandidates({ identity: identity(), includeTeams: true, signal });
+
+      expect(candidates).toEqual([
+        expect.objectContaining({ kind: "user", actor: expect.objectContaining({ login: "ada" }) }),
+        { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core" },
+      ]);
+      expect(run.mock.calls[0][0]).toContain("includeTeams=true");
+      expect(run.mock.calls[0][0].join(" ")).not.toMatch(/\bmutation\b/i);
+    });
+
+    it("skips the team read when the token cannot list teams", async () => {
+      const run = read({ repositoryNode: { id: "R_repo", assignableUsers: { nodes: [{ __typename: "User", ...actor("U_ada", "ada") }] }, owner: { __typename: "Organization" } } });
+
+      const candidates = await new GithubPullRequestClient({ run }).listReviewerCandidates({ identity: identity(), includeTeams: false, signal });
+
+      expect(candidates).toHaveLength(1);
+      expect(run.mock.calls[0][0]).toContain("includeTeams=false");
+    });
+
+    it("reads the repository's labels with the node ids a write needs", async () => {
+      const run = read({ repositoryNode: { id: "R_repo", labels: { nodes: [{ id: "LA_ui", name: "ui" }, { id: "LA_bug", name: "bug" }] } } });
+
+      expect(await new GithubPullRequestClient({ run }).listLabelCandidates({ identity: identity(), signal })).toEqual([
+        { providerNodeId: "LA_ui", name: "ui" },
+        { providerNodeId: "LA_bug", name: "bug" },
+      ]);
+    });
+
+    it("fails the read when GitHub answers for another repository or with malformed data", async () => {
+      const wrongRepository = read({ repositoryNode: { id: "R_other", labels: { nodes: [] } } });
+      await expect(new GithubPullRequestClient({ run: wrongRepository }).listLabelCandidates({ identity: identity(), signal }))
+        .rejects.toMatchObject({ code: "remote_unavailable" });
+      const malformed = read({ repositoryNode: { id: "R_repo", assignableUsers: "none" } });
+      await expect(new GithubPullRequestClient({ run: malformed }).listReviewerCandidates({ identity: identity(), includeTeams: false, signal }))
+        .rejects.toMatchObject({ code: "remote_unavailable" });
+    });
+
+    it("carries a pull request's labels into its detail, and none when the server omits them", async () => {
+      const detail = async (overrides: Record<string, unknown>) => {
+        const run = read({ repositoryNode: repositoryNode(detailNode(overrides)) });
+        return (await new GithubPullRequestClient({ run }).getDetail({ viewer: viewer(), identity: identity(), signal })).item;
+      };
+
+      expect((await detail({ labels: { nodes: [{ id: "LA_ui", name: "ui" }] } })).labels).toEqual([{ providerNodeId: "LA_ui", name: "ui" }]);
+      expect((await detail({})).labels).toEqual([]);
+    });
+  });
+
   describe("review thread writes", () => {
     const base = {
       threadProviderNodeId: "PRRT_thread",
