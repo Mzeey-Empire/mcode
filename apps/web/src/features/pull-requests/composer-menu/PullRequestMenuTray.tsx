@@ -258,7 +258,7 @@ export function PullRequestMenuTray({
   const hasRows = view.kind === "list" && (view.linked.length > 0 || view.repository.length > 0);
   return (
     // The prototype rounds this menu's top corners at 16px; the slash menu keeps the tray's 14px.
-    <div data-pull-request-menu className={cn(CAPSULE_DOCK_CLASS, "rounded-t-[16px]")}>
+    <div data-pull-request-menu className={cn(CAPSULE_DOCK_CLASS, "rounded-t-[16px] text-body-small")}>
       {view.kind === "no-repository" ? (
         <Note icon={<TriangleAlert aria-hidden className="size-3.5 shrink-0" />}>No GitHub repository in this folder</Note>
       ) : (
