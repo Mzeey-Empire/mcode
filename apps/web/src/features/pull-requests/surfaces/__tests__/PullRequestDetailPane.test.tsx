@@ -209,6 +209,7 @@ function commentMutations(postComment: PullRequestMutationTransport["postComment
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,
+    removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
   };
