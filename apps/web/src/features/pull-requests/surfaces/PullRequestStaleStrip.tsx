@@ -23,11 +23,11 @@ export function staleStripText(fetchedAt: number | null, now: number = Date.now(
  */
 export function PullRequestStaleStrip({ fetchedAt, retrying = false, onRetry }: PullRequestStaleStripProps) {
   return (
-    <div role="status" className="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-border py-1 pl-5 pr-4 text-caption text-muted">
+    <div role="status" className="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-border py-1 pl-5 pr-4 text-compact text-muted">
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 text-fade">{staleStripText(fetchedAt)}</span>
-      <Button type="button" variant="ghost" size="compact" className="h-7 gap-1.5 px-2 text-caption font-normal text-muted hover:text-ink" aria-busy={retrying} onClick={onRetry}>
-        {retrying ? <Spinner size={12} aria-hidden /> : <RefreshCw aria-hidden className="size-3" />}
+      <Button type="button" variant="ghost" size="compact" className="h-7 gap-1.5 px-2 text-compact font-normal text-muted hover:text-ink" aria-busy={retrying} onClick={onRetry}>
+        {retrying ? <Spinner size={12} aria-hidden /> : <RefreshCw aria-hidden className="size-3.5" />}
         Retry
       </Button>
     </div>
