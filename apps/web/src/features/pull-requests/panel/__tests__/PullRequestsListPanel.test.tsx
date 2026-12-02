@@ -180,13 +180,6 @@ describe("PullRequestsListPanel", () => {
     expect(usePullRequestPanelStore.getState().resolutions).toEqual({ "acme/app#42": lookup });
   });
 
-  it("says so when the thread has no linked pull requests", async () => {
-    useWorkspaceStore.setState({ threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, pull_requests: [] })] });
-    renderList();
-    await act(async () => {});
-
-    expect(screen.getByTestId("pull-requests-empty")).toHaveTextContent("No pull requests are linked to this thread.");
-  });
   describe("stacks", () => {
     function setLinks(links: ThreadPullRequest[]): void {
       useWorkspaceStore.setState({

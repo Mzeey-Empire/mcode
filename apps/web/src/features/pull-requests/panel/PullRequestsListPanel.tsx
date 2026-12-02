@@ -227,11 +227,6 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
       {loading ? <ListSkeleton /> : null}
       {!loading ? (
         <ScrollArea className="min-h-0 flex-1">
-          {rows.length === 0 ? (
-            <p data-testid="pull-requests-empty" className="px-4 pt-6 pb-2 text-body-small text-muted">
-              No pull requests are linked to this thread.
-            </p>
-          ) : null}
           <ul className="flex flex-col gap-0.5 px-2 pt-1 pb-2">
             {rows.map((row) => (
               <PullRequestRow
