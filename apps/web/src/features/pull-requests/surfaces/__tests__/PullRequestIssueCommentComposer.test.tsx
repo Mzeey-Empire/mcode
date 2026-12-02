@@ -45,6 +45,7 @@ function transport(postComment: PullRequestMutationTransport["postComment"]): Pu
     submitReview: unavailable,
     setReadiness: unavailable,
     close: unavailable,
+    reopen: unavailable,
     merge: unavailable,
   };
 }

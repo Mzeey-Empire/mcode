@@ -81,6 +81,7 @@ function mutationTransport(
     submitReview: unavailable,
     setReadiness: unavailable,
     close: unavailable,
+    reopen: unavailable,
     merge: unavailable,
     ...overrides,
   };
