@@ -3,6 +3,8 @@ import type { Message } from "@/transport";
 import { EntityToken } from "@/components/chat/EntityToken";
 import { basename } from "@/lib/path";
 import { openFileInFiles } from "@/features/files/open-file-command";
+import { splitPullRequestUrls } from "@/features/pull-requests/pull-request-url";
+import { PullRequestToken } from "@/features/pull-requests/tokens/PullRequestToken";
 
 /** Props for {@link MentionedText}. */
 export interface MentionedTextProps {
@@ -10,13 +12,18 @@ export interface MentionedTextProps {
   text: string;
   /** Mentions recorded when the user sent the message. */
   mentions: NonNullable<Message["mentions"]>;
+  /**
+   * Draws each pull request address in the text as a token. Off where the text is a preview inside a control,
+   * since a token is a link and a link cannot sit inside a button.
+   */
+  pullRequestTokens?: boolean;
 }
 
 /**
  * Renders user text with each still-valid mention replaced by an entity token.
  * Returns inline nodes only, so callers choose the wrapping element.
  */
-export function MentionedText({ text, mentions }: MentionedTextProps) {
+export function MentionedText({ text, mentions, pullRequestTokens = false }: MentionedTextProps) {
   const nodes: ReactNode[] = [];
   let cursor = 0;
   const sorted = [...mentions].sort((a, b) => a.range.start - b.range.start);
@@ -24,12 +31,12 @@ export function MentionedText({ text, mentions }: MentionedTextProps) {
   for (const mention of sorted) {
     const rawMention = getRawMention(mention);
     if (!isVisibleMention(text, cursor, mention.range, rawMention)) continue;
-    addLeadingText(nodes, text, cursor, mention.range.start);
+    addPlainText(nodes, text.slice(cursor, mention.range.start), pullRequestTokens, `${mention.id}-${mention.range.start}-before`);
     nodes.push(createMentionToken(mention, rawMention));
     cursor = mention.range.end;
   }
 
-  if (cursor < text.length) nodes.push(text.slice(cursor));
+  addPlainText(nodes, text.slice(cursor), pullRequestTokens, "tail");
   return <>{nodes}</>;
 }
 
@@ -50,9 +57,17 @@ function isVisibleMention(
     && text.slice(range.start, range.end) === rawMention;
 }
 
-/** Appends text that appears before the next mention token. */
-function addLeadingText(nodes: ReactNode[], text: string, cursor: number, mentionStart: number): void {
-  if (mentionStart > cursor) nodes.push(text.slice(cursor, mentionStart));
+/** Appends a run of text between mentions, drawing the pull request addresses in it as tokens when asked to. */
+function addPlainText(nodes: ReactNode[], run: string, pullRequestTokens: boolean, key: string): void {
+  if (run === "") return;
+  if (!pullRequestTokens) {
+    nodes.push(run);
+    return;
+  }
+  splitPullRequestUrls(run).forEach((segment, index) => {
+    if ("url" in segment) nodes.push(<PullRequestToken key={`${key}-${index}`} url={segment.url} tone="user" />);
+    else nodes.push(segment.text);
+  });
 }
 
 /** Creates the user-tone entity token for one valid mention. */
