@@ -39,7 +39,7 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
 import type { CreateAndSendResult, SendMessageInput, CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ThreadStartup, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult } from "@mcode/contracts/pull-requests";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
@@ -1286,6 +1286,12 @@ export function createWsTransport(
       rpc<PullRequestFilesResult>("pullRequest.files", request),
     getPullRequestPatch: (request: PullRequestPatchRequest) =>
       rpc<PullRequestPatchResult>("pullRequest.patch", request),
+    getPullRequestCommits: (request: PullRequestCommitsRequest) =>
+      rpc<PullRequestCommitsResult>("pullRequest.commits", request),
+    getPullRequestViewedFiles: (request: PullRequestViewedFilesRequest) =>
+      rpc<PullRequestViewedFilesResult>("pullRequest.viewedFiles", request),
+    setPullRequestFileViewed: (request: PullRequestSetFileViewedRequest) =>
+      rpc<PullRequestSetFileViewedResult>("pullRequest.setFileViewed", request),
     createPullRequestReviewTask: (request: PullRequestCreateReviewTaskRequest) =>
       rpc<PullRequestCreateReviewTaskResult>("pullRequest.createReviewTask", request),
     getPullRequestReviewLink: (request: PullRequestReviewLinkRequest) =>
