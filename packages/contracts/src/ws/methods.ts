@@ -54,6 +54,7 @@ import type {
   WorkspaceEnvironmentActionStartInput,
 } from "../models/workspace-environment.js";
 import { ThreadSchema, RecentThreadSchema } from "../models/thread.js";
+import { PullRequestPickSchema } from "../models/thread-pull-request.js";
 import { ApprovalReviewModeSchema, DevinModeSchema, ThreadModeSchema, PermissionModeSchema, InteractionModeSchema, OrchestrationModeSchema } from "../models/enums.js";
 import { MessageSchema, PaginatedMessagesSchema, type PaginatedMessages } from "../models/message.js";
 import { MessageMentionsSchema } from "../models/mention.js";
@@ -464,8 +465,11 @@ const createAndSendFields = lazySchema(() =>
     branch: z.string().optional(),
     /** Fetch the selected origin branch before creating a new detached worktree. */
     startFromOrigin: z.boolean().optional(),
-    /** Pull request identity used to fetch its head before the thread prepares. */
-    pullRequestNumber: z.number().int().positive().optional(),
+    /**
+     * Pull request the thread starts from. Its head is fetched before the thread prepares, and the thread
+     * links it as a manual link before its first turn.
+     */
+    pullRequest: PullRequestPickSchema().optional(),
     worktreeBranchMode: z.enum(["branchless", "named"]).optional(),
     existingWorktreePath: z.string().min(1).optional(),
     existingWorktreeBaseBranch: GitBranchNameSchema.optional(),
@@ -516,9 +520,14 @@ export const CreateAndSendSchema: () => z.ZodType<CreateAndSendInput, z.ZodTypeD
   }).superRefine((d, context) => {
     if (!d.startFromOrigin) return;
     if (d.mode !== "worktree") context.addIssue({ code: "custom", message: "Start from origin requires worktree mode", path: ["mode"] });
-    if (d.pullRequestNumber !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot target a pull request", path: ["pullRequestNumber"] });
+    if (d.pullRequest !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot target a pull request", path: ["pullRequest"] });
     if (d.existingWorktreePath !== undefined) context.addIssue({ code: "custom", message: "Start from origin requires a new worktree", path: ["existingWorktreePath"] });
     if (d.parentThreadId !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot branch from a parent thread", path: ["parentThreadId"] });
+  }).superRefine((d, context) => {
+    if (d.pullRequest === undefined) return;
+    // A pick fetches its head into a new checkout; an attached worktree or a fork has no fetch step to carry it.
+    if (d.existingWorktreePath !== undefined) context.addIssue({ code: "custom", message: "A pull request needs a new checkout", path: ["existingWorktreePath"] });
+    if (d.parentThreadId !== undefined) context.addIssue({ code: "custom", message: "A pull request cannot start a branched thread", path: ["parentThreadId"] });
   }),
 );
 

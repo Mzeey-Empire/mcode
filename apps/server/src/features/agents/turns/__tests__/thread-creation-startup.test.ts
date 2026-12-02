@@ -21,7 +21,15 @@ import { ThreadStartupService } from "../../../thread-startup/thread-startup-ser
 import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import { ThreadCreationCoordinator } from "../thread-creation-coordinator.js";
 import type { TurnAdmissionDispatchCoordinator } from "../turn-admission-dispatch-coordinator.js";
+import type { PullRequestPickPorts } from "../pull-request-pick.js";
+import type { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
 
+const pickedRepository = "acme/widgets";
+const pickedHeadCommit = "a".repeat(40);
+const pick42 = { repository: "Acme/Widgets", number: 42 } as const;
+const pickedFetchDetail = {
+  phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, pullRequestRepository: pickedRepository, branch: "feature/pr",
+};
 const directStartupId = "00000000-0000-4000-8000-000000000001";
 const managedStartupId = "00000000-0000-4000-8000-000000000002";
 const cancelledStartupId = "00000000-0000-4000-8000-000000000003";
@@ -173,7 +181,19 @@ async function harness() {
       return { ...thread, worktree_path: input.existingWorktreePath };
     }),
   };
-  const gitRepository = { fetchBranch: vi.fn(), fetchOriginTrackingBranch: vi.fn() };
+  const gitRepository = {
+    fetchPullRequestHead: vi.fn<GitRepositoryService["fetchPullRequestHead"]>(async () => pickedHeadCommit),
+    fetchOriginTrackingBranch: vi.fn(),
+    resolveOriginRepository: vi.fn<GitRepositoryService["resolveOriginRepository"]>(async () => ({
+      repository: pickedRepository, remoteUrl: `https://github.com/${pickedRepository}.git`,
+    })),
+  };
+  const pullRequests = {
+    links: { link: vi.fn<PullRequestPickPorts["links"]["link"]>(async (_threadId, pr) => ({ outcome: "linked", links: [pr] })) },
+    targets: { getExactPullRequestTarget: vi.fn<PullRequestPickPorts["targets"]["getExactPullRequestTarget"]>(async () => ({
+      number: 42, title: "Fix the login race", state: "open", headRefName: "feature/pr",
+    } as never)) },
+  };
   const fetchDecisions = new ThreadStartupFetchDecisions();
   const coordinator = new ThreadCreationCoordinator(
     threads,
@@ -185,8 +205,9 @@ async function harness() {
     undefined,
     undefined,
     () => startups,
+    () => pullRequests,
   );
-  return { db, workspace, workspaces, threads, startups, threadService, admissions, gitRepository, fetchDecisions, coordinator };
+  return { db, workspace, workspaces, threads, startups, threadService, admissions, gitRepository, pullRequests, fetchDecisions, coordinator };
 }
 
 async function branchHarness() {
@@ -209,7 +230,7 @@ async function branchHarness() {
   const makeCoordinator = (startupService = base.startups) => new ThreadCreationCoordinator(
     base.threads, () => base.threadService, base.admissions as never, base.gitRepository,
     base.workspaces, base.fetchDecisions,
-    () => branching, undefined, () => startupService,
+    () => branching, undefined, () => startupService, () => base.pullRequests,
   );
   return { ...base, parent, fork, handoffs, makeCoordinator };
 }
@@ -291,10 +312,11 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
 
   it.each(["direct", "worktree"] as const)("records the real PR fetch phase in %s mode", async (mode) => {
     const { workspace, threads, startups, threadService, gitRepository, coordinator } = await harness();
-    vi.mocked(gitRepository.fetchBranch).mockImplementation(async () => {
+    vi.mocked(gitRepository.fetchPullRequestHead).mockImplementation(async () => {
       expect(startups.get(managedStartupId)).toMatchObject({ phase: "fetch", steps: expect.arrayContaining([
-        expect.objectContaining({ phase: "fetch", state: "running", detail: { phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, branch: "feature/pr" } }),
+        expect.objectContaining({ phase: "fetch", state: "running", detail: pickedFetchDetail }),
       ]) });
+      return pickedHeadCommit;
     });
     vi.mocked(threadService.create).mockImplementation(async (workspaceId, title, _mode, branch, options) => {
       const thread = await threads.create(workspaceId, title, "worktree", branch, true, options?.provider);
@@ -303,24 +325,89 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
       return { ...thread, worktree_path: "/project/created" };
     });
     await coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode,
-      branch: "feature/pr", pullRequestNumber: 42, startupId: managedStartupId });
+      branch: "feature/pr", pullRequest: pick42, startupId: managedStartupId });
     if (mode === "worktree") {
       expect(startups.get(managedStartupId)?.steps[2].detail).toEqual({ phase: "worktree", mode: "created", folderName: "created", path: "/project/created" });
       await startups.skip(managedStartupId, "setup", { phase: "setup", skipReason: "not-configured" });
     }
     await coordinator.startInitialAgent(managedStartupId);
-    expect(startups.get(managedStartupId)?.steps[1]).toMatchObject({ phase: "fetch", state: "completed",
-      detail: { phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, branch: "feature/pr" } });
-    expect(gitRepository.fetchBranch).toHaveBeenCalledWith(workspace.id, "feature/pr", 42);
+    expect(startups.get(managedStartupId)?.steps[1]).toMatchObject({ phase: "fetch", state: "completed", detail: pickedFetchDetail });
+    expect(gitRepository.fetchPullRequestHead).toHaveBeenCalledWith(workspace.id, {
+      remoteUrl: "https://github.com/acme/widgets.git", number: 42, branch: "feature/pr",
+    });
+  });
+
+  it.each(["direct", "worktree"] as const)("links the picked pull request in %s mode before the first turn is admitted", async (mode) => {
+    const { workspace, threads, threadService, admissions, pullRequests, coordinator } = await harness();
+    vi.mocked(threadService.create).mockImplementation(async (workspaceId, title, _mode, branch, options) => {
+      const thread = await threads.create(workspaceId, title, "worktree", branch, true, options?.provider);
+      await options?.lifecycle?.onThreadPersisted(thread);
+      return thread;
+    });
+    const order: string[] = [];
+    pullRequests.links.link.mockImplementation(async (_threadId, pr) => {
+      order.push("link");
+      return { outcome: "linked", links: [pr] };
+    });
+    admissions.admitInitialAutomaticTurn.mockImplementation(async () => {
+      order.push("admit");
+      return { kind: "not-managed" };
+    });
+    const created = await coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode,
+      branch: "feature/pr", pullRequest: pick42, startupId: managedStartupId });
+    expect(order).toEqual(["link", "admit"]);
+    expect(pullRequests.links.link).toHaveBeenCalledExactlyOnceWith(created.thread.id, {
+      number: 42, state: "open", title: "Fix the login race", headBranch: "feature/pr",
+      url: "https://github.com/acme/widgets/pull/42", repository: "acme/widgets",
+    }, "manual");
+    expect(created.thread.pull_requests).toEqual([expect.objectContaining({ number: 42, repository: "acme/widgets" })]);
+  });
+
+  it("rejects a pick whose repository no longer matches the project before any startup, fetch, thread, or turn", async () => {
+    const { workspace, threads, startups, threadService, admissions, gitRepository, pullRequests, coordinator } = await harness();
+    gitRepository.resolveOriginRepository.mockResolvedValue({ repository: "acme/gadgets", remoteUrl: "https://github.com/acme/gadgets.git" });
+    await expect(coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode: "worktree",
+      branch: "feature/pr", pullRequest: pick42, startupId: managedStartupId }))
+      .rejects.toMatchObject({ code: "pull_request_repository_mismatch" });
+    expect(gitRepository.fetchPullRequestHead).not.toHaveBeenCalled();
+    expect(pullRequests.targets.getExactPullRequestTarget).not.toHaveBeenCalled();
+    expect(threadService.create).not.toHaveBeenCalled();
+    expect(admissions.admitInitialAutomaticTurn).not.toHaveBeenCalled();
+    expect(pullRequests.links.link).not.toHaveBeenCalled();
+    expect(threads.listByWorkspace(workspace.id)).toEqual([]);
+    expect(startups.get(managedStartupId)).toBeNull();
+  });
+
+  it.each([
+    ["GitHub cannot be read", () => Promise.reject(new Error("rate limited"))],
+    ["the pull request no longer exists", () => Promise.resolve(null)],
+  ])("rejects a pick before any fetch or thread when %s", async (_label, read) => {
+    const { workspace, threads, startups, gitRepository, pullRequests, coordinator } = await harness();
+    pullRequests.targets.getExactPullRequestTarget.mockImplementation(read as never);
+    await expect(coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode: "worktree",
+      branch: "feature/pr", pullRequest: pick42, startupId: managedStartupId }))
+      .rejects.toMatchObject({ code: "pull_request_unreadable" });
+    expect(gitRepository.fetchPullRequestHead).not.toHaveBeenCalled();
+    expect(threads.listByWorkspace(workspace.id)).toEqual([]);
+    expect(startups.get(managedStartupId)).toBeNull();
+  });
+
+  it("starts without a link when no pull request was picked", async () => {
+    const { workspace, gitRepository, pullRequests, coordinator } = await harness();
+    await coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Plain start", mode: "direct",
+      branch: "main", startupId: directStartupId });
+    expect(pullRequests.links.link).not.toHaveBeenCalled();
+    expect(gitRepository.fetchPullRequestHead).not.toHaveBeenCalled();
+    expect(gitRepository.resolveOriginRepository).not.toHaveBeenCalled();
   });
 
   it("retains Git stderr instead of execFile's command-prefixed message", async () => {
     const { workspace, startups, gitRepository, coordinator } = await harness();
     const error = Object.assign(new Error("Command failed: git fetch origin pull/42/head\nfatal: Could not resolve host: github.com"),
       { stderr: "\n  fatal: Could not resolve host: github.com  \nmore context" });
-    gitRepository.fetchBranch.mockRejectedValue(error);
+    gitRepository.fetchPullRequestHead.mockRejectedValue(error);
     await expect(coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode: "direct",
-      branch: "feature/pr", pullRequestNumber: 42, startupId: directStartupId })).rejects.toBe(error);
+      branch: "feature/pr", pullRequest: pick42, startupId: directStartupId })).rejects.toBe(error);
     expect(startups.get(directStartupId)?.error).toEqual({ code: "FETCH_FAILED", message: "Git fetch failed",
       retryable: true, detail: "fatal: Could not resolve host: github.com" });
   });
@@ -341,8 +428,8 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     db.exec(`CREATE TRIGGER reject_thread_creation BEFORE INSERT ON threads
       BEGIN SELECT RAISE(ABORT, '\n  Thread storage unavailable  \nmore context'); END`);
     await expect(coordinator.createInitialTurn({ workspaceId: workspace.id, content: "Review", mode: "direct",
-      branch: "feature/pr", pullRequestNumber: 42, startupId: directStartupId })).rejects.toThrow();
-    expect(gitRepository.fetchBranch).toHaveBeenCalledExactlyOnceWith(workspace.id, "feature/pr", 42);
+      branch: "feature/pr", pullRequest: pick42, startupId: directStartupId })).rejects.toThrow();
+    expect(gitRepository.fetchPullRequestHead).toHaveBeenCalledOnce();
     expect(threads.listByWorkspace(workspace.id)).toEqual([]);
     expect(startups.get(directStartupId)?.error).toEqual({ code: "THREAD_CREATE_FAILED", message: "Thread creation failed",
       retryable: true, detail: "Thread storage unavailable" });
@@ -351,10 +438,10 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
   it("does not fetch or record a fetch phase for a direct branch carrying a PR number", async () => {
     const { workspace, startups, gitRepository, parent, fork, makeCoordinator } = await branchHarness();
     const created = await makeCoordinator().createInitialTurn({ workspaceId: workspace.id, content: "Branch here",
-      mode: "direct", branch: "feature/pr", pullRequestNumber: 42, parentThreadId: parent.id,
+      mode: "direct", branch: "feature/pr", pullRequest: pick42, parentThreadId: parent.id,
       forkedFromMessageId: fork.id, startupId: directStartupId });
     expect(created).toMatchObject({ kind: "dispatch", command: { content: "Branch here", handoffPreamble: expect.stringContaining("Start here") } });
-    expect(gitRepository.fetchBranch).not.toHaveBeenCalled();
+    expect(gitRepository.fetchPullRequestHead).not.toHaveBeenCalled();
     expect(startups.get(directStartupId)?.steps.map((step) => step.phase)).toEqual(["thread", "agent"]);
   });
 
@@ -572,12 +659,12 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     );
     const command = {
       workspaceId: workspace.id, content: "Branch in a worktree", mode: "worktree" as const,
-      branch: "feature/child", pullRequestNumber: 42, parentThreadId: parent.id, startupId: managedStartupId,
+      branch: "feature/child", pullRequest: pick42, parentThreadId: parent.id, startupId: managedStartupId,
     };
     const coordinator = makeCoordinator();
     const created = await coordinator.createInitialTurn(command);
     expect(created).toMatchObject({ kind: "dispatch", startupId: managedStartupId });
-    expect(gitRepository.fetchBranch).not.toHaveBeenCalled();
+    expect(gitRepository.fetchPullRequestHead).not.toHaveBeenCalled();
     expect(startups.get(managedStartupId)?.steps[1].detail).toEqual({ phase: "worktree", mode: "created", folderName: "branched", path: "/project/branched" });
     expect(startups.get(managedStartupId)?.steps[2].detail).toEqual({ phase: "setup" });
     expect(startups.get(managedStartupId)).toMatchObject({
@@ -628,13 +715,13 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
   it("shares one creation for concurrent calls with the same startup ID", async () => {
     const { workspace, threads, admissions, gitRepository, coordinator } = await harness();
     let finishFetch: (() => void) | undefined;
-    vi.mocked(gitRepository.fetchBranch).mockImplementation(() => new Promise<void>((resolve) => {
-      finishFetch = resolve;
+    vi.mocked(gitRepository.fetchPullRequestHead).mockImplementation(() => new Promise<string>((resolve) => {
+      finishFetch = () => resolve(pickedHeadCommit);
     }));
     const command = {
       workspaceId: workspace.id,
       content: "Concurrent first turn",
-      pullRequestNumber: 42,
+      pullRequest: pick42,
       startupId: directStartupId,
     };
     const first = coordinator.createInitialTurn(command);
@@ -647,7 +734,7 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     const [a, b] = await Promise.all([first, second]);
     expect(a.thread.id).toBe(b.thread.id);
     expect(b.kind).toBe("replay");
-    expect(gitRepository.fetchBranch).toHaveBeenCalledOnce();
+    expect(gitRepository.fetchPullRequestHead).toHaveBeenCalledOnce();
     expect(admissions.admitInitialAutomaticTurn).toHaveBeenCalledOnce();
     expect(threads.listByWorkspace(workspace.id)).toHaveLength(1);
   });
@@ -750,8 +837,9 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     const { workspace, threads, threadService, gitRepository, coordinator } = await harness();
     const order: string[] = [];
     const thread = await threads.create(workspace.id, "Review", "worktree", "contributor/review", true, "claude");
-    vi.mocked(gitRepository.fetchBranch).mockImplementation(async () => {
+    vi.mocked(gitRepository.fetchPullRequestHead).mockImplementation(async () => {
       order.push("fetch");
+      return pickedHeadCommit;
     });
     vi.mocked(threadService.create).mockImplementation(async (_workspaceId, _title, _mode, _branch, options) => {
       order.push("create");
@@ -764,23 +852,23 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
       content: "Review this PR",
       mode: "worktree",
       branch: "contributor/review",
-      pullRequestNumber: 42,
+      pullRequest: pick42,
     });
 
-    expect(gitRepository.fetchBranch).toHaveBeenCalledWith(workspace.id, "contributor/review", 42);
+    expect(gitRepository.fetchPullRequestHead).toHaveBeenCalledWith(workspace.id, expect.objectContaining({ number: 42, branch: "contributor/review" }));
     expect(order).toEqual(["fetch", "create"]);
   });
 
   it("keeps the startup retryable when the selected pull request cannot be fetched", async () => {
     const { workspace, startups, threadService, gitRepository, coordinator } = await harness();
-    vi.mocked(gitRepository.fetchBranch).mockRejectedValue(new Error("pull request is unavailable"));
+    vi.mocked(gitRepository.fetchPullRequestHead).mockRejectedValue(new Error("pull request is unavailable"));
 
     await expect(coordinator.createInitialTurn({
       workspaceId: workspace.id,
       content: "Review this PR",
       mode: "worktree",
       branch: "contributor/review",
-      pullRequestNumber: 42,
+      pullRequest: pick42,
       startupId: managedStartupId,
     })).rejects.toThrow("pull request is unavailable");
 
@@ -795,7 +883,7 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
       content: "Review this PR",
       mode: "worktree",
       branch: "contributor/review",
-      pullRequestNumber: 42,
+      pullRequest: pick42,
       startupId: managedStartupId,
     })).rejects.toThrow("retry with a new startup ID");
     expect(threadService.create).not.toHaveBeenCalled();
@@ -804,8 +892,8 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
   it("does not create a worktree when cancellation arrives while fetching a pull request", async () => {
     const { workspace, startups, threadService, gitRepository, coordinator } = await harness();
     let finishFetch: (() => void) | undefined;
-    vi.mocked(gitRepository.fetchBranch).mockImplementation(() => new Promise<void>((resolve) => {
-      finishFetch = resolve;
+    vi.mocked(gitRepository.fetchPullRequestHead).mockImplementation(() => new Promise<string>((resolve) => {
+      finishFetch = () => resolve(pickedHeadCommit);
     }));
 
     const creating = coordinator.createInitialTurn({
@@ -813,7 +901,7 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
       content: "Cancel PR checkout",
       mode: "worktree",
       branch: "contributor/review",
-      pullRequestNumber: 42,
+      pullRequest: pick42,
       startupId: managedStartupId,
     });
     await vi.waitFor(() => expect(finishFetch).toBeDefined());
