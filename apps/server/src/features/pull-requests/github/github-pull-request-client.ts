@@ -1972,7 +1972,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     }
   }
 
-  private async getExactPullRequestTarget(request: RepositoryPullRequestTargetsRequest) {
+  /** Read one PR lifecycle in its stored repository before automatic completion. */
+  async getExactPullRequestTarget(request: RepositoryPullRequestTargetsRequest) {
     const query = request.query?.trim() ?? "";
     if (request.cursor || !/^#?\d+$/.test(query)) return null;
     const number = Number(query.replace(/^#/, ""));

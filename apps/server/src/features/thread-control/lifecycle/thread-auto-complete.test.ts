@@ -33,11 +33,11 @@ describe("autoCompleteState", () => {
   it.each([
     [[], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "merged" })], "ready"],
-    [[MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })], "waiting-for-merge"],
+    [[MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })], "ready"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "open" })], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "draft" })], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "unresolved" })], "waiting-for-merge"],
-  ] satisfies Array<[AutoCompleteStateInput["pull_requests"], string]>)("requires every PR to be merged: %j", (pull_requests, expected) => {
+  ] satisfies Array<[AutoCompleteStateInput["pull_requests"], string]>)("requires settled links and a merge: %j", (pull_requests, expected) => {
     expect(autoCompleteState(decisionInput({ pull_requests }))).toBe(expected);
   });
 
@@ -59,6 +59,8 @@ describe("autoCompleteState", () => {
     [{ user_completed_at: AT }, "inactive"],
     [{ deleted_at: AT }, "inactive"],
     [{ attention: null }, "waiting-for-user"],
+    [{ pendingNotice: true }, "waiting-for-notice"],
+    [{ pendingNotice: true, userStopped: true }, "ready"],
     [{ attention: { ...quietAttention(), descendants: "running" } }, "waiting-for-user"],
     [{ attention: { ...quietAttention(), descendants: "needs-you" } }, "waiting-for-user"],
   ] satisfies Array<[Partial<AutoCompleteStateInput>, string]>)("honours lifecycle and preference gates: %j", (input, expected) => {
@@ -73,7 +75,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture() {
+async function fixture(options?: ConstructorParameters<typeof ThreadAutoCompleteService>[5]) {
   const runtime = createThreadPersistenceTestRuntime();
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("Auto-complete", "/fixture");
@@ -95,7 +97,7 @@ async function fixture() {
   const completion = new ThreadCompletionService(threads, { runtimeAccess: () => ({ activeThreadIds: () => running }) },
     { listPendingApprovals: () => [] }, { teardownThread: async () => {} }, reservations, settingsSource,
     () => new Date(AT), new CleanupJobRepo(runtime.reader, runtime.writer));
-  const service = new ThreadAutoCompleteService(threads, attention, completion, funnel, settingsSource);
+  const service = new ThreadAutoCompleteService(threads, attention, completion, funnel, settingsSource, options);
   services.push(service);
   const complete = vi.spyOn(completion, "complete");
   const setGlobal = (enabled: boolean) => {
@@ -116,6 +118,118 @@ async function fixture() {
 }
 
 describe("ThreadAutoCompleteService", () => {
+  it.each(["child", "delegated"] as const)("sweeps settled %s threads on upgrade", async (kind) => {
+    const f = await fixture({ read: async () => "closed" });
+    const lineage = kind === "child" ? { parentThreadId: f.thread.id }
+      : { delegation: { coordinatorThreadId: f.thread.id, creatorTurnId: "turn", creatorToolCallId: "tool" } };
+    const child = await f.threads.create(f.thread.workspace_id, "Child", "direct", "main", true, "claude", lineage);
+    await f.funnel.followBranch(child.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    f.service.start();
+    await vi.waitFor(() => expect(f.threads.findById(child.id)?.user_completed_at).toBe(AT));
+  });
+
+  it("a focus refresh clears merge notices before the auto-complete listener", async () => {
+    const f = await fixture();
+    const pr = createMockThreadPullRequest({ number: 42, state: "open", url: "https://github.com/o/r/pull/42" });
+    await f.funnel.link(f.thread.id, pr, "manual");
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, pending_notices, notice_claim)
+      VALUES ('active', ?, 42, 'o/r', 'merged', ?, '[{}]', 'claimed')`).run(f.thread.id, AT);
+    f.service.start();
+    await f.funnel.refresh(f.thread.id, { ...pr, state: "merged" }, f.current().pull_requests[0]?.linkVersion ?? null);
+    await f.expectCompleted();
+    expect(f.database.query("SELECT ended_reason, pending_notices, notice_claim FROM pull_request_watches").all())
+      .toEqual([{ ended_reason: "merged", pending_notices: "[]", notice_claim: null }]);
+    expect(f.database.query("SELECT COUNT(*) AS count FROM messages WHERE thread_id = ?").get(f.thread.id)).toEqual({ count: 0 });
+  });
+
+  it("delivery of another PR's terminal notice permits reevaluation", async () => {
+    const f = await fixture();
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, ended_reason, pending_notices)
+      VALUES ('terminal', ?, 43, 'o/r', 'merged', ?, 'closed', '[{}]')`).run(f.thread.id, AT);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    f.database.query("UPDATE pull_request_watches SET pending_notices = '[]'").run();
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
+  it("refuses a close and reopen during the closed-link read", async () => {
+    let release = () => {};
+    const read = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ read: async () => { await read; return "closed"; } });
+    await f.funnel.followBranch(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    const evaluation = f.service.evaluate(f.thread.id);
+    await f.completion.complete(f.thread.id);
+    await f.completion.reopen(f.thread.id);
+    release();
+    await evaluation;
+    expect(f.current().user_completed_at).toBeNull();
+    expect(f.current().auto_complete_paused_at).toBe(AT);
+  });
+
+  it("closes merged and closed links after verifying the closed link", async () => {
+    const f = await fixture({ read: async () => "closed" });
+    await f.funnel.followBranch(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
+  it("refuses a closed link that GitHub reopened", async () => {
+    const f = await fixture({ read: async () => "open" });
+    await f.funnel.followBranch(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+  });
+
+  it("retries failed closed-link reads on the bounded backoff", async () => {
+    let attempts = 0;
+    const f = await fixture({ read: async () => {
+      attempts++;
+      if (attempts < 5) throw new Error("offline");
+      return "closed";
+    } });
+    await f.funnel.followBranch(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    vi.useFakeTimers();
+    await f.service.evaluate(f.thread.id);
+    for (const minutes of [1, 2, 5, 15]) {
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+    }
+    await vi.waitFor(() => expect(f.current().user_completed_at).toBe(AT));
+    expect(attempts).toBe(5);
+  });
+
+  it.each([false, true])("holds pending notices, with user-stop bypass %s", async (userStopped) => {
+    const f = await fixture({ read: async () => "closed", userStopped: () => userStopped });
+    await f.funnel.followBranch(f.thread.id, [MERGED]);
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, ended_reason, pending_notices)
+      VALUES ('terminal', ?, 43, 'owner/repo', 'merged', ?, 'closed', '[{}]')`).run(f.thread.id, AT);
+    f.running.push(f.thread.id);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    expect(f.threads.hasPendingPullRequestNotices(f.thread.id)).toBe(true);
+    f.running.length = 0;
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(userStopped ? AT : null);
+    if (!userStopped) {
+      await f.completion.complete(f.thread.id);
+    }
+    expect(f.threads.hasPendingPullRequestNotices(f.thread.id)).toBe(false);
+  });
+
+  it("drops a stale read and reevaluates once when a link is added", async () => {
+    let release = () => {};
+    const read = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ read: async () => { await read; return "closed"; } });
+    await f.funnel.followBranch(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    const evaluation = f.service.evaluate(f.thread.id);
+    await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "open" })]);
+    await f.service.evaluate(f.thread.id);
+    release();
+    await evaluation;
+    expect(f.current().user_completed_at).toBeNull();
+  });
+
   it("completes when the user sees a qualifying result", async () => {
     const f = await fixture();
     f.database.query("INSERT INTO messages (id, thread_id, role, content, sequence, outcome) VALUES ('answer', ?, 'assistant', 'Answer', 2, 'completed')").run(f.thread.id);
@@ -314,6 +428,9 @@ const inputTriggers = {
   pull_requests: ["startup", "pull-requests"],
   attention: ["attention"],
   completeOnPrMerge: ["settings"],
+  // The PR wake service will nudge evaluation after delivery or a user-stop hold.
+  pendingNotice: [],
+  userStopped: [],
 } satisfies Record<keyof AutoCompleteStateInput, Trigger[]>;
 
 async function prepareTrigger(f: HoldFixture, trigger: Trigger): Promise<void> {

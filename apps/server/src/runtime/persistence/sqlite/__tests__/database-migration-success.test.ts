@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { migrate } from "../testing/migrate-test-database.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { openDatabase, type DatabaseLaunchObservations } from "../database.js";
@@ -104,6 +104,22 @@ describe("successful database migration recovery", () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-migration-success-"));
     databasePath = NodePath.join(directory, "mcode.db");
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = NodePath.join(process.cwd(), "drizzle");
+  });
+
+  it("records the expand marker when upgrading the link-storage release", () => {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    const previous = NodePath.join(directory, "through-link-storage");
+    copyMigrationsThrough(current, previous, "0113_cultured_korg");
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    openDatabase({ dbPath: databasePath }).close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const upgraded = openDatabase({ dbPath: databasePath });
+    try {
+      expect(upgraded.query("SELECT hash FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1").get())
+        .toEqual({ hash: migrationHash(current, "0114_pr_links_expand_settled") });
+    } finally {
+      upgraded.close(true);
+    }
   });
 
   it("keeps old startup failures seen when upgrading through 0110", () => {
