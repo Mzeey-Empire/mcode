@@ -35,10 +35,13 @@ export interface NewProjectMove {
   readonly canCreateAt: (location: string) => boolean;
   /**
    * Whether a failure stands that trying again can get past, such as a copy that failed or a thread that was busy. A
-   * refusal about the name or the Location is not one: the same request fails the same way until a field changes.
+   * refusal about the name or the Location is not one: the same request fails the same way until a field changes. A
+   * copy the user cancelled is not one either: it is the form again, and starting the copy is Create.
    */
   readonly retryable: boolean;
   readonly retryLookup: (() => void) | null;
+  /** Stops the copy to another drive. Null when there is no copy to stop, or the server has answered the ask. */
+  readonly cancelCopy: (() => void) | null;
   readonly setValues: (values: NewProjectValues) => void;
   /** Asks the server to create the project. A location given here also becomes the Location, so a retry keeps it. */
   readonly create: (location?: string) => void;
@@ -108,7 +111,7 @@ function refusedProblem(run: NewProjectRun, values: NewProjectValues): FieldProb
 
 export function useNewProjectMove(threadId: string, read: MovePreflightRead): NewProjectMove {
   const preflight = preflightOf(read);
-  const { run, lookedUp, retryLookup, create, reset } = useNewProjectRun(threadId);
+  const { run, lookedUp, retryLookup, create, reset, cancelCopy } = useNewProjectRun(threadId);
   const { values, setValues } = useNewProjectValues(preflight);
   const workspaces = useWorkspaceStore((state) => state.workspaces);
   const projectNames = useMemo(() => workspaces.filter(isProjectWorkspace).map((workspace) => workspace.name), [workspaces]);
@@ -143,8 +146,9 @@ export function useNewProjectMove(threadId: string, read: MovePreflightRead): Ne
     busy,
     canCreate: canCreateAt(values.location),
     canCreateAt,
-    retryable: run.kind === "failed" || (run.kind === "form" && run.refusal?.kind === "busy"),
+    retryable: (run.kind === "failed" && run.cause.kind !== "cancelled") || (run.kind === "form" && run.refusal?.kind === "busy"),
     retryLookup,
+    cancelCopy,
     setValues: editValues,
     create: (location) => {
       const target = location === undefined ? values : { ...values, location };

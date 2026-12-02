@@ -1,12 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import { PaletteFooterHints, type PaletteHint } from "@/components/palette/PaletteFooterHints";
 import { PaletteInput, type PaletteInputProps } from "@/components/palette/PaletteShell";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import type { FailureCopy, FailureText } from "./move-failure-copy";
-import { isLocked, type MoveRun } from "./move-run";
+import { DetailsButton, FailureDetails, OutcomeBlock } from "./MoveOutcome";
+import { MoveTimeline } from "./MoveTimeline";
+import type { MoveRun } from "./move-run";
+import { closeMoveThreadDialog } from "./move-thread-store";
 import type { FieldText } from "./new-project-fields";
 
 /**
@@ -57,19 +58,15 @@ const TEXT_BUTTON_CLASS = "shrink-0 rounded-sm px-1 text-caption text-muted hove
 interface MoveMessageProps {
   readonly tone: "error" | "quiet";
   readonly children: ReactNode;
-  /** The server's own words, behind Details. */
-  readonly raw?: string | null;
   /** One action at the line's end, such as Retry. */
   readonly action?: { readonly label: string; readonly onClick: () => void };
 }
 
 /**
- * One line about what happened, with its control at the end: Details for the raw words, or one action. It sits under
- * the input, above the list, so the inputs and the row the user was on stay where they were.
+ * One line about what a step needs, with its control at the end. It sits under the input, above the list, so the
+ * inputs and the row the user was on stay where they were. A move that failed uses the outcome block instead.
  */
-export function MoveMessage({ tone, children, raw = null, action }: MoveMessageProps) {
-  const [open, setOpen] = useState(false);
-  const rawId = useId();
+export function MoveMessage({ tone, children, action }: MoveMessageProps) {
   return (
     <div className="px-2 pt-0.5 pb-1.5">
       <div role={tone === "error" ? "alert" : "status"} className={cn("flex items-start gap-2 text-caption leading-4", tone === "error" ? "text-error" : "text-muted")}>
@@ -80,32 +77,8 @@ export function MoveMessage({ tone, children, raw = null, action }: MoveMessageP
             {action.label}
           </button>
         ) : null}
-        {raw ? (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={rawId}
-            className={TEXT_BUTTON_CLASS}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setOpen((value) => !value)}
-          >
-            Details
-          </button>
-        ) : null}
       </div>
-      {open && raw ? <p id={rawId} className="mt-1 ml-6 font-mono text-caption leading-4 break-words text-muted select-text">{raw}</p> : null}
     </div>
-  );
-}
-
-/** A sentence that may name a path in the code font, which breaks after a separator and never inside a name. */
-export function FailureSentence({ text }: { readonly text: FailureText }) {
-  return (
-    <>
-      {text.lead}
-      {text.path ? <>{" "}<span className="font-mono text-ink">{text.path.split(/(?<=[\\/])/).map((part, index) => <span key={`${index}:${part}`}>{part}<wbr /></span>)}</span></> : null}
-      {text.tail}
-    </>
   );
 }
 
@@ -118,71 +91,6 @@ export function FieldSentence({ text }: { readonly text: FieldText }) {
   );
 }
 
-function FailureMessage({ copy }: { readonly copy: FailureCopy }) {
-  return (
-    <MoveMessage key={copy.line.lead} tone="error" raw={copy.raw}>
-      <FailureSentence text={copy.line} />
-    </MoveMessage>
-  );
-}
-
-/** Takes focus while a move runs, so a step whose button went away does not leave Esc and clicks outside the dialog. */
-function useFocusWhileRunning<Element extends HTMLElement>(kind: "moving" | "copying") {
-  const ref = useRef<Element>(null);
-  // The status swaps from one element to another when the copy ends, and the new one has no focus yet.
-  useEffect(() => ref.current?.focus(), [kind]);
-  return ref;
-}
-
-function RunStatus({ run }: { readonly run: Extract<MoveRun, { kind: "moving" | "copying" }> }) {
-  const labelId = useId();
-  const statusRef = useFocusWhileRunning<HTMLParagraphElement>(run.kind);
-  const progressRef = useFocusWhileRunning<HTMLDivElement>(run.kind);
-  if (run.kind === "moving") {
-    return (
-      <p ref={statusRef} tabIndex={-1} role="status" className="flex flex-1 items-center justify-center gap-2 text-body-small text-ink outline-none">
-        <Spinner size={16} className="text-ink" />
-        Moving thread
-      </p>
-    );
-  }
-  return (
-    <div ref={progressRef} tabIndex={-1} role="status" className="flex flex-1 items-center justify-center px-6 outline-none">
-      <div className="flex w-full max-w-[42rem] items-center gap-2">
-        <span id={labelId} className="shrink-0 text-body-small text-muted">{run.drive === null ? "Copying files" : `Copying to ${run.drive}`}</span>
-        {/* The control border, not the hairline: the hairline is within 1.1:1 of the panel in both themes. */}
-        <div
-          role="progressbar"
-          aria-labelledby={labelId}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={run.percent}
-          aria-valuetext={`${run.percent}%`}
-          className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-control-border"
-        >
-          <div className="h-full rounded-full bg-ink" style={{ width: `${run.percent}%` }} />
-        </div>
-        <span aria-hidden className="min-w-[3ch] shrink-0 text-right text-body-small text-ink tabular-nums">{run.percent}%</span>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Keeps the panel's height while a move runs. The list is replaced by a status, and a panel that shrank to it would
- * jump under the pointer for the length of the move.
- */
-function useHeldHeight(running: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
-  const height = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (!running && ref.current) height.current = ref.current.offsetHeight;
-  });
-  return { ref, style: running && height.current ? { height: height.current } : undefined };
-}
-
-const CLOSE_HINTS: readonly PaletteHint[] = [{ keys: ["Esc"], label: "Close" }];
-
 interface MoveStepFrameProps {
   readonly threadTitle: string;
   /** The input row of a list step. A step without one passes `trail` instead, or nothing at the root. */
@@ -190,7 +98,7 @@ interface MoveStepFrameProps {
   /** The back row of a pushed step that has no input: the name of the step before it, and the way back. */
   readonly trail?: FrameTrail;
   readonly run: MoveRun;
-  /** The step's own line about what is wrong or what it waits for. A failed run that leaves only closing takes its place. */
+  /** The step's own line about what is wrong or what it waits for. */
   readonly message: ReactNode;
   /** Keys under the rows. A step with its own `footer`, or none, leaves this out. */
   readonly hints?: readonly PaletteHint[];
@@ -204,73 +112,108 @@ interface MoveStepFrameProps {
 
 /**
  * The frame every step shares: the subject line, the input row or the back row, one message line, the rows, and the
- * footer. A locked run swaps the rows for its status and takes the controls out of the head, so nothing looks pressable.
+ * footer. A running move swaps all of it for its timeline, and a failure that leaves only closing for its outcome.
  */
-export function MoveStepFrame({ threadTitle, input, trail, run, message, hints, footer, noticeBelow = false, children }: MoveStepFrameProps) {
-  const locked = isLocked(run);
-  const running = run.kind === "moving" || run.kind === "copying";
-  const body = useHeldHeight(running);
-  const notice = <RunNotice run={run} message={message} />;
+export function MoveStepFrame(props: MoveStepFrameProps) {
+  const { threadTitle, run } = props;
+  if (run.kind === "running") return <RunningFrame threadTitle={threadTitle} run={run} />;
+  if (run.kind === "failed" && run.closeOnly) return <ClosedFrame threadTitle={threadTitle} run={run} />;
+  const body = <StepBody {...props} />;
+  // A failure starts with its details closed, whatever the one before it left open.
+  return run.kind === "failed" ? <FailureDetails key={run.copy.lead.lead} copy={run.copy}>{body}</FailureDetails> : body;
+}
+
+function StepBody({ threadTitle, input, trail, run, message, hints, footer, noticeBelow = false, children }: MoveStepFrameProps) {
+  const notice = run.kind === "failed"
+    ? <><OutcomeBlock copy={run.copy} />{message}</>
+    : message;
   return (
     // The shell spaces its children by a hairline; one wrapper keeps the frame's own rhythm.
     <div className="flex min-h-0 flex-col">
       <Subject threadTitle={threadTitle} />
-      <FrameHead input={input} trail={trail} locked={locked} />
-      <div ref={body.ref} style={body.style} className="flex min-h-0 flex-col">
+      {input ? <PaletteInput {...input} /> : trail ? <Trail trail={trail} /> : null}
+      <div className="flex min-h-0 flex-col">
         {noticeBelow ? null : notice}
-        {locked ? null : children}
+        {children}
         {noticeBelow ? notice : null}
       </div>
-      <FrameFooter running={running} locked={locked} hints={hints} footer={footer} />
+      {footer ?? (hints ? <PaletteFooterHints hints={hints} /> : null)}
     </div>
   );
 }
 
-/** The input row of a list step, or the back row of a pushed one. A locked run keeps the input but takes its controls away. */
-function FrameHead({ input, trail, locked }: Pick<MoveStepFrameProps, "input" | "trail"> & { readonly locked: boolean }) {
-  if (input) return <PaletteInput {...(locked ? { ...input, readOnly: true, onBack: undefined, chip: undefined } : input)} />;
-  return trail && !locked ? <Trail trail={trail} /> : null;
-}
-
-function FrameFooter({ running, locked, hints, footer }: { readonly running: boolean; readonly locked: boolean; readonly hints: readonly PaletteHint[] | undefined; readonly footer: ReactNode }) {
-  if (running) return null;
-  if (locked) return <PaletteFooterHints hints={CLOSE_HINTS} />;
-  if (footer) return footer;
-  return hints ? <PaletteFooterHints hints={hints} /> : null;
-}
-
 /**
- * A footer with its actions: a status or nothing at the left, the actions at the right. The confirm step takes no
+ * A footer with its actions: Details or a status at the left, the actions at the right. The confirm step takes no
  * hairline, because the space above it already separates it from the controls. A step that fills that space with a
  * form or a list draws the palette's own inset hairline instead (`divided`).
  */
 export function MoveFooter({ left, divided = false, children }: { readonly left?: ReactNode; readonly divided?: boolean; readonly children: ReactNode }) {
   return (
     <div data-slot="palette-footer" className={cn("flex min-h-11 items-center justify-between gap-3 pr-1 pb-0.5 pl-2.5", divided && "mt-1 border-t border-border pt-2")}>
-      <div className="flex min-w-0 items-center gap-2 text-body-small text-muted">{left}</div>
+      <div className="flex min-w-0 items-center gap-2 text-body-small text-muted">
+        <DetailsButton />
+        {left}
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">{children}</div>
     </div>
   );
 }
 
+/** `Move to <name>`, with the name in the project slot's amber and no underline, because nothing here is pressable. */
+function RunHeading({ destination, tight = false }: { readonly destination: string | null; readonly tight?: boolean }) {
+  const name = destination ?? "a new project";
+  return (
+    // The flex row drops the space between the two spans from the accessible name, so the heading states it whole.
+    <h2 aria-label={`Move to ${name}`} className={cn("mt-3 flex h-6 min-w-0 items-baseline text-lg font-semibold text-ink", tight ? "mb-1" : "mb-4")}>
+      <span className="shrink-0">Move to&nbsp;</span>
+      <span className="text-fade text-primary">{name}</span>
+    </h2>
+  );
+}
+
 /**
- * What stands where the step's own line would: a failed run's line, or the status of one that is running. A failure the
- * user can retry keeps the step's line under it, because the rows still move and that line says what happens to the old folder.
+ * The running view: the subject, `Move to <name>`, and the steps. Nothing on it can be pressed except Cancel, which
+ * the copy offers until it ends. Focus sits on Cancel, or on the steps once Cancel is gone, so Esc and clicks outside
+ * keep reaching the dialog after the controls that had focus are gone.
  */
-function RunNotice({ run, message }: { readonly run: MoveRun; readonly message: ReactNode }) {
-  switch (run.kind) {
-    case "failed":
-      return (
-        <>
-          <FailureMessage copy={run.copy} />
-          {run.closeOnly && run.copy.body ? <p className="px-2 py-3 text-body-small text-muted select-text"><FailureSentence text={run.copy.body} /></p> : null}
-          {run.closeOnly ? null : message}
-        </>
-      );
-    case "moving":
-    case "copying":
-      return <RunStatus run={run} />;
-    case "idle":
-      return message;
-  }
+function RunningFrame({ threadTitle, run }: { readonly threadTitle: string; readonly run: Extract<MoveRun, { kind: "running" }> }) {
+  const stepsRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const cancellable = run.cancel !== null;
+  useEffect(() => (cancelRef.current ?? stepsRef.current)?.focus(), [cancellable]);
+  return (
+    <div className="flex min-h-0 flex-col">
+      <Subject threadTitle={threadTitle} />
+      <div ref={stepsRef} tabIndex={-1} className="px-2.5 pt-1 pb-1.25 outline-none">
+        <RunHeading destination={run.destination} />
+        <MoveTimeline steps={run.steps} />
+      </div>
+      {run.cancel ? (
+        <MoveFooter>
+          {/* The label, not the button's hover box, lines up with the right edge of the other footers' buttons. */}
+          <Button ref={cancelRef} type="button" variant="ghost" className="-mr-2 h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={run.cancel}>Cancel</Button>
+        </MoveFooter>
+      ) : null}
+    </div>
+  );
+}
+
+/** A move that ended where only closing is left: what the user asked for, what happened, and Close. */
+function ClosedFrame({ threadTitle, run }: { readonly threadTitle: string; readonly run: Extract<MoveRun, { kind: "failed" }> }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => closeRef.current?.focus(), []);
+  return (
+    <FailureDetails key={run.copy.lead.lead} copy={run.copy}>
+      <div className="flex min-h-0 flex-col">
+        <Subject threadTitle={threadTitle} />
+        <div className="px-2.5 pt-1">
+          <RunHeading destination={run.destination} tight />
+        </div>
+        <OutcomeBlock copy={run.copy} />
+        <MoveFooter>
+          <Button ref={closeRef} type="button" variant="secondary" onClick={closeMoveThreadDialog}>Close</Button>
+        </MoveFooter>
+      </div>
+    </FailureDetails>
+  );
 }

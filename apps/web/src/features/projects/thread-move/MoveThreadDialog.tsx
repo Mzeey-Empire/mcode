@@ -68,9 +68,11 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
   }, [followingNewProject, hasProjects]);
   if (!thread || stale) return null;
 
-  const run = moveRunOf(existing, { run: newProject.run, onItsSteps: isNewProjectFlow(state), location: newProject.values.location });
+  const run = moveRunOf(
+    { moving: existing.moving, failure: existing.failure, worktree: target.mode === "worktree", destination: existing.destination },
+    { run: newProject.run, onItsSteps: isNewProjectFlow(state), location: newProject.values.location, cancelCopy: newProject.cancelCopy },
+  );
   const locked = isLocked(run);
-  const running = run.kind === "moving" || run.kind === "copying";
   const atRoot = isAtRoot(state);
 
   // A failure belongs to what was attempted, so moving anywhere else lets go of it.
@@ -120,8 +122,13 @@ function MoveThreadDialog({ threadId, droppedOn }: { readonly threadId: string; 
       label="Move to project"
       testId="move-thread-dialog"
       onOpenChange={(open, details) => {
-        // Closing mid-move would leave a request running with nothing on screen to say how it ended.
-        if (open || running) return;
+        if (open) return;
+        // Closing mid-move would leave a request running with nothing on screen to say how it ended. Esc stops a copy
+        // instead, which is what the Cancel button beside it says.
+        if (run.kind === "running") {
+          if (details.reason === "escape-key") run.cancel?.();
+          return;
+        }
         if (details.reason === "escape-key" && !locked) back();
         else closeMoveThreadDialog();
       }}

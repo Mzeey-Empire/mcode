@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PICKER_PANEL_CLASS } from "@/components/ui/picker";
@@ -17,6 +17,11 @@ interface BaseBranchTriggerProps {
   readonly afterPick: RefObject<HTMLElement | null>;
   /** Called when the user changes the base or Start from origin, so a failure that belonged to the old base can go. */
   readonly onChange: () => void;
+  /** Whether the picker is open. The step holds it, so Pick branch after a failure can open it at this trigger. */
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** The base this trigger names is what failed, so the trigger reads in the error colour until it changes. */
+  readonly failed: boolean;
 }
 
 /**
@@ -24,8 +29,7 @@ interface BaseBranchTriggerProps {
  * picker in a popover under it. A pick records the base and closes the popover; nothing moves until Move. Esc closes
  * the popover first and returns focus to this trigger.
  */
-export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange }: BaseBranchTriggerProps) {
-  const [open, setOpen] = useState(false);
+export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, open, onOpenChange, failed }: BaseBranchTriggerProps) {
   // Esc returns focus to the trigger the user left; a pick sends it on to Move.
   const picked = useRef(false);
   const pick = (next: BranchTarget) => {
@@ -34,13 +38,13 @@ export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange }: 
     onChange();
     target.select(next);
     picked.current = true;
-    setOpen(false);
+    onOpenChange(false);
   };
   return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) picked.current = false; }}>
+    <Popover open={open} onOpenChange={(next) => { onOpenChange(next); if (next) picked.current = false; }}>
       <PopoverTrigger
         render={
-          <Button type="button" variant="ghost" size="compact" data-testid="move-base-branch-trigger" className={cn(TARGET_TRIGGER_CLASS, "min-w-0 shrink")}>
+          <Button type="button" variant="ghost" size="compact" data-testid="move-base-branch-trigger" className={cn(TARGET_TRIGGER_CLASS, "min-w-0 shrink", failed && "text-error hover:text-error")}>
             <GitBranch className="size-3.5" aria-hidden />
             <span className="min-w-0 text-fade">{target.baseLabel}</span>
             <ChevronDown className="size-3" aria-hidden />

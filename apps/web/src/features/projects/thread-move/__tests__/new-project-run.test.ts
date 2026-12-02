@@ -1,7 +1,7 @@
 import type { WorkspaceMoveFrame, WorkspaceMoveResult } from "@mcode/contracts/ws/workspace-move";
 import { describe, expect, it } from "vitest";
 import { describeFieldRefusal } from "../new-project-fields";
-import { FORM_RUN, failureIsAboutLocation, followedOperation, followsMove, newProjectRunReducer, type NewProjectRun, type NewProjectRunAction } from "../new-project-run";
+import { FORM_RUN, cancellableOperation, failureIsAboutLocation, followedOperation, followsMove, newProjectRunReducer, type NewProjectRun, type NewProjectRunAction } from "../new-project-run";
 
 function frame(revision: number, result?: WorkspaceMoveResult, operationId = "op-1"): WorkspaceMoveFrame {
   return { operationId, revision, phase: result ? "done" : "renamed", copiedBytes: null, totalBytes: null, ...(result ? { result } : {}) };
@@ -15,11 +15,12 @@ function run(...actions: NewProjectRunAction[]): NewProjectRun {
   return actions.reduce(newProjectRunReducer, FORM_RUN);
 }
 
-const STARTED: NewProjectRunAction[] = [{ type: "submitted" }, { type: "started", operationId: "op-1" }];
+const SUBMITTED: NewProjectRunAction = { type: "submitted", destination: "demo" };
+const STARTED: NewProjectRunAction[] = [SUBMITTED, { type: "started", operationId: "op-1" }];
 
 describe("newProjectRunReducer", () => {
   it("follows no operation until the server names one", () => {
-    expect(followedOperation(run({ type: "submitted" }))).toBeNull();
+    expect(followedOperation(run(SUBMITTED))).toBeNull();
     expect(followedOperation(run(...STARTED))).toBe("op-1");
   });
 
@@ -33,7 +34,7 @@ describe("newProjectRunReducer", () => {
   it("does not let a running frame replace a newer running one", () => {
     const afterTwo = run(...STARTED, { type: "frame", frame: frame(2) }, { type: "frame", frame: frame(1) });
 
-    expect(afterTwo).toEqual({ kind: "moving", operationId: "op-1", revision: 2, copy: null });
+    expect(afterTwo).toEqual({ kind: "moving", operationId: "op-1", revision: 2, phase: "renamed", copy: null, destination: "demo" });
   });
 
   it("ignores frames of an operation the run does not follow", () => {
@@ -61,7 +62,7 @@ describe("newProjectRunReducer", () => {
     const created = frame(4, { status: "created", workspaceId: "ws-1" });
 
     expect(run({ type: "adopted", frame: created })).toEqual({ kind: "created", workspaceId: "ws-1" });
-    expect(run({ type: "submitted" }, { type: "adopted", frame: frame(1) })).toEqual({ kind: "moving", operationId: "op-1", revision: 1, copy: null });
+    expect(run(SUBMITTED, { type: "adopted", frame: frame(1) })).toEqual({ kind: "moving", operationId: "op-1", revision: 1, phase: "renamed", copy: null, destination: "demo" });
   });
 
   it("does not let an adopted frame replace a newer one of the operation the run follows", () => {
@@ -100,6 +101,31 @@ describe("newProjectRunReducer", () => {
     const copying = run(...STARTED, { type: "frame", frame: copyFrame(2, "copying", { copied: 30, total: 100 }) });
 
     expect(newProjectRunReducer(copying, { type: "frame", frame: copyFrame(3, "published", null) })).toMatchObject({ kind: "moving", copy: null });
+  });
+
+  it("keeps the phase the server reports, which the steps follow", () => {
+    const copying = run(...STARTED, { type: "frame", frame: copyFrame(2, "copying", { copied: 1, total: 4 }) });
+    expect(copying).toMatchObject({ kind: "moving", phase: "copying" });
+    expect(newProjectRunReducer(copying, { type: "frame", frame: copyFrame(3, "copied", { copied: 4, total: 4 }) })).toMatchObject({ kind: "moving", phase: "copied" });
+  });
+
+  it("keeps the name the user asked for through frames, a lost status read and a rollback that cannot finish", () => {
+    const moving = run(...STARTED, { type: "frame", frame: frame(2) });
+    const unreadable = newProjectRunReducer(moving, { type: "result-unreadable", operationId: "op-1" });
+    const pending = newProjectRunReducer(moving, { type: "frame", frame: frame(3, { status: "rollback-pending", error: "EPERM", markerPath: null, cause: { kind: "permission" }, copyPath: null }) });
+
+    expect(moving).toMatchObject({ destination: "demo" });
+    expect(unreadable).toMatchObject({ kind: "result-unknown", destination: "demo" });
+    expect(pending).toMatchObject({ kind: "rollback-pending", destination: "demo" });
+    expect(run({ type: "adopted", frame: frame(1) })).toMatchObject({ kind: "moving", destination: null });
+  });
+
+  it("offers a cancel only for an operation the server named, while its copy is in the copying checkpoint", () => {
+    expect(cancellableOperation(run(SUBMITTED))).toBeNull();
+    expect(cancellableOperation(run(...STARTED, { type: "frame", frame: copyFrame(2, "renamed", null) }))).toBeNull();
+    const copying = run(...STARTED, { type: "frame", frame: copyFrame(2, "copying", { copied: 1, total: 4 }) });
+    expect(cancellableOperation(copying)).toBe("op-1");
+    expect(cancellableOperation(newProjectRunReducer(copying, { type: "frame", frame: copyFrame(3, "copied", { copied: 4, total: 4 }) }))).toBeNull();
   });
 
   it("shows no copy for a same-drive move, whose frames never carry byte counts", () => {

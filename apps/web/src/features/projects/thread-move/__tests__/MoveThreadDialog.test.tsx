@@ -504,16 +504,17 @@ describe("MoveThreadDialog", () => {
       await user.click(await moveButton());
 
       const line = await screen.findByRole("alert");
-      expect(line).toHaveTextContent("Mcode's database was busy. Try again in a moment.");
+      expect(line).toHaveTextContent("Mcode's database was busy.");
+      expect(line).toHaveTextContent("The thread hasn't moved. Try again in a moment.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
       expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
       expect(await screen.findByRole("button", { name: "Try again" })).toHaveFocus();
 
-      await user.click(within(line).getByRole("button", { name: "Details" }));
-      expect(screen.getByText("SQLITE_BUSY: database is locked")).toBeVisible();
-      await user.click(within(line).getByRole("button", { name: "Details" }));
-      expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Details" }));
+      expect(screen.getByRole("region", { name: "Error details" })).toHaveTextContent("SQLITE_BUSY: database is locked");
+      await user.click(screen.getByRole("button", { name: "Hide details" }));
+      expect(screen.queryByRole("region", { name: "Error details" })).toBeNull();
 
       await user.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(2));
@@ -535,7 +536,9 @@ describe("MoveThreadDialog", () => {
 
       await user.click(await createButton());
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied. Choose a location you can write to.");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Permission denied.");
+      expect(alert).toHaveTextContent("Choose a location you can write to.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(name).toHaveValue("wal-notes");
       expect(screen.getByText("~/src")).toBeVisible();
@@ -549,7 +552,9 @@ describe("MoveThreadDialog", () => {
 
       await user.click(await moveButton());
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("That project is no longer in Mcode. Choose another project.");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("That project is no longer in Mcode.");
+      expect(alert).toHaveTextContent("Choose another project.");
       await option("beta");
       expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
     });

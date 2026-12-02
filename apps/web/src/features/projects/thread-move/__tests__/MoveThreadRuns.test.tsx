@@ -19,6 +19,7 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { MoveThreadDialogHost } from "../MoveThreadDialog";
 import { closeMoveThreadDialog, openMoveThreadDialog } from "../move-thread-store";
 
+
 const ALPHA = createMockWorkspace({ id: "ws-alpha", name: "alpha", path: "/work/alpha", is_git_repo: false });
 const GIT = createMockWorkspace({ id: "ws-git", name: "gitty", path: "/work/gitty", is_git_repo: true });
 const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: "/home/.mcode/no-project/a", kind: "no_project", is_git_repo: false });
@@ -52,6 +53,10 @@ const CHECKED_OUT = ref("fix/journal", { worktree: { path: "/work/gitty-journal"
 
 function copyingFrame(revision: number, copiedMb: number, totalMb = 48): WorkspaceMoveFrame {
   return { operationId: OPERATION, revision, phase: "copying", copiedBytes: copiedMb * MB, totalBytes: totalMb * MB };
+}
+
+function phaseFrame(revision: number, phase: WorkspaceMoveFrame["phase"], copiedMb: number, totalMb = 48): WorkspaceMoveFrame {
+  return { operationId: OPERATION, revision, phase, copiedBytes: copiedMb * MB, totalBytes: totalMb * MB };
 }
 
 function endFrame(revision: number, result: WorkspaceMoveResult): WorkspaceMoveFrame {
@@ -102,6 +107,7 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
     vi.mocked(mockTransport.readThreadMovePreflight).mockReset().mockResolvedValue(preflight("D:\\src"));
     vi.mocked(mockTransport.createProjectFromFolder).mockReset();
     vi.mocked(mockTransport.readWorkspaceMoveStatus).mockReset().mockResolvedValue(null);
+    vi.mocked(mockTransport.cancelProjectMove).mockReset().mockResolvedValue({ cancelled: false });
     vi.mocked(mockTransport.listRefs).mockReset().mockResolvedValue({ ok: true, items: [MAIN, FEATURE, CHECKED_OUT], total: 3, nextCursor: null });
     useThreadStore.setState({ runningThreadIds: new Set() });
     useSidebarUiStore.setState({ expandedProjects: new Set() });
@@ -122,12 +128,12 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
 
       await user.click(await moveButton());
 
-      const status = await screen.findByRole("status");
-      expect(status).toHaveTextContent("Moving thread");
-      // Move left the page, so the status holds the focus: Esc and a click outside must still reach the dialog.
-      expect(status).toHaveFocus();
+      const steps = await screen.findByRole("list", { name: "Progress" });
+      expect(steps).toHaveTextContent("In progress: Move thread");
+      expect(screen.getByRole("heading", { name: "Move to alpha" })).toBeVisible();
+      // Move left the page, so the steps hold the focus: Esc and a click outside must still reach the dialog.
+      expect(steps.parentElement).toHaveFocus();
       expect(screen.queryByRole("button")).toBeNull();
-      expect(screen.queryByRole("heading", { name: /^Move to / })).toBeNull();
       await user.keyboard("{Escape}{Backspace}{Enter}");
       expect(await screen.findByRole("dialog", { name: "Move to project" })).toBeVisible();
       expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
@@ -145,11 +151,12 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Mcode could not confirm the move.");
       expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
       expect(screen.queryByRole("button", { name: /^(Move|Try again)$/ })).toBeNull();
+      expect(screen.getByRole("heading", { name: "Move to alpha" })).toBeVisible();
+      // Close takes the focus the Move button had, so Enter closes instead of moving again.
+      expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
       await user.keyboard("{Enter}");
-      expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
-
-      await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(mockTransport.moveThreadToProject).toHaveBeenCalledTimes(1);
     });
 
     it("lets the user try again when the request got no reply", async () => {
@@ -174,25 +181,118 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
   });
 
   describe("a new project", () => {
-    it("shows the copy as a bar with the drive, and becomes the move once every byte is across", async () => {
+    it("lists the copy with the drive and a percentage, and moves to the thread once the server says the copy ended", async () => {
       const user = await openDialog(null);
       await user.click(await option("New project"));
       await startNewProjectMove(user);
 
+      // Until a checkpoint says there is a copy, the move is the thread alone.
+      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("In progress: Move thread");
+      expect(screen.getByRole("heading", { name: `Move to ${SUGGESTED_NAME}` })).toBeVisible();
+
       push(copyingFrame(2, 12));
 
-      const bar = await screen.findByRole("progressbar", { name: "Copying to D:" });
+      const bar = await screen.findByRole("progressbar", { name: "Copy progress" });
       expect(bar).toHaveAttribute("aria-valuenow", "25");
+      const steps = screen.getByRole("list", { name: "Progress" });
+      expect(steps).toHaveTextContent("In progress: Copy files to D:25%");
+      expect(steps).toHaveTextContent("Not started: Move thread");
       expect(screen.queryByRole("option")).toBeNull();
 
+      // Every byte across is still the copying checkpoint: the copy is not done until the server says so.
       push(copyingFrame(3, 48));
+      expect(screen.getByRole("progressbar", { name: "Copy progress" })).toHaveAttribute("aria-valuenow", "100");
+      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("In progress: Copy files to D:");
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.queryByRole("progressbar")).toBeNull();
+      push(phaseFrame(4, "copied", 48));
 
-      push(endFrame(4, { status: "created", workspaceId: HIDDEN.id }));
+      await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("Done: Copy files");
+      expect(screen.getByRole("list", { name: "Progress" })).toHaveTextContent("In progress: Move thread");
+
+      push(endFrame(5, { status: "created", workspaceId: HIDDEN.id }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(useSidebarUiStore.getState().expandedProjects.has(HIDDEN.id)).toBe(true);
+    });
+
+    describe("cancelling the copy", () => {
+      async function copyUnderway(): Promise<UserEvent> {
+        const user = await openDialog(null);
+        await user.click(await option("New project"));
+        await startNewProjectMove(user);
+        push(copyingFrame(2, 12));
+        await screen.findByRole("progressbar", { name: "Copy progress" });
+        return user;
+      }
+
+      it("is offered only while the copy runs, and asks the server to stop that operation", async () => {
+        vi.mocked(mockTransport.cancelProjectMove).mockResolvedValue({ cancelled: true });
+        const user = await openDialog(null);
+        await user.click(await option("New project"));
+        await startNewProjectMove(user);
+        expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+        push(copyingFrame(2, 12));
+        await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+        expect(mockTransport.cancelProjectMove).toHaveBeenCalledExactlyOnceWith({ operationId: OPERATION });
+      });
+
+      it("goes away once the server says the copy can no longer be stopped", async () => {
+        const user = await copyUnderway();
+
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull());
+        expect(screen.getByRole("progressbar", { name: "Copy progress" })).toBeVisible();
+      });
+
+      it("stays when the request got no answer, so the user can ask again", async () => {
+        vi.mocked(mockTransport.cancelProjectMove).mockRejectedValueOnce(new Error("socket closed"));
+        const user = await copyUnderway();
+
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(mockTransport.cancelProjectMove).toHaveBeenCalledTimes(1));
+        await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+        expect(mockTransport.cancelProjectMove).toHaveBeenCalledTimes(2);
+      });
+
+      it("is the key Esc presses while copying, and Esc does not close the dialog", async () => {
+        vi.mocked(mockTransport.cancelProjectMove).mockResolvedValue({ cancelled: true });
+        const user = await copyUnderway();
+
+        await user.keyboard("{Escape}");
+
+        await waitFor(() => expect(mockTransport.cancelProjectMove).toHaveBeenCalledExactlyOnceWith({ operationId: OPERATION }));
+        expect(await screen.findByRole("dialog", { name: "Move to project" })).toBeVisible();
+      });
+
+      it("is gone after the copy ends, and Esc then does nothing", async () => {
+        const user = await copyUnderway();
+
+        push(phaseFrame(3, "copied", 48));
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull());
+        await user.keyboard("{Escape}");
+
+        expect(mockTransport.cancelProjectMove).not.toHaveBeenCalled();
+        expect(await screen.findByRole("dialog", { name: "Move to project" })).toBeVisible();
+      });
+
+      it("lands on the form with the copy cancelled and Create to start over", async () => {
+        vi.mocked(mockTransport.cancelProjectMove).mockResolvedValue({ cancelled: true });
+        const user = await copyUnderway();
+
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        push(endFrame(3, { status: "failed", error: "cancelled", cause: { kind: "cancelled" }, copy: { kind: "removed" } }));
+
+        const outcome = await screen.findByRole("status");
+        expect(outcome).toHaveTextContent("Copy cancelled.");
+        expect(outcome).toHaveTextContent("The partial copy was removed. Your files are still in the old folder.");
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByLabelText("Name")).toHaveValue(SUGGESTED_NAME);
+        expect(await screen.findByRole("button", { name: "Create" })).not.toHaveAttribute("aria-disabled", "true");
+      });
     });
 
     it("says why Create is missing while a thread in the folder is running, and brings it back when that thread stops", async () => {
@@ -224,7 +324,9 @@ describe("MoveThreadDialog while a move runs and after it ends", () => {
 
       push(endFrame(2, { status: "failed", error: "ENOSPC: no space left on device", cause: { kind: "no-space", drive: "D:" }, copy: { kind: "removed" } }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full. Free up space on D:, or choose another location.");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("D: is full.");
+      expect(alert).toHaveTextContent("Your files are still in the old folder. Free up space, or choose another location.");
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByLabelText("Name")).toHaveValue(SUGGESTED_NAME);
       // A copy that failed can succeed on a retry, unlike a name or location the server refused.

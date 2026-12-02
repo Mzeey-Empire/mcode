@@ -1,16 +1,44 @@
+import type { WorkspaceMovePhase } from "@mcode/contracts/ws/workspace-move";
 import { windowsDriveOf } from "./new-project-fields";
 import { describeRunFailure, type ExistingMoveFailure, type FailureCopy } from "./move-failure-copy";
-import { followsMove, type CopyProgress, type NewProjectRun } from "./new-project-run";
+import { failureIsAboutLocation, followsMove, type CopyProgress, type NewProjectRun } from "./new-project-run";
+
+/** One line of the running view. `thread` is the move itself, which every move ends with. */
+export interface RunStep {
+  readonly id: "worktree" | "copy" | "thread";
+  readonly label: string;
+  readonly state: "done" | "running" | "todo";
+  /** Whole percent copied, on the copy step only. */
+  readonly percent?: number;
+}
 
 /**
  * Whether a move is running and how it ended, whichever way it started. It locks the dialog: while it runs nothing
  * responds, and after a move that cannot be retried only closing is left.
+ *
+ * A step shows as running only when the client can know it: a new project's steps follow the server's checkpoints,
+ * and a move into an existing project has none, so its first step runs until the answer arrives.
  */
 export type MoveRun =
   | { readonly kind: "idle" }
-  | { readonly kind: "moving" }
-  | { readonly kind: "copying"; readonly percent: number; readonly drive: string | null }
-  | { readonly kind: "failed"; readonly copy: FailureCopy; readonly closeOnly: boolean };
+  | {
+    readonly kind: "running";
+    /** The name the heading says the thread is moving to. Null for a move this dialog did not start. */
+    readonly destination: string | null;
+    readonly steps: readonly RunStep[];
+    /** Stops the copy. Null while there is none to stop, or once the server can no longer stop it. */
+    readonly cancel: (() => void) | null;
+  }
+  | {
+    readonly kind: "failed";
+    readonly copy: FailureCopy;
+    readonly closeOnly: boolean;
+    readonly destination: string | null;
+    /** The new project's Location is what failed, so the form marks it. */
+    readonly aboutLocation: boolean;
+    /** The request that failed made a new worktree, so another base branch is a way past it. */
+    readonly pickBranch: boolean;
+  };
 
 export const IDLE_RUN: MoveRun = { kind: "idle" };
 
@@ -20,9 +48,19 @@ export function copiedPercent({ copiedBytes, totalBytes }: CopyProgress): number
   return Math.floor((copiedBytes / totalBytes) * 100);
 }
 
+const MOVE_THREAD = "Move thread";
+
+function running(destination: string | null, steps: readonly RunStep[], cancel: (() => void) | null = null): MoveRun {
+  return { kind: "running", destination, steps, cancel };
+}
+
 interface ExistingMoveRun {
   readonly moving: boolean;
   readonly failure: ExistingMoveFailure | null;
+  /** The move asked for a new worktree, which is made before the thread moves. */
+  readonly worktree: boolean;
+  /** The project the thread is moving into. */
+  readonly destination: string | null;
 }
 
 interface NewProjectMoveRun {
@@ -30,25 +68,57 @@ interface NewProjectMoveRun {
   /** Whether the dialog is on the new project's steps, where its failure is shown. */
   readonly onItsSteps: boolean;
   readonly location: string;
+  /** Stops the copy while the server still takes it. */
+  readonly cancelCopy: (() => void) | null;
 }
 
-function runOfNewProject({ run, location }: NewProjectMoveRun): MoveRun {
+/** Where a server checkpoint puts the move: before any copy is known, copying, or past the copy. */
+const STAGE_OF_PHASE: Record<WorkspaceMovePhase, "before" | "copying" | "after"> = {
+  intent: "before",
+  renamed: "before",
+  copying: "copying",
+  copied: "after",
+  published: "after",
+  converted: "after",
+  done: "after",
+};
+
+function newProjectSteps(run: Extract<NewProjectRun, { kind: "moving" }>, location: string): readonly RunStep[] {
+  const thread = (state: RunStep["state"]): RunStep => ({ id: "thread", label: MOVE_THREAD, state });
+  // A move on the same drive has no copy, so until a checkpoint says there is one, the thread is all that moves.
+  const stage = run.phase === null ? "before" : STAGE_OF_PHASE[run.phase];
+  if (stage === "before") return [thread("running")];
+  if (stage === "after") return [{ id: "copy", label: "Copy files", state: "done" }, thread("running")];
+  // A move this dialog did not start does not know the Location, so the drive is not named.
+  const drive = run.destination === null ? null : windowsDriveOf(location);
+  const label = drive === null ? "Copy files" : `Copy files to ${drive}`;
+  return [{ id: "copy", label, state: "running", percent: run.copy ? copiedPercent(run.copy) : 0 }, thread("todo")];
+}
+
+function runOfNewProject({ run, location, cancelCopy }: NewProjectMoveRun): MoveRun {
   switch (run.kind) {
     case "form":
     case "created":
       return IDLE_RUN;
-    case "moving": {
-      if (run.copy === null) return { kind: "moving" };
-      const percent = copiedPercent(run.copy);
-      // At 100% every byte is across and only the thread is left to move, as for any move.
-      return percent === 100 ? { kind: "moving" } : { kind: "copying", percent, drive: windowsDriveOf(location) };
-    }
+    case "moving":
+      return running(run.destination, newProjectSteps(run, location), run.phase === "copying" ? cancelCopy : null);
     case "failed":
-      return { kind: "failed", copy: describeRunFailure(run), closeOnly: false };
+      return { kind: "failed", copy: describeRunFailure(run), closeOnly: false, destination: null, aboutLocation: failureIsAboutLocation(run), pickBranch: false };
     case "rollback-pending":
     case "result-unknown":
-      return { kind: "failed", copy: describeRunFailure(run), closeOnly: true };
+      return { kind: "failed", copy: describeRunFailure(run), closeOnly: true, destination: run.destination, aboutLocation: false, pickBranch: false };
   }
+}
+
+function runOfExisting({ moving, failure, worktree, destination }: ExistingMoveRun): MoveRun {
+  if (moving) {
+    const steps: RunStep[] = worktree
+      ? [{ id: "worktree", label: "Create worktree", state: "running" }, { id: "thread", label: MOVE_THREAD, state: "todo" }]
+      : [{ id: "thread", label: MOVE_THREAD, state: "running" }];
+    return running(destination, steps);
+  }
+  if (!failure) return IDLE_RUN;
+  return { kind: "failed", copy: failure.copy, closeOnly: failure.closeOnly, destination, aboutLocation: false, pickBranch: failure.pickBranch };
 }
 
 /**
@@ -59,11 +129,10 @@ function runOfNewProject({ run, location }: NewProjectMoveRun): MoveRun {
 export function moveRunOf(existing: ExistingMoveRun, newProject: NewProjectMoveRun): MoveRun {
   const fromNewProject = runOfNewProject(newProject);
   if (fromNewProject.kind !== "idle" && (newProject.onItsSteps || followsMove(newProject.run))) return fromNewProject;
-  if (existing.moving) return { kind: "moving" };
-  return existing.failure ? { kind: "failed", copy: existing.failure.copy, closeOnly: existing.failure.closeOnly } : IDLE_RUN;
+  return runOfExisting(existing);
 }
 
 /** Whether the dialog ignores the user: a move is running, or it ended where only closing is left. */
 export function isLocked(run: MoveRun): boolean {
-  return run.kind === "moving" || run.kind === "copying" || (run.kind === "failed" && run.closeOnly);
+  return run.kind === "running" || (run.kind === "failed" && run.closeOnly);
 }

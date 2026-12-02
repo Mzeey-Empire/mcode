@@ -1,6 +1,7 @@
-import { useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
+import { Button } from "@/components/ui/button";
 import { ShortcutKeys } from "@/components/ui/shortcut-keys";
 import { Spinner } from "@/components/ui/spinner";
 import type { ComposerMode } from "@/features/conversation/composer/execution/composer-mode";
@@ -27,6 +28,8 @@ const MODES: readonly ComposerMode[] = ["worktree", "direct"];
 export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; readonly project: Workspace }) {
   const { preflight, target, run } = ctx;
   const moveRef = useRef<HTMLButtonElement>(null);
+  const [branchOpen, setBranchOpen] = useState(false);
+  const pickBranch = run.kind === "failed" && run.pickBranch;
   const request = target.request();
   const canMove = moveReady(ctx) && request !== null;
   const checking = preflight.read.status === "pending";
@@ -53,13 +56,14 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
       noticeBelow
       footer={
         <MoveFooter left={checking ? <CheckingFolder /> : null}>
+          {pickBranch ? <Button type="button" variant="ghost" className="h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={() => setBranchOpen(true)}>Pick branch</Button> : null}
           <MoveActionButton buttonRef={moveRef} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
         </MoveFooter>
       }
     >
       <div className="px-2.5 pt-1 pb-4" onKeyDown={shortcut}>
         <ProjectHeading project={project} onBack={ctx.back} />
-        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} />
+        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} branch={{ open: branchOpen, setOpen: setBranchOpen, failed: pickBranch }} />
       </div>
     </MoveStepFrame>
   );
@@ -93,6 +97,14 @@ interface ControlRowProps {
   /** The folder check is running: the workspace trigger is dimmed and the base side is empty. */
   readonly dimmed: boolean;
   readonly moveRef: RefObject<HTMLButtonElement | null>;
+  readonly branch: BranchPickerState;
+}
+
+/** The base-branch picker's open state, held by the step so Pick branch can open it, and whether its base is what failed. */
+interface BranchPickerState {
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+  readonly failed: boolean;
 }
 
 /**
@@ -100,7 +112,7 @@ interface ControlRowProps {
  * Local shows the branch the project is on as plain text, since moving a thread must not switch the shared folder's
  * branch; a new worktree shows the base-branch trigger.
  */
-function ControlRow({ ctx, project, dimmed, moveRef }: ControlRowProps) {
+function ControlRow({ ctx, project, dimmed, moveRef, branch }: ControlRowProps) {
   const { target } = ctx;
   // After a menu pick the user's next key is Enter on Move; after Esc they stay on the trigger they left.
   const picked = useRef(false);
@@ -125,16 +137,16 @@ function ControlRow({ ctx, project, dimmed, moveRef }: ControlRowProps) {
           target.setMode(mode);
         }}
       />
-      {dimmed ? null : <BaseSide ctx={ctx} project={project} moveRef={moveRef} />}
+      {dimmed ? null : <BaseSide ctx={ctx} project={project} moveRef={moveRef} picker={branch} />}
     </div>
   );
 }
 
-function BaseSide({ ctx, project, moveRef }: { readonly ctx: MoveStepContext; readonly project: Workspace; readonly moveRef: RefObject<HTMLButtonElement | null> }) {
+function BaseSide({ ctx, project, moveRef, picker }: { readonly ctx: MoveStepContext; readonly project: Workspace; readonly moveRef: RefObject<HTMLButtonElement | null>; readonly picker: BranchPickerState }) {
   const branch = useDefaultBranchTarget(project.is_git_repo ? { workspaceId: project.id } : null);
   if (!project.is_git_repo) return <span className={cn(TARGET_TRIGGER_CLASS, "inline-flex items-center")}>Not a git repo</span>;
   if (ctx.target.mode === "worktree") {
-    return <BaseBranchTrigger workspaceId={project.id} target={ctx.target} afterPick={moveRef} onChange={ctx.clearFailure} />;
+    return <BaseBranchTrigger workspaceId={project.id} target={ctx.target} afterPick={moveRef} onChange={ctx.clearFailure} open={picker.open} onOpenChange={picker.setOpen} failed={picker.failed} />;
   }
   if (!branch) return null;
   return (

@@ -370,5 +370,30 @@ describe("MoveThreadDialog confirm step", () => {
       expect(await moveButton()).toBeVisible();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
+
+    it("offers Pick branch for a new worktree that failed without a reason, and a branch picked there clears the failure", async () => {
+      vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "git worktree add failed" });
+      const user = await openConfirm();
+      await chooseNewWorktree(user);
+      await user.click(await moveButton());
+      expect(await screen.findByRole("alert")).toHaveTextContent("Try again, or pick another branch.");
+
+      await user.click(screen.getByRole("button", { name: "Pick branch" }));
+      await user.click(await screen.findByRole("option", { name: /^feat\/reconnect-retry/ }));
+
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByRole("button", { name: "Pick branch" })).toBeNull();
+      expect(await moveButton()).toBeVisible();
+      expect(await baseTrigger()).toHaveTextContent("From feat/reconnect-retry");
+    });
+
+    it("does not offer Pick branch for a local move that failed", async () => {
+      vi.mocked(mockTransport.moveThreadToProject).mockResolvedValueOnce({ status: "failed", cause: "other", error: "write failed" });
+      const user = await openConfirm();
+      await user.click(await moveButton());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't move the thread.");
+      expect(screen.queryByRole("button", { name: "Pick branch" })).toBeNull();
+    });
   });
 });

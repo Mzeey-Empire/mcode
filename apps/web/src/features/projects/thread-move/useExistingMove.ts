@@ -9,6 +9,8 @@ import type { MoveTarget } from "./useMoveTarget";
 export interface ExistingMove {
   readonly moving: boolean;
   readonly failure: ExistingMoveFailure | null;
+  /** The name of the project the last move went to. It outlives the project list's selection, which a failure that cannot be retried leaves. */
+  readonly destination: string | null;
   /** Moves the thread into a project. Resolves to the failure, or null when the thread moved and the dialog closed. */
   readonly move: (projectId: string, target: MoveTarget) => Promise<ExistingMoveFailure | null>;
   /** Forgets a failure, once the user changes what was attempted. */
@@ -20,8 +22,10 @@ export function useExistingMove(threadId: string): ExistingMove {
   const applyMoved = useWorkspaceStore((state) => state.applyThreadMovedToProject);
   const [moving, setMoving] = useState(false);
   const [failure, setFailure] = useState<ExistingMoveFailure | null>(null);
+  const [destination, setDestination] = useState<string | null>(null);
 
   const move = async (projectId: string, target: MoveTarget): Promise<ExistingMoveFailure | null> => {
+    setDestination(useWorkspaceStore.getState().workspaces.find((workspace) => workspace.id === projectId)?.name ?? null);
     setMoving(true);
     setFailure(null);
     let failed: ExistingMoveFailure;
@@ -33,7 +37,7 @@ export function useExistingMove(threadId: string): ExistingMove {
         closeMoveThreadDialog();
         return null;
       }
-      failed = describeRefusal(result);
+      failed = describeRefusal(result, target.kind === "new-worktree");
     } catch (error) {
       failed = describeException(error);
     }
@@ -42,5 +46,5 @@ export function useExistingMove(threadId: string): ExistingMove {
     return failed;
   };
 
-  return { moving, failure, move, clearFailure: () => setFailure(null) };
+  return { moving, failure, destination, move, clearFailure: () => setFailure(null) };
 }

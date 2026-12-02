@@ -118,7 +118,7 @@ export function NewStep({ ctx }: { readonly ctx: MoveStepContext }) {
             <FieldLabel>Location</FieldLabel>
             <LocationBox
               location={values.location}
-              invalid={messages.location !== null}
+              invalid={messages.location !== null || (ctx.run.kind === "failed" && ctx.run.aboutLocation)}
               onPick={() => ctx.open({ kind: "folders" }, browseStart(values.location))}
             />
             <FieldProblemLine id={locationErrorId} text={messages.location} />

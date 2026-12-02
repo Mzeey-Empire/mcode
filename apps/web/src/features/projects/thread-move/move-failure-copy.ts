@@ -12,12 +12,14 @@ export interface FailureText {
 }
 
 /**
- * What the dialog says when a move did not finish: one line, and the server's own words behind Details. `body` is
- * for a state the dialog can only be closed from, where the line alone leaves the user without a next step.
+ * What the dialog says when a move did not finish, in the one pattern every outcome shares: a lead that says what
+ * happened, a muted line for where things are now and what to do, and the server's own words behind Details. `info`
+ * is for an outcome the user chose, such as a cancelled copy, and is not drawn as an error.
  */
 export interface FailureCopy {
-  readonly line: FailureText;
-  readonly body?: FailureText;
+  readonly tone: "error" | "info";
+  readonly lead: FailureText;
+  readonly sub: FailureText | null;
   readonly raw: string | null;
 }
 
@@ -48,54 +50,68 @@ export interface ExistingMoveFailure {
   readonly retryable: boolean;
   /** Nothing is left to try: the dialog can only be closed. */
   readonly closeOnly: boolean;
+  /** The failed request asked for a new worktree, so another base branch is a way past a failure the server did not explain. */
+  readonly pickBranch: boolean;
 }
 
-function plain(line: string, raw: string | null = null): FailureCopy {
-  return { line: { lead: line }, raw };
+function plain(lead: string, sub: string | null, raw: string | null = null): FailureCopy {
+  return { tone: "error", lead: { lead }, sub: sub === null ? null : { lead: sub }, raw };
 }
 
-function retryable(copy: FailureCopy): ExistingMoveFailure {
-  return { copy, retryable: true, closeOnly: false };
+function retryable(copy: FailureCopy, pickBranch = false): ExistingMoveFailure {
+  return { copy, retryable: true, closeOnly: false, pickBranch };
 }
 
-/** The words for a request the server answered without moving the thread. */
-export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "moved" }>): ExistingMoveFailure {
+function settled(copy: FailureCopy): ExistingMoveFailure {
+  return { copy, retryable: false, closeOnly: false, pickBranch: false };
+}
+
+const NOT_MOVED = "The thread hasn't moved.";
+
+function describeBusy(reason: Extract<ThreadMoveResult, { status: "busy" }>["reason"]): ExistingMoveFailure {
+  switch (reason) {
+    case "running":
+      return retryable(plain("This thread is running.", "You can move it once it stops."));
+    case "needs-approval":
+      return retryable(plain("This thread needs approval.", "You can move it once you answer it."));
+    case "background":
+      return retryable(plain("This thread has work running in the background.", "You can move it once that work stops."));
+    default:
+      throw new Error(`Unhandled move block reason: ${reason satisfies never}`);
+  }
+}
+
+/**
+ * The words for a request the server answered without moving the thread. `worktree` says the request asked for a
+ * new worktree, which a failure the server did not explain may have come from.
+ */
+export function describeRefusal(result: Exclude<ThreadMoveResult, { status: "moved" }>, worktree: boolean): ExistingMoveFailure {
   switch (result.status) {
     case "busy":
-      switch (result.reason) {
-        case "running":
-          return retryable(plain("This thread is running. You can move it once it stops."));
-        case "needs-approval":
-          return retryable(plain("This thread needs approval. You can move it once you answer it."));
-        case "background":
-          return retryable(plain("This thread has work running in the background. You can move it once that work stops."));
-        default:
-          throw new Error(`Unhandled move block reason: ${result.reason satisfies never}`);
-      }
+      return describeBusy(result.reason);
     case "destination-missing":
-      return { copy: plain("That project is no longer in Mcode. Choose another project."), retryable: false, closeOnly: false };
+      return settled(plain("That project is no longer in Mcode.", "Choose another project."));
     case "not-no-project":
-      return { copy: plain("This thread is no longer in No project, so there is nothing to move."), retryable: false, closeOnly: false };
+      return settled(plain("This thread is no longer in No project.", "There is nothing to move."));
     case "unconfirmed":
-      return {
-        copy: { line: { lead: "Mcode could not confirm the move." }, body: { lead: "Check the sidebar to see where the thread is." }, raw: result.error },
-        retryable: false,
-        closeOnly: true,
-      };
+      return { copy: plain("Mcode could not confirm the move.", "Check the sidebar to see where the thread is.", result.error), retryable: false, closeOnly: true, pickBranch: false };
     case "failed":
-      return retryable(plain(result.cause === "database-busy" ? "Mcode's database was busy. Try again in a moment." : "Try again in a moment.", result.error));
+      if (result.cause === "database-busy") return retryable(plain("Mcode's database was busy.", `${NOT_MOVED} Try again in a moment.`, result.error));
+      return retryable(plain("Couldn't move the thread.", `${NOT_MOVED} ${worktree ? "Try again, or pick another branch." : "Try again in a moment."}`, result.error), worktree);
   }
 }
 
 /** A request that never answered may still have committed, so this cannot promise that nothing changed. */
 export function describeException(error: unknown): ExistingMoveFailure {
-  return retryable(plain("Mcode could not confirm the move. The thread stays in No project here until Mcode hears that it moved.", rpcFailureMessage(error)));
+  return retryable(plain("Mcode could not confirm the move.", "The thread stays in No project here until Mcode hears that it moved.", rpcFailureMessage(error)));
 }
 
 type FailedRun = Extract<NewProjectRun, { kind: "failed" | "rollback-pending" | "result-unknown" }>;
 type RolledBackRun = Extract<NewProjectRun, { kind: "failed" }>;
 
-/** What a cross-drive copy left behind, as the ending of the failure's line. */
+const STILL_IN_OLD_FOLDER = "Your files are still in the old folder.";
+
+/** What a cross-drive copy left behind, as the ending of the muted line. */
 function leftoverText(lead: string, copy: WorkspaceMoveCopyLeftover | null): FailureText {
   if (copy === null || copy.kind === "removed") return { lead };
   switch (copy.kind) {
@@ -108,38 +124,40 @@ function leftoverText(lead: string, copy: WorkspaceMoveCopyLeftover | null): Fai
   }
 }
 
-function locationLine({ cause, copy }: RolledBackRun): FailureText {
+function cancelledCopy({ copy }: RolledBackRun): FailureCopy {
+  // Only the server says whether a partial copy was written and then removed.
+  const removed = copy?.kind === "removed" ? "The partial copy was removed. " : "";
+  return { tone: "info", lead: { lead: "Copy cancelled." }, sub: leftoverText(`${removed}${STILL_IN_OLD_FOLDER}`, copy), raw: null };
+}
+
+function locationCopy({ cause, copy, error }: RolledBackRun): FailureCopy {
   switch (cause.kind) {
-    case "cancelled":
-      return leftoverText("Copy cancelled. Your files are still in the old folder.", copy);
     case "no-space":
-      return leftoverText(`${cause.drive} is full. Free up space on ${cause.drive}, or choose another location.`, copy);
+      return { tone: "error", lead: { lead: `${cause.drive} is full.` }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Free up space, or choose another location.`, copy), raw: error };
     case "permission":
-      return leftoverText("Permission denied. Choose a location you can write to.", copy);
-    case "other":
-    case "in-use":
-      return leftoverText("Couldn't copy the folder there. Try again, or choose another location.", copy);
+      return { tone: "error", lead: { lead: "Permission denied." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Choose a location you can write to.`, copy), raw: error };
     default:
-      throw new Error(`Unhandled move failure cause: ${cause satisfies never}`);
+      return { tone: "error", lead: { lead: "Couldn't copy the folder there." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Try again, or choose another location.`, copy), raw: error };
   }
 }
 
-function folderLine(run: RolledBackRun): FailureText {
-  if (run.cause.kind === "cancelled") return leftoverText("Copy cancelled. Your files are still in the old folder.", run.copy);
-  if (run.cause.kind === "in-use") return leftoverText("A file in the old folder is in use. Close any app using it, then try again.", run.copy);
-  return { lead: "Your files are still in the old folder. Try again in a moment." };
+function folderCopy({ cause, copy, error }: RolledBackRun): FailureCopy {
+  if (cause.kind === "in-use") {
+    return { tone: "error", lead: { lead: "A file in the old folder is in use." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Close any app using it, then try again.`, copy), raw: error };
+  }
+  return { tone: "error", lead: { lead: "The move failed." }, sub: leftoverText(`${STILL_IN_OLD_FOLDER} Try again in a moment.`, copy), raw: error };
 }
 
 const ROLLBACK_RESTART = "The threads in this folder can't run until Mcode finishes. It tries again when it restarts.";
 
 function rollbackPendingCopy({ folder, copyPath, error }: Extract<FailedRun, { kind: "rollback-pending" }>): FailureCopy {
   if (copyPath !== null) {
-    return { line: { lead: "Mcode couldn't remove the copy at", path: copyPath, tail: ". Your files are still in the old folder." }, body: { lead: ROLLBACK_RESTART }, raw: error };
+    return { tone: "error", lead: { lead: "Mcode couldn't remove the copy at", path: copyPath, tail: "." }, sub: { lead: `${STILL_IN_OLD_FOLDER} ${ROLLBACK_RESTART}` }, raw: error };
   }
-  const body: FailureText = folder === null
+  const sub: FailureText = folder === null
     ? { lead: ROLLBACK_RESTART }
     : { lead: "Your files are in", path: folder, tail: `. ${ROLLBACK_RESTART}` };
-  return { line: { lead: "Mcode couldn't put the folder back." }, body, raw: error };
+  return { tone: "error", lead: { lead: "Mcode couldn't put the folder back." }, sub, raw: error };
 }
 
 /**
@@ -147,9 +165,13 @@ function rollbackPendingCopy({ folder, copyPath, error }: Extract<FailedRun, { k
  * other says the files are still where they were.
  */
 export function describeRunFailure(run: FailedRun): FailureCopy {
-  if (run.kind === "result-unknown") return { line: { lead: "Couldn't get the result of the move" }, body: { lead: "Check the sidebar to see where the thread is." }, raw: null };
+  if (run.kind === "result-unknown") {
+    const where = run.destination ?? "the new project";
+    return { tone: "error", lead: { lead: "Lost contact during the move." }, sub: { lead: `If it finished, the thread is in ${where}. If not, it's still in No project. Check the sidebar once Mcode reconnects.` }, raw: null };
+  }
   if (run.kind === "rollback-pending") return rollbackPendingCopy(run);
-  return { line: failureIsAboutLocation(run) ? locationLine(run) : folderLine(run), raw: run.error };
+  if (run.cause.kind === "cancelled") return cancelledCopy(run);
+  return failureIsAboutLocation(run) ? locationCopy(run) : folderCopy(run);
 }
 
 /** Copy for a check of the thread's folder that failed, which keeps Create away until it succeeds. */
