@@ -1,8 +1,4 @@
 import { useEffect, useState, type CSSProperties, type RefObject } from "react";
-import { readMotionTokens } from "./motion";
-
-/** One frame, which a style change needs before its transition starts. */
-const FRAME_MS = 17;
 
 /** The footer button's fade-out under an opening popover: half of the fast token, as a CSS value. */
 export const COVERED_BUTTON_FADE_CSS = "calc(var(--duration-fast) * 0.5)";
@@ -26,28 +22,39 @@ function intersects(a: DOMRect, b: DOMRect): boolean {
  * the button through the popover's surface. Closing needs no wait: the button comes back after the popover has gone.
  */
 export function usePopoverCover(open: boolean, popupSelector: string, buttonRef: RefObject<HTMLElement | null>): PopoverCover {
-  const [covers, setCovers] = useState(false);
+  // Whether the open popover is over the button: unknown until it is measured.
+  const [over, setOver] = useState<boolean | null>(null);
   const [revealed, setRevealed] = useState(false);
   useEffect(() => {
     if (!open) return undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       const popup = document.querySelector(popupSelector);
       const button = buttonRef.current;
-      const over = popup !== null && button !== null && intersects(popup.getBoundingClientRect(), button.getBoundingClientRect());
-      setCovers(over);
-      if (!over) return setRevealed(true);
-      // A document without the app's stylesheet has no token, and waits one frame.
-      const fast = readMotionTokens().fast;
-      timer = setTimeout(() => setRevealed(true), (Number.isFinite(fast) ? Math.round(fast * 0.5) : 0) + FRAME_MS);
+      setOver(popup !== null && button !== null && intersects(popup.getBoundingClientRect(), button.getBoundingClientRect()));
     });
     return () => {
       cancelAnimationFrame(frame);
-      clearTimeout(timer);
-      setCovers(false);
+      setOver(null);
       setRevealed(false);
     };
   }, [open, popupSelector, buttonRef]);
+  useEffect(() => {
+    if (over === null) return undefined;
+    const button = buttonRef.current;
+    // This runs once the button's covered style is in the DOM, and reading its animations applies that style, so its
+    // fade-out exists to be waited on. The button's own transition says when it has gone, so a slowed fade is waited for.
+    if (!over || button === null || typeof button.getAnimations !== "function") {
+      setRevealed(true);
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.all(button.getAnimations().map((animation) => animation.finished.catch(() => undefined))).then(() => {
+      if (!cancelled) setRevealed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [over, buttonRef]);
   // A paused animation shows its first keyframe, which is transparent. It is lifted on close, so the exit still plays.
-  return { covers, popupStyle: open && !revealed ? { animationPlayState: "paused" } : undefined };
+  return { covers: over === true, popupStyle: open && !revealed ? { animationPlayState: "paused" } : undefined };
 }
