@@ -33,10 +33,10 @@ export function PullRequestUnavailable({ repository, number, reason, url, retryi
   const href = safePullRequestHttpUrl(url);
   const name = `${repository}#${number}`;
   return (
-    <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+    <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-10 text-center">
       <Ban aria-hidden className="size-6 text-muted" />
       <p className="text-body-small font-medium text-ink">Can’t open {name}</p>
-      <p className="max-w-sm text-caption text-muted">
+      <p className="max-w-85 text-compact text-muted">
         {reason ?? `Your GitHub account can’t see ${repository}. Sign in to GitHub with an account that has access, then retry.`}
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
