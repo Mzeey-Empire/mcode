@@ -53,6 +53,8 @@ export interface PullRequestCodeEntry {
   headOid: string;
   /** The picked commit when this snapshot compares one commit; null for All commits. */
   commitOid: string | null;
+  /** True when this snapshot compares the net range from the viewer's last review to the head. */
+  sinceReview: boolean;
   query: PullRequestFileQuery;
   files: PullRequestFile[];
   filesLane: PullRequestFilesLaneState;
@@ -92,6 +94,8 @@ export interface ActivatePullRequestCodeSnapshotInput {
   headOid: string;
   /** Set to compare one commit: baseOid is its first parent and headOid is the commit. */
   commitOid?: string | null;
+  /** Set to compare the net range from the last review: baseOid is the reviewed commit and headOid the head. */
+  sinceReview?: boolean;
 }
 
 /** Options for loading one changed-file page. */
@@ -198,8 +202,10 @@ export function getPullRequestCodeSnapshotKey(
   baseOid: string,
   headOid: string,
   commitOid: string | null = null,
+  sinceReview = false,
 ): string {
-  // A one-commit PR compares the same oid pair as All commits, so the commit is part of the key.
+  // A one-commit PR compares the same oid pair as All commits, so the commit is part of the key. A range reads
+  // the net diff through another endpoint, so it never shares a snapshot with a commit pair that matches it.
   return JSON.stringify([
     viewerNodeId,
     identity.provider,
@@ -208,6 +214,7 @@ export function getPullRequestCodeSnapshotKey(
     baseOid,
     headOid,
     commitOid,
+    sinceReview,
   ]);
 }
 
@@ -219,6 +226,7 @@ export function getPullRequestPatchKey(
   headOid: string,
   locator: string,
   commitOid: string | null = null,
+  sinceReview = false,
 ): string {
   return JSON.stringify([
     viewerNodeId,
@@ -229,6 +237,7 @@ export function getPullRequestPatchKey(
     headOid,
     locator,
     commitOid,
+    sinceReview,
   ]);
 }
 
@@ -281,6 +290,7 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     input.baseOid,
     input.headOid,
     input.commitOid ?? null,
+    input.sinceReview ?? false,
   );
   return {
     viewerNodeId: input.viewerNodeId,
@@ -290,6 +300,7 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     baseOid: input.baseOid,
     headOid: input.headOid,
     commitOid: input.commitOid ?? null,
+    sinceReview: input.sinceReview ?? false,
     query: { search: "", changeTypes: [] },
     files: [],
     filesLane: emptyFilesLane(),
@@ -509,6 +520,7 @@ function patchLaneKey(entry: PullRequestCodeEntry, file: PullRequestFile): strin
     entry.headOid,
     file.locator,
     entry.commitOid,
+    entry.sinceReview,
   );
 }
 
@@ -698,17 +710,20 @@ function removeSupersededSnapshots(
   identity: PullRequestIdentity,
   snapshotKey: string,
   commitOid: string | null,
+  sinceReview: boolean,
 ): SnapshotMutation {
   const entries = { ...mutation.entries };
   const patches = { ...mutation.patches };
   const operationIds = [...mutation.operationIds];
   const nextIdentityKey = identityKey(identity);
   for (const [key, entry] of Object.entries(entries)) {
-    // Picking a commit must not drop the All commits snapshot: returning to it restores the full diff.
+    // Picking a commit or Since your last review must not drop the All commits snapshot: returning to it
+    // restores the full diff.
     const sameScope =
       entry.viewerNodeId === viewerNodeId &&
       entry.identityKey === nextIdentityKey &&
-      entry.commitOid === commitOid;
+      entry.commitOid === commitOid &&
+      entry.sinceReview === sinceReview;
     if (!sameScope || key === snapshotKey) continue;
     operationIds.push(...activeOperationIds(entry, patches));
     delete entries[key];
@@ -735,6 +750,7 @@ function requestFiles(
     baseOid: entry.baseOid,
     headOid: entry.headOid,
     ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
+    ...(entry.sinceReview ? { range: true as const } : {}),
     search: started.query.search || undefined,
     changeTypes: started.query.changeTypes,
     limit: FILE_PAGE_SIZE,
@@ -895,6 +911,7 @@ function requestPatch(
     baseOid: entry.baseOid,
     headOid: entry.headOid,
     ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
+    ...(entry.sinceReview ? { range: true as const } : {}),
     locator: started.file.locator,
   });
 }
@@ -969,6 +986,7 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.baseOid,
         input.headOid,
         input.commitOid ?? null,
+        input.sinceReview ?? false,
       );
       const state = get();
       const nextIdentityKey = identityKey(input.identity);
@@ -984,6 +1002,7 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.identity,
         snapshotKey,
         input.commitOid ?? null,
+        input.sinceReview ?? false,
       );
       const entry = retained.entries[snapshotKey] ?? createEntry(input);
       retained.entries[snapshotKey] = { ...entry, lastAccessedAt: nextAccess() };
@@ -995,8 +1014,8 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         activeSnapshotKey: snapshotKey,
         patchPresentationRevision: state.patchPresentationRevision + 1,
       });
-      // Drafts anchor to the pull request's own snapshot; a one-commit view must not reconcile them.
-      if (!input.commitOid) {
+      // Drafts anchor to the pull request's own snapshot; a one-commit or since-review view must not reconcile them.
+      if (!input.commitOid && !input.sinceReview) {
         usePullRequestReviewDraftStore.getState().reconcileActiveSnapshot({
           identityKey: nextIdentityKey,
           baseOid: input.baseOid,

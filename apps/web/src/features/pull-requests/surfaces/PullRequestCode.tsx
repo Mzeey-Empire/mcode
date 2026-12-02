@@ -6,6 +6,7 @@ import type {
   PullRequestIdentity,
   PullRequestReviewThread,
 } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_COMPARISON_FILE_LIMIT } from "@mcode/contracts/pull-requests";
 import {
   useCallback,
   useEffect,
@@ -15,10 +16,11 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { PanelLeft } from "lucide-react";
+import { ExternalLink, PanelLeft } from "lucide-react";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   selectPullRequestCodeCore,
   selectPullRequestCodeView,
@@ -29,6 +31,7 @@ import {
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import {
   usePullRequestCommitsStore,
+  type PullRequestSinceReviewBaseline,
 } from "@/features/pull-requests/state/pullRequestCommitsStore";
 import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestFileTreeStore } from "@/features/pull-requests/state/pullRequestFileTreeStore";
@@ -44,6 +47,7 @@ import { PullRequestCommitPicker } from "./PullRequestCommitPicker";
 import { PullRequestDiffViewport } from "./PullRequestDiffViewport";
 import type { PullRequestDetailPlacement } from "./PullRequestDetailToolbar";
 import { pullRequestMutationExpected } from "./PullRequestMutationError";
+import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
 import type { PullRequestDiffTarget } from "./PullRequestVirtualDiff";
 import {
   PullRequestCodeThreadProvider,
@@ -244,9 +248,36 @@ interface PullRequestCodeBarProps {
   treeVisible: boolean;
   selectedOid: string | null;
   selectedCommit: PullRequestCommit | null;
+  /** The reviewed baseline while Since your last review is on screen. */
+  sinceReview: PullRequestSinceReviewBaseline | null;
+  headOid: string;
   viewedCount: number;
   totalFiles: number;
   onSelectCommit: (commitOid: string | null) => void;
+  onSelectSinceReview: () => void;
+}
+
+function shortOid(oid: string): string {
+  return oid.slice(0, 7);
+}
+
+/** How many commits Since your last review spans, from GitHub's own total rather than the capped commit list. */
+function SinceReviewStat({ baseline, headOid }: { baseline: PullRequestSinceReviewBaseline; headOid: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-testid="pull-request-code-commit-stat"
+            className="inline-flex shrink-0 items-center font-mono text-caption tabular-nums text-muted"
+          />
+        }
+      >
+        {plural(baseline.commitCount, "commit")}
+      </TooltipTrigger>
+      <TooltipContent>{`${shortOid(baseline.oid)} to ${shortOid(headOid)}`}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 /**
@@ -259,9 +290,12 @@ function PullRequestCodeBar({
   treeVisible,
   selectedOid,
   selectedCommit,
+  sinceReview,
+  headOid,
   viewedCount,
   totalFiles,
   onSelectCommit,
+  onSelectSinceReview,
 }: PullRequestCodeBarProps) {
   const commitFiles = selectedCommit?.changedFiles ?? null;
   return (
@@ -280,7 +314,13 @@ function PullRequestCodeBar({
       >
         <PanelLeft size={14} aria-hidden />
       </Button>
-      <PullRequestCommitPicker selectedOid={selectedOid} onSelect={onSelectCommit} />
+      <PullRequestCommitPicker
+        selectedOid={selectedOid}
+        sinceReviewSelected={sinceReview !== null}
+        onSelect={onSelectCommit}
+        onSelectSinceReview={onSelectSinceReview}
+      />
+      {sinceReview ? <SinceReviewStat baseline={sinceReview} headOid={headOid} /> : null}
       {selectedCommit ? (
         <span
           data-testid="pull-request-code-commit-stat"
@@ -342,6 +382,40 @@ function PullRequestCommentsPaginationNotice({ stalled }: { stalled: boolean }) 
   );
 }
 
+/**
+ * GitHub's comparison lists at most 300 files and does not say whether it stopped there, so a full list may be missing
+ * files. The viewer is sent to GitHub for the rest.
+ */
+function SinceReviewLimitNotice({
+  baseline,
+  headOid,
+  pullRequestUrl,
+}: {
+  baseline: PullRequestSinceReviewBaseline | null;
+  headOid: string;
+  pullRequestUrl: string;
+}) {
+  if (!baseline || baseline.changedFiles < PULL_REQUEST_COMPARISON_FILE_LIMIT) return null;
+  const pullRequest = safePullRequestHttpUrl(pullRequestUrl);
+  return (
+    <div role="status" className="flex min-h-8 shrink-0 items-center gap-2 bg-primary/6 px-3 text-xs text-muted">
+      <ErrorIcon size={13} aria-hidden className="text-primary/75" />
+      <span className="min-w-0 flex-1 text-fade">This list may be incomplete</span>
+      {pullRequest ? (
+        <a
+          href={`${pullRequest}/files/${baseline.oid}..${headOid}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(buttonVariants({ variant: "ghost", size: "compact" }), "h-7 rounded-none text-xs")}
+        >
+          <ExternalLink aria-hidden className="size-3.5" />
+          Open on GitHub
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
 function PullRequestFilesBoundedNotice({
   boundedData,
 }: {
@@ -394,6 +468,7 @@ interface PullRequestCodeDiffBodyProps {
   baseOid: string;
   headOid: string;
   commitOid: string | null;
+  sinceReview: boolean;
   reviewThreads: readonly PullRequestReviewThread[];
   commentsComplete: boolean;
   commentsBounded: PullRequestBoundedDataMarker | null;
@@ -436,6 +511,7 @@ function PullRequestCodeDiffBody({
   baseOid,
   headOid,
   commitOid,
+  sinceReview,
   reviewThreads,
   commentsComplete,
   commentsBounded,
@@ -464,6 +540,7 @@ function PullRequestCodeDiffBody({
           baseOid={baseOid}
           headOid={headOid}
           commitOid={commitOid}
+          sinceReview={sinceReview}
           files={code.files}
           reviewThreads={reviewThreads}
           commentsComplete={commentsComplete}
@@ -512,25 +589,43 @@ function usePullRequestCodeReviewContext(
   };
 }
 
-/** The commit the viewer picked, once the commit list has loaded it. */
-function useSelectedCommit(identityKey: string): {
+/** The comparison the viewer picked, once the lists that name its base have loaded it. */
+function useSelectedComparison(identityKey: string): {
   selectedOid: string | null;
   commit: PullRequestCommit | null;
-  /** A commit was picked and the list that names its parent has not arrived. */
+  /** The reviewed baseline while Since your last review is picked and GitHub still offers it. */
+  sinceReview: PullRequestSinceReviewBaseline | null;
+  /** A comparison was picked and the read that names its base has not arrived. */
   resolving: boolean;
 } {
-  const selectedOid = usePullRequestCommitsStore((state) => state.selected[identityKey] ?? null);
+  const choice = usePullRequestCommitsStore((state) => state.selected[identityKey] ?? null);
   const commits = usePullRequestCommitsStore((state) => state.commits);
   const complete = usePullRequestCommitsStore((state) => state.complete);
+  const sinceReviewState = usePullRequestCommitsStore((state) => state.sinceReview);
+  const selectedOid = choice?.kind === "commit" ? choice.oid : null;
+  const wantsSinceReview = choice?.kind === "since_review";
   const commit = useMemo(
     () => (selectedOid ? (commits.find((item) => item.oid === selectedOid) ?? null) : null),
     [commits, selectedOid],
   );
+  const sinceReview = wantsSinceReview && sinceReviewState.status === "ready" ? sinceReviewState.baseline : null;
+  const sinceReviewSettled = sinceReviewState.status === "ready" || sinceReviewState.status === "error";
   useEffect(() => {
     // The commit left the pull request (a force-push): fall back to All commits instead of waiting for it forever.
     if (selectedOid && !commit && complete) usePullRequestCommitsStore.getState().select(identityKey, null);
   }, [commit, complete, identityKey, selectedOid]);
-  return { selectedOid, commit, resolving: selectedOid !== null && commit === null };
+  useEffect(() => {
+    // A force-push removed the reviewed commit, or a new head has nothing to review since: the option is gone.
+    if (wantsSinceReview && sinceReviewSettled && !sinceReview) {
+      usePullRequestCommitsStore.getState().select(identityKey, null);
+    }
+  }, [identityKey, sinceReview, sinceReviewSettled, wantsSinceReview]);
+  return {
+    selectedOid,
+    commit,
+    sinceReview,
+    resolving: (selectedOid !== null && commit === null) || (wantsSinceReview && sinceReview === null),
+  };
 }
 
 /**
@@ -546,6 +641,7 @@ function usePullRequestCodeReads(
     if (!viewerNodeId) return;
     usePullRequestCommitsStore.getState().activate({ viewerNodeId, identity, headOid });
     void usePullRequestCommitsStore.getState().loadMore();
+    void usePullRequestCommitsStore.getState().loadSinceReview();
     usePullRequestViewedStore.getState().activate({ viewerNodeId, identity, headOid });
     void usePullRequestViewedStore.getState().load();
   }, [headOid, identity, viewerNodeId]);
@@ -584,12 +680,18 @@ function countViewedFiles(
 
 function viewedProgress(
   commit: PullRequestCommit | null,
+  sinceReview: PullRequestSinceReviewBaseline | null,
   pullRequestFiles: number,
   files: readonly PullRequestFile[],
   viewed: Readonly<Record<string, true>>,
 ): { totalFiles: number; viewedCount: number } {
-  const totalFiles = commit ? (commit.changedFiles ?? files.length) : pullRequestFiles;
-  return { totalFiles, viewedCount: Math.min(totalFiles, countViewedFiles(files, viewed, commit === null)) };
+  const wholePullRequest = commit === null && sinceReview === null;
+  const totalFiles = commit
+    ? (commit.changedFiles ?? files.length)
+    : sinceReview
+      ? sinceReview.changedFiles
+      : pullRequestFiles;
+  return { totalFiles, viewedCount: Math.min(totalFiles, countViewedFiles(files, viewed, wholePullRequest)) };
 }
 
 function threadCountsByPath(threads: readonly PullRequestReviewThread[]): Record<string, number> {
@@ -619,7 +721,7 @@ function usePullRequestCodeTarget(
   const [picked, setPicked] = useState<PullRequestDiffTarget | null>(null);
   const pending = request && request.identityKey === identityKey ? request : null;
   const entry = code.entry;
-  const wholePullRequest = entry !== null && entry.commitOid === null;
+  const wholePullRequest = entry !== null && entry.commitOid === null && !entry.sinceReview;
 
   useEffect(() => {
     if (!pending || !wholePullRequest) return;
@@ -673,7 +775,8 @@ interface CodeSnapshotInput {
   baseOid: string;
   headOid: string;
   commitOid: string | null;
-  /** A commit was picked and the list that names its parent has not arrived. */
+  sinceReview: boolean;
+  /** A comparison was picked and the read that names its base has not arrived. */
   waiting: boolean;
   code: PullRequestCodeState;
   transport: PullRequestTransport | undefined;
@@ -685,6 +788,7 @@ function usePullRequestCodeSnapshot({
   baseOid,
   headOid,
   commitOid,
+  sinceReview,
   waiting,
   code,
   transport,
@@ -695,15 +799,15 @@ function usePullRequestCodeSnapshot({
   }, [transport, viewerNodeId]);
 
   useEffect(() => {
-    // A picked commit waits for the commit list: its parent is the base of the comparison.
+    // A picked comparison waits for the read that names its base: a commit's parent, or the reviewed commit.
     if (!viewerNodeId || waiting) return;
     usePullRequestCodeStore
       .getState()
-      .activateSnapshot({ viewerNodeId, identity, baseOid, headOid, commitOid }, transport);
+      .activateSnapshot({ viewerNodeId, identity, baseOid, headOid, commitOid, sinceReview }, transport);
     return () => {
       void usePullRequestCodeStore.getState().cancelActive(transport);
     };
-  }, [baseOid, commitOid, headOid, identity, transport, viewerNodeId, waiting]);
+  }, [baseOid, commitOid, headOid, identity, sinceReview, transport, viewerNodeId, waiting]);
 
   useEffect(() => {
     if (!code.entry || code.filesLane?.status !== "idle" || code.filesLane.fetchedAt !== null) return;
@@ -797,7 +901,7 @@ export function PullRequestCode({
   );
   const treeVisible = usePullRequestFileTreeStore((state) => state.visible[placement]);
   const viewed = usePullRequestViewedStore((state) => state.viewed);
-  const { selectedOid, commit, resolving } = useSelectedCommit(identityKey);
+  const { selectedOid, commit, sinceReview, resolving } = useSelectedComparison(identityKey);
   const commentsPaginationStalled = useReviewThreadPagination(
     identityKey,
     baseOid,
@@ -820,9 +924,10 @@ export function PullRequestCode({
     transport,
   );
 
-  const comparisonBaseOid = commit ? commit.parentOid : baseOid;
+  const comparisonBaseOid = commit ? commit.parentOid : sinceReview ? sinceReview.oid : baseOid;
   const comparisonHeadOid = commit ? commit.oid : headOid;
   const commitOid = commit ? commit.oid : null;
+  const narrowedComparison = commit !== null || sinceReview !== null;
 
   usePullRequestCodeReads(viewerNodeId, snapshotIdentity, headOid);
   useFoldViewedFiles(code.snapshotKey, code.files);
@@ -832,6 +937,7 @@ export function PullRequestCode({
     baseOid: comparisonBaseOid,
     headOid: comparisonHeadOid,
     commitOid,
+    sinceReview: sinceReview !== null,
     waiting: resolving,
     code,
     transport,
@@ -845,9 +951,13 @@ export function PullRequestCode({
       usePullRequestCommitsStore.getState().select(identityKey, commitOidPicked),
     [identityKey],
   );
+  const selectSinceReview = useCallback(
+    (): void => usePullRequestCommitsStore.getState().selectSinceReview(identityKey),
+    [identityKey],
+  );
   const threadCounts = useMemo(
-    () => (commit ? {} : threadCountsByPath(reviewThreads)),
-    [commit, reviewThreads],
+    () => (narrowedComparison ? {} : threadCountsByPath(reviewThreads)),
+    [narrowedComparison, reviewThreads],
   );
 
   if (!viewerNodeId) {
@@ -860,7 +970,13 @@ export function PullRequestCode({
   }
 
   const filesLane = code.filesLane;
-  const { totalFiles, viewedCount } = viewedProgress(commit, detail.changedFiles, code.files, viewed);
+  const { totalFiles, viewedCount } = viewedProgress(
+    commit,
+    sinceReview,
+    detail.changedFiles,
+    code.files,
+    viewed,
+  );
 
   return (
     <PullRequestCodeThreadProvider value={threadContext}>
@@ -874,12 +990,16 @@ export function PullRequestCode({
           treeVisible={treeVisible}
           selectedOid={selectedOid}
           selectedCommit={commit}
+          sinceReview={sinceReview}
+          headOid={headOid}
           viewedCount={viewedCount}
           totalFiles={totalFiles}
           onSelectCommit={selectCommit}
+          onSelectSinceReview={selectSinceReview}
         />
         <PullRequestFilesErrorNotice error={filesLane?.error ?? null} transport={transport} />
         <PullRequestCommentsPaginationNotice stalled={commentsPaginationStalled} />
+        <SinceReviewLimitNotice baseline={sinceReview} headOid={headOid} pullRequestUrl={detail.url} />
 
         <PullRequestCodeLayout
           placement={placement}
@@ -899,13 +1019,14 @@ export function PullRequestCode({
             baseOid: comparisonBaseOid,
             headOid: comparisonHeadOid,
             commitOid,
+            sinceReview: sinceReview !== null,
             reviewThreads,
             commentsComplete,
             commentsBounded: comments.boundedData,
             isNarrow,
             transport,
-            // A commit's own diff has no threads or drafts, so nothing is left orphaned.
-            hasOrphanContext: hasOrphanContext && commit === null,
+            // A commit's or a range's own diff has no threads or drafts, so nothing is left orphaned.
+            hasOrphanContext: hasOrphanContext && !narrowedComparison,
             target,
             onTargetSettled,
           }}

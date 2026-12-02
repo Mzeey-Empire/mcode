@@ -41,6 +41,8 @@ export interface PullRequestDiffViewportProps {
   headOid: string;
   /** The single commit being compared, or null for All commits. */
   commitOid?: string | null;
+  /** True when comparing the net change since the viewer's last review, which holds no threads or drafts either. */
+  sinceReview?: boolean;
   files: readonly PullRequestFile[];
   reviewThreads: readonly PullRequestReviewThread[];
   commentsComplete: boolean;
@@ -262,11 +264,24 @@ function useActiveSnapshotView() {
 }
 
 function entryMatchesComparison(
-  entry: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null } | null,
-  want: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null },
+  entry: ComparisonShape | null,
+  want: ComparisonShape,
 ): boolean {
   if (!entry || !sameIdentity(entry.identity, want.identity)) return false;
-  return entry.baseOid === want.baseOid && entry.headOid === want.headOid && entry.commitOid === want.commitOid;
+  return (
+    entry.baseOid === want.baseOid &&
+    entry.headOid === want.headOid &&
+    entry.commitOid === want.commitOid &&
+    entry.sinceReview === want.sinceReview
+  );
+}
+
+interface ComparisonShape {
+  identity: PullRequestIdentity;
+  baseOid: string;
+  headOid: string;
+  commitOid: string | null;
+  sinceReview: boolean;
 }
 
 /** Store-backed pull request patch viewport with bounded rows, tokens, and local drafts. */
@@ -276,6 +291,7 @@ export function PullRequestDiffViewport({
   baseOid,
   headOid,
   commitOid = null,
+  sinceReview = false,
   files,
   reviewThreads: allReviewThreads,
   commentsComplete,
@@ -287,13 +303,13 @@ export function PullRequestDiffViewport({
   onTargetSettled = noop,
   onActivePathChange,
 }: PullRequestDiffViewportProps) {
-  // A thread sits on the head it was written against, so a single commit's diff holds none of them.
-  const commitMode = commitOid !== null;
+  // A thread sits on the head it was written against, so a single commit's or a net range's diff holds none of them.
+  const commitMode = commitOid !== null || sinceReview;
   const reviewThreads = commitMode ? NO_REVIEW_THREADS : allReviewThreads;
   const threadContext = usePullRequestCodeThreadContext();
   const { viewedPaths, viewedPending, viewedErrors } = useViewedMarks();
   const { activeSnapshotKey, activeEntry, viewMode, expandedPaths } = useActiveSnapshotView();
-  const entryMatches = entryMatchesComparison(activeEntry, { identity, baseOid, headOid, commitOid });
+  const entryMatches = entryMatchesComparison(activeEntry, { identity, baseOid, headOid, commitOid, sinceReview });
   const patchKeys = useMemo(() => {
     if (!entryMatches || !activeEntry) return files.map(() => null);
     return files.map((file) =>
@@ -304,6 +320,7 @@ export function PullRequestDiffViewport({
         activeEntry.headOid,
         file.locator,
         activeEntry.commitOid,
+        activeEntry.sinceReview,
       ),
     );
   }, [activeEntry, entryMatches, files]);
