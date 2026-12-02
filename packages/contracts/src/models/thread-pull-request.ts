@@ -57,7 +57,13 @@ export function rankPullRequests(prs: readonly ThreadPullRequest[]): ThreadPullR
   return [...prs].sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || b.number - a.number);
 }
 
-/** Only a nonempty set consisting entirely of merged PRs is all-merged. */
+/** Links that prevent settlement; closed links settle only alongside a merged link. */
+export function blockingPullRequests(prs: readonly ThreadPullRequest[]): ThreadPullRequest[] {
+  const hasMerged = prs.some((pr) => pr.state === "merged");
+  return prs.filter((pr) => pr.state !== "merged" && (pr.state !== "closed" || !hasMerged));
+}
+
+/** Every link must settle and at least one must have merged. */
 export function pullRequestsSettledMerged(prs: readonly ThreadPullRequest[]): boolean {
-  return prs.length > 0 && prs.every((pr) => pr.state === "merged");
+  return prs.some((pr) => pr.state === "merged") && blockingPullRequests(prs).length === 0;
 }

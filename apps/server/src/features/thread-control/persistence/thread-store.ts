@@ -570,6 +570,18 @@ export class ThreadStore {
     return row ? rowToThread(row) : null;
   }
 
+  /** Include delegated and child threads when reconciling automatic completion. */
+  listAutoCompleteCandidates(): Thread[] {
+    return this.orm.select(threadSelection).from(threads)
+      .leftJoin(turnResumeSchedules, eq(turnResumeSchedules.threadId, threads.id))
+      .where(isNull(threads.deletedAt)).all().map(rowToThread);
+  }
+
+  /** Whether an undelivered PR notice still owns work for this thread. */
+  hasPendingPullRequestNotices(id: string): boolean {
+    return this.db.query("SELECT 1 FROM pull_request_watches WHERE thread_id = ? AND (pending_notices <> '[]' OR notice_claim IS NOT NULL) LIMIT 1").get(id) !== null;
+  }
+
   /** List every non-deleted independent thread across workspaces without a cap. */
   listAll(): Thread[] {
     const rows = this.orm.select(threadSelection).from(threads)
@@ -723,19 +735,24 @@ export class ThreadStore {
 
   /** Persist the first user-completion timestamp and its deletion deadline. */
   complete(id: string, completedAt: string, scheduledDeletionAt: string | null): Thread | null {
-    this.orm
-      .update(threads)
-      .set({
-        userCompletedAt: sql`COALESCE(${threads.userCompletedAt}, ${completedAt})`,
-        scheduledDeletionAt: sql`CASE
-          WHEN ${threads.userCompletedAt} IS NULL THEN ${scheduledDeletionAt}
-          ELSE ${threads.scheduledDeletionAt}
-        END`,
-        updatedAt: sql`CASE WHEN ${threads.userCompletedAt} IS NULL THEN ${completedAt} ELSE ${threads.updatedAt} END`,
-      })
-      .where(and(eq(threads.id, id), isNull(threads.deletedAt)))
-      .run();
-    return this.findById(id);
+    return this.db.transaction(() => {
+      this.orm
+        .update(threads)
+        .set({
+          userCompletedAt: sql`COALESCE(${threads.userCompletedAt}, ${completedAt})`,
+          scheduledDeletionAt: sql`CASE
+            WHEN ${threads.userCompletedAt} IS NULL THEN ${scheduledDeletionAt}
+            ELSE ${threads.scheduledDeletionAt}
+          END`,
+          updatedAt: sql`CASE WHEN ${threads.userCompletedAt} IS NULL THEN ${completedAt} ELSE ${threads.updatedAt} END`,
+        })
+        .where(and(eq(threads.id, id), isNull(threads.deletedAt)))
+        .run();
+      this.db.query(`UPDATE pull_request_watches SET pending_notices = '[]', notice_claim = NULL,
+        ended_reason = COALESCE(ended_reason, 'thread-closed') WHERE thread_id = ?
+        AND EXISTS (SELECT 1 FROM threads WHERE id = ? AND user_completed_at IS NOT NULL AND deleted_at IS NULL)`).run(id, id);
+      return this.findById(id);
+    })();
   }
 
   /** List one bounded page of completed threads for retention-policy calculation. */

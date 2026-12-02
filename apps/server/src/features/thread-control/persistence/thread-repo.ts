@@ -47,6 +47,16 @@ export class ThreadRepo {
     return this.reader.listAll();
   }
 
+  /** Reconcile all thread kinds after startup or a setting change. */
+  listAutoCompleteCandidates(): Thread[] {
+    return this.reader.listAutoCompleteCandidates();
+  }
+
+  /** Read durable pending and claimed PR notices. */
+  hasPendingPullRequestNotices(id: string): boolean {
+    return this.reader.hasPendingPullRequestNotices(id);
+  }
+
   findById(id: Parameters<ThreadStore["findById"]>[0], options: Parameters<ThreadStore["findById"]>[1] = {}): ReturnType<ThreadStore["findById"]> {
     return this.reader.findById(id, options);
   }
