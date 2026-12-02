@@ -387,7 +387,7 @@ export function BrowseList({
   roomy?: boolean;
 }) {
   return (
-    <CommandList className={cn("max-h-80", roomy && "max-[560px]:max-h-[min(39.6rem,calc(100vh-30rem))]")}>
+    <CommandList className={cn("max-h-80", roomy && "scroll-fade-y max-[560px]:max-h-[min(39.6rem,calc(100vh-30rem))]")}>
       <BrowseEntries
         roomy={roomy}
         error={error}
