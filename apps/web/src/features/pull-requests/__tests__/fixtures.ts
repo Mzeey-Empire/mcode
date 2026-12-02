@@ -1,4 +1,6 @@
 import type {
+  PullRequestCommit,
+  PullRequestCommitsResult,
   PullRequestDetail,
   PullRequestGetResult,
   PullRequestIdentity,
@@ -96,4 +98,36 @@ export function createResolveResult(detail: PullRequestDetail = createPullReques
     author: detail.author,
     openedAt: detail.createdAt,
   };
+}
+
+/** A 40 character oid whose first four digits are `index` in hex, so each index has its own SHA prefix. */
+export function fixtureOid(index: number): string {
+  return (index.toString(16).padStart(4, "0") + "ab".repeat(18)).slice(0, 40);
+}
+
+/** One commit of the fixture pull request; its first parent is the previous index. */
+export function createPullRequestCommit(
+  index: number,
+  overrides: Partial<PullRequestCommit> = {},
+): PullRequestCommit {
+  return {
+    oid: fixtureOid(index),
+    abbreviatedOid: fixtureOid(index).slice(0, 7),
+    parentOid: fixtureOid(index - 1),
+    subject: `Commit ${index}`,
+    committedAt: "2026-07-10T12:00:00.000Z",
+    additions: index,
+    deletions: 1,
+    changedFiles: 2,
+    ...overrides,
+  };
+}
+
+/** A successful commits page for the fixture head. */
+export function createCommitsResult(
+  items: PullRequestCommit[],
+  nextCursor: string | null = null,
+  headOid: string = "a".repeat(40),
+): Extract<PullRequestCommitsResult, { ok: true }> {
+  return { ok: true, items, nextCursor, headOid, fetchedAt: "2026-07-11T12:00:00.000Z" };
 }
