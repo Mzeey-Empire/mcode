@@ -549,11 +549,17 @@ function handleDetailPaneEscape(
 /** Placeholder lines shown while a pull request's detail, or the lookup that precedes it, is running. */
 export function PullRequestDetailLoadingBody() {
   return (
-    <div aria-busy="true" aria-label="Loading pull request detail" role="status" className="flex flex-col gap-3 px-6 py-4">
-      <Skeleton className="h-3 w-2/5" />
-      <Skeleton className="h-3 w-11/12" />
-      <Skeleton className="h-3 w-5/6" />
-      <Skeleton className="h-3 w-2/3" />
+    <div aria-busy="true" aria-label="Loading pull request detail" role="status">
+      {/* Holds the tabs row's place, so the document does not jump down when the real row arrives. */}
+      <div className="flex h-12.5 items-center border-y border-border px-6">
+        <Skeleton className="h-8 w-45" />
+      </div>
+      <div className="flex flex-col gap-1 px-6 pb-6 pt-3">
+        <Skeleton className="mt-1 h-3 w-2/5" />
+        <Skeleton className="mt-4 h-3 w-[94%]" />
+        <Skeleton className="mt-2 h-3 w-[88%]" />
+        <Skeleton className="mt-2 h-3 w-[70%]" />
+      </div>
     </div>
   );
 }
