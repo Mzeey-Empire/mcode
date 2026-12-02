@@ -64,6 +64,9 @@ interface TargetTriggerProps {
 }
 
 const STALE_PICK_CLASS = "bg-error/15 text-error hover:bg-error/20 hover:text-error data-[popup-open]:bg-error/20";
+/** A picked pull request is a pill like a filter chip, in ink rather than the rail's muted text. */
+const PICKED_PILL_CLASS = "rounded-full pl-2.5 text-compact font-normal text-ink";
+const STALE_PILL_CLASS = "rounded-full pl-2.5 text-compact font-normal";
 
 /** The trigger's face: a branch or worktree, a picked pull request, or a pick that must be made again. */
 function triggerButton(pick: TargetPick, testId: string) {
@@ -77,16 +80,16 @@ function triggerButton(pick: TargetPick, testId: string) {
         size="compact"
         data-testid={testId}
         aria-label={`Pull request ${picked.problem.message.replace(/\.$/, "")}`}
-        className={cn(TARGET_TRIGGER_CLASS, STALE_PICK_CLASS, "min-w-0 shrink")}
+        className={cn(TARGET_TRIGGER_CLASS, STALE_PICK_CLASS, STALE_PILL_CLASS, "min-w-0 shrink")}
       >
         <TriangleAlert className="size-3.5" aria-hidden />
-        <span className="min-w-0 text-fade">#{picked.number}</span>
+        <span className="min-w-0 font-mono text-fade">#{picked.number}</span>
         <ChevronDown className="size-3" aria-hidden />
       </Button>
     );
   }
   return (
-    <Button type="button" variant="ghost" size="compact" data-testid={testId} className={cn(TARGET_TRIGGER_CLASS, "min-w-0 shrink")}>
+    <Button type="button" variant="ghost" size="compact" data-testid={testId} className={cn(TARGET_TRIGGER_CLASS, "min-w-0 shrink", picked && PICKED_PILL_CLASS)}>
       <Icon className="size-3.5" aria-hidden />
       <span className="min-w-0 text-fade">{targetLabelText(pick.label)}</span>
       <ChevronDown className="size-3" aria-hidden />
@@ -111,7 +114,7 @@ function TargetTrigger({ pick, workspaceId, threadId, testId }: TargetTriggerPro
   const [open, setOpen] = useState(false);
   const picked = pick.pullRequest;
   return (
-    <span className={cn("inline-flex min-w-0 shrink items-center", picked && !picked.problem && "rounded-control bg-hover")}>
+    <span className={cn("inline-flex min-w-0 shrink items-center", picked && !picked.problem && "rounded-full bg-hover")}>
       <Popover open={open} onOpenChange={setOpen}>
         <PickerTrigger pick={pick} testId={testId} />
         {/* Triggers are right-pinned and grow leftward, so end alignment keeps the panel still when the label changes. */}
