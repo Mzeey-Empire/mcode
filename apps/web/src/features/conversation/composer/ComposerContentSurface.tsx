@@ -26,6 +26,11 @@ import type { SelectedTextComment } from "@mcode/contracts/models/selected-text-
 import type { Thread } from "@/transport";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { cn } from "@/lib/utils";
+import {
+  COMPOSER_CAPSULE_SURFACE_CLASS,
+  COMPOSER_CAPSULE_TALL_RADIUS_CLASS,
+  COMPOSER_SEND_EMPTY_CLASS,
+} from "@/lib/composer-capsule-style";
 import { ComposerAttachedCapabilities } from "./controls/ComposerAttachedCapabilities";
 import { ComposerContextLabel } from "./capsule/ComposerContextLabel";
 import { ComposerCapsuleSplit } from "./capsule/ComposerCapsuleSplit";
@@ -555,7 +560,7 @@ function ComposerSendButton({
       shape="round"
       size="icon-compact"
       // Empty Send recedes to a selected circle so the amber fill only appears once there is something to send.
-      className={cn("ml-0.5", visualState === "empty" && "cursor-default bg-selected text-muted disabled:opacity-100")}
+      className={cn("ml-0.5", visualState === "empty" && COMPOSER_SEND_EMPTY_CLASS)}
       onMouseDown={keepEditorFocus}
       onClick={onClick}
       disabled={disabled}
@@ -708,8 +713,9 @@ function ComposerInputSurface({
       data-testid="composer-surface"
       data-rows={rows}
       className={cn(
-        "group/capsule @container/capsule relative z-(--layer-sticky) border border-border bg-selected-solid",
-        rows === "one" ? "rounded-full" : "rounded-[22px]",
+        "group/capsule @container/capsule relative z-(--layer-sticky)",
+        COMPOSER_CAPSULE_SURFACE_CLASS,
+        rows === "one" ? "rounded-full" : COMPOSER_CAPSULE_TALL_RADIUS_CLASS,
         // Whatever shows above the row inside the card (a bar, a notice, comment chips) keeps it from a full round.
         "has-[>:not(.sr-only,[data-drop-overlay])~[data-capsule-row]]:rounded-[22px]",
         // Hidden, not unmounted, while approvals wait, so the draft and editor state survive.
