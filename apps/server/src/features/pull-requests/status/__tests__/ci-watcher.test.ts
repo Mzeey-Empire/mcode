@@ -24,6 +24,40 @@ function makeChecks(aggregate: ChecksStatus["aggregate"]): ChecksStatus {
 }
 
 describe("CiWatcherService", () => {
+  it("waits sixty seconds between completed durable batches and includes passive links", async () => {
+    const durable = vi.fn(async (_entries: readonly { prNumber: number }[]) => {});
+    const service = new CiWatcherService(mockGithubService, () => {}, undefined, undefined, durable);
+    try {
+      service.watch("t", 42, "/fixture", link(42), { skipInitialFetch: true });
+      service.watch("t", 43, "/fixture", link(43), { skipInitialFetch: true });
+      service.refresh("t", 42, "g42", makeChecks("pending"));
+      await service.bump("t");
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(durable).toHaveBeenCalledTimes(1);
+      expect(durable.mock.calls[0]?.[0].map((entry) => entry.prNumber).sort()).toEqual([42, 43]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(durable).toHaveBeenCalledTimes(2);
+    } finally { await service.dispose(); }
+  });
+  it("keeps snapshots flowing while one durable batch stalls and limits watches to once a minute", async () => {
+    const snapshots = vi.fn(async () => [{ threadId: "t", prNumber: 42, state: "open" as const, title: "PR", url: "https://github.com/o/r/pull/42", checks: makeChecks("pending") }]);
+    let finish = () => {};
+    const durable = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const service = new CiWatcherService({ getPullRequestWatchSnapshots: snapshots, cancelForRepoPath: async () => {}, cancelAllInFlight: async () => {} }, () => {}, undefined, undefined, durable);
+    try {
+      service.watch("t", 42, "/fixture", link(42), { skipInitialFetch: true });
+      await service.bump("t");
+      expect(service.checksForThread("t")[0]?.checks.aggregate).toBe("pending");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(durable).toHaveBeenCalledTimes(1);
+      expect(snapshots.mock.calls.length).toBeGreaterThan(1);
+      finish();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(durable).toHaveBeenCalledTimes(2);
+      finish();
+    } finally { await service.dispose(); }
+  });
   let watcher: CiWatcherService;
   let mockGithubService: {
     readChecks: ReturnType<typeof vi.fn<() => Promise<ChecksStatus>>>;

@@ -6,7 +6,7 @@ import { PullRequestLinkFunnel, readLinks } from "../links/pull-request-link-fun
 import { parsePullRequestUrl } from "../links/pull-request-link-identity.js";
 import { activeWatch, watchWriteOperations } from "./pull-request-watch-store.js";
 import type { WatchEntry } from "./ci-watcher.js";
-import type { WatchObservation } from "./pull-request-watch-state.js";
+import { watchBaselineSchema, type WatchObservation } from "./pull-request-watch-state.js";
 
 /** Durable watch lifecycle; polling is driven exclusively by CiWatcherService. */
 export class PullRequestWatchService {
@@ -47,20 +47,27 @@ export class PullRequestWatchService {
 
   /** Capture instance and baseline before the read, then compare them again on the writer. */
   async poll(entries: readonly WatchEntry[]): Promise<void> {
-    for (const entry of entries) {
-      const watch = activeWatch(this.db, entry.threadId, entry.prNumber);
-      if (!watch?.baseline || !entry.repository || !entry.linkVersion) continue;
-      let observation: WatchObservation | null;
-      try {
-        observation = await this.github.getWatchObservation(entry.repository, entry.prNumber, AbortSignal.timeout(20_000));
-      } catch {
-        // A read failure advances only its bounded consecutive-failure counter, never a remote cursor.
-        observation = null;
-      }
-      const links = await this.writer.execute(watchWriteOperations.poll, { threadId: entry.threadId, number: entry.prNumber,
-        generation: entry.linkVersion, instance: watch.instance, previous: watch.baseline, observation, now: Date.now() });
-      if (links) this.funnel.publishCommitted(entry.threadId, links);
+    let index = 0;
+    const worker = async () => {
+      while (index < entries.length) await this.pollEntry(entries[index++]!);
+    };
+    await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
+  }
+
+  private async pollEntry(entry: WatchEntry): Promise<void> {
+    const watch = activeWatch(this.db, entry.threadId, entry.prNumber);
+    if (!watch?.baseline || !entry.repository || !entry.linkVersion) return;
+    let observation: WatchObservation | null;
+    try {
+      const baseline = watchBaselineSchema.parse(JSON.parse(watch.baseline));
+      observation = await this.github.getWatchObservation(entry.repository, entry.prNumber, AbortSignal.timeout(20_000), baseline.observation.remarkMarks);
+    } catch {
+      // A read failure advances only its bounded consecutive-failure counter, never a remote cursor.
+      observation = null;
     }
+    const links = await this.writer.execute(watchWriteOperations.poll, { threadId: entry.threadId, number: entry.prNumber,
+      generation: entry.linkVersion, instance: watch.instance, previous: watch.baseline, observation, now: Date.now() });
+    if (links) this.funnel.publishCommitted(entry.threadId, links);
   }
 }
 
