@@ -582,7 +582,7 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
       data-selected-text-eligible="true"
     >
       {hasMentions ? (
-        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} /></p>
+        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
           <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
