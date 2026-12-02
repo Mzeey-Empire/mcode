@@ -1,4 +1,4 @@
-import { useRef, type RefObject } from "react";
+import { useRef, type CSSProperties, type RefObject } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PALETTE_POPOVER_MOTION_CLASS } from "@/components/palette/motion/popover-motion";
@@ -22,8 +22,8 @@ interface BaseBranchTriggerProps {
   /** Whether the picker is open. The step holds it, so Pick branch after a failure can open it at this trigger. */
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** The base this trigger names is what failed, so the trigger reads in the error colour until it changes. */
-  readonly failed: boolean;
+  /** Holds the popover's fade-in while the button it covers fades out. */
+  readonly popupStyle?: CSSProperties | undefined;
 }
 
 /**
@@ -31,7 +31,7 @@ interface BaseBranchTriggerProps {
  * picker in a popover under it. A pick records the base and closes the popover; nothing moves until Move. Esc closes
  * the popover first and returns focus to this trigger.
  */
-export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, open, onOpenChange, failed }: BaseBranchTriggerProps) {
+export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, open, onOpenChange, popupStyle }: BaseBranchTriggerProps) {
   // Esc returns focus to the trigger the user left; a pick sends it on to Move.
   const picked = useRef(false);
   const pick = (next: BranchTarget) => {
@@ -46,7 +46,7 @@ export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, op
     <Popover open={open} onOpenChange={(next) => { onOpenChange(next); if (next) picked.current = false; }}>
       <PopoverTrigger
         render={
-          <Button type="button" variant="ghost" size="compact" data-testid="move-base-branch-trigger" className={cn(TARGET_TRIGGER_CLASS, MOVE_TRIGGER_CLASS, "min-w-0 shrink", failed && "text-error hover:text-error")}>
+          <Button type="button" variant="ghost" size="compact" data-testid="move-base-branch-trigger" className={cn(TARGET_TRIGGER_CLASS, MOVE_TRIGGER_CLASS, "min-w-0 shrink")}>
             <GitBranch className="size-3.5" aria-hidden />
             <span className="min-w-0 text-fade">{target.baseLabel}</span>
             <ChevronDown className="size-3" aria-hidden />
@@ -54,7 +54,7 @@ export function BaseBranchTrigger({ workspaceId, target, afterPick, onChange, op
         }
       />
       {/* The trigger is pinned right and grows leftward, so end alignment keeps the popover still when the label changes. */}
-      <PopoverContent align="end" side="bottom" sideOffset={4} className={cn(PICKER_PANEL_CLASS, "max-[560px]:w-[calc(100vw-4.8rem)]", PALETTE_POPOVER_MOTION_CLASS)} finalFocus={() => (picked.current ? afterPick.current : true)}>
+      <PopoverContent align="end" side="bottom" sideOffset={4} className={cn(PICKER_PANEL_CLASS, "max-[560px]:w-[calc(100vw-4.8rem)]", PALETTE_POPOVER_MOTION_CLASS)} style={popupStyle} finalFocus={() => (picked.current ? afterPick.current : true)}>
         <BranchTargetPicker
           workspaceId={workspaceId}
           list="branches-and-pull-requests"

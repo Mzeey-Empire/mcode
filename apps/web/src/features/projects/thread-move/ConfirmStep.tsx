@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { GitBranch } from "lucide-react";
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import { FadePresence } from "@/components/palette/motion/Reveal";
@@ -8,6 +8,7 @@ import type { ComposerMode } from "@/features/conversation/composer/execution/co
 import { TARGET_TRIGGER_CLASS } from "@/features/conversation/composer/execution/target-trigger";
 import { useDefaultBranchTarget } from "@/features/conversation/composer/execution/targets/useBranchTargets";
 import { PALETTE_POPOVER_MOTION_CLASS } from "@/components/palette/motion/popover-motion";
+import { usePopoverCover } from "@/components/palette/motion/use-popover-cover";
 import { WorkspaceTargetMenu } from "@/features/conversation/composer/execution/WorkspaceTargetMenu";
 import { PROJECT_SLOT_CLASS } from "@/features/conversation/messages/chat-view/ProjectSlotHeading";
 import { basename } from "@/lib/path";
@@ -22,31 +23,8 @@ import { MOVE_TRIGGER_CLASS, isConfirmShortcut, moveReady, type MoveStepContext 
 /** Local first would hide the worktree the user is more likely to want; the composer's menu lists New worktree first too. */
 const MODES: readonly ComposerMode[] = ["worktree", "direct"];
 
-function intersects(a: DOMRect, b: DOMRect): boolean {
-  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-}
-
-/**
- * Whether the open Workspace menu sits over the Move button. A menu that clears the button leaves it alone, so on a
- * wide palette Move stays visible beside the menu and on a narrow one it fades out under it. The menu is measured one
- * frame after it opens, once it has been placed.
- */
-function useMenuCoversButton(open: boolean, buttonRef: RefObject<HTMLElement | null>): boolean {
-  const [covers, setCovers] = useState(false);
-  useEffect(() => {
-    if (!open) return undefined;
-    const frame = requestAnimationFrame(() => {
-      const menu = document.querySelector('[data-slot="dropdown-menu-content"]');
-      const button = buttonRef.current;
-      setCovers(menu !== null && button !== null && intersects(menu.getBoundingClientRect(), button.getBoundingClientRect()));
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      setCovers(false);
-    };
-  }, [open, buttonRef]);
-  return covers;
-}
+const MENU_SELECTOR = '[data-slot="dropdown-menu-content"]';
+const BRANCH_POPOVER_SELECTOR = '[data-slot="popover-content"]';
 
 /**
  * Where the thread runs in the chosen project, and the Move that sends it. The controls are the composer's own: its
@@ -58,7 +36,8 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
   const moveRef = useRef<HTMLButtonElement>(null);
   const [branchOpen, setBranchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuCovers = useMenuCoversButton(menuOpen, moveRef);
+  const menuCover = usePopoverCover(menuOpen, MENU_SELECTOR, moveRef);
+  const branchCover = usePopoverCover(branchOpen, BRANCH_POPOVER_SELECTOR, moveRef);
   const pickBranch = run.kind === "failed" && run.pickBranch;
   const request = target.request();
   const canMove = moveReady(ctx) && request !== null;
@@ -87,13 +66,13 @@ export function ConfirmStep({ ctx, project }: { readonly ctx: MoveStepContext; r
       footer={
         <MoveFooter left={checking ? <CheckingFolder /> : null}>
           {pickBranch ? <FadePresence><Button type="button" variant="ghost" className="h-8 px-2 text-muted hover:text-ink max-[560px]:h-10" onClick={() => setBranchOpen(true)}>Pick branch</Button></FadePresence> : null}
-          <MoveActionButton buttonRef={moveRef} covered={branchOpen || menuCovers} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
+          <MoveActionButton buttonRef={moveRef} covered={menuCover.covers || branchCover.covers} label={run.kind === "failed" ? "Try again" : "Move"} shortcut={<ShortcutKeys keys={["Enter"]} />} enabled={canMove} onClick={move} />
         </MoveFooter>
       }
     >
       <div className="px-2.5 pt-1 pb-4" onKeyDown={shortcut}>
         <ProjectHeading project={project} onBack={ctx.back} />
-        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} branch={{ open: branchOpen, setOpen: setBranchOpen, failed: pickBranch }} onMenuOpenChange={setMenuOpen} />
+        <ControlRow ctx={ctx} project={project} dimmed={checking} moveRef={moveRef} branch={{ open: branchOpen, setOpen: setBranchOpen, popupStyle: branchCover.popupStyle }} menu={{ onOpenChange: setMenuOpen, popupStyle: menuCover.popupStyle }} />
       </div>
     </MoveStepFrame>
   );
@@ -128,15 +107,20 @@ interface ControlRowProps {
   readonly dimmed: boolean;
   readonly moveRef: RefObject<HTMLButtonElement | null>;
   readonly branch: BranchPickerState;
-  /** Called when the workspace menu opens or closes. */
-  readonly onMenuOpenChange: (open: boolean) => void;
+  readonly menu: MenuState;
 }
 
-/** The base-branch picker's open state, held by the step so Pick branch can open it, and whether its base is what failed. */
+/** The workspace menu's open state, which the step watches to clear the button it covers, and the style that holds its fade-in. */
+interface MenuState {
+  readonly onOpenChange: (open: boolean) => void;
+  readonly popupStyle: CSSProperties | undefined;
+}
+
+/** The base-branch picker's open state, held by the step so Pick branch can open it, and the style that holds its fade-in. */
 interface BranchPickerState {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
-  readonly failed: boolean;
+  readonly popupStyle: CSSProperties | undefined;
 }
 
 /**
@@ -144,7 +128,7 @@ interface BranchPickerState {
  * Local shows the branch the project is on as plain text, since moving a thread must not switch the shared folder's
  * branch; a new worktree shows the base-branch trigger.
  */
-function ControlRow({ ctx, project, dimmed, moveRef, branch, onMenuOpenChange }: ControlRowProps) {
+function ControlRow({ ctx, project, dimmed, moveRef, branch, menu }: ControlRowProps) {
   const { target } = ctx;
   // After a menu pick the user's next key is Enter on Move; after Esc they stay on the trigger they left.
   const picked = useRef(false);
@@ -160,7 +144,8 @@ function ControlRow({ ctx, project, dimmed, moveRef, branch, onMenuOpenChange }:
         className={cn(MOVE_TRIGGER_CLASS, "max-[560px]:min-w-0")}
         disabled={dimmed}
         contentClassName={cn("max-[560px]:w-[calc(100vw-4.8rem)] max-[560px]:[&_[data-slot=dropdown-menu-item]]:min-h-11", PALETTE_POPOVER_MOTION_CLASS)}
-        onOpenChange={onMenuOpenChange}
+        contentStyle={menu.popupStyle}
+        onOpenChange={menu.onOpenChange}
         finalFocus={() => {
           const afterPick = picked.current;
           picked.current = false;
@@ -182,7 +167,7 @@ function BaseSide({ ctx, project, moveRef, picker }: { readonly ctx: MoveStepCon
   const branch = useDefaultBranchTarget(project.is_git_repo ? { workspaceId: project.id } : null);
   if (!project.is_git_repo) return <span className={cn(TARGET_TRIGGER_CLASS, MOVE_TRIGGER_CLASS, "inline-flex items-center")}>Not a git repo</span>;
   if (ctx.target.mode === "worktree") {
-    return <BaseBranchTrigger workspaceId={project.id} target={ctx.target} afterPick={moveRef} onChange={ctx.clearFailure} open={picker.open} onOpenChange={picker.setOpen} failed={picker.failed} />;
+    return <BaseBranchTrigger workspaceId={project.id} target={ctx.target} afterPick={moveRef} onChange={ctx.clearFailure} open={picker.open} onOpenChange={picker.setOpen} popupStyle={picker.popupStyle} />;
   }
   if (!branch) return null;
   return (

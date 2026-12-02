@@ -415,6 +415,8 @@ describe("MoveThreadDialog confirm step", () => {
       await chooseNewWorktree(user);
       await user.click(await moveButton());
       expect(await screen.findByRole("alert")).toHaveTextContent("Try again, or pick another branch.");
+      // Pick branch is the quiet way past the failure; Try again stays the one action.
+      expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 
       await user.click(screen.getByRole("button", { name: "Pick branch" }));
       await user.click(await screen.findByRole("option", { name: /^feat\/reconnect-retry/ }));
