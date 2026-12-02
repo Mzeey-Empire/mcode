@@ -11,6 +11,7 @@ import { PullRequestDetailLoadingBody, PullRequestDetailPane } from "../surfaces
 import { PullRequestDetailToolbar } from "../surfaces/PullRequestDetailToolbar";
 import type { PullRequestKnownHead } from "../surfaces/pull-request-known-head";
 import { githubPullRequestUrl, PullRequestUnavailable } from "../surfaces/PullRequestUnavailable";
+import { useThreadLinkSlots, type ThreadLinkSlots } from "./PullRequestThreadLinkControls";
 import { linkTabEntryId, parsePullRequestTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
 
@@ -69,6 +70,7 @@ function LookupShell({
   ownRepository,
   failure,
   onRetry,
+  unavailableActions,
 }: {
   entryId: string;
   /** The repository as the thread's link spells it, so the name keeps its capitals before the lookup returns them. */
@@ -76,6 +78,8 @@ function LookupShell({
   ownRepository: string | null;
   failure: string | null;
   onRetry: () => void;
+  /** Unlink for a stored link; it is built from the tab id, so it works while the lookup fails. */
+  unavailableActions: ThreadLinkSlots["unavailableActions"];
 }) {
   const parsed = parsePullRequestTabEntryId(entryId);
   if (!parsed) return null;
@@ -99,6 +103,7 @@ function LookupShell({
           url={githubPullRequestUrl(repository, target.number)}
           reason={failure}
           onRetry={onRetry}
+          actions={unavailableActions}
         />
       )}
     </section>
@@ -114,12 +119,14 @@ function ResolvedPullRequest({
   threadId,
   known,
   ownRepository,
+  slots,
   isNarrow,
   onBack,
 }: {
   threadId: string;
   known: PullRequestKnownHead;
   ownRepository: string | null;
+  slots: ThreadLinkSlots;
   isNarrow: boolean;
   onBack: () => void;
 }) {
@@ -140,6 +147,7 @@ function ResolvedPullRequest({
       placement="panel"
       ownRepository={ownRepository}
       threadId={threadId}
+      slots={slots}
       onOpenInPullRequests={() => openPullRequestOnScreen(identity)}
       isNarrow={isNarrow}
       onClose={onBack}
@@ -166,6 +174,7 @@ export function PullRequestTabPanel({ workspaceId, threadId, entryId }: PullRequ
         .find((thread) => thread.id === threadId)
         ?.pull_requests.find((link) => linkTabEntryId(link) === entryId)?.repository ?? null,
   );
+  const slots = useThreadLinkSlots(threadId, entryId, ownRepository);
   useEffect(() => {
     void resolve(entryId);
   }, [resolve, entryId]);
@@ -178,6 +187,7 @@ export function PullRequestTabPanel({ workspaceId, threadId, entryId }: PullRequ
           threadId={threadId}
           known={resolution.known}
           ownRepository={ownRepository}
+          slots={slots}
           isNarrow={width > 0 && width < NARROW_PANEL_WIDTH}
           onBack={goBack}
         />
@@ -188,6 +198,7 @@ export function PullRequestTabPanel({ workspaceId, threadId, entryId }: PullRequ
           ownRepository={ownRepository}
           failure={resolution?.status === "failed" ? resolution.message : null}
           onRetry={() => void resolve(entryId)}
+          unavailableActions={slots.unavailableActions}
         />
       )}
     </TabFrame>
