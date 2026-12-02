@@ -71,6 +71,8 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
     setReadiness: unavailable,
     close: unavailable,
     reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
     merge: vi.fn().mockImplementation(async (request) => ({
       ok: true,
       effect: "merge",
