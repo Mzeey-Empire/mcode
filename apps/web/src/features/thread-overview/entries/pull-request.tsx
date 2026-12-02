@@ -8,6 +8,7 @@ import {
 } from "@/features/pull-requests/checks/PullRequestCheckSummary";
 import { paintedChecks, threadLinkChecks } from "@/features/pull-requests/checks/link-checks";
 import { OverviewWatchStatus } from "@/features/pull-requests/watch/PullRequestWatchStatus";
+import { usePullRequestStackMemberships } from "@/features/pull-requests/stacks/pullRequestStackStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import type { OverviewSubject } from "@/features/thread-overview/overview-subject";
 import { useOverviewContext } from "@/features/thread-overview/overview-state";
@@ -15,6 +16,7 @@ import { registerCommand } from "@/lib/command-registry";
 import { cn } from "@/lib/utils";
 import { type Thread } from "@/transport";
 import type { ChecksStatus } from "@mcode/contracts/github";
+import { arrangeByStack } from "@mcode/contracts/models/pull-request-stack";
 import {
   rankPullRequests,
   type ThreadPullRequest,
@@ -155,8 +157,10 @@ function PullRequestEntry({ thread }: { thread: Thread }) {
   const { prable, effectivePr, openPrDetail, handleOpenPr, setCreatePrOpen } = useOverviewContext();
   const cached = useWorkspaceStore((state) => threadLinkChecks(state.linkChecks, thread.id));
   const [checksOpenFor, setChecksOpenFor] = useState<number | null>(null);
+  const memberships = usePullRequestStackMemberships(thread.id, thread.pull_requests);
   const entries = useMemo<OverviewPrLink[]>(() => {
-    const links = rankPullRequests(thread.pull_requests);
+    // Stacks sit together, bottom first, so the overview orders them as the panel's list does.
+    const links = arrangeByStack(rankPullRequests(thread.pull_requests), memberships).map((row) => row.item);
     if (links.length > 0) {
       return links.map((link) => ({
         number: link.number, url: link.url, state: link.state, title: link.title, link,
@@ -168,7 +172,7 @@ function PullRequestEntry({ thread }: { thread: Thread }) {
         title: openPrDetail?.title ?? null, link: undefined,
       }]
       : [];
-  }, [effectivePr, openPrDetail, thread.pull_requests]);
+  }, [effectivePr, memberships, openPrDetail, thread.pull_requests]);
   const first = entries[0];
   const firstChecks = first ? paintedChecks(first.link, cached[first.number]) : null;
   const canOpenChecks = firstChecks !== null && firstChecks.runs.length > 0;
