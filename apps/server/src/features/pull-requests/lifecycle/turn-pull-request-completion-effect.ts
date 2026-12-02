@@ -1,16 +1,17 @@
+import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { logger } from "@mcode/shared";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import type { GithubService } from "../github/github-service.js";
 import type { PullRequestLinkFunnel } from "../links/pull-request-link-funnel.js";
 
-/** Refreshes a feature-branch pull-request link after a turn is terminally published. */
+/** Refreshes existing pull-request links after a turn is terminally published. */
 export class TurnPullRequestCompletionEffect {
   constructor(
-    private readonly threads: ThreadRepo,
-    private readonly workspaces: WorkspaceRepo,
-    private readonly github: GithubService,
-    private readonly funnel: PullRequestLinkFunnel,
+    private readonly threads: Pick<ThreadRepo, "findById">,
+    private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    private readonly github: Pick<GithubService, "getPullRequestWatchSnapshots">,
+    private readonly funnel: Pick<PullRequestLinkFunnel, "refresh">,
   ) {}
 
   /** Start a non-blocking pull-request refresh for one completed turn. */
@@ -26,27 +27,28 @@ export class TurnPullRequestCompletionEffect {
   private async refresh(threadId: string): Promise<void> {
     const target = this.target(threadId);
     if (!target) return;
-    const prs = await this.github.listBranchPrs(target.branch, target.workspacePath);
-    const current = this.threads.findById(target.threadId);
-    if (current?.branch !== target.branch || current.checkout_state !== target.checkoutState) return;
-    await this.funnel.followBranch(target.threadId, prs);
+    const snapshots = await this.github.getPullRequestWatchSnapshots(target.links.flatMap((link) =>
+      link.repository && (link.state === "open" || link.state === "draft")
+        ? [{ threadId, prNumber: link.number, repository: link.repository, repoPath: target.workspacePath }] : []));
+    for (const snapshot of snapshots) {
+      const version = target.links.find((link) => link.number === snapshot.prNumber)?.linkVersion ?? null;
+      await this.funnel.refresh(threadId, {
+        number: snapshot.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url,
+      }, version);
+    }
   }
 
   private target(threadId: string): {
-    threadId: string;
-    branch: string;
+    links: ThreadPullRequest[];
     workspacePath: string;
-    checkoutState: "named" | "branchless";
   } | null {
     const thread = this.threads.findById(threadId);
-    if (!thread || thread.branch === "main" || thread.branch === "master") return null;
+    if (!thread || thread.pull_requests.length === 0) return null;
     const workspace = this.workspaces.findById(thread.workspace_id);
     if (!workspace) return null;
     return {
-      threadId: thread.id,
-      branch: thread.branch,
+      links: thread.pull_requests,
       workspacePath: workspace.path,
-      checkoutState: thread.checkout_state,
     };
   }
 }

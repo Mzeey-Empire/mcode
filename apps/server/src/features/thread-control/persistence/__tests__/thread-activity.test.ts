@@ -44,7 +44,7 @@ describe("thread activity", () => {
     await threads.advanceActivity(thread.id, ADMITTED);
     const broadcast = vi.spyOn(push, "broadcast");
     await threads.updateSettings(thread.id, { model: "another-model" });
-    await new PullRequestLinkFunnel(writer, () => undefined, () => undefined).followBranch(thread.id, [createMockThreadPullRequest({ state: "merged" })]);
+    await new PullRequestLinkFunnel(writer, () => undefined, () => undefined).link(thread.id, createMockThreadPullRequest({ state: "merged", url: "https://github.com/o/r/pull/42" }), "manual");
     await threads.updateTitle(thread.id, "Renamed");
     await threads.complete(thread.id, SETTLED, null);
     await threads.reopen(thread.id, SETTLED);
