@@ -155,6 +155,12 @@ import {
   PullRequestFilesResultSchema,
   PullRequestPatchRequestSchema,
   PullRequestPatchResultSchema,
+  PullRequestCommitsRequestSchema,
+  PullRequestCommitsResultSchema,
+  PullRequestViewedFilesRequestSchema,
+  PullRequestViewedFilesResultSchema,
+  PullRequestSetFileViewedRequestSchema,
+  PullRequestSetFileViewedResultSchema,
   PullRequestCancelRequestSchema,
   PullRequestCancelResultSchema,
   PullRequestCreateReviewTaskRequestSchema,
@@ -1398,6 +1404,18 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.patch": {
     params: PullRequestPatchRequestSchema(),
     result: PullRequestPatchResultSchema(),
+  },
+  "pullRequest.commits": {
+    params: PullRequestCommitsRequestSchema(),
+    result: PullRequestCommitsResultSchema(),
+  },
+  "pullRequest.viewedFiles": {
+    params: PullRequestViewedFilesRequestSchema(),
+    result: PullRequestViewedFilesResultSchema(),
+  },
+  "pullRequest.setFileViewed": {
+    params: PullRequestSetFileViewedRequestSchema(),
+    result: PullRequestSetFileViewedResultSchema(),
   },
   "pullRequest.cancel": {
     params: PullRequestCancelRequestSchema(),
