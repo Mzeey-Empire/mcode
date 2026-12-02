@@ -6,6 +6,8 @@ const activeTransport = {
   setPullRequestReadiness: vi.fn(),
   closePullRequest: vi.fn(),
   mergePullRequest: vi.fn(),
+  setPullRequestThreadResolved: vi.fn(),
+  replyToPullRequestThread: vi.fn(),
 };
 
 vi.mock("../index", () => ({ getTransport: () => activeTransport }));
@@ -49,5 +51,9 @@ describe("pull request mutation transport", () => {
       .resolves.toEqual({ ok: false, source: "closePullRequest" });
     await expect(transport.merge({ ...common, method: "squash" }))
       .resolves.toEqual({ ok: false, source: "mergePullRequest" });
+    await expect(transport.setThreadResolved({ ...common, threadProviderNodeId: "PRRT_1", resolved: true }))
+      .resolves.toEqual({ ok: false, source: "setPullRequestThreadResolved" });
+    await expect(transport.replyToThread({ ...common, threadProviderNodeId: "PRRT_1", body: "Fixed." }))
+      .resolves.toEqual({ ok: false, source: "replyToPullRequestThread" });
   });
 });

@@ -12,7 +12,7 @@ import {
   usePullRequestReviewDraftStore,
 } from "../pullRequestReviewDraftStore";
 import { usePullRequestStore } from "../pullRequestStore";
-import { usePullRequestDetailStore } from "../pullRequestDetailStore";
+import { getPullRequestDetailKey, usePullRequestDetailStore } from "../pullRequestDetailStore";
 import { usePullRequestCodeStore } from "../pullRequestCodeStore";
 
 const identity: PullRequestIdentity = {
@@ -55,6 +55,8 @@ function mutationTransport(
     setReadiness: unavailable,
     close: unavailable,
     reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
     merge: unavailable,
     ...overrides,
   };
@@ -457,5 +459,132 @@ describe("pullRequestMutationStore", () => {
     await vi.waitFor(() => expect(inbox).toHaveBeenCalledOnce());
     expect(detailCache).toHaveBeenCalledWith(identity, expect.any(Object));
     expect(code).toHaveBeenCalledWith(identity, expect.any(Object));
+  });
+
+  describe("review thread effects", () => {
+    const resolved = (threadProviderNodeId: string, isResolved: boolean) => vi.fn().mockImplementation(async (request) => ({
+      ok: true,
+      effect: "threadResolution",
+      idempotencyKey: request.idempotencyKey,
+      thread: { providerNodeId: threadProviderNodeId, isResolved, resolvedBy: null },
+    }));
+
+    it("keeps one lane per thread so two threads can be resolved at once", async () => {
+      let finishFirst!: (result: unknown) => void;
+      const setThreadResolved = vi.fn()
+        .mockReturnValueOnce(new Promise((done) => { finishFirst = done; }))
+        .mockImplementation(async (request) => ({
+          ok: true,
+          effect: "threadResolution",
+          idempotencyKey: request.idempotencyKey,
+          thread: { providerNodeId: request.threadProviderNodeId, isResolved: true, resolvedBy: null },
+        }));
+      const dependencies = { mutationTransport: mutationTransport({ setThreadResolved }), readTransport: readTransport() };
+      const store = usePullRequestMutationStore.getState();
+
+      const first = store.setThreadResolved({ identity, expected, threadProviderNodeId: "PRRT_a", resolved: true }, dependencies);
+      const second = await store.setThreadResolved({ identity, expected, threadProviderNodeId: "PRRT_b", resolved: true }, dependencies);
+
+      expect(second.ok).toBe(true);
+      expect(setThreadResolved).toHaveBeenCalledTimes(2);
+      expect(usePullRequestMutationStore.getState().lanes[
+        getPullRequestMutationLaneKey(identity, "threadResolution", "PRRT_a")
+      ]?.status).toBe("submitting");
+      finishFirst({ ok: true, effect: "threadResolution", idempotencyKey: "k", thread: { providerNodeId: "PRRT_a", isResolved: true, resolvedBy: null } });
+      await first;
+    });
+
+    it("shares one in-flight write for the same thread", async () => {
+      let finish!: (result: unknown) => void;
+      const setThreadResolved = vi.fn().mockReturnValue(new Promise((done) => { finish = done; }));
+      const dependencies = { mutationTransport: mutationTransport({ setThreadResolved }), readTransport: readTransport() };
+      const store = usePullRequestMutationStore.getState();
+
+      const first = store.setThreadResolved({ identity, expected, threadProviderNodeId: "PRRT_a", resolved: true }, dependencies);
+      const second = store.setThreadResolved({ identity, expected, threadProviderNodeId: "PRRT_a", resolved: false }, dependencies);
+
+      expect(setThreadResolved).toHaveBeenCalledOnce();
+      finish({ ok: false, error: { code: "remote_unavailable", message: "offline" } });
+      await Promise.all([first, second]);
+    });
+
+    it("retries a failed reply for its thread with the same idempotency key", async () => {
+      const keys: string[] = [];
+      const replyToThread = vi.fn().mockImplementation(async (request) => {
+        keys.push(request.idempotencyKey);
+        return keys.length === 1
+          ? { ok: false, error: { code: "rate_limited", message: "Slow down", retryAfterSeconds: 1 } }
+          : {
+            ok: true,
+            effect: "threadReply",
+            idempotencyKey: request.idempotencyKey,
+            comment: { providerNodeId: "PRRC_1", url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r1", createdAt: "2026-07-12T01:00:00.000Z" },
+          };
+      });
+      const dependencies = { mutationTransport: mutationTransport({ replyToThread }), readTransport: readTransport() };
+
+      await usePullRequestMutationStore.getState().replyToThread(
+        { identity, expected, threadProviderNodeId: "PRRT_a", body: "On it." },
+        dependencies,
+      );
+      const retried = await usePullRequestMutationStore.getState().retry(identity, "threadReply", dependencies, "PRRT_a");
+
+      expect(retried?.ok).toBe(true);
+      expect(keys[1]).toBe(keys[0]);
+      expect(await usePullRequestMutationStore.getState().retry(identity, "threadReply", dependencies, "PRRT_other")).toBeNull();
+    });
+
+    it("shows a confirmed resolution on the loaded thread before the comments refresh lands", async () => {
+      const thread = {
+        kind: "review_thread" as const,
+        providerNodeId: "PRRT_a",
+        path: "src/a.ts",
+        line: 1,
+        startLine: null,
+        side: "right" as const,
+        startSide: null,
+        originalLine: 1,
+        originalStartLine: null,
+        subjectType: "line" as const,
+        commitOid: "b".repeat(40),
+        headOid: "b".repeat(40),
+        isResolved: false,
+        isOutdated: false,
+        createdAt: "2026-07-11T11:05:00.000Z",
+        updatedAt: "2026-07-11T11:06:00.000Z",
+        totalCount: 1,
+        comments: [],
+      };
+      const reads = {
+        ...readTransport(),
+        get: vi.fn().mockImplementation(async (request: { resource: string }) =>
+          request.resource === "comments"
+            ? {
+              ok: true,
+              resource: "comments",
+              items: [thread],
+              nextCursor: null,
+              snapshotVersion: "s1",
+              fetchedAt: "2026-07-11T12:00:00.000Z",
+              staleAt: "2026-07-11T12:00:30.000Z",
+              boundedData: null,
+            }
+            : { ok: false, error: { code: "remote_unavailable", message: "offline" } }),
+      };
+      usePullRequestDetailStore.getState().open("screen", identity, reads);
+      const key = getPullRequestDetailKey(identity);
+      await usePullRequestDetailStore.getState().loadComments(key, { transport: reads });
+      vi.spyOn(usePullRequestDetailStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+      vi.spyOn(usePullRequestStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+      vi.spyOn(usePullRequestCodeStore.getState(), "invalidateAfterMutation").mockResolvedValue();
+
+      await usePullRequestMutationStore.getState().setThreadResolved(
+        { identity, expected, threadProviderNodeId: "PRRT_a", resolved: true },
+        { mutationTransport: mutationTransport({ setThreadResolved: resolved("PRRT_a", true) }), readTransport: reads },
+      );
+
+      const shown = usePullRequestDetailStore.getState().entries[key]?.comments[0];
+      expect(shown).toMatchObject({ providerNodeId: "PRRT_a", isResolved: true });
+    });
   });
 });

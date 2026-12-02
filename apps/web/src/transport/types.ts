@@ -50,7 +50,7 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
 import type { AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
 import type { TerminalCustomProfile, TerminalProfileReference, TerminalResolvedProfile } from "@mcode/contracts/models/terminal";
@@ -564,6 +564,12 @@ export interface McodeTransport {
   closePullRequest(request: PullRequestCloseRequest): Promise<PullRequestCloseResult>;
   /** Reopen one closed pull request; a `threadId` also refreshes that thread's stored link at once. */
   reopenPullRequest(request: PullRequestReopenRequest): Promise<PullRequestReopenResult>;
+  /** Resolve or unresolve one review thread on GitHub. */
+  setPullRequestThreadResolved(
+    request: PullRequestSetThreadResolvedRequest,
+  ): Promise<PullRequestSetThreadResolvedResult>;
+  /** Post one reply inside a review thread at once, outside any pending review. */
+  replyToPullRequestThread(request: PullRequestReplyToThreadRequest): Promise<PullRequestReplyToThreadResult>;
   /** Turn an owner, repository, and number into the full identity detail reads need. */
   resolvePullRequest(request: PullRequestResolveRequest): Promise<PullRequestResolveResult>;
   /** Explicitly merge one pull request. */

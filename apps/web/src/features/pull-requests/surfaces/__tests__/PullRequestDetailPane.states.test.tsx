@@ -82,6 +82,8 @@ function mutationTransport(merge = vi.fn()): PullRequestMutationTransport {
     setReadiness: unavailable,
     close: unavailable,
     reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
     merge,
   };
 }
