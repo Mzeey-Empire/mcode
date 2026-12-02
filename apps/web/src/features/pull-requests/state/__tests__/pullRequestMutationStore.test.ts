@@ -62,6 +62,7 @@ function mutationTransport(
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,
+    removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
     ...overrides,
@@ -706,6 +707,42 @@ describe("pullRequestMutationStore", () => {
 
       expect(requestReview).toHaveBeenCalledTimes(2);
       expect(shown()?.reviewers.map((reviewer) => reviewer.state)).toEqual(["requested", "requested"]);
+    });
+
+    it("clears a confirmed withdrawal's requested mark at once and keeps a reviewer who already reviewed", async () => {
+      const reads = await openDetail({
+        reviewers: [
+          { target: ada, state: "requested", submittedAt: null },
+          { target: grace, state: "approved", submittedAt: "2026-07-11T12:00:00.000Z" },
+        ],
+      });
+      const dependencies = (removeReviewRequest: PullRequestMutationTransport["removeReviewRequest"]) =>
+        ({ mutationTransport: mutationTransport({ removeReviewRequest }), readTransport: reads });
+
+      await usePullRequestMutationStore.getState().removeReviewRequest(
+        { identity, expected, reviewer: ada }, dependencies(accepted("removeReviewRequest", { reviewer: ada })),
+      );
+      expect(shown()?.reviewers).toEqual([{ target: grace, state: "approved", submittedAt: "2026-07-11T12:00:00.000Z" }]);
+
+      await usePullRequestMutationStore.getState().removeReviewRequest(
+        { identity, expected, reviewer: grace }, dependencies(accepted("removeReviewRequest", { reviewer: grace })),
+      );
+      expect(shown()?.reviewers).toEqual([{ target: grace, state: "approved", submittedAt: "2026-07-11T12:00:00.000Z" }]);
+    });
+
+    it("leaves the reviewer requested when GitHub refuses the withdrawal, and records the failure in its own lane", async () => {
+      const reads = await openDetail({ reviewers: [{ target: ada, state: "requested", submittedAt: null }] });
+
+      const result = await usePullRequestMutationStore.getState().removeReviewRequest(
+        { identity, expected, reviewer: ada },
+        { mutationTransport: mutationTransport(), readTransport: reads },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(shown()?.reviewers).toEqual([{ target: ada, state: "requested", submittedAt: null }]);
+      const lanes = usePullRequestMutationStore.getState().lanes;
+      expect(lanes[getPullRequestMutationLaneKey(identity, "removeReviewRequest", "U_ada")]).toMatchObject({ status: "error" });
+      expect(lanes[getPullRequestMutationLaneKey(identity, "requestReview", "U_ada")]).toBeUndefined();
     });
 
     it("adds and removes a label in the shown detail", async () => {

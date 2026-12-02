@@ -52,6 +52,7 @@ function transport(postComment: PullRequestMutationTransport["postComment"]): Pu
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,
+    removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
   };

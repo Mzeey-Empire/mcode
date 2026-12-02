@@ -54,6 +54,7 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}): PullR
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,
+    removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
     ...overrides,
@@ -133,7 +134,7 @@ describe("PullRequestReviewers", () => {
     expect(screen.getByText("None")).toBeVisible();
   });
 
-  it("offers everyone but the author, with those already asked checked and not pickable", async () => {
+  it("offers everyone but the author, with those already asked checked", async () => {
     const detail = createPullRequestDetail({
       author: { providerNodeId: "U_octocat", login: "octocat", avatarUrl: null, profileUrl: null },
       reviewers: [{ target: user("ada"), state: "requested", submittedAt: null }],
@@ -148,7 +149,7 @@ describe("PullRequestReviewers", () => {
     expect(within(list).getByRole("option", { name: /grace/ })).toHaveAttribute("aria-selected", "false");
     expect(within(list).getByRole("option", { name: /acme\/core/ })).toBeVisible();
     expect(within(list).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-selected", "true");
-    expect(within(list).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(list).getByRole("option", { name: /ada/ })).not.toHaveAttribute("aria-disabled", "true");
     expect(list).toHaveAttribute("aria-multiselectable", "true");
     expect(reviewerCandidates).toHaveBeenCalledWith({ identity: detail.identity });
   });
@@ -205,6 +206,76 @@ describe("PullRequestReviewers", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("GitHub refused the review request.");
     expect(within(screen.getByRole("listbox")).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-selected", "false");
     expect(screen.queryByText("Review requested")).not.toBeInTheDocument();
+  });
+
+  describe("withdrawing a review request", () => {
+    const asked = (...targets: PullRequestReviewerTarget[]) => createPullRequestDetail({
+      reviewers: targets.map((target) => ({ target, state: "requested" as const, submittedAt: null })),
+    });
+
+    it("withdraws the request when a checked reviewer is picked, and clears their requested mark", async () => {
+      const removeReviewRequest = vi.fn().mockImplementation(async (request) => ({
+        ok: true, effect: "removeReviewRequest", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer,
+      }));
+      const requestReview = vi.fn();
+      reviewerCandidates.mockResolvedValue(candidates(user("ada"), user("grace")));
+      const detail = asked(user("ada"), user("grace"));
+      const { reads } = await renderRow(detail, mutations({ removeReviewRequest, requestReview }));
+      // After the write the store refetches, and GitHub then reports only the other request.
+      vi.mocked(reads.get).mockResolvedValue(createDetailGetResult({
+        ...detail, reviewers: [{ target: user("grace"), state: "requested", submittedAt: null }],
+      }));
+      const { actor, list } = await openList();
+
+      await actor.click(within(list).getByRole("option", { name: /ada/ }));
+
+      expect(removeReviewRequest).toHaveBeenCalledWith(expect.objectContaining({
+        identity: detail.identity,
+        reviewer: user("ada"),
+        expected: expect.objectContaining({ providerNodeId: detail.providerNodeId }),
+      }));
+      expect(requestReview).not.toHaveBeenCalled();
+      const row = await screen.findByRole("list", { name: "Reviewers", hidden: true });
+      expect(within(row).queryByText("ada")).not.toBeInTheDocument();
+      expect(within(row).getByText("grace")).toBeInTheDocument();
+      expect(within(screen.getByRole("listbox")).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-selected", "false");
+      expect(within(screen.getByRole("listbox")).getByRole("option", { name: /grace/ })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("shows a refused withdrawal as a failure and leaves the reviewer requested", async () => {
+      const removeReviewRequest = vi.fn().mockResolvedValue({
+        ok: false, error: { code: "forbidden", message: "GitHub refused the withdrawal." },
+      });
+      reviewerCandidates.mockResolvedValue(candidates(user("ada")));
+      await renderRow(asked(user("ada")), mutations({ removeReviewRequest }));
+      const { actor, list } = await openList();
+
+      await actor.click(within(list).getByRole("option", { name: /ada/ }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("GitHub refused the withdrawal.");
+      expect(within(screen.getByRole("listbox")).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-selected", "true");
+      const row = screen.getByRole("list", { name: "Reviewers", hidden: true });
+      expect(within(row).getByText("Review requested")).toBeInTheDocument();
+    });
+
+    it("asks a reviewer who already reviewed again instead of withdrawing, because a submitted review is not withdrawable", async () => {
+      const removeReviewRequest = vi.fn();
+      const requestReview = vi.fn().mockImplementation(async (request) => ({
+        ok: true, effect: "requestReview", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer,
+      }));
+      reviewerCandidates.mockResolvedValue(candidates(user("ada")));
+      await renderRow(
+        createPullRequestDetail({ reviewers: [{ target: user("ada"), state: "approved", submittedAt: "2026-07-11T12:00:00.000Z" }] }),
+        mutations({ removeReviewRequest, requestReview }),
+      );
+      const { actor, list } = await openList();
+      expect(within(list).getByRole("option", { name: /ada/ })).toHaveAttribute("aria-selected", "false");
+
+      await actor.click(within(list).getByRole("option", { name: /ada/ }));
+
+      expect(requestReview).toHaveBeenCalledTimes(1);
+      expect(removeReviewRequest).not.toHaveBeenCalled();
+    });
   });
 
   it("shows a failed candidate read with a retry that reads again", async () => {

@@ -112,14 +112,15 @@ async function loadReviewerCandidates(
 
 /**
  * The Summary's Reviewers row: who was asked to review and what each decided, then a menu to ask someone else.
- * A person already asked stays checked and cannot be asked twice. A person who already reviewed can be asked again.
+ * A person already asked is checked, and choosing them again withdraws the request, as the prototype's menu toggles.
+ * A person who already reviewed is not checked and can be asked again; the menu never withdraws a review.
  */
 export function PullRequestReviewers({ detail, expected, mutationTransport, readTransport, onRefresh }: PullRequestReviewersProps) {
   const { identity } = detail;
   const mutations = useTargetMutations({
     identity,
     expected,
-    effects: ["requestReview"],
+    effects: ["requestReview", "removeReviewRequest"],
     mutationTransport,
     readTransport,
     onRefresh,
@@ -137,18 +138,27 @@ export function PullRequestReviewers({ detail, expected, mutationTransport, read
     return {
       key: id,
       name: reviewerName(target),
-      icon: submitting ? <Spinner size={12} aria-label="Requesting review" /> : <ReviewerAvatar target={target} />,
+      icon: submitting
+        ? <Spinner size={12} aria-label={asked ? "Withdrawing review request" : "Requesting review"} />
+        : <ReviewerAvatar target={target} />,
+      // A row stays checked while its withdrawal is in flight, because GitHub has not yet confirmed it.
       selected: asked || submitting,
-      disabled: asked || submitting || !mutations.ready,
-      ...(asked ? { disabledReason: "Review already requested" } : {}),
+      disabled: submitting || !mutations.ready,
     };
   };
   const onPick = (target: PullRequestReviewerTarget): void => {
     if (!expected) return;
-    mutations.start("requestReview", getPullRequestReviewerNodeId(target), () =>
-      usePullRequestMutationStore
-        .getState()
-        .requestReview({ identity, expected, reviewer: target }, { mutationTransport, readTransport }),
+    const id = getPullRequestReviewerNodeId(target);
+    const mutationStore = usePullRequestMutationStore.getState();
+    const dependencies = { mutationTransport, readTransport };
+    if (requested.has(id)) {
+      mutations.start("removeReviewRequest", id, () =>
+        mutationStore.removeReviewRequest({ identity, expected, reviewer: target }, dependencies),
+      );
+      return;
+    }
+    mutations.start("requestReview", id, () =>
+      mutationStore.requestReview({ identity, expected, reviewer: target }, dependencies),
     );
   };
 

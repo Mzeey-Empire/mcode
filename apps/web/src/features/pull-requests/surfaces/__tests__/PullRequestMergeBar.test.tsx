@@ -92,6 +92,7 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
       idempotencyKey: request.idempotencyKey,
     })),
     requestReview: unavailable,
+    removeReviewRequest: unavailable,
     addLabel: unavailable,
     removeLabel: unavailable,
     ...overrides,
