@@ -125,6 +125,8 @@ export interface PullRequestMergeBarInput {
   readonly checks: readonly PullRequestCheck[] | null;
   /** A merge is in flight or just accepted and the detail has not caught up. */
   readonly merging: boolean;
+  /** The view could not refresh, so a bypass reads as the plain merge it is held back to. */
+  readonly stale?: boolean;
 }
 
 const NO_ACTION = { kind: "none" } as const;
@@ -236,11 +238,13 @@ function failingRow(
   failures: BlockingFailures,
   methodAction: string,
   viewer: Viewer,
+  stale: boolean,
 ): Pick<PullRequestMergeBar, "status" | "action"> {
   if (viewer.canBypass) {
     return {
       status: status("failed", "error", failedText(failures)),
-      action: mergeAction(`${methodAction} anyway`, "bypass"),
+      // A view that could not refresh may be showing a failure that has since cleared, so it never says "anyway".
+      action: mergeAction(stale ? methodAction : `${methodAction} anyway`, "bypass"),
     };
   }
   const action: PullRequestMergeBarAction = viewer.canSchedule
@@ -286,7 +290,7 @@ function rowFor(
       };
     case "blocked":
       return failures.count > 0
-        ? failingRow(failures, methodAction, viewer)
+        ? failingRow(failures, methodAction, viewer, input.stale === true)
         : pendingRow(input, mergeState, viewer);
   }
 }

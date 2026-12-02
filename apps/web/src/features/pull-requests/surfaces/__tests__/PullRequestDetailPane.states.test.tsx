@@ -8,7 +8,7 @@ import { usePullRequestMutationStore } from "@/features/pull-requests/state/pull
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
-import { createDetailGetResult, createPullRequestDetail, pullRequestFreshness } from "../../__tests__/fixtures";
+import { createDetailGetResult, createPullRequestDetail, createPullRequestMergeState, pullRequestFreshness } from "../../__tests__/fixtures";
 import { STALE_ACTION_REASON } from "../PullRequestLifecycleActions";
 
 vi.mock("../PullRequestCode", () => ({
@@ -174,6 +174,33 @@ describe("PullRequestDetailPane in the right panel", () => {
     const dialog = await screen.findByRole("dialog", { name: "Merge pull request" });
     await user.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
     expect(merge).toHaveBeenCalledWith(expect.objectContaining({ expected: expect.objectContaining({ headOid: NEW_HEAD }) }));
+  });
+
+  it("docks the merge bar under every tab, and holds its split button while the view is stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const loadedAt = new Date("2026-07-11T12:00:00.000Z").getTime();
+    vi.setSystemTime(loadedAt);
+    const user = userEvent.setup();
+    const detail = createPullRequestDetail({ mergeState: createPullRequestMergeState() });
+    const key = getPullRequestDetailKey(detail.identity);
+    const transport = readTransport(createDetailGetResult(detail, loadedAt));
+    renderPanePane(detail, transport);
+
+    const merge = await screen.findByRole("button", { name: "Squash and merge" });
+    expect(merge).toBeEnabled();
+    await user.click(screen.getByRole("tab", { name: /code/i }));
+    expect(await screen.findByTestId("pull-request-code-panel")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Merge" })).toBeInTheDocument();
+
+    vi.setSystemTime(loadedAt + SIX_MINUTES_MS);
+    vi.mocked(transport.get).mockResolvedValue(unavailableRead);
+    await act(async () => {
+      await usePullRequestDetailStore.getState().refreshEntry(key, { force: true, transport });
+    });
+    await screen.findByText("Couldn’t refresh · from 6m ago");
+    expect(screen.getByRole("button", { name: "Squash and merge" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Merge options" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Squash and merge" })).toHaveAccessibleDescription(STALE_ACTION_REASON);
   });
 
   it("folds Summary except the Description and drops the tab row's check status for a merged pull request", async () => {
