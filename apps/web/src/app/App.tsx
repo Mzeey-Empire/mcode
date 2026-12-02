@@ -63,8 +63,10 @@ import {
   type PullRequestHistoryTab,
 } from "@/stores/navigationHistoryStore";
 import {
+  PULL_REQUEST_SCREEN_SURFACE,
+  resolvePullRequestIdentity,
+  selectSurfacePullRequestKey,
   usePullRequestDetailStore,
-  usePullRequestStore,
 } from "@/features/pull-requests";
 
 const LazySettingsView = lazy(async () => {
@@ -160,7 +162,7 @@ function PullRequestMainSurface({
       navigateHistory("back");
       return;
     }
-    usePullRequestDetailStore.getState().close();
+    usePullRequestDetailStore.getState().close(PULL_REQUEST_SCREEN_SURFACE);
   };
 
   return (
@@ -335,9 +337,7 @@ function isValidLocation(location: NavigationLocation): boolean {
     );
   }
   if (location.kind === "pullRequestDetail") {
-    return Boolean(
-      usePullRequestStore.getState().entities[location.identityKey],
-    );
+    return resolvePullRequestIdentity(location.identityKey) !== null;
   }
   return true;
 }
@@ -355,7 +355,9 @@ export function App() {
   const primarySurface = useUiStore((s) => s.primarySurface);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const activeThreadId = useWorkspaceStore((s) => s.activeThreadId);
-  const activePullRequestKey = usePullRequestDetailStore((s) => s.activeKey);
+  const activePullRequestKey = usePullRequestDetailStore(
+    selectSurfacePullRequestKey(PULL_REQUEST_SCREEN_SURFACE),
+  );
   const navigationHistory = useNavigationHistoryStore();
   const [pullRequestTab, setPullRequestTab] =
     useState<PullRequestHistoryTab>("summary");
@@ -417,14 +419,15 @@ export function App() {
       setSettingsOpen(false);
       useUiStore.getState().setPrimarySurface("pullRequests");
       if (location.kind === "pullRequests") {
-        usePullRequestDetailStore.getState().close();
+        usePullRequestDetailStore.getState().close(PULL_REQUEST_SCREEN_SURFACE);
         return true;
       }
-      const summary =
-        usePullRequestStore.getState().entities[location.identityKey];
-      if (!summary) return false;
+      const identity = resolvePullRequestIdentity(location.identityKey);
+      if (!identity) return false;
       setPullRequestTab(location.tab);
-      usePullRequestDetailStore.getState().open(summary.identity);
+      usePullRequestDetailStore
+        .getState()
+        .open(PULL_REQUEST_SCREEN_SURFACE, identity);
       return true;
     },
     [],

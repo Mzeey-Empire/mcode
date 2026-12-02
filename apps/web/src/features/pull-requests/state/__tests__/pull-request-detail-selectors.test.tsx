@@ -22,8 +22,8 @@ const identity: PullRequestIdentity = {
 
 describe("pull request detail selectors", () => {
   beforeEach(() => {
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
-    usePullRequestDetailStore.getState().open(identity);
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
+    usePullRequestDetailStore.getState().open("screen", identity);
   });
 
   it("does not rerender unrelated core, Summary, or Timeline subscribers", () => {

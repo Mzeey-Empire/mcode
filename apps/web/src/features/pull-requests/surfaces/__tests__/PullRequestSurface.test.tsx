@@ -12,6 +12,7 @@ import {
   getPullRequestDetailKey,
   usePullRequestDetailStore,
 } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { openPullRequestOnScreen } from "@/features/pull-requests/state/pull-request-screen";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 
@@ -146,7 +147,7 @@ describe("PullRequestSurface", () => {
     layout.width = 420;
     inboxMounts.count = 0;
     usePullRequestStore.getState().reset();
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
   });
 
   it("starts at 420px in the mounted inbox and loads detail only after activation", async () => {
@@ -158,7 +159,7 @@ describe("PullRequestSurface", () => {
       screen.getByRole("listbox", { name: "Pull requests" }),
     ).toBeVisible();
     expect(screen.queryByLabelText("Selected pull request")).toBeNull();
-    expect(usePullRequestDetailStore.getState().activeKey).toBeNull();
+    expect(usePullRequestDetailStore.getState().surfaces.screen).toBeUndefined();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Activate pull request" }),
@@ -234,5 +235,68 @@ describe("PullRequestSurface", () => {
     );
     expect(transport.list).toHaveBeenCalledTimes(1);
     expect(inboxMounts.count).toBe(1);
+  });
+
+  describe("beside a thread panel", () => {
+    const PANEL = "thread:thread-1";
+    const panelIdentity = { ...summary().identity, number: 2 };
+    const panelKey = getPullRequestDetailKey(panelIdentity);
+
+    it("closes only the screen's own pull request when the screen unmounts", () => {
+      const transport = fakeTransport();
+      seedSelection();
+      const store = usePullRequestDetailStore.getState();
+      store.open(PANEL, panelIdentity, transport);
+      store.open("screen", summary().identity, transport);
+
+      renderSurface(transport).unmount();
+
+      expect(usePullRequestDetailStore.getState().surfaces).toEqual({
+        [PANEL]: panelKey,
+      });
+    });
+
+    it("leaves the panel's pull request open when the screen mounts and when its detail closes", async () => {
+      const transport = fakeTransport();
+      seedSelection();
+      usePullRequestDetailStore.getState().open(PANEL, panelIdentity, transport);
+      layout.width = 1_000;
+
+      renderSurface(transport);
+      expect(usePullRequestDetailStore.getState().surfaces[PANEL]).toBe(panelKey);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Activate pull request" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected pull request")).toBeVisible(),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Back to inbox" }));
+
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Selected pull request")).toBeNull(),
+      );
+      expect(usePullRequestDetailStore.getState().surfaces).toEqual({
+        [PANEL]: panelKey,
+      });
+    });
+  });
+
+  it("shows a pull request opened before the screen mounted, even outside every inbox section", async () => {
+    const transport = fakeTransport();
+    seedSelection();
+    const outside = { ...summary().identity, number: 99 };
+    layout.width = 1_000;
+    openPullRequestOnScreen(outside);
+
+    renderSurface(transport);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected pull request")).toBeVisible(),
+    );
+    expect(usePullRequestStore.getState().selectedKey).toBeNull();
+    expect(usePullRequestDetailStore.getState().surfaces.screen).toBe(
+      getPullRequestDetailKey(outside),
+    );
   });
 });
