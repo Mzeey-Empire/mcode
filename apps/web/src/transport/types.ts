@@ -51,7 +51,7 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult } from "@mcode/contracts/pull-requests";
 import type { AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
 import type { TerminalCustomProfile, TerminalProfileReference, TerminalResolvedProfile } from "@mcode/contracts/models/terminal";
@@ -585,6 +585,14 @@ export interface McodeTransport {
   resolvePullRequest(request: PullRequestResolveRequest): Promise<PullRequestResolveResult>;
   /** Explicitly merge one pull request. */
   mergePullRequest(request: PullRequestMergeRequest): Promise<PullRequestMergeResult>;
+  /** Schedule one pull request to merge once GitHub's required checks and reviews pass. */
+  enableAutoMergePullRequest(
+    request: PullRequestEnableAutoMergeRequest,
+  ): Promise<PullRequestEnableAutoMergeResult>;
+  /** Cancel a scheduled auto-merge. */
+  disableAutoMergePullRequest(
+    request: PullRequestDisableAutoMergeRequest,
+  ): Promise<PullRequestDisableAutoMergeResult>;
   /** Cancel a connection-owned pull request read operation. */
   cancelPullRequestOperation(
     request: PullRequestCancelRequest,
