@@ -1,0 +1,122 @@
+import type { PullRequestTarget } from "@mcode/contracts/github";
+import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
+import { orderSuggestions, suggestionLinkUrl } from "../panel/pull-request-link-query";
+import { sameRepository, type PullRequestTokenState } from "../tokens/pull-request-token-model";
+
+/** Where a `#` was typed: the editor text node, the `#`'s offset in it, and the word typed after it. */
+export interface PullRequestMenuTrigger {
+  readonly nodeKey: string;
+  readonly start: number;
+  readonly query: string;
+}
+
+/** A `#` at the start of the text or after whitespace, then the word typed so far, up to the caret. */
+const PULL_REQUEST_TRIGGER_RE = /(^|\s)#([\w-]*)$/u;
+
+/** Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`; a space after the word ends it. */
+export function readPullRequestMenuTrigger(nodeKey: string, textBeforeCaret: string): PullRequestMenuTrigger | null {
+  const match = PULL_REQUEST_TRIGGER_RE.exec(textBeforeCaret);
+  if (!match) return null;
+  return { nodeKey, start: match.index + match[1]!.length, query: match[2]! };
+}
+
+/** One pull request the menu offers, with what its chip needs to draw itself once it is picked. */
+export interface PullRequestMenuItem {
+  readonly number: number;
+  readonly state: PullRequestTokenState | null;
+  readonly title: string | null;
+  /** The address the draft carries, so every provider receives an exact reference. */
+  readonly url: string;
+}
+
+/** Rows the menu shows at most, across both groups, so it stays a glance and a typed query narrows it. */
+export const PULL_REQUEST_MENU_MAX_ROWS = 9;
+
+const DIGITS = /^\d+$/;
+
+function githubUrl(repository: string, number: number): string {
+  return `https://github.com/${repository}/pull/${number}`;
+}
+
+function linkedMatches(link: ThreadPullRequest, query: string): boolean {
+  if (query === "") return true;
+  if (DIGITS.test(query)) return String(link.number).startsWith(query);
+  return (link.title ?? "").toLowerCase().includes(query.toLowerCase());
+}
+
+/**
+ * The thread's links in the workspace repository that match the query, in the thread's order. A number-only link
+ * names no repository, so it cannot be told apart from another repository's number and never matches. Digits match
+ * the start of a number, since this list is short and local; a word matches inside a title.
+ */
+export function linkedMenuItems(
+  links: readonly ThreadPullRequest[],
+  repository: string,
+  query: string,
+): PullRequestMenuItem[] {
+  return links.flatMap((link) => {
+    if (link.repository == null || !sameRepository(link.repository, repository) || !linkedMatches(link, query)) return [];
+    const state = link.state === "unresolved" ? null : link.state;
+    return [{ number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) }];
+  });
+}
+
+/**
+ * The repository search results the menu shows under Repository: every state, open first, minus the thread's own
+ * links. Digits are one exact number, so the other pull requests whose titles merely mention it are dropped.
+ */
+export function repositoryMenuItems(
+  targets: readonly PullRequestTarget[],
+  linked: readonly PullRequestMenuItem[],
+  query: string,
+  limit: number,
+): PullRequestMenuItem[] {
+  const held = new Set(linked.map((item) => item.number));
+  const candidates = targets.filter((target) => !held.has(target.number) && (!DIGITS.test(query) || String(target.number) === query));
+  return orderSuggestions(candidates, limit).flatMap((target) => {
+    const url = suggestionLinkUrl(target);
+    return url === null ? [] : [{ number: target.number, state: target.state, title: target.title, url }];
+  });
+}
+
+/** What the repository search is doing for the text typed so far. */
+export type RepositorySearchPhase =
+  | { readonly kind: "loading" }
+  | { readonly kind: "failed" }
+  | { readonly kind: "ready"; readonly targets: readonly PullRequestTarget[] };
+
+/** What the menu shows. */
+export type PullRequestMenuView =
+  | { readonly kind: "no-repository" }
+  | {
+      readonly kind: "list";
+      readonly linked: readonly PullRequestMenuItem[];
+      readonly repository: readonly PullRequestMenuItem[];
+      /** The one quiet row under the rows: the search is running, it failed, or nothing matched at all. */
+      readonly tail: "none" | "loading" | "failed" | "no-match";
+    };
+
+/**
+ * Shapes the menu: the thread's links first, then the repository's results, capped at
+ * {@link PULL_REQUEST_MENU_MAX_ROWS} rows together. A search that is running or failed adds one row and never
+ * hides the thread's links. `repository` is the workspace's GitHub repository; null when its origin is not on GitHub.
+ */
+export function pullRequestMenuView(input: {
+  readonly repository: string | null;
+  readonly links: readonly ThreadPullRequest[];
+  readonly query: string;
+  readonly search: RepositorySearchPhase;
+}): PullRequestMenuView {
+  const { repository, links, query, search } = input;
+  if (repository === null) return { kind: "no-repository" };
+  const linked = linkedMenuItems(links, repository, query).slice(0, PULL_REQUEST_MENU_MAX_ROWS);
+  if (search.kind !== "ready") return { kind: "list", linked, repository: [], tail: search.kind };
+  const found = repositoryMenuItems(search.targets, linked, query, PULL_REQUEST_MENU_MAX_ROWS - linked.length);
+  const empty = linked.length === 0 && found.length === 0;
+  return { kind: "list", linked, repository: found, tail: empty ? "no-match" : "none" };
+}
+
+/** The rows the keyboard walks, in the order they show. */
+export function pullRequestMenuRows(view: PullRequestMenuView): readonly PullRequestMenuItem[] {
+  return view.kind === "list" ? [...view.linked, ...view.repository] : [];
+}
