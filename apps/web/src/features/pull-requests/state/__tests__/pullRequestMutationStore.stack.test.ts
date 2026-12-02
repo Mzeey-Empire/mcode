@@ -38,6 +38,7 @@ function transportWith(mergeStack: PullRequestMutationTransport["mergeStack"]): 
     postComment: unavailable, submitReview: unavailable, setReadiness: unavailable, close: unavailable,
     reopen: unavailable, setThreadResolved: unavailable, replyToThread: unavailable, merge: unavailable,
     mergeStack, enableAutoMerge: unavailable, disableAutoMerge: unavailable,
+    requestReview: unavailable, addLabel: unavailable, removeLabel: unavailable,
   };
 }
 
