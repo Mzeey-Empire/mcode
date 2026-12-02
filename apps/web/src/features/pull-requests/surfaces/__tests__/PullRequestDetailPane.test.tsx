@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesResult, PullRequestDetail, PullRequestGetResult, PullRequestIdentity, PullRequestSummary } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesResult, PullRequestCapability, PullRequestDetail, PullRequestGetResult, PullRequestIdentity, PullRequestSummary } from "@mcode/contracts/pull-requests";
 import {
   act,
   cleanup,
@@ -19,6 +19,7 @@ import {
   type PullRequestMutationLane,
 } from "@/features/pull-requests/state/pullRequestMutationStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-review-task";
 import { clearCommands, getCommand } from "@/lib/command-registry";
@@ -45,6 +46,7 @@ vi.mock("../PullRequestForkDialog", () => ({
   ),
 }));
 
+import { createPullRequestMergeState } from "../../__tests__/fixtures";
 import { PullRequestDetailPane } from "../PullRequestDetailPane";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -152,6 +154,7 @@ function fakeTransport(
 function renderPane(
   transport: PullRequestTransport,
   reviewTaskTransport?: PullRequestReviewTaskTransport,
+  mutationTransport?: PullRequestMutationTransport,
 ) {
   usePullRequestDetailStore.getState().open("screen", identity, transport);
   return render(
@@ -162,8 +165,50 @@ function renderPane(
       onClose={vi.fn()}
       transport={transport}
       reviewTaskTransport={reviewTaskTransport}
+      mutationTransport={mutationTransport}
     />,
   );
+}
+
+const allowed = { allowed: true } as const;
+
+/** Capabilities that let the viewer comment and attach files. */
+function commentingCapabilities(
+  attachments: PullRequestCapability = allowed,
+): PullRequestCapabilitiesResult {
+  return {
+    ok: true,
+    viewer: { providerNodeId: "viewer-node", login: "mcode-reviewer", avatarUrl: null, profileUrl: null },
+    capabilities: {
+      read: allowed,
+      teamRequests: allowed,
+      comment: allowed,
+      review: allowed,
+      readiness: allowed,
+      close: allowed,
+      merge: allowed,
+      reviewWorktree: allowed,
+      attachments,
+    },
+    fetchedAt: "2026-07-11T12:00:00.000Z",
+    staleAt: "2099-07-11T12:00:30.000Z",
+  };
+}
+
+function commentMutations(postComment: PullRequestMutationTransport["postComment"]): PullRequestMutationTransport {
+  const unavailable = vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "offline" } });
+  return {
+    postComment,
+    submitReview: unavailable,
+    setReadiness: unavailable,
+    close: unavailable,
+    reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
+    merge: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
+  };
 }
 
 function outcomeUnknownLane(): PullRequestMutationLane {
@@ -605,6 +650,139 @@ describe("PullRequestDetailPane", () => {
       expect(
         usePullRequestMutationStore.getState().lanes[receiptKey],
       ).toBeUndefined();
+    });
+  });
+
+  describe("docked comment box", () => {
+    const dock = () => screen.queryByRole("region", { name: "Add a comment" });
+    const field = () => screen.findByRole("textbox", { name: "Comment on #1" });
+
+    it("sits on Summary and Timeline and is absent on Code", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+
+      expect(await field()).toBeVisible();
+      expect(dock()).toBeVisible();
+
+      await user.click(screen.getByRole("tab", { name: "timeline" }));
+      expect(await field()).toBeVisible();
+
+      await user.click(screen.getByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+      expect(dock()).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Comment on #1" })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("tab", { name: "summary" }));
+      expect(await field()).toBeVisible();
+    });
+
+    it("is the only comment composer: Timeline carries no second box", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+      await user.click(await screen.findByRole("tab", { name: "timeline" }));
+
+      expect(await screen.findAllByRole("region", { name: "Add a comment" })).toHaveLength(1);
+      expect(screen.getAllByRole("textbox", { name: /^Comment on / })).toHaveLength(1);
+    });
+
+    it("sits above the merge bar", async () => {
+      const withMergeState = { ...detailResult(), item: { ...detail(), mergeState: createPullRequestMergeState() } };
+      renderPane(
+        fakeTransport({
+          get: vi.fn().mockResolvedValue(withMergeState),
+          getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()),
+        }),
+      );
+      const box = await screen.findByRole("region", { name: "Add a comment" });
+      await waitFor(() => expect(document.querySelector("[data-slot='pull-request-merge-bar']")).not.toBeNull());
+      const mergeBar = document.querySelector("[data-slot='pull-request-merge-bar']");
+
+      expect(mergeBar).not.toBeNull();
+      expect(box.compareDocumentPosition(mergeBar!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    it("keeps a draft when the viewer moves between Summary and Timeline", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }));
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Half written");
+
+      await user.click(screen.getByRole("tab", { name: "timeline" }));
+
+      expect(await field()).toHaveValue("Half written");
+    });
+
+    it("posts through the shared mutation path and empties the box", async () => {
+      const user = userEvent.setup();
+      const postComment = vi.fn().mockImplementation(async (request) => ({
+        ok: true,
+        effect: "comment",
+        idempotencyKey: request.idempotencyKey,
+        comment: {
+          providerNodeId: "COMMENT_1",
+          url: "https://github.com/Mzeey-Empire/mcode/pull/1#issuecomment-1",
+          createdAt: "2026-07-12T01:00:00.000Z",
+        },
+      }));
+      renderPane(
+        fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }),
+        undefined,
+        commentMutations(postComment),
+      );
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Looks good to me");
+
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+
+      await waitFor(() => expect(postComment).toHaveBeenCalledOnce());
+      expect(postComment.mock.calls[0]![0]).toMatchObject({ identity, body: "Looks good to me" });
+      await waitFor(() => expect(box).toHaveValue(""));
+    });
+
+    it("offers + only when GitHub's CLI and host can attach files", async () => {
+      const first = renderPane(
+        fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }),
+      );
+      expect(await screen.findByRole("button", { name: "Attach images or video" })).toBeVisible();
+      first.unmount();
+      usePullRequestStore.getState().reset();
+      usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
+
+      renderPane(
+        fakeTransport({
+          getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities({ allowed: false, reason: "forbidden" })),
+        }),
+      );
+      await waitFor(async () => expect(await field()).toBeEnabled());
+      expect(screen.queryByRole("button", { name: "Attach images or video" })).not.toBeInTheDocument();
+    });
+
+    it("folds on the first Escape and lets the second close the pane", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      const transport = fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) });
+      usePullRequestDetailStore.getState().open("screen", identity, transport);
+      render(
+        <PullRequestDetailPane
+          identityKey={getPullRequestDetailKey(identity)}
+          known={summary()}
+          isNarrow={false}
+          onClose={onClose}
+          transport={transport}
+        />,
+      );
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Draft");
+
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(box).toHaveValue("Draft");
+
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledOnce();
     });
   });
 });

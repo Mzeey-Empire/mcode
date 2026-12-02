@@ -7,7 +7,10 @@ import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 import { render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
+import {
+  getPullRequestMutationIdentityKey,
+  usePullRequestMutationStore,
+} from "@/features/pull-requests/state/pullRequestMutationStore";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
@@ -296,13 +299,15 @@ describe("PullRequestSummary review threads", () => {
     expect(replyToThread).not.toHaveBeenCalled();
   });
 
-  it("keeps a general comment's Reply as an @login new comment", async () => {
+  it("keeps a general comment's Reply as an @login new comment in the docked box", async () => {
     const user = userEvent.setup();
     renderSummary([issueComment("IC_1")], { commentCapability: { allowed: true } });
 
     await user.click(screen.getByRole("button", { name: "Reply" }));
 
-    expect(screen.getByRole("textbox", { name: "Reply to reviewer" })).toHaveValue("@reviewer ");
+    expect(usePullRequestMutationStore.getState().commentDrafts[getPullRequestMutationIdentityKey(identity)]).toBe(
+      "@reviewer ",
+    );
   });
 });
 

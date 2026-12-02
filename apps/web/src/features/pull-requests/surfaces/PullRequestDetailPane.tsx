@@ -61,7 +61,8 @@ import {
   PullRequestForkDialog,
   type PullRequestForkMode,
 } from "./PullRequestForkDialog";
-import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
+import { PullRequestCommentDock } from "./PullRequestCommentDock";
+import type { PullRequestScrollRequest } from "./pull-request-scroll-request";
 import {
   pullRequestCapabilityReason,
   pullRequestMutationExpected,
@@ -149,6 +150,8 @@ interface PullRequestSummaryPanelProps {
   ) => void;
   /** Set when the tab row's check status is pressed: the Checks section opens and scrolls into view. */
   checksJump: PullRequestChecksJump;
+  /** Set when the user posts a comment: the Comments section opens and scrolls into view. */
+  commentsJump: PullRequestScrollRequest;
   /** Present only beside a thread: appends a comment to that thread's draft. */
   onSendToAgent?: SendCommentToAgent;
   /** Jumps from a review thread to its line in the Code tab. */
@@ -167,6 +170,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   onSendToAgent,
   onShowInCode,
   checksJump,
+  commentsJump,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestSummaryResources(identityKey)),
@@ -219,6 +223,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
         defaultChecksOpen={detail.state !== "merged"}
         defaultCommentsOpen={detail.state !== "merged"}
         checksJump={checksJump}
+        commentsJump={commentsJump}
         checks={resources.checks}
         comments={resources.comments}
         checksHasMore={resources.checksNextCursor !== null}
@@ -274,21 +279,18 @@ PullRequestSummaryPanel.displayName = "PullRequestSummaryPanel";
 interface PullRequestTimelinePanelProps {
   identityKey: string;
   detail: PullRequestDetail;
-  capability: PullRequestCapability | null | undefined;
   transport?: PullRequestTransport;
-  mutationTransport?: PullRequestMutationTransport;
-  onRefresh: () => Promise<boolean>;
   onShowInCode?: PullRequestShowInCode;
+  /** Set when the user posts a comment: the Timeline scrolls to its newest event. */
+  scrollToEnd: PullRequestScrollRequest;
 }
 
 const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
   identityKey,
   detail,
-  capability,
   transport,
-  mutationTransport,
-  onRefresh,
   onShowInCode,
+  scrollToEnd,
 }: PullRequestTimelinePanelProps) {
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestTimelineResources(identityKey)),
@@ -336,6 +338,7 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
         items={resources.items}
         repository={{ owner: detail.identity.owner, name: detail.identity.repository }}
         onShowInCode={onShowInCode}
+        scrollToEnd={scrollToEnd}
         hasMoreOlder={resources.hasMoreOlder}
         hasMoreNewer={resources.hasMoreNewer}
         boundedData={presentation.boundedData}
@@ -354,14 +357,6 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
             .getState()
             .catchUpTimeline(identityKey, transport)
         }
-      />
-      <PullRequestIssueCommentComposer
-        identity={detail.identity}
-        expected={pullRequestMutationExpected(detail)}
-        capability={capability}
-        mutationTransport={mutationTransport}
-        readTransport={transport}
-        onRefresh={onRefresh}
       />
     </div>
   );
@@ -469,6 +464,8 @@ interface PullRequestDetailTabPanelProps {
   isNarrow: boolean;
   checksJump: PullRequestChecksJump;
   placement: PullRequestDetailPlacement;
+  /** Raised when a comment posts; Summary and Timeline each show the new comment their own way. */
+  postedComment: PullRequestScrollRequest;
   onShowInCode: PullRequestShowInCode;
 }
 
@@ -486,6 +483,7 @@ function PullRequestDetailTabPanel({
   isNarrow,
   checksJump,
   placement,
+  postedComment,
   onShowInCode,
 }: PullRequestDetailTabPanelProps) {
   if (activeTab === "summary") {
@@ -502,6 +500,7 @@ function PullRequestDetailTabPanel({
         onSendToAgent={onSendToAgent}
         onShowInCode={onShowInCode}
         checksJump={checksJump}
+        commentsJump={postedComment}
       />
     );
   }
@@ -510,11 +509,9 @@ function PullRequestDetailTabPanel({
       <PullRequestTimelinePanel
         identityKey={identityKey}
         detail={detail}
-        capability={capabilities?.comment}
         transport={transport}
-        mutationTransport={mutationTransport}
-        onRefresh={onRefresh}
         onShowInCode={onShowInCode}
+        scrollToEnd={postedComment}
       />
     );
   }
@@ -700,6 +697,8 @@ interface PullRequestDetailLoadedProps extends PullRequestDetailPaneContentProps
   detail: PullRequestDetail;
   headRef: RefObject<HTMLDivElement | null>;
   checksJump: PullRequestChecksJump;
+  postedComment: PullRequestScrollRequest;
+  onCommentPosted: () => void;
   onJumpToChecks: () => void;
 }
 
@@ -753,9 +752,22 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           isNarrow={isNarrow}
           checksJump={props.checksJump}
           placement={props.placement}
+          postedComment={props.postedComment}
           onShowInCode={showInCode}
         />
       </div>
+      {activeTab === "code" ? null : (
+        <PullRequestCommentDock
+          identity={detail.identity}
+          expected={pullRequestMutationExpected(detail)}
+          capability={props.capabilities?.comment}
+          attachmentsCapability={props.capabilities?.attachments}
+          mutationTransport={props.mutationTransport}
+          readTransport={props.transport}
+          onRefresh={props.onRefresh}
+          onPosted={props.onCommentPosted}
+        />
+      )}
       <PullRequestMergeBar
         detail={detail}
         identityKey={props.identityKey}
@@ -778,6 +790,13 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
   const checksJump = useMemo(
     () => ({ requested: checksJumpRequested, onHandled: () => setChecksJumpRequested(false) }),
     [checksJumpRequested],
+  );
+  const [commentPostedOn, setCommentPostedOn] = useState<PullRequestDetailTab | null>(null);
+  // A request the tab it was made on never handled must not fire on a later visit to another tab.
+  if (commentPostedOn !== null && commentPostedOn !== activeTab) setCommentPostedOn(null);
+  const postedComment = useMemo(
+    () => ({ requested: commentPostedOn !== null, onHandled: () => setCommentPostedOn(null) }),
+    [commentPostedOn],
   );
   const stale = isStaleLane(detailLane);
   usePullRequestHeadCollapse({
@@ -809,6 +828,8 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
           detail={detail}
           headRef={headRef}
           checksJump={checksJump}
+          postedComment={postedComment}
+          onCommentPosted={() => setCommentPostedOn(activeTab)}
           onJumpToChecks={jumpToChecks}
         />
       ) : (
