@@ -29,6 +29,16 @@ describe("orderPullRequestList", () => {
     expect(ordered.map((entry) => entry.link.number)).toEqual([7, 8, 9]);
   });
 
+  it("closes the list with a link made by number alone, even below merged and closed ones", () => {
+    const ordered = orderPullRequestList([
+      { link: createMockThreadPullRequest({ number: 57, state: "unresolved", repository: null }), checks: null },
+      { link: link(8, "merged"), checks: null },
+      { link: link(9, "closed"), checks: null },
+    ]);
+
+    expect(ordered.map((entry) => entry.link.number)).toEqual([8, 9, 57]);
+  });
+
   it("keeps the newest pull request first among equals and leaves its input alone", () => {
     const input = [
       { link: link(10), checks: null },
