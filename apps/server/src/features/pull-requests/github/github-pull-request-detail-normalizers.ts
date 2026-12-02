@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestChecksSummary, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import {
-  normalizeGithubCheckState,
+  githubCheckCountsSchema,
+  normalizeGithubChecksSummary,
   normalizeGithubPullRequestState,
 } from "./github-pull-request-normalizers.js";
 
@@ -99,7 +100,7 @@ const githubDetailSchema = z.object({
             statusCheckRollup: z
               .object({
                 state: z.string().max(64),
-                contexts: z.object({ totalCount: z.number().int().nonnegative() }),
+                contexts: githubCheckCountsSchema.extend({ totalCount: z.number().int().nonnegative() }),
               })
               .nullable(),
           }),
@@ -363,7 +364,7 @@ function githubPullRequestDetailCandidate(
     viewerCanBypassMergeRequirements: node.viewerCanMergeAsAdmin,
     reviewDecision: normalizeDetailReviewDecision(node.reviewDecision),
     reviewers: normalizeCurrentReviewers(node),
-    checks: { state: normalizeGithubCheckState(latestCommit.statusCheckRollup?.state) },
+    checks: normalizeGithubChecksSummary(latestCommit.statusCheckRollup),
     checkCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
     commentCount: node.comments.totalCount,
     reviewThreadCount: node.reviewThreads.totalCount,
@@ -728,12 +729,10 @@ export function normalizeGithubSyntheticChecks(input: {
   pullRequestUrl: string;
   headOid: string;
   committedDate: string;
-  rollupState: string | null;
+  rollup: { state: string; contexts: z.infer<typeof githubCheckCountsSchema> } | null;
   totalCount: number;
 }): PullRequestTimelineItem | null {
-  const checks: PullRequestChecksSummary = {
-    state: normalizeGithubCheckState(input.rollupState),
-  };
+  const checks: PullRequestChecksSummary = normalizeGithubChecksSummary(input.rollup);
   const validated = PullRequestTimelineItemSchema().safeParse({
     kind: "checks",
     providerNodeId: `checks:${input.headOid}`,

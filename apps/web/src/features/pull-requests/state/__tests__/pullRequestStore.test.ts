@@ -10,6 +10,7 @@ import {
   getRelationshipsForInboxTab,
   usePullRequestStore,
 } from "../pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function summary(
   number: number,
@@ -47,7 +48,7 @@ function summary(
     },
     baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 0,
     additions: number,
     deletions: 0,
@@ -432,7 +433,7 @@ describe("pullRequestStore", () => {
         avatarUrl: null,
         profileUrl: null,
       },
-      checks: { state: "failing" },
+      checks: createMockPullRequestChecks("failing"),
     };
     const firstKey = getPullRequestKey(first);
     const secondKey = getPullRequestKey(second);

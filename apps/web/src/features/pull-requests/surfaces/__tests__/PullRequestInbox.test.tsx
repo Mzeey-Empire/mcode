@@ -13,6 +13,7 @@ import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestInbox } from "../PullRequestInbox";
 import { selectPullRequestByKey } from "@/features/pull-requests/state/pull-request-selectors";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const virtualizerSpies = vi.hoisted(() => ({
   measureElement: vi.fn(),
@@ -89,7 +90,7 @@ function summary(
     },
     baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 0,
     additions: number,
     deletions: 1,
@@ -244,16 +245,27 @@ describe("PullRequestInbox", () => {
 
   it("draws each row's checks with the shared summary, and none for a merged or closed pull request", () => {
     seedItems([
-      { ...summary(1), checks: { state: "failing" } },
-      { ...summary(2), checks: { state: "passing" } },
-      { ...summary(3), state: "merged", checks: { state: "failing" } },
-      { ...summary(4), state: "closed", checks: { state: "pending" } },
+      { ...summary(1), checks: createMockPullRequestChecks("failing") },
+      { ...summary(2), checks: createMockPullRequestChecks("passing") },
+      { ...summary(3), state: "merged", checks: createMockPullRequestChecks("failing") },
+      { ...summary(4), state: "closed", checks: createMockPullRequestChecks("pending") },
     ]);
 
     render(<PullRequestInbox autoLoad={false} />);
 
     expect(screen.getAllByTestId("pull-request-check-summary").map((node) => node.getAttribute("aria-label")))
-      .toEqual(["Checks failing", "Checks passing"]);
+      .toEqual(["1 failing", "1 passing"]);
+  });
+
+  it("shows a row's failing and running checks as bare counts with the full words in the accessible name", () => {
+    seedItems([{ ...summary(1), checks: createMockPullRequestChecks("failing", { failing: 1, running: 3, passing: 9 }) }]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const checks = screen.getByRole("img", { name: "1 failing · 3 running · 9 passing" });
+    expect(checks.querySelector("[data-check-group='failing']")).toHaveTextContent(/^1$/);
+    expect(checks.querySelector("[data-check-group='running']")).toHaveTextContent(/^3$/);
+    expect(checks).toHaveTextContent(/^13$/);
   });
 
   it("shows the pull request number in each row", () => {

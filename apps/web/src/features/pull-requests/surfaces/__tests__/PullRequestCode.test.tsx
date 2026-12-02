@@ -42,6 +42,7 @@ vi.mock("../PullRequestDiffViewport", () => ({
 }));
 
 import { PullRequestCode } from "../PullRequestCode";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const IDENTITY: PullRequestIdentity = {
   provider: "github",
@@ -91,7 +92,7 @@ const DETAIL: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "review_required",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,

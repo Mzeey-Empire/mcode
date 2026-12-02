@@ -46,6 +46,7 @@ vi.mock("../PullRequestForkDialog", () => ({
 }));
 
 import { PullRequestDetailPane } from "../PullRequestDetailPane";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const identity: PullRequestIdentity = {
   provider: "github",
@@ -77,7 +78,7 @@ function summary(): PullRequestSummary {
     },
     baseIsDefault: true,
     relationships: ["authored"],
-    checks: { state: "pending" },
+    checks: createMockPullRequestChecks("pending"),
     commentCount: 0,
     additions: 8,
     deletions: 2,

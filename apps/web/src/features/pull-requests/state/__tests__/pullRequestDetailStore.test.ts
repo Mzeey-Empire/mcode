@@ -5,6 +5,7 @@ import {
   getPullRequestDetailKey,
   usePullRequestDetailStore,
 } from "../pullRequestDetailStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const FRESHNESS = {
   snapshotVersion: "snapshot-1",
@@ -55,7 +56,7 @@ function detail(value: PullRequestIdentity, title = `Pull request ${value.number
     defaultMergeMethod: "squash",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { state: "pending" },
+    checks: createMockPullRequestChecks("pending"),
     checkCount: 2,
     commentCount: 1,
     reviewThreadCount: 0,

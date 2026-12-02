@@ -10,6 +10,7 @@ import {
   usePullRequestDetailStore,
 } from "../pullRequestDetailStore";
 import { usePullRequestStore } from "../pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function identity(number: number): PullRequestIdentity {
   return {
@@ -33,7 +34,7 @@ function listed(number: number): PullRequestSummary {
     base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: null },
     baseIsDefault: true,
     relationships: ["authored"],
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 0,
     additions: 1,
     deletions: 0,

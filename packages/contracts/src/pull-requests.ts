@@ -197,14 +197,22 @@ export const PullRequestRefSchema = lazySchema(() =>
 /** Repository branch reference shown in the pull request inbox. */
 export type PullRequestRef = z.infer<ReturnType<typeof PullRequestRefSchema>>;
 
-/** Aggregate check state shown without loading pull request detail. */
+const checkCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Aggregate check state and the counts behind it, shown without loading pull request detail.
+ * Counts group runs the way a linked PR's own checks do: cancelled, skipped and neutral runs count in none.
+ */
 export const PullRequestChecksSummarySchema = lazySchema(() =>
   z.object({
     state: z.enum(["passing", "failing", "pending", "neutral", "unknown"]),
+    failing: checkCountSchema,
+    running: checkCountSchema,
+    passing: checkCountSchema,
   }),
 );
 
-/** Aggregate check state shown without loading pull request detail. */
+/** Aggregate check state and failing, running and passing counts shown without loading pull request detail. */
 export type PullRequestChecksSummary = z.infer<
   ReturnType<typeof PullRequestChecksSummarySchema>
 >;
