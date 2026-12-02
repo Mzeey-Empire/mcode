@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestChecksSummary, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import {
   githubCheckCountsSchema,
   normalizeGithubChecksSummary,
@@ -165,6 +165,8 @@ const githubCommentSchema = z.object({
   body: z.string().max(4 * PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
   // Not length-capped here: an over-long rendering is dropped by boundedBodyHtml so the comment still parses.
   bodyHTML: z.string().nullable().optional(),
+  isMinimized: z.boolean().optional(),
+  minimizedReason: z.string().max(256).nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
   url: z.string().max(4_096).nullable(),
@@ -194,10 +196,20 @@ const githubReviewThreadSchema = z.object({
   }),
 });
 
+/** One commit's check rollup as the Timeline reads it: its first 100 checks, each parsed on its own. */
+export const githubCommitChecksRollupSchema = z.object({
+  state: z.string().max(64),
+  contexts: z.object({
+    totalCount: z.number().int().nonnegative(),
+    nodes: z.array(z.unknown()).max(100),
+  }),
+});
+
 const githubCommitTimelineSchema = z.object({ commit: z.object({
   id: z.string().min(1).max(256), oid: z.string().regex(/^[0-9a-f]{40,64}$/i),
   messageHeadline: z.string().max(65_536), committedDate: z.string().datetime({ offset: true }),
   url: z.string().max(4_096).nullable().optional(), author: z.object({ user: githubActorSchema.nullable() }).nullable(),
+  statusCheckRollup: githubCommitChecksRollupSchema.nullable().optional(),
 }) });
 
 const githubReviewTimelineSchema = z.object({
@@ -540,11 +552,25 @@ export function normalizeGithubIssueComment(input: unknown): PullRequestConversa
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
     bodyHtml: boundedBodyHtml(comment),
+    ...githubMinimization(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
   });
   return validated.success ? validated.data : null;
+}
+
+/**
+ * GitHub's hidden flag and reason. A reason without the flag is dropped, and an empty reason reads as none,
+ * so a view never shows "hidden as" for a comment that is not hidden.
+ */
+function githubMinimization(comment: { isMinimized?: boolean; minimizedReason?: string | null }): {
+  isMinimized: boolean;
+  minimizedReason: string | null;
+} {
+  const isMinimized = comment.isMinimized === true;
+  const reason = comment.minimizedReason?.trim().slice(0, 64) ?? "";
+  return { isMinimized, minimizedReason: isMinimized && reason ? reason : null };
 }
 
 /**
@@ -583,6 +609,7 @@ function normalizeGithubReviewThreadComments(
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
     bodyHtml: boundedBodyHtml(comment),
+    ...githubMinimization(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
@@ -707,6 +734,10 @@ const timelineNodeNormalizers: Partial<Record<
   ReopenedEvent: (node) => normalizeGithubTimelineLifecycle(node, "ReopenedEvent"),
   ReviewRequestedEvent: (node) => normalizeGithubTimelineReviewRequest(node, "ReviewRequestedEvent"),
   ReviewRequestRemovedEvent: (node) => normalizeGithubTimelineReviewRequest(node, "ReviewRequestRemovedEvent"),
+  HeadRefForcePushedEvent: normalizeGithubTimelineRewrite,
+  LabeledEvent: (node) => normalizeGithubTimelineLabel(node, "labeled"),
+  UnlabeledEvent: (node) => normalizeGithubTimelineLabel(node, "unlabeled"),
+  RenamedTitleEvent: normalizeGithubTimelineRename,
   MergedEvent: normalizeGithubTimelineMerge,
 };
 
@@ -735,7 +766,8 @@ function normalizeGithubTimelineIssueComment(node: Record<string, unknown>): unk
   if (!parsed.success) return null;
   return { kind: "issue_comment", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
     actor: normalizeGithubActor(parsed.data.author), url: normalizeGithubHttpUrl(parsed.data.url),
-    body: parsed.data.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH), updatedAt: parsed.data.updatedAt };
+    body: parsed.data.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH), bodyHtml: boundedBodyHtml(parsed.data),
+    ...githubMinimization(parsed.data), updatedAt: parsed.data.updatedAt };
 }
 
 function normalizeGithubTimelineReviewThread(
@@ -799,27 +831,115 @@ function normalizeGithubTimelineMerge(node: Record<string, unknown>): unknown | 
     commitOid: parsed.data.commit?.oid ?? null, refName: parsed.data.mergeRefName?.slice(0, 255) ?? null };
 }
 
-/** Create the stable synthetic Timeline snapshot for current check state. */
-export function normalizeGithubSyntheticChecks(input: {
+const githubRewriteTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(),
+  beforeCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i) }).nullable().optional(),
+  afterCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i) }).nullable().optional(),
+});
+
+function normalizeGithubTimelineRewrite(node: Record<string, unknown>): unknown | null {
+  const parsed = githubRewriteTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  // Either commit can be missing once GitHub can no longer name it; the row then shows no hashes.
+  return { kind: "force_push", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null,
+    beforeOid: parsed.data.beforeCommit?.oid ?? null, afterOid: parsed.data.afterCommit?.oid ?? null };
+}
+
+const githubLabelTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(), label: z.object({ name: z.string().min(1).max(1_024) }),
+});
+
+function normalizeGithubTimelineLabel(
+  node: Record<string, unknown>,
+  kind: "labeled" | "unlabeled",
+): unknown | null {
+  const parsed = githubLabelTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  return { kind, providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null, label: parsed.data.label.name.slice(0, 256) };
+}
+
+const githubRenameTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(), previousTitle: z.string().max(65_536), currentTitle: z.string().max(65_536),
+});
+
+function normalizeGithubTimelineRename(node: Record<string, unknown>): unknown | null {
+  const parsed = githubRenameTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  return { kind: "renamed", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null,
+    previousTitle: parsed.data.previousTitle.slice(0, 512), currentTitle: parsed.data.currentTitle.slice(0, 512) };
+}
+
+function latestInstant(values: readonly string[]): string | null {
+  let latest: string | null = null;
+  for (const value of values) if (latest === null || Date.parse(value) > Date.parse(latest)) latest = value;
+  return latest;
+}
+
+/** True when a commit's rollup holds more checks than the Timeline read, so its row may miss a failure. */
+export function githubCommitChecksTruncated(
+  rollup: z.infer<typeof githubCommitChecksRollupSchema> | null | undefined,
+): boolean {
+  return rollup ? rollup.contexts.totalCount > rollup.contexts.nodes.length : false;
+}
+
+/**
+ * The one checks row a commit gets: failed at the latest failure's completion, else started at the latest
+ * start of a check still running. A commit whose checks all finished without failing has no row, and the
+ * commit date is never used as a time, so a failure hours after a push lands where it happened.
+ */
+export function normalizeGithubCommitChecks(input: {
   pullRequestUrl: string;
-  headOid: string;
-  committedDate: string;
-  rollup: { state: string; contexts: z.infer<typeof githubCheckCountsSchema> } | null;
-  totalCount: number;
+  commitOid: string;
+  rollup: z.infer<typeof githubCommitChecksRollupSchema> | null | undefined;
+  fallbackAt: string;
 }): PullRequestTimelineItem | null {
-  const checks: PullRequestChecksSummary = normalizeGithubChecksSummary(input.rollup);
+  if (!input.rollup) return null;
+  const checks = input.rollup.contexts.nodes.flatMap((node) => {
+    const check = normalizeGithubCheck(node, input.fallbackAt);
+    return check ? [check] : [];
+  });
+  const failing = checks.filter((check) => check.state === "failing");
+  const outcome = failing.length > 0 ? "failed" : "started";
+  const counted = outcome === "failed" ? failing : checks.filter((check) => check.state === "pending");
+  const occurredAt = latestInstant(
+    counted.flatMap((check) => {
+      const at = outcome === "failed" ? (check.completedAt ?? check.updatedAt) : check.startedAt;
+      return at ? [at] : [];
+    }),
+  );
+  if (counted.length === 0 || !occurredAt) return null;
   const validated = PullRequestTimelineItemSchema().safeParse({
     kind: "checks",
-    providerNodeId: `checks:${input.headOid}`,
-    occurredAt: input.committedDate,
+    providerNodeId: `checks:${input.commitOid}`,
+    occurredAt,
     actor: null,
-    url: normalizeGithubHttpUrl(input.pullRequestUrl),
-    synthetic: true,
-    checks,
-    totalCount: input.totalCount,
-    headOid: input.headOid,
+    url: normalizeGithubHttpUrl(`${input.pullRequestUrl}/checks?sha=${input.commitOid}`),
+    commitOid: input.commitOid,
+    outcome,
+    count: counted.length,
+    name: counted.length === 1 ? (counted[0]?.name ?? null) : null,
   });
   return validated.success ? validated.data : null;
+}
+
+/** The checks row of one Timeline commit node, and whether its rollup held more checks than were read. */
+export function normalizeGithubTimelineCommitChecks(
+  node: unknown,
+  context: { pullRequestUrl: string; fallbackAt: string },
+): { item: PullRequestTimelineItem | null; truncated: boolean } {
+  const parsed = githubCommitTimelineSchema.safeParse(node);
+  if (!parsed.success) return { item: null, truncated: false };
+  const { commit } = parsed.data;
+  return {
+    item: normalizeGithubCommitChecks({ ...context, commitOid: commit.oid, rollup: commit.statusCheckRollup }),
+    truncated: githubCommitChecksTruncated(commit.statusCheckRollup),
+  };
 }
 
 /** Sort Timeline events deterministically by provider timestamp and stable provider ID. */
