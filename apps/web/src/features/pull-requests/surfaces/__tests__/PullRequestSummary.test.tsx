@@ -447,7 +447,7 @@ describe("PullRequestSummary", () => {
     ).not.toBeInTheDocument();
 
     expect(await screen.findByText("Please verify")).toBeVisible();
-    expect(screen.getByText("apps/web/src/app/App.tsx:42")).toBeVisible();
+    expect(screen.getByText("App.tsx:42").parentElement).toHaveTextContent("apps/web/src/app/App.tsx:42");
     expect(screen.getByText("Showing 1 of 3 thread comments.")).toBeVisible();
     expect(
       screen.getByText(

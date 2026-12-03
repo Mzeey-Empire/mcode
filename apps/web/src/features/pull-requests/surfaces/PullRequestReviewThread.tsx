@@ -174,6 +174,15 @@ function ThreadResolutionError({ resolution }: { resolution: ThreadMutationLane 
   );
 }
 
+function ThreadPath({ item }: { item: ReviewThread }) {
+  const name = fileName(item.path);
+  const folder = item.path.slice(0, item.path.length - name.length);
+  return <>
+    <span className="min-w-0 text-fade">{folder}</span>
+    <span className="shrink-0">{name}{item.line === null ? "" : `:${item.line}`}</span>
+  </>;
+}
+
 function ThreadHeader({
   item,
   location,
@@ -186,23 +195,23 @@ function ThreadHeader({
   onShowInCode?: () => void;
 }) {
   return (
-    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-2 pb-3 text-xs">
+    <header className="flex min-h-8 min-w-0 items-center gap-2 pb-1 text-xs">
       {onShowInCode ? (
         <Button
           type="button"
           variant="ghost"
           size="compact"
-          className="h-7 min-w-0 max-w-full gap-1.5 px-1.5 font-mono text-xs text-ink/85"
+          className="h-7 min-w-0 flex-1 justify-start gap-1.5 px-1.5 font-mono text-xs text-ink/85"
           aria-label={`Show ${location} in Code`}
           onClick={onShowInCode}
         >
           <FileCode size={12} aria-hidden className="shrink-0 text-muted" />
-          <span className="min-w-0 text-fade">{location}</span>
+          <ThreadPath item={item} />
         </Button>
       ) : (
-        <span className="text-fade font-mono text-ink/85">{location}</span>
+        <span className="flex min-w-0 flex-1 font-mono text-ink/85"><ThreadPath item={item} /></span>
       )}
-      <Badge variant="ghost" size="compact" className="text-muted">
+      <Badge variant="ghost" size="compact" className="shrink-0 text-muted">
         {item.isResolved ? "Resolved" : "Unresolved"}
       </Badge>
       {item.isOutdated && (
@@ -241,7 +250,7 @@ function ThreadActions({
   resolution: ThreadMutationLane;
 }) {
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-1">
+    <div className="mt-1 flex flex-wrap items-center gap-1">
       {onSendToAgent ? (
         <Button type="button" variant="ghost" size="compact" className="text-xs text-ink" onClick={onSendToAgent}>
           <Send size={12} aria-hidden />
@@ -318,7 +327,7 @@ function CommentContent({
   bodyHtml?: string | null;
   removedLines: readonly string[] | null | undefined;
 }) {
-  const proseClass = cn("mt-3", CONVERSATION_MARKDOWN_CLASS);
+  const proseClass = cn("mt-1", CONVERSATION_MARKDOWN_CLASS);
   const segments = removedLines === undefined ? null : splitCommentSuggestions(body);
   if (!segments || !segments.some((segment) => segment.kind === "suggestion")) {
     return <PullRequestCommentBody body={body} bodyHtml={bodyHtml} className={proseClass} />;

@@ -62,7 +62,7 @@ function CheckStatusButton({ status, onJump }: { status: PullRequestChecksStatus
       size="compact"
       aria-label={`${status.label}, go to checks`}
       className={cn(
-        "-mr-2 h-7 gap-1.5 px-2 text-caption font-normal tabular-nums",
+        "-mr-2 h-7 shrink-0 gap-1.5 px-2 text-caption font-normal tabular-nums",
         status.kind === "failing" ? "text-(--pr-fail) hover:text-(--pr-fail)" : "text-muted",
       )}
       onClick={onJump}
@@ -114,7 +114,7 @@ export function PullRequestDetailTabsRow({
       data-pr-tabs=""
       className={cn(
         "flex h-12.5 shrink-0 items-center gap-2 border-y border-border bg-background text-caption",
-        isNarrow ? "px-4" : "px-6",
+        isNarrow ? "gap-1 px-3" : "px-6",
       )}
     >
       <div role="tablist" aria-label="Pull request detail views" className="flex h-8 gap-0.5 rounded-control bg-ink/7 p-0.5">
@@ -133,7 +133,8 @@ export function PullRequestDetailTabsRow({
             variant="ghost"
             size="compact"
             className={cn(
-              "h-7 rounded-md px-3 text-body-small capitalize",
+              "h-7 rounded-md text-body-small capitalize",
+              isNarrow ? "px-2" : "px-3",
               activeTab === tab ? "bg-ink/7 font-medium text-ink" : "text-muted hover:text-ink",
             )}
             onClick={() => onChange(tab)}
@@ -143,7 +144,7 @@ export function PullRequestDetailTabsRow({
           </Button>
         ))}
       </div>
-      <span className="flex-1" />
+      <span className="min-w-0 flex-1" />
       {viewAction}
       {checksStatus ? <CheckStatusButton status={checksStatus} onJump={onJumpToChecks} /> : null}
     </div>
