@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { ProjectSlotHeading } from "@/features/conversation/messages/chat-view/ProjectSlotHeading";
+import { TargetTriggers } from "@/features/conversation/composer/execution/ComposerTargetSelection";
 import { WorkspaceTargetMenu } from "@/features/conversation/composer/execution/WorkspaceTargetMenu";
 import { newThreadTargetLabel, targetLabelText } from "@/features/conversation/composer/execution/new-thread-target-copy";
 import { useDefaultBranchTarget } from "@/features/conversation/composer/execution/targets/useBranchTargets";
@@ -19,6 +20,7 @@ import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
 import { MOVE_DIALOG_CLASS, MoveDialogBody } from "./MoveDialogLayout";
 import { MoveDialogFooter, MovingStatus } from "./MoveDialogFooter";
 import { PreflightFailedNotice } from "./PreflightFailedNotice";
+import { useMoveTarget, type MoveTargetState } from "./useMoveTarget";
 import { preflightOf, useMovePreflight, type MovePreflightState } from "./useMovePreflight";
 
 /** The global move dialog. It mounts once and opens for the thread {@link openMoveThreadDialog} names. */
@@ -78,6 +80,7 @@ function formatRemovalDate(deadline: string): string {
 
 interface MoveFlow {
   readonly picked: Workspace | undefined;
+  readonly target: MoveTargetState;
   readonly moving: boolean;
   readonly failure: MoveFailure | null;
   readonly pick: (workspace: Workspace) => void;
@@ -89,6 +92,7 @@ function useMoveFlow(threadId: string): MoveFlow {
   const applyMoved = useWorkspaceStore((state) => state.applyThreadMovedToProject);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const picked = useWorkspaceStore((state) => state.workspaces.find((candidate) => candidate.id === pickedId && candidate.kind === "project"));
+  const target = useMoveTarget(picked);
   const [moving, setMoving] = useState(false);
   const [failure, setFailure] = useState<MoveFailure | null>(null);
 
@@ -98,11 +102,11 @@ function useMoveFlow(threadId: string): MoveFlow {
   };
 
   const move = async () => {
-    if (!picked) return;
+    if (!picked || !target.request) return;
     setMoving(true);
     setFailure(null);
     try {
-      const result = await getTransport().moveThreadToProject({ threadId, workspaceId: picked.id, target: { kind: "local" } });
+      const result = await getTransport().moveThreadToProject({ threadId, workspaceId: picked.id, target: target.request });
       if (result.status === "moved") {
         applyMoved(result.thread);
         useSidebarUiStore.getState().expandProject(result.thread.workspace_id);
@@ -118,7 +122,7 @@ function useMoveFlow(threadId: string): MoveFlow {
     setMoving(false);
   };
 
-  return { picked, moving, failure, pick, move: () => void move() };
+  return { picked, target, moving, failure, pick, move: () => void move() };
 }
 
 function MoveThreadDialog({ threadId }: { threadId: string }) {
@@ -142,9 +146,21 @@ interface MoveThreadDialogViewProps {
   readonly preflight: MovePreflightState;
 }
 
+type TargetPicker = "workspace" | "target" | "baseBranch";
+type TargetPickerOpenChange = (picker: TargetPicker, open: boolean) => void;
+
 function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewProps) {
   const headingId = useId();
   const [chooserOpen, setChooserOpen] = useState(false);
+  const [openTargetPickers, setOpenTargetPickers] = useState<ReadonlySet<TargetPicker>>(() => new Set());
+  const onPickerOpenChange: TargetPickerOpenChange = (picker, open) => {
+    setOpenTargetPickers((current) => {
+      const next = new Set(current);
+      if (open) next.add(picker);
+      else next.delete(picker);
+      return next;
+    });
+  };
   const { picked, moving } = flow;
   const popupRef = useRef<HTMLDivElement>(null);
   // The Move button holds focus when pressed and leaves with the buttons. Without a handoff, focus falls to the
@@ -172,24 +188,31 @@ function MoveThreadDialogView({ title, flow, preflight }: MoveThreadDialogViewPr
             projectName={picked?.name}
             prefix="Move to"
             suffix=""
-            pick={{ selectedWorkspaceId: picked?.id ?? null, onSelect: flow.pick, onOpenChange: setChooserOpen, disabled: moving || flow.failure?.unconfirmed }}
+            pick={{
+              selectedWorkspaceId: picked?.id ?? null,
+              onSelect: (workspace) => { setOpenTargetPickers(new Set()); flow.pick(workspace); },
+              onOpenChange: setChooserOpen,
+              disabled: moving || flow.failure?.unconfirmed,
+            }}
           />
         </DialogHeader>
         <MoveDialogBody busy={moving}>
-          <MoveBody flow={flow} preflight={preflight} />
+          <MoveBody flow={flow} preflight={preflight} onPickerOpenChange={onPickerOpenChange} />
         </MoveDialogBody>
-        <MoveFooter flow={flow} preflight={preflight} chooserOpen={chooserOpen} />
+        <MoveFooter flow={flow} preflight={preflight} pickerOpen={chooserOpen || openTargetPickers.size > 0} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePreflightState }) {
+function MoveBody({ flow, preflight, onPickerOpenChange }: {
+  flow: MoveFlow; preflight: MovePreflightState; onPickerOpenChange: TargetPickerOpenChange;
+}) {
   const { picked, failure, moving } = flow;
   if (!picked && !failure) return null;
   return (
     <div className="grid gap-4">
-      {picked ? <MoveTargetRail workspace={picked} locked={moving} /> : null}
+      {picked ? <MoveTargetRail workspace={picked} target={flow.target} locked={moving} onPickerOpenChange={onPickerOpenChange} /> : null}
       {picked && preflight.read.status === "failed" ? <PreflightFailedNotice onRetry={preflight.retry} /> : null}
       {failure ? (
         <Notice
@@ -204,15 +227,16 @@ function MoveBody({ flow, preflight }: { flow: MoveFlow; preflight: MovePrefligh
   );
 }
 
-function MoveFooter({ flow, preflight, chooserOpen }: { flow: MoveFlow; preflight: MovePreflightState; chooserOpen: boolean }) {
+function MoveFooter({ flow, preflight, pickerOpen }: { flow: MoveFlow; preflight: MovePreflightState; pickerOpen: boolean }) {
   const { picked, moving, failure } = flow;
   if (failure?.unconfirmed) return <DialogFooter showCloseButton />;
   const retrying = failure !== null && picked !== undefined;
+  const ready = picked !== undefined && flow.target.request !== null && preflight.read.status === "ready";
   return (
     <MoveDialogFooter status={moving ? <MovingStatus /> : null}>
-      {failure === null ? <FilesNote preflight={preflightOf(preflight.read)} picked={picked !== undefined} /> : null}
+      <FilesNote preflight={preflightOf(preflight.read)} show={picked !== undefined && failure === null} />
       <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
-      <MoveSubmitButton retrying={retrying} disabled={picked === undefined || chooserOpen || preflight.read.status !== "ready"} onClick={flow.move} />
+      <MoveSubmitButton retrying={retrying} disabled={!ready || pickerOpen} onClick={flow.move} />
     </MoveDialogFooter>
   );
 }
@@ -226,38 +250,55 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
   );
 }
 
-const keepLocal = () => undefined;
-
-// A disabled fieldset locks the rail's menus; its buttons would fade as disabled, but a rail that
-// fades mid-move reads as broken, so the fade is cancelled and the rail only stops answering.
-function MoveTargetRail({ workspace, locked }: { workspace: Workspace; locked: boolean }) {
-  const branch = useDefaultBranchTarget(workspace.is_git_repo ? { workspaceId: workspace.id } : null);
-  const label = branch ? newThreadTargetLabel({ mode: "direct", branch: branch.name }) : null;
+/**
+ * The request captured the target when Move was pressed, so the rail is locked while it runs: a changed rail would
+ * name a destination the thread is not going to. A disabled fieldset locks the menus; its buttons would fade as
+ * disabled, and a rail that fades mid-move reads as broken, so the fade is cancelled.
+ */
+function MoveTargetRail({ workspace, target, locked, onPickerOpenChange }: {
+  workspace: Workspace; target: MoveTargetState; locked: boolean; onPickerOpenChange: TargetPickerOpenChange;
+}) {
   return (
     <fieldset
       disabled={locked}
       data-testid="move-target-rail"
       className="flex min-w-0 items-center gap-1 rounded-xl bg-field px-2 py-0.5 [&_button:disabled]:opacity-100"
     >
+      {/* Its menus open downward: the rail sits under the 'Move to' heading, which an upward menu would cover. */}
       <WorkspaceTargetMenu
-        mode="direct"
+        mode={target.mode}
         isGitRepo={workspace.is_git_repo}
         folder={basename(workspace.path)}
-        modes={["direct"]}
-        onModeChange={keepLocal}
+        unavailable={target.unavailable}
+        onModeChange={target.setMode}
+        onOpenChange={(open) => onPickerOpenChange("workspace", open)}
+        side="bottom"
       />
-      {label ? (
-        <span className="ml-auto flex min-w-0 items-center gap-2 px-2 font-code text-caption text-muted">
-          <GitBranch aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-0 text-fade">{targetLabelText(label)}</span>
-        </span>
+      {workspace.is_git_repo && target.mode === "direct" ? <LocalBranchLabel workspaceId={workspace.id} /> : null}
+      {workspace.is_git_repo && target.mode !== "direct" ? (
+        <div className="ml-auto flex min-w-0 items-center gap-1">
+          <TargetTriggers selection={target.selection} side="bottom" onOpenChange={onPickerOpenChange} />
+        </div>
       ) : null}
     </fieldset>
   );
 }
 
-function FilesNote({ preflight, picked }: { preflight: ThreadMovePreflight | null; picked: boolean }) {
-  if (!picked || !preflight?.hasFiles) return null;
+function LocalBranchLabel({ workspaceId }: { workspaceId: string }) {
+  const branch = useDefaultBranchTarget({ workspaceId });
+  const label = branch ? newThreadTargetLabel({ mode: "direct", branch: branch.name }) : null;
+  if (!label) return null;
+  return (
+    <span className="ml-auto flex min-w-0 items-center gap-2 px-2 font-code text-caption text-muted">
+      <GitBranch aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 text-fade">{targetLabelText(label)}</span>
+    </span>
+  );
+}
+
+/** Shown only in the idle form: a move in flight or a failure has other things to say. */
+function FilesNote({ preflight, show }: { preflight: ThreadMovePreflight | null; show: boolean }) {
+  if (!show || !preflight?.hasFiles) return null;
   const note: ReactNode = preflight.otherThreadsInFolder.count > 0
     ? "Old folder deleted once unused"
     : <>Old folder deleted after <span className="text-ink">{formatRemovalDate(preflight.deadline)}</span></>;
