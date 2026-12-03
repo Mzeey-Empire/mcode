@@ -4,6 +4,7 @@
  */
 
 import { setupContainer } from "../composition/container.js";
+import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
@@ -653,7 +654,7 @@ const ciWatcherService = new CiWatcherService(githubService, (channel, data) => 
 }, ({ threadId, prNumber, state, title, url, linkVersion }) =>
   pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion), async (threadId) => {
   await pullRequestLinkFunnel.refresh(threadId, null, null);
-});
+}, (entries) => pullRequestWatchService.poll(entries));
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });
@@ -667,6 +668,9 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
   ciWatcherService.setWatchSet(threadId, numbers, workspace.path, thread.pull_requests);
 });
 container.registerInstance(PullRequestLinkFunnel, pullRequestLinkFunnel);
+const pullRequestWatchService = new PullRequestWatchService(container.resolve("Database"), databaseWriter,
+  container.resolve(GithubPullRequestClient), pullRequestLinkFunnel);
+container.registerInstance(PullRequestWatchService, pullRequestWatchService);
 threadRepo.pullRequests = pullRequestLinkFunnel;
 container.resolve(PullRequestReviewLinkRepo).pullRequests = pullRequestLinkFunnel;
 container.registerInstance(CiWatcherService, ciWatcherService);

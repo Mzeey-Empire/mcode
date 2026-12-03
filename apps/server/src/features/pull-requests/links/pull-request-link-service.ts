@@ -8,6 +8,7 @@ import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import { GithubPullRequestClient } from "../github/github-pull-request-client.js";
 import { PullRequestLinkFunnel } from "./pull-request-link-funnel.js";
 import { parsePullRequestUrl } from "./pull-request-link-identity.js";
+import { PullRequestWatchService } from "../status/pull-request-watch-service.js";
 
 /** Validates intentional links for both RPC and session-scoped tools. */
 @injectable()
@@ -18,7 +19,20 @@ export class PullRequestLinkService {
     @inject(GitRepositoryService) private readonly git: Pick<GitRepositoryService, "getRemoteUrl">,
     @inject(GithubPullRequestClient) private readonly github: Pick<GithubPullRequestClient, "getExactPullRequestTarget">,
     @inject(PullRequestLinkFunnel) private readonly funnel: PullRequestLinkFunnel,
+    @inject(PullRequestWatchService, { isOptional: true }) private readonly watches?: PullRequestWatchService,
   ) {}
+
+  /** User watch entry point; agent exposure remains gated until wake delivery ships. */
+  watch(threadId: string, input: { url: string } | { number: number }, until: "checks" | "merged" = "checks") {
+    if (!this.watches) throw new Error("PR watch service is unavailable");
+    return this.watches.watch(threadId, input, until);
+  }
+
+  /** Cancel a watch or any completed instance's undelivered terminal notice. */
+  unwatch(threadId: string, input: { url: string } | { number: number }) {
+    if (!this.watches) throw new Error("PR watch service is unavailable");
+    return this.watches.unwatch(threadId, input);
+  }
 
   /** Read links only from the authenticated caller's thread. */
   list(threadId: string) {

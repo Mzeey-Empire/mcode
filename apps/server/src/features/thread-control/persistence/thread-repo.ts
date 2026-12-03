@@ -91,6 +91,7 @@ export class ThreadRepo {
   async complete(id: Parameters<ThreadStore["complete"]>[0], completedAt: Parameters<ThreadStore["complete"]>[1], scheduledDeletionAt: Parameters<ThreadStore["complete"]>[2], completedBy?: ThreadCompletedBy): Promise<ReturnType<ThreadStore["complete"]>> {
     const previous = this.findById(id);
     const thread = await this.writer.execute(threadWriteOperations.complete, [id, completedAt, scheduledDeletionAt]);
+    if (thread && previous?.user_completed_at === null) this.pullRequests?.publishCommitted(id, thread.pull_requests);
     if (thread && previous?.user_completed_at === null) broadcast("thread.lifecycleChanged", completedBy ? { thread, completedBy } : { thread });
     return thread;
   }

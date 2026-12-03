@@ -5,7 +5,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import type { Workspace } from "@mcode/contracts/models/workspace";
 import type { WsMethodName } from "@mcode/contracts/ws/methods";
 import type { PullRequestTargetsListParams } from "@mcode/contracts/github";
-import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestUnlinkParamsSchema } from "@mcode/contracts/thread-pull-request-links";
+import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestUnlinkParamsSchema, ThreadPullRequestWatchParamsSchema } from "@mcode/contracts/thread-pull-request-links";
 import type { PullRequestLinkService } from "../links/pull-request-link-service.js";
 import { logger, validateBranchName } from "@mcode/shared";
 import type { WebSocket } from "ws";
@@ -33,6 +33,7 @@ type GithubPullRequestMethod =
   | "github.createPr";
 
 type PullRequestOperationMethod =
+  | "thread.pullRequest.watch" | "thread.pullRequest.unwatch"
   | "pullRequest.capabilities"
   | "pullRequest.list"
   | "pullRequest.get"
@@ -69,6 +70,8 @@ type GithubCreatePrParams = {
 };
 
 type PullRequestOperationParams = {
+  "thread.pullRequest.watch": { threadId: string; number: number; until?: "checks" | "merged" };
+  "thread.pullRequest.unwatch": { threadId: string; number: number };
   "pullRequest.capabilities": PullRequestCapabilitiesRequest;
   "pullRequest.list": PullRequestListRequest;
   "pullRequest.get": PullRequestGetRequest;
@@ -110,6 +113,8 @@ const githubPullRequestMethods: Record<GithubPullRequestMethod, true> = {
 };
 
 const pullRequestOperationHandlers = {
+  "thread.pullRequest.watch": (deps, params) => routeWatch("thread.pullRequest.watch", params, deps.pullRequestLinkService),
+  "thread.pullRequest.unwatch": (deps, params) => routeWatch("thread.pullRequest.unwatch", params, deps.pullRequestLinkService),
   "pullRequest.capabilities": (deps, params, connection) =>
     deps.pullRequestService.capabilities(
       operationParams<"pullRequest.capabilities">(params),
@@ -263,6 +268,12 @@ export async function routePullRequestRpc(
     case "github.createPr":
       return routeCreatePr(deps, githubParams<GithubCreatePrParams>(params));
   }
+}
+
+function routeWatch(method: "thread.pullRequest.watch" | "thread.pullRequest.unwatch", params: unknown, service: PullRequestLinkService) {
+  const request = ThreadPullRequestWatchParamsSchema().parse(params);
+  return method === "thread.pullRequest.watch" ? service.watch(request.threadId, { number: request.number }, request.until)
+    : service.unwatch(request.threadId, { number: request.number });
 }
 
 function isPullRequestOperationMethod(method: WsMethodName): method is PullRequestOperationMethod {

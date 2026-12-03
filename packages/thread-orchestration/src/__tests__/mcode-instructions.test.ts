@@ -18,6 +18,14 @@ const toolkitCombinations = [
 ];
 
 describe("Mcode runtime instruction sections", () => {
+  it("omits watch tool instructions until PR wake delivery ships", () => {
+    const text = renderMcodeInstructionSections(buildMcodeInstructionSections({
+      toolkits: { threadControl: true, browser: false, visuals: false },
+    }));
+    expect(text).toContain("link_pull_request");
+    expect(text).not.toContain("watch_pull_request");
+    expect(text).not.toContain("unwatch_pull_request");
+  });
   it.each(toolkitCombinations)("selects guidance for attached toolkits: %j", (toolkits) => {
     const sections = buildMcodeInstructionSections({ toolkits });
     const keys = sections.map((section) => section.key);
