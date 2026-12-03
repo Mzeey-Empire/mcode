@@ -20,6 +20,11 @@ describe("parseReleaseNotes", () => {
     expect(parseReleaseNotes(notes).items).toEqual(["a", "b", "c", "d", "e"]);
   });
 
+  it("keeps as many items as the caller asks for", () => {
+    const notes = ["a", "b", "c", "d", "e", "f", "g"].map((item) => `- ${item}`).join("\n");
+    expect(parseReleaseNotes(notes, 6).items).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+
   it("falls back to the first paragraph when there is no list", () => {
     const notes = "## v0.10.0\n\nThis release improves\nupdates.\n\nSecond paragraph.";
     expect(parseReleaseNotes(notes)).toEqual({ items: [], fallback: "This release improves updates." });

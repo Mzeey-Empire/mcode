@@ -9,7 +9,10 @@ import { friendlyUpdateError } from "@/lib/update-error-message";
 import { cn } from "@/lib/utils";
 import { useUpdateStore } from "@/stores/updateStore";
 import { isNightlyVersion } from "@mcode/contracts/build-stage";
-import { deriveUpdateButtonView, type FailedUpdateOperation } from "@/features/updates/update-button-state";
+import { deriveUpdateButtonView, updateVersionLabel, type FailedUpdateOperation } from "@/features/updates/update-button-state";
+import { MAX_WHATS_NEW_ITEMS } from "@/features/updates/release-notes";
+import { decideWhatsNew } from "@/features/updates/whats-new";
+import { useWhatsNewStore } from "@/features/updates/whats-new-store";
 import { useInstallUpdate, type DesktopAppBridge } from "@/features/updates/use-install-update";
 import { ReleaseNotesCard } from "./ReleaseNotesCard";
 
@@ -62,15 +65,16 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
   };
 
   const view = deriveUpdateButtonView(status, { upToDateFlash, pendingVersion });
+  const whatsNew = useWhatsNewPill(app);
 
   return (
     <>
-      {renderView()}
+      {renderSlot()}
       {dialog}
     </>
   );
 
-  function renderView(): ReactElement {
+  function renderSlot(): ReactElement {
     if (installing) {
       return (
         <span
@@ -83,6 +87,13 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
         </span>
       );
     }
+    // The pill takes only a resting slot. A background check starts soon after launch, so it must not swap the pill
+    // for a spinner and close its card.
+    if (whatsNew && (view.kind === "rest" || view.kind === "checking")) return <WhatsNewPill {...whatsNew} />;
+    return renderView();
+  }
+
+  function renderView(): ReactElement {
     switch (view.kind) {
       case "rest":
         return (
@@ -172,6 +183,66 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
   }
 }
 
+/** What the sidebar needs to draw the "Updated to" pill. */
+interface WhatsNewPillProps {
+  readonly version: string;
+  readonly notes: string | null;
+}
+
+/**
+ * The pill and its card for the version that just installed, or null when there is nothing to tell. Opening the card
+ * records the version as seen; the pill goes on the next render after the card closes.
+ */
+function useWhatsNewPill(app: DesktopAppBridge): WhatsNewPillProps | null {
+  const version = useUpdateStore((s) => s.version);
+  const stage = useUpdateStore((s) => s.stage);
+  const previousVersion = useWhatsNewStore((s) => s.previousVersion);
+  const notes = useWhatsNewStore((s) => s.notes);
+  const seenVersion = useWhatsNewStore((s) => s.seenVersion);
+  const acknowledged = useWhatsNewStore((s) => s.acknowledged);
+  const load = useWhatsNewStore((s) => s.load);
+  const recordSeen = useWhatsNewStore((s) => s.recordSeen);
+
+  // A dev build has no release to tell about, so it neither asks the desktop nor records anything. Until the app
+  // version and the build stage arrive there is nothing to decide.
+  const release = version !== "" && stage !== null && stage !== "dev";
+  useEffect(() => {
+    if (release) void load(app);
+  }, [app, load, release]);
+
+  const decision = release && previousVersion !== undefined
+    ? decideWhatsNew({ seen: seenVersion, previous: previousVersion, current: version, acknowledged })
+    : { show: false, record: false };
+
+  useEffect(() => {
+    if (decision.record) recordSeen(version);
+  }, [decision.record, recordSeen, version]);
+
+  return decision.show ? { version, notes } : null;
+}
+
+function WhatsNewPill({ version, notes }: WhatsNewPillProps) {
+  const recordSeen = useWhatsNewStore((s) => s.recordSeen);
+  const acknowledge = useWhatsNewStore((s) => s.acknowledge);
+  return (
+    <ReleaseNotesHover
+      version={version}
+      notes={notes}
+      installed
+      nightlyTooltip={`Updated to ${version}`}
+      onOpenChange={(open) => (open ? recordSeen(version) : acknowledge())}
+    >
+      <Button variant="ghost" aria-label={`Updated to ${updateVersionLabel(version)}`} className={cn(GHOST_TEXT_CLASS, "aria-expanded:bg-selected")}>
+        <Check aria-hidden />
+        <span className="flex gap-1.5 text-fade">
+          <span>Updated to</span>
+          <VersionText>{updateVersionLabel(version)}</VersionText>
+        </span>
+      </Button>
+    </ReleaseNotesHover>
+  );
+}
+
 function VersionText({ children }: { children: string }) {
   return <span className="font-mono text-caption font-normal text-muted">{children}</span>;
 }
@@ -181,18 +252,26 @@ interface ReleaseNotesHoverProps {
   readonly notes: string | null;
   /** Full-version tooltip, shown only for nightly builds whose label hides the version. */
   readonly nightlyTooltip: string;
+  /** True for the notes of the installed version: the heading names it, it sits centred on its pill, and its list may scroll. */
+  readonly installed?: boolean;
+  /** Called when the card opens or closes. */
+  readonly onOpenChange?: (open: boolean) => void;
   readonly children: ReactElement;
 }
 
-function ReleaseNotesHover({ version, notes, nightlyTooltip, children }: ReleaseNotesHoverProps) {
+function ReleaseNotesHover({ version, notes, nightlyTooltip, installed = false, onOpenChange: onChange, children }: ReleaseNotesHoverProps) {
   const [open, setOpen] = useState(false);
   // Escape from inside the card hands focus back to the trigger; that focus must not reopen it.
   const escaped = useRef(false);
   // The trigger's click downloads or installs; only hover and dismissals move the card.
+  const change = (next: boolean) => {
+    setOpen(next);
+    onChange?.(next);
+  };
   const onOpenChange = (next: boolean, details: PopoverRootChangeEventDetails) => {
     if (details.reason === "trigger-press") return;
     escaped.current = details.reason === "escape-key";
-    setOpen(next);
+    change(next);
   };
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -206,7 +285,7 @@ function ReleaseNotesHover({ version, notes, nightlyTooltip, children }: Release
               // Focus opens the card that hover opens, so keyboard users reach it and can Tab into it.
               // A click also focuses, but its download, dialog, or restart replaces the trigger anyway.
               onFocus={() => {
-                if (!escaped.current) setOpen(true);
+                if (!escaped.current && !open) change(true);
                 escaped.current = false;
               }}
               onBlur={() => {
@@ -220,8 +299,17 @@ function ReleaseNotesHover({ version, notes, nightlyTooltip, children }: Release
           {nightlyTooltip}
         </TooltipContent>
       </Tooltip>
-      <PopoverContent side="top" align="end" sideOffset={8} initialFocus={false} className="w-[340px] rounded-dialog p-4">
-        <ReleaseNotesCard version={version} notes={notes} />
+      <PopoverContent
+        side="top"
+        align={installed ? "center" : "end"}
+        sideOffset={8}
+        collisionPadding={8}
+        initialFocus={false}
+        data-testid="release-notes-card"
+        aria-label={installed ? `What's new in ${updateVersionLabel(version)}` : undefined}
+        className="flex max-h-(--available-height) w-[340px] max-w-(--available-width) flex-col gap-3 rounded-dialog p-4"
+      >
+        <ReleaseNotesCard version={version} notes={notes} titled={installed} maxItems={installed ? MAX_WHATS_NEW_ITEMS : undefined} />
       </PopoverContent>
     </Popover>
   );
