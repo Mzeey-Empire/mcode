@@ -15,9 +15,8 @@ interface ReleaseNotesCardProps {
 }
 
 /**
- * "What's new" digest shown on hover of Download, Install and the "Updated to" pill. Notes come from a GitHub
- * release body, so they are parsed to plain text and rendered as text. It renders the card's children, not the card:
- * the popover around it is a column that caps its height, and the list scrolls with fade edges inside that cap.
+ * Renders plain-text release notes and a release link. The enclosing popover must provide a height-constrained flex
+ * column for the list to scroll.
  */
 export function ReleaseNotesCard({ version, notes, titled = false, maxItems = MAX_RELEASE_NOTE_ITEMS }: ReleaseNotesCardProps) {
   const parsed = useMemo(() => parseReleaseNotes(notes ?? "", maxItems), [notes, maxItems]);
@@ -53,7 +52,6 @@ export function ReleaseNotesCard({ version, notes, titled = false, maxItems = MA
           rel="noreferrer"
           className="text-left text-body-small font-medium text-link underline underline-offset-4 hover:text-focus focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus active:text-ink"
           onClick={(event) => {
-            // The desktop shell opens the release in the system browser; without it the anchor's own target does.
             if (!window.desktopBridge) return;
             event.preventDefault();
             void window.desktopBridge.openExternalUrl(releaseNotesUrl(version));

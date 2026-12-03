@@ -7,10 +7,7 @@ import { SidebarFooter } from "@/components/sidebar/SidebarFooter";
 import { useUpdateStore } from "@/stores/updateStore";
 import "./index.css";
 
-/**
- * Dev-only page for apps/web/scripts/update-pill-parity.mjs: the real sidebar frame and footer with the update slot,
- * for a desktop bridge the script fakes. It never opens the transport, so it cannot reach a running server.
- */
+/** Dev-only page for apps/web/scripts/update-pill-parity.mjs, driven by the desktop bridge that script fakes. */
 const app = window.desktopBridge?.app;
 if (!app) throw new Error("update-pill.html needs the fake desktop bridge the parity script installs");
 

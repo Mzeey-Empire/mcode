@@ -75,10 +75,7 @@ function SidebarBody({ settingsOpen }: { settingsOpen: boolean | undefined }) {
   </>;
 }
 
-/**
- * The sidebar's column. Only this frame reads the width, so a seam drag re-renders one div rather than the project tree.
- * Exported so the update pill parity page lays its footer out in the real frame.
- */
+/** The sidebar's column. Only this frame reads the width, so a seam drag re-renders one div rather than the project tree. */
 export function SidebarFrame({ settingsOpen, className, children }: { settingsOpen: boolean | undefined; className: string | undefined; children: ReactNode }) {
   const width = useSidebarWidthStore((s) => s.width);
   return <div data-testid="sidebar" style={{ width }} className={cn("flex h-full flex-col gap-4 bg-page pb-3", settingsOpen ? "max-w-[42vw] border-r border-border md:max-w-none" : "max-w-[55vw] md:max-w-none", className)}>

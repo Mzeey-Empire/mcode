@@ -1,6 +1,5 @@
 import type { DesktopAppBridge } from "@/features/updates/use-install-update";
 
-/** localStorage key holding the last version whose "What's new" notes the user has seen. */
 const SEEN_VERSION_KEY = "mcode-whats-new-seen-version";
 
 /** Facts the pill's rules need once the desktop and the build stage have answered. */
@@ -44,7 +43,7 @@ export function readSeenVersion(): string | null {
   }
 }
 
-/** Records the last seen version. A blocked store only means the pill shows again next launch. */
+/** Attempts to persist the last seen version; logs storage failures. */
 export function writeSeenVersion(version: string): void {
   try {
     localStorage.setItem(SEEN_VERSION_KEY, version);

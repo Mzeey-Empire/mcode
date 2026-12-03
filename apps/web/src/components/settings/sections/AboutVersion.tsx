@@ -349,7 +349,6 @@ function DesktopVersionRow({ def, variant, app }: SettingRowProps & { readonly a
   const [checking, setChecking] = useState(false);
   const actions = useVersionActions(app, setChecking, desktopAgents.set);
   const phase = deriveVersionPhase(status, { checking, checksOff, pendingVersion, runningAgents, desktopAgents: desktopAgents.count });
-  // An offered update's notes come first; otherwise the link tells what changed in the installed release. A dev build has no release page.
   const installedNotes = installedVersion !== "" && stage !== null && stage !== "dev" ? installedVersion : null;
   return (
     <SettingRowFrame def={def} variant={variant} label={<VersionLabel notesVersion={pendingVersionOf(phase) ?? installedNotes} />} hint={<VersionHint phase={phase} />}>

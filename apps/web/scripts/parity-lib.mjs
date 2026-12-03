@@ -1,8 +1,3 @@
-/**
- * What the launch card parity script and the update pill parity script share: reading the computed style of every
- * visible element under a root, pairing two trees by structure, reporting each difference, and stacking screenshots.
- * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill.
- */
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -68,9 +63,8 @@ export function readCard([rootSelector, props, fillSkipped, spinnerProps, wrappe
     glyph.style.transform = before.transform;
     return glyph;
   }
-  // Tailwind's rounded-full computes to calc(infinity * 1px), 3.35544e+07px; a hand-written pill uses 9999px. Both are a circle.
+  // Tailwind's rounded-full computes to an infinite radius and a hand-written pill uses 9999px; both draw a circle.
   const fullyRound = (radius) => (parseFloat(radius) >= 9999 ? "9999px" : radius);
-  /** A ::before box with its own size and fill, such as a list dot, read as an element of its own. */
   function dot(before, inert) {
     const glyph = icon(before.width, before.height, before.backgroundColor, inert);
     glyph.tag = "dot";
@@ -146,7 +140,7 @@ export function readCard([rootSelector, props, fillSkipped, spinnerProps, wrappe
   return { background, tree: walk(root, null) };
 }
 
-/** A box-shadow without its empty layers: Tailwind always lists its four unused ring and inset slots, which paint nothing. */
+/** Removes transparent zero-size shadow layers before comparing painted shadows. */
 export function paintedShadows(shadow) {
   const layers = shadow.split(/,\s*(?![^(]*\))/).filter((layer) => layer !== "rgba(0, 0, 0, 0) 0px 0px 0px 0px" && layer !== "none");
   return layers.length ? layers.join(", ") : "none";

@@ -37,8 +37,7 @@
  * card as videos, and writes the Details open and close curves of both as JSON, to the output folder's motion folder.
  *
  * The prototype's draft chrome (state and theme links, notes, play bar) sits outside the card's page and is not read.
- * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill. The element reading
- * and comparison it shares with update-pill-parity.mjs live in parity-lib.mjs.
+ * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -87,8 +87,7 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
         </span>
       );
     }
-    // The pill takes only a resting slot. A background check starts soon after launch, so it must not swap the pill
-    // for a spinner and close its card.
+    // A background check starts soon after launch; swapping the pill for its spinner would close an open card.
     if (whatsNew && (view.kind === "rest" || view.kind === "checking")) return <WhatsNewPill {...whatsNew} />;
     return renderView();
   }
@@ -183,16 +182,11 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
   }
 }
 
-/** What the sidebar needs to draw the "Updated to" pill. */
 interface WhatsNewPillProps {
   readonly version: string;
   readonly notes: string | null;
 }
 
-/**
- * The pill and its card for the version that just installed, or null when there is nothing to tell. Opening the card
- * records the version as seen; the pill goes on the next render after the card closes.
- */
 function useWhatsNewPill(app: DesktopAppBridge): WhatsNewPillProps | null {
   const version = useUpdateStore((s) => s.version);
   const stage = useUpdateStore((s) => s.stage);
@@ -203,8 +197,6 @@ function useWhatsNewPill(app: DesktopAppBridge): WhatsNewPillProps | null {
   const load = useWhatsNewStore((s) => s.load);
   const recordSeen = useWhatsNewStore((s) => s.recordSeen);
 
-  // A dev build has no release to tell about, so it neither asks the desktop nor records anything. Until the app
-  // version and the build stage arrive there is nothing to decide.
   const release = version !== "" && stage !== null && stage !== "dev";
   useEffect(() => {
     if (release) void load(app);
@@ -252,9 +244,7 @@ interface ReleaseNotesHoverProps {
   readonly notes: string | null;
   /** Full-version tooltip, shown only for nightly builds whose label hides the version. */
   readonly nightlyTooltip: string;
-  /** True for the notes of the installed version: the heading names it, it sits centred on its pill, and its list may scroll. */
   readonly installed?: boolean;
-  /** Called when the card opens or closes. */
   readonly onOpenChange?: (open: boolean) => void;
   readonly children: ReactElement;
 }
@@ -304,7 +294,7 @@ function ReleaseNotesHover({ version, notes, nightlyTooltip, installed = false, 
         align={installed ? "center" : "end"}
         sideOffset={8}
         collisionPadding={8}
-        // The installed card must stay above its pill like the prototype; a short window scrolls its list instead of flipping.
+        // A short window scrolls the installed card's list rather than flipping the card below its pill.
         collisionAvoidance={installed ? { side: "none", align: "shift" } : undefined}
         initialFocus={false}
         data-testid="release-notes-card"

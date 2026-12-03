@@ -56,11 +56,7 @@ const VIEWPORTS = [
 ];
 const THEMES = ["light", "dark"];
 
-/**
- * Differences kept on purpose, dropped from the comparison and printed with their reason. The prototype positions its
- * card with position:absolute inside its window; the built card is a child of a floating-ui positioner, so its own
- * position is static and the placement is compared by its box instead.
- */
+/** Differences kept on purpose, dropped from the comparison and printed with their reason. */
 const KNOWN_CARD_ROOT = {
   props: ["position", "max-width"],
   reason: "the built card sits inside a positioner, so its placement is compared by its box; the prototype caps its width with a percentage and the built card with the positioner's resolved available width, and the edge checks cover both",
@@ -81,7 +77,6 @@ function installBridge({ notes, version, themeName }) {
   // The page must never reach a server on this machine.
   window.WebSocket = class {
     constructor(url) {
-      // Vite's hot-reload socket goes to the dev server that serves this page; any other target is a leak.
       if (new URL(String(url), location.href).host !== location.host) window.__socketAttempts = (window.__socketAttempts ?? 0) + 1;
       throw new Error("the parity page must not open a socket");
     }

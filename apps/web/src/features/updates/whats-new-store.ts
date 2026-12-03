@@ -14,7 +14,7 @@ interface WhatsNewState {
   seenVersion: string | null;
   /** True once the card was opened and closed in this session. */
   acknowledged: boolean;
-  /** Asks the desktop once per session; a second call while it is asking or after it answered does nothing. */
+  /** Loads launch facts; ignores overlapping calls and calls after a successful load. Failed loads may be retried. */
   load: (app: DesktopAppBridge) => Promise<void>;
   /** Records the version whose notes the card is showing. */
   recordSeen: (version: string) => void;
