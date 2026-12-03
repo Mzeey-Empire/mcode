@@ -270,10 +270,25 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
   private readonly tokens = new Map<string, TokenState>();
   private readonly cache = new Map<string, CachedResponse>();
   private cacheBytes = 0;
+  private cacheRevision = 0;
   private active = 0;
   private readonly queue: Array<() => void> = [];
 
   constructor(private readonly fallback: GithubPullRequestCommandRunner, private readonly fetcher: Fetch = fetch) {}
+
+  /** Clear cached REST bodies under the affected pull request and issue endpoints. */
+  invalidatePullRequestCache(owner: string, repository: string, number: number): void {
+    this.cacheRevision += 1;
+    const root = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`.toLowerCase();
+    const paths = [`${root}/pulls/${number}`, `${root}/issues/${number}`];
+    for (const key of this.cache.keys()) {
+      const normalizedKey = key.toLowerCase();
+      const pullRequestRead = paths.some((path) => normalizedKey.includes(`${path}/`) || normalizedKey.includes(`${path}?`) || normalizedKey.includes(`${path}"`));
+      if (pullRequestRead || normalizedKey.includes(`${root}/compare/`) || normalizedKey.includes(`${root}/commits/`)) {
+        this.deleteResponse(key);
+      }
+    }
+  }
 
   async run(args: readonly string[], options: RunOptions): Promise<GithubPullRequestCommandResult> {
     const request = parseApi(args, options.stdin);
@@ -417,6 +432,7 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
   }
 
   private async fetchResponse(request: ApiRequest, token: string, options: RunOptions): Promise<CachedResponse> {
+    const revision = this.cacheRevision;
     const identity = NodeCrypto.createHash("sha256").update(token).digest("hex");
     const key = JSON.stringify([request.host, identity, request.url, request.headers.get("Accept")]);
     const cached = request.cacheable ? this.cachedResponse(key) : undefined;
@@ -448,7 +464,7 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
         savedAt: Date.now(),
       };
     }
-    if (request.cacheable && result.status === 200) {
+    if (request.cacheable && result.status === 200 && revision === this.cacheRevision) {
       this.saveResponse(key, result);
     }
     return result;

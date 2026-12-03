@@ -490,6 +490,8 @@ export interface PullRequestRemoteCandidateClient {
 
 /** Provider adapter used by the pull request read service. */
 export interface PullRequestRemoteClient {
+  /** Drop conditional HTTP responses invalidated by a watcher observation. */
+  invalidatePullRequestCache?: (owner: string, repository: string, number: number) => void;
   getViewer(signal: AbortSignal): Promise<PullRequestViewerContext>;
   listPage(request: PullRequestRemoteListRequest): Promise<PullRequestRemotePage>;
   getDetail(request: PullRequestRemoteDetailRequest): Promise<PullRequestRemoteDetailResult>;

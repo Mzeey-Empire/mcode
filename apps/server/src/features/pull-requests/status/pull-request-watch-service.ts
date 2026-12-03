@@ -7,12 +7,14 @@ import { parsePullRequestUrl } from "../links/pull-request-link-identity.js";
 import { activeWatch, watchWriteOperations } from "./pull-request-watch-store.js";
 import type { WatchEntry } from "./ci-watcher.js";
 import { watchBaselineSchema, type WatchObservation } from "./pull-request-watch-state.js";
+import { observationChanges, type WatchChange } from "./pull-request-changes.js";
 
 /** Durable watch lifecycle; polling is driven exclusively by CiWatcherService. */
 export class PullRequestWatchService {
   constructor(private readonly db: Database, private readonly writer: ApplicationDatabaseWriter,
     private readonly github: Pick<GithubPullRequestClient, "getWatchObservation">,
-    private readonly funnel: PullRequestLinkFunnel) {}
+    private readonly funnel: PullRequestLinkFunnel,
+    private readonly onChanged?: (changes: WatchChange[]) => void) {}
 
   private match(threadId: string, input: { url: string } | { number: number }) {
     const identity = "url" in input ? parsePullRequestUrl(input.url) : null;
@@ -48,13 +50,18 @@ export class PullRequestWatchService {
   /** Capture instance and baseline before the read, then compare them again on the writer. */
   async poll(entries: readonly WatchEntry[]): Promise<void> {
     let index = 0;
+    const changes: WatchChange[] = [];
     const worker = async () => {
-      while (index < entries.length) await this.pollEntry(entries[index++]!);
+      while (index < entries.length) {
+        const change = await this.pollEntry(entries[index++]!);
+        if (change) changes.push(change);
+      }
     };
     await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
+    if (changes.length > 0) this.onChanged?.(changes);
   }
 
-  private async pollEntry(entry: WatchEntry): Promise<void> {
+  private async pollEntry(entry: WatchEntry): Promise<WatchChange | undefined> {
     const watch = activeWatch(this.db, entry.threadId, entry.prNumber);
     if (!watch?.baseline || !entry.repository || !entry.linkVersion) return;
     let observation: WatchObservation | null;
@@ -68,6 +75,11 @@ export class PullRequestWatchService {
     const links = await this.writer.execute(watchWriteOperations.poll, { threadId: entry.threadId, number: entry.prNumber,
       generation: entry.linkVersion, instance: watch.instance, previous: watch.baseline, observation, now: Date.now() });
     if (links) this.funnel.publishCommitted(entry.threadId, links);
+    if (links && observation) {
+      const baseline = watchBaselineSchema.parse(JSON.parse(watch.baseline));
+      const changed = observationChanges(baseline.observation, observation);
+      if (changed.length > 0) return { repository: entry.repository, number: entry.prNumber, changed };
+    }
   }
 }
 
