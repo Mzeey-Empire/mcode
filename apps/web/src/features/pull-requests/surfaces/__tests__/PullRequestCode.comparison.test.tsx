@@ -737,12 +737,25 @@ describe("PullRequestCode comparison, tree and reveal", () => {
       await within(tree).findByRole("treeitem", { name: /guide\.md/ });
 
       await userEvent.type(screen.getByRole("textbox", { name: "Filter files" }), "guide");
-      expect(within(screen.getByRole("tree", { name: "Changed files tree" })).getAllByRole("treeitem")).toHaveLength(2);
-      expect(screen.queryByRole("treeitem", { name: /store\.ts/ })).not.toBeInTheDocument();
+      expect(within(await screen.findByRole("listbox", { name: "Matching files" })).getAllByRole("option")).toHaveLength(1);
+      expect(screen.getByRole("option", { name: "docs/guide.md" })).toBeVisible();
+      expect(screen.queryByRole("option", { name: /store\.ts/ })).not.toBeInTheDocument();
 
       await userEvent.clear(screen.getByRole("textbox", { name: "Filter files" }));
       await userEvent.type(screen.getByRole("textbox", { name: "Filter files" }), "zzz");
       expect(screen.getByText("No file matches")).toBeVisible();
+    });
+
+    it("opens the file picked from the search results with the arrow keys and Enter", async () => {
+      renderCode(serve().transport);
+      await screen.findByRole("tree", { name: "Changed files tree" });
+
+      await userEvent.type(screen.getByRole("textbox", { name: "Filter files" }), "ts");
+      // Both .ts files match; the shorter path ranks first, so one ArrowDown reaches store.ts.
+      expect(screen.getByRole("option", { name: "apps/web/src/view.ts" })).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{ArrowDown}{Enter}");
+
+      await waitFor(() => expect(seam.targets.map((item) => item.path)).toEqual(["apps/web/src/store.ts"]));
     });
 
     it("shows each file's thread count and Viewed tick", async () => {
