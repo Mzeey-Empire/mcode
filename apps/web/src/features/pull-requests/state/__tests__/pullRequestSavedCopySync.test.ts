@@ -338,6 +338,24 @@ describe("pull request saved copies across a restart", () => {
       expect(Object.keys(code.patches)).toEqual([]);
     });
 
+    it("keeps checks GitHub already answered for the new head when the live detail lands after them", async () => {
+      await saveCopy(makeSavedCopy("viewer-a", { codeSnapshots: [oldHeadCode] }));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      await vi.waitFor(() => expect(checkNames()).toEqual(["live-build"]));
+      expect(entry().lanes.checks.status).toBe("ready");
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("ready"));
+
+      expect(entry().detail?.head.oid).toBe(NEW_HEAD);
+      expect(checkNames()).toEqual(["live-build"]);
+      expect(entry().lanes.checks.status).toBe("ready");
+    });
+
     it("restores nothing for a pull request GitHub already answered with the new head", async () => {
       await saveCopy(makeSavedCopy("viewer-a", { codeSnapshots: [oldHeadCode] }));
       const github = githubAnswering(() => detailAt("Live title", NEW_HEAD));

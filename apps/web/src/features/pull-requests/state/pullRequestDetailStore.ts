@@ -416,20 +416,32 @@ function settledStatus(entry: PullRequestDetailEntry, laneName: PullRequestDetai
   return isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-refreshing" : "ready";
 }
 
+const HEAD_DEPENDENT_LANES: readonly PullRequestDetailLane[] = [
+  "checks",
+  "comments",
+  "timelineInitial",
+  "timelineOlder",
+  "timelineNewer",
+];
+
+const TIMELINE_LANES: readonly PullRequestDetailLane[] = ["timelineInitial", "timelineOlder", "timelineNewer"];
+
+/**
+ * Empty the lanes that were read for the head the detail is leaving. When that detail was itself a saved copy, a lane
+ * that already landed live was read against GitHub's current head, so only the lanes still showing saved data go.
+ */
 function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
   entry: PullRequestDetailEntry;
   operationIds: string[];
   /** Saved lanes the Summary showed, which nobody would read again once emptied, so the caller reads them. */
   reloadLanes: ("checks" | "comments")[];
 } {
-  const dependentLanes: PullRequestDetailLane[] = [
-    "checks",
-    "comments",
-    "timelineInitial",
-    "timelineOlder",
-    "timelineNewer",
-  ];
-  const operationIds = dependentLanes.flatMap((name) => {
+  const detailWasSaved = isSavedLaneStatus(entry.lanes.detail.status);
+  const dropped = HEAD_DEPENDENT_LANES.filter(
+    (name) => !detailWasSaved || isSavedLaneStatus(entry.lanes[name].status),
+  );
+  const drops = (name: PullRequestDetailLane): boolean => dropped.includes(name);
+  const operationIds = dropped.flatMap((name) => {
     const id = entry.lanes[name].operationId;
     return id ? [id] : [];
   });
@@ -437,29 +449,26 @@ function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
     (name) => isSavedLaneStatus(entry.lanes[name].status) && entry.lanes[name].fetchedAt !== null,
   );
   const lanes = { ...entry.lanes };
-  for (const name of dependentLanes) {
+  for (const name of dropped) {
     lanes[name] = {
       ...emptyLane(),
       generation: entry.lanes[name].generation + 1,
     };
   }
+  const dropsTimeline = TIMELINE_LANES.some(drops);
   const invalidated: PullRequestDetailEntry = {
     ...entry,
-    checks: [],
-    checksNextCursor: null,
-    comments: [],
-    commentsNextCursor: null,
-    timeline: [],
-    olderCursor: null,
-    newerCursor: null,
-    hasMoreOlder: false,
-    hasMoreNewer: false,
+    ...(drops("checks") ? { checks: [], checksNextCursor: null } : {}),
+    ...(drops("comments") ? { comments: [], commentsNextCursor: null } : {}),
+    ...(dropsTimeline
+      ? { timeline: [], olderCursor: null, newerCursor: null, hasMoreOlder: false, hasMoreNewer: false }
+      : {}),
     lanes,
     byteSizes: {
       ...entry.byteSizes,
-      checks: 2,
-      comments: 2,
-      timeline: 2,
+      ...(drops("checks") ? { checks: 2 } : {}),
+      ...(drops("comments") ? { comments: 2 } : {}),
+      ...(dropsTimeline ? { timeline: 2 } : {}),
     },
   };
   return { entry: withByteSizes(invalidated), operationIds, reloadLanes };
