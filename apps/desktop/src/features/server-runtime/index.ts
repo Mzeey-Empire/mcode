@@ -1,5 +1,6 @@
 import { logger as fileLogger } from "@mcode/shared";
-import { reduceLaunch, type LaunchEvent, type LaunchMachine } from "../launch-window/launch-state.js";
+import type { StartupWork } from "@mcode/contracts/launch";
+import type { LaunchEvent } from "../launch-window/launch-state.js";
 import * as NodeHTTP from "node:http";
 import { installServerAuthCookie } from "./connection/auth-cookie.js";
 import { registerServerConnectionHandlers } from "./connection/handlers.js";
@@ -117,18 +118,16 @@ interface ServerRuntimeDependencies {
 
 /** Owns server process, connection, recovery, power, and window-transport behavior. */
 export class ServerRuntime {
-  private launchMachine: LaunchMachine = { startupId: null, state: { kind: "starting" } };
+  private latestStartup: { startupId: string; work: StartupWork | null } | null = null;
   private readonly startupObservers = new Set<(event: LaunchEvent) => void>();
 
   /** Subscribe with a snapshot so work begun before Electron readiness is not lost. */
   observeStartup(observer: (event: LaunchEvent) => void): () => void {
     this.startupObservers.add(observer);
-    const { startupId, state } = this.launchMachine;
-    if (startupId) {
+    if (this.latestStartup) {
+      const { startupId, work } = this.latestStartup;
       observer({ type: "spawned", startupId });
-      if (state.kind === "updating") observer({ type: "work", startupId, work: { ...state, kind: "working" } });
-      // The runtime's ready means the database finished, not that the server answered; only connectWindow says that.
-      if (state.kind === "ready") observer({ type: "work", startupId, work: { kind: "done" } });
+      if (work) observer({ type: "work", startupId, work });
     }
     return () => this.startupObservers.delete(observer);
   }
@@ -153,7 +152,8 @@ export class ServerRuntime {
     this.dependencies = dependencies;
     this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch);
     this.serverManager.onStartupEvent = (event) => {
-      this.launchMachine = reduceLaunch(this.launchMachine, event);
+      if (event.type === "spawned") this.latestStartup = { startupId: event.startupId, work: null };
+      else if (event.type === "work" && event.startupId === this.latestStartup?.startupId) this.latestStartup = { ...this.latestStartup, work: event.work };
       for (const observer of this.startupObservers) observer(event);
     };
     this.relayStarter = dependencies.relayStarter ?? startIpcRelay;

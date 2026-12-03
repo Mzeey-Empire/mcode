@@ -38,12 +38,7 @@ export class LaunchController {
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
-    // Database completion precedes the authenticated server connection, which can still fail, so it only stops a
-    // pending card from showing for work that has already finished.
-    if (event.type === "work" && event.work.kind !== "working") {
-      clearTimeout(this.timer);
-      return;
-    }
+    if (event.type === "work" && event.work.kind !== "working") this.cancelPendingCard();
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
     this.machine = next;
@@ -61,6 +56,9 @@ export class LaunchController {
       this.options.hideMain();
       this.showCardOnce();
     } else if (this.machine.state.kind === "updating") this.scheduleCard();
+  }
+  private cancelPendingCard(): void {
+    clearTimeout(this.timer);
   }
   private scheduleCard(): void {
     if (this.timer !== undefined || this.options.classification !== "updated") return;
