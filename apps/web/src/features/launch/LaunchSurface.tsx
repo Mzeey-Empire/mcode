@@ -11,12 +11,8 @@ interface Shown {
 const STARTING: Shown = { card: { kind: "starting" }, leaving: false };
 
 /** Stands in when the page has no desktop bridge, as in a browser tab, where no failure can arrive. */
-const NO_BRIDGE: FailureControls = {
-  animatesResize: false,
-  quit: () => Promise.reject(new Error("The launch card has no desktop bridge")),
-  copyDetails: () => Promise.reject(new Error("The launch card has no desktop bridge")),
-  openDataFolder: () => Promise.reject(new Error("The launch card has no desktop bridge")),
-};
+const noBridge = () => Promise.reject(new Error("The launch card has no desktop bridge"));
+const NO_BRIDGE: FailureControls = { animatesResize: false, quit: noBridge, copyDetails: noBridge, openDataFolder: noBridge };
 
 const FADE_IN = ["animate-in", "fade-in", "fill-mode-backwards", "duration-(--duration-fast)", "ease-(--ease-standard)"] as const;
 
