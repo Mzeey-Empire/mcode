@@ -162,31 +162,30 @@ describe("thread overview pull request lines", () => {
       expect(eyeOn(130)).toBeNull();
     });
 
-    it.each([
-      ["checks-stalled", "Watch ended: checks stalled"],
-      ["unwatched", "Watch ended: stopped"],
-      ["read-failures", "Watch ended: pull request could not be read"],
-    ] as const)("replaces the eye with Watch ended and the reason when the watch ends on %s", async (endedReason, name) => {
-      await renderLiveOverview();
-      publishWatch(124, active);
+    it.each(["checks-stalled", "unwatched", "read-failures"] as const)(
+      "drops the eye and shows nothing in its place when the watch ends on %s",
+      async (endedReason) => {
+        await renderLiveOverview();
+        publishWatch(124, active);
 
-      publishWatch(124, { ...active, endedReason });
+        publishWatch(124, { ...active, endedReason });
 
-      expect(eyeOn(124)).toBeNull();
-      expect(endedOn(124)).toHaveAccessibleName(name);
-      expect(endedOn(124)).toHaveTextContent("Watch ended");
-    });
+        expect(eyeOn(124)).toBeNull();
+        expect(endedOn(124)).toBeNull();
+        expect(line(124)).not.toHaveTextContent(/watch/i);
+      },
+    );
 
-    it("shows Watch ended, not the eye, while a completed watch's notice is still pending, and after a merge", async () => {
+    it("shows nothing for a completed watch whose notice is still pending, or after a merge", async () => {
       await renderLiveOverview();
 
       publishWatch(130, { ...active, endedReason: "until-reached", terminalNoticePending: true });
       publishWatch(99, { ...active, endedReason: "merged" });
 
-      expect(eyeOn(130)).toBeNull();
-      expect(endedOn(130)).toHaveAccessibleName("Watch ended: checks finished");
-      expect(eyeOn(99)).toBeNull();
-      expect(endedOn(99)).toHaveAccessibleName("Watch ended: merged");
+      for (const number of [130, 99]) {
+        expect(eyeOn(number)).toBeNull();
+        expect(line(number)).not.toHaveTextContent(/watch/i);
+      }
     });
 
     it("offers no watch control on a line", async () => {

@@ -1,8 +1,4 @@
-import type {
-  PullRequestWatchEndReason,
-  ThreadPullRequest,
-  ThreadPullRequestWatch,
-} from "@mcode/contracts/models/thread-pull-request";
+import type { ThreadPullRequest, ThreadPullRequestWatch } from "@mcode/contracts/models/thread-pull-request";
 
 /** The watching eye's tooltip. It says what a watch does and that a click stops it. */
 export const WATCHING_EYE_TOOLTIP = "Watching: checks and reviews wake the agent. Click to stop";
@@ -31,21 +27,4 @@ export function watchMenuAction(link: ThreadPullRequest | null): WatchMenuAction
   if (!link) return null;
   if (isWatchEyeVisible(link.watch)) return "stop";
   return link.state === "open" || link.state === "draft" ? "start" : null;
-}
-
-const END_REASON_PHRASES: Record<PullRequestWatchEndReason, string> = {
-  merged: "merged",
-  closed: "closed",
-  unwatched: "stopped",
-  "thread-closed": "thread closed",
-  "until-reached": "checks finished",
-  "no-checks": "no checks started",
-  "checks-stalled": "checks stalled",
-  "comment-only-limit": "too many comments without checks",
-  "read-failures": "pull request could not be read",
-};
-
-/** What the overview's Watch ended carries in its tooltip and accessible name. */
-export function watchEndedLabel(reason: PullRequestWatchEndReason): string {
-  return `Watch ended: ${END_REASON_PHRASES[reason]}`;
 }
