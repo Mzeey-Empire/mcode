@@ -454,7 +454,6 @@ function ConversationTools({
         <ArrowDownUp size={16} aria-hidden />
         <span>
           {view.order === "newest" ? "Newest " : "Oldest "}
-          {/* Narrow keeps the word for assistive technology and drops it from the line. */}
           <span className={isNarrow ? "sr-only" : undefined}>first</span>
         </span>
       </Button>
