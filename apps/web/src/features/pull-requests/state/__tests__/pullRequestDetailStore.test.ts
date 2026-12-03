@@ -6,6 +6,7 @@ import {
   usePullRequestDetailStore,
 } from "../pullRequestDetailStore";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
+import { applyPullRequestChange } from "../pullRequestChanges";
 
 const FRESHNESS = {
   snapshotVersion: "snapshot-1",
@@ -13,6 +14,32 @@ const FRESHNESS = {
   staleAt: "2026-07-11T12:00:30.000Z",
   boundedData: null,
 } as const;
+
+it("refreshes loaded checks only and queues one refresh while checks are loading", async () => {
+  const value = identity(1);
+  const key = getPullRequestDetailKey(value);
+  let finish = (_result: PullRequestGetResult) => {};
+  const checks: PullRequestGetResult = { ok: true, resource: "checks", items: [], nextCursor: null, ...FRESHNESS };
+  const transport = fakeTransport({ get: vi.fn().mockImplementation(async (request: Parameters<PullRequestTransport["get"]>[0]) => {
+    if (request.resource === "detail") return detailResult(value);
+    return checks;
+  }) });
+  usePullRequestDetailStore.getState().open("screen", value, transport);
+  usePullRequestDetailStore.getState().open("thread:test", value, transport);
+  await usePullRequestDetailStore.getState().loadDetail(key, transport);
+  await usePullRequestDetailStore.getState().loadChecks(key, { transport });
+  vi.mocked(transport.get).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const event = { ...value, revision: 1, changed: ["checks"] } satisfies Parameters<typeof applyPullRequestChange>[0];
+  applyPullRequestChange(event, transport);
+  applyPullRequestChange({ ...event, revision: 2 }, transport);
+  applyPullRequestChange({ ...event, revision: 3 }, transport);
+  expect(transport.get).toHaveBeenCalledTimes(3);
+  finish(checks);
+  await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(4));
+  expect(vi.mocked(transport.get).mock.calls.map(([request]) => request.resource)).toEqual(["detail", "checks", "checks", "checks"]);
+  applyPullRequestChange({ ...event, number: 999 }, transport);
+  expect(transport.get).toHaveBeenCalledTimes(4);
+});
 
 function identity(number: number): PullRequestIdentity {
   return {

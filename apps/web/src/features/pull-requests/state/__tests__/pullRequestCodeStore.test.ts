@@ -13,6 +13,7 @@ import {
   selectPullRequestCodeView,
 } from "../pull-request-code-selectors";
 import { usePullRequestReviewDraftStore } from "../pullRequestReviewDraftStore";
+import { applyPullRequestChange } from "../pullRequestChanges";
 
 const IDENTITY: PullRequestIdentity = {
   provider: "github",
@@ -110,6 +111,15 @@ function activate(transport: PullRequestTransport, baseOid = BASE_OID, headOid =
     transport,
   );
 }
+
+it("clears Code files on a head change for that identity", async () => {
+  const transport = fakeTransport({ files: vi.fn().mockResolvedValue(filesResult([file(1)])) });
+  const key = activate(transport);
+  await usePullRequestCodeStore.getState().loadFiles({ transport });
+  expect(usePullRequestCodeStore.getState().entries[key]?.files.map((item) => item.path)).toEqual([file(1).path]);
+  applyPullRequestChange({ ...IDENTITY, revision: 1, changed: ["head"] }, transport);
+  expect(usePullRequestCodeStore.getState().entries[key]?.files ?? []).toEqual([]);
+});
 
 describe("pullRequestCodeStore", () => {
   beforeEach(() => {

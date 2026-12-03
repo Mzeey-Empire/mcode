@@ -20,7 +20,7 @@ afterEach(() => vi.useRealTimers());
 const noticesRowSchema = z.object({ pending_notices: z.string() });
 const databasePathSchema = z.object({ file: z.string() });
 
-async function setup() {
+async function setup(onChanged?: ConstructorParameters<typeof PullRequestWatchService>[4]) {
   const runtime = createThreadPersistenceTestRuntime();
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("Watch", "/fixture");
@@ -39,7 +39,7 @@ async function setup() {
       observation = { ...observation, remarks: [] };
       return result;
     },
-  }, funnel);
+  }, funnel, onChanged);
   const link = readLinks(runtime.reader, thread.id)[0];
   if (!link?.linkVersion) throw new Error("Missing link");
   const entry = { threadId: thread.id, prNumber: 42, repository: "o/r", linkVersion: link.linkVersion, repoPath: "/fixture", cache: null };
@@ -54,6 +54,19 @@ async function setup() {
 }
 
 describe("durable PR watches", () => {
+  it("publishes one combined head and checks change per sweep and nothing for an unchanged sweep", async () => {
+    const changes: unknown[] = [];
+    const f = await setup((batch) => changes.push(batch));
+    await f.watch("merged");
+    await f.poll();
+    expect(changes).toEqual([]);
+    f.change({ head: "b", checks: "passed", checkFingerprint: "passed" });
+    await f.poll();
+    expect(changes).toEqual([[{ repository: "o/r", number: 42,
+      changed: ["head", "detail", "checks", "comments", "timeline"] }]]);
+    await f.poll();
+    expect(changes).toHaveLength(1);
+  });
   function wakeSource(f: Awaited<ReturnType<typeof setup>>) {
     return new PullRequestWakeService(f.reader, f.writer, f.funnel);
   }
