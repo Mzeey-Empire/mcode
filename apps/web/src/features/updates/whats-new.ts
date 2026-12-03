@@ -25,15 +25,14 @@ const HIDDEN: WhatsNewDecision = { show: false, record: false };
 
 /**
  * Decides the "Updated to" pill for a release build. With nothing recorded, a fresh install or a relaunch of the same
- * version records its version silently, so only a real update shows the pill. Otherwise the pill shows while the
- * recorded version or the previous launch's version differs from the running one. A missing previous version is
- * unknown, not different, so it never shows the pill on its own.
+ * version records its version silently, so only a real update shows the pill. Otherwise the pill shows until the
+ * running version's notes are seen, so reloading the window after opening the card does not bring it back.
  */
 export function decideWhatsNew({ seen, previous, current, acknowledged }: WhatsNewFacts): WhatsNewDecision {
   if (acknowledged) return HIDDEN;
   const previousDiffers = previous !== null && previous !== current;
   if (seen === null && !previousDiffers) return { show: false, record: true };
-  return { show: seen !== current || previousDiffers, record: false };
+  return { show: seen !== current, record: false };
 }
 
 /** Reads the last seen version; storage that is missing or blocked reads as none. */

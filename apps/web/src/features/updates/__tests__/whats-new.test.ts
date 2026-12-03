@@ -20,8 +20,8 @@ describe("decideWhatsNew", () => {
     expect(decide("0.13.0", "0.14.0")).toEqual({ show: true, record: false });
   });
 
-  it("shows the pill when the previous launch differs although these notes were seen", () => {
-    expect(decide("0.14.0", "0.13.0")).toEqual({ show: true, record: false });
+  it("shows nothing after these notes were seen, even when the window reloads in the launch that updated", () => {
+    expect(decide("0.14.0", "0.13.0")).toEqual({ show: false, record: false });
   });
 
   it("shows nothing when the notes were seen and the previous launch ran the same version", () => {

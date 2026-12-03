@@ -7,7 +7,10 @@ interface WhatsNewState {
   previousVersion: string | null | undefined;
   /** Release notes the desktop kept for the running version; null when it kept none (a manual install). */
   notes: string | null;
-  /** The last version whose notes were seen, mirrored from localStorage. */
+  /**
+   * The last version whose notes were seen, as localStorage held it when this window loaded. Opening the card records
+   * the running version in storage but not here, so the card stays up until it closes and a reload finds it seen.
+   */
   seenVersion: string | null;
   /** True once the card was opened and closed in this session. */
   acknowledged: boolean;
@@ -39,9 +42,6 @@ export const useWhatsNewStore = create<WhatsNewState>((set, get) => ({
       loading = false;
     }
   },
-  recordSeen: (version) => {
-    writeSeenVersion(version);
-    set({ seenVersion: version });
-  },
+  recordSeen: (version) => writeSeenVersion(version),
   acknowledge: () => set({ acknowledged: true }),
 }));
