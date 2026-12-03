@@ -3,7 +3,8 @@ import { Archive, Laptop } from "lucide-react";
 import { WorktreeModeIcon } from "@/components/icons/WorktreeModeIcon";
 import { rankPullRequests, type ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { ProviderIcon } from "@/components/ui/provider-icon";
-import { openGitHubUrl } from "@/features/preview/navigation/open-url-in-preview";
+import { openLink } from "@/features/links/open-link";
+import { activateThread } from "@/features/pull-requests/panel/open-pull-request-panel";
 import { resolveModelDisplayLabel } from "@/lib/format-model-label";
 import { isPrable } from "@/lib/is-prable";
 import { Tooltip, TooltipContent, type TooltipChangeDetails, type TooltipHandle } from "@/components/ui/tooltip";
@@ -195,7 +196,9 @@ function ThreadPreviewPullRequests({ threadId, ranked }: { threadId: string; ran
 
 function openPreviewPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
-  if (pr.url) openGitHubUrl(pr.url, threadId, event);
+  if (!pr.url) return;
+  activateThread(threadId);
+  openLink({ url: pr.url, threadId, event });
 }
 
 function formatLifecycleDate(iso: string): string {
