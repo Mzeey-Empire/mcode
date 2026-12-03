@@ -1064,6 +1064,10 @@ function usePullRequestDetailPaneController({
   const [localActiveTab, setLocalActiveTab] =
     useState<PullRequestDetailTab>("summary");
   const activeTab = controlledActiveTab ?? localActiveTab;
+  // The poll's interval outlives a tab change, so it reads the tab through a ref. Timeline is only worth the
+  // GitHub requests of a refresh while it is on screen; the effect below catches it up when it opens.
+  const timelineShownRef = useRef(false);
+  timelineShownRef.current = activeTab === "timeline";
   const [submitReviewOpen, setSubmitReviewOpen] = useState(false);
   const [forkMode, setForkMode] = useState<PullRequestForkMode | null>(null);
   const [forkPrompt, setForkPrompt] = useState<string | null>(null);
@@ -1131,7 +1135,7 @@ function usePullRequestDetailPaneController({
     } else {
       void usePullRequestDetailStore
         .getState()
-        .refreshEntry(identityKey, { transport });
+        .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
     }
     // No cleanup cancel: another surface may show this pull request, so the store
     // cancels its reads when the last surface closes or switches away.
@@ -1164,7 +1168,7 @@ function usePullRequestDetailPaneController({
         if (isDocumentActive()) {
           void usePullRequestDetailStore
             .getState()
-            .refreshEntry(identityKey, { transport });
+            .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
         }
       }, DETAIL_POLL_INTERVAL_MS);
     };
@@ -1182,7 +1186,7 @@ function usePullRequestDetailPaneController({
       armPolling();
       void usePullRequestDetailStore
         .getState()
-        .refreshEntry(identityKey, { transport });
+        .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
     };
     if (active) armPolling();
     window.addEventListener("focus", handleActivityChange);

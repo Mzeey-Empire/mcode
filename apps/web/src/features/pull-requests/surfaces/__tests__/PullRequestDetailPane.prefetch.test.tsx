@@ -2,6 +2,7 @@ import type {
   PullRequestFile,
   PullRequestGetRequest,
   PullRequestIdentity,
+  PullRequestTimelineRequest,
 } from "@mcode/contracts/pull-requests";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,16 +83,16 @@ function fakeTransport(): PullRequestTransport {
         ? createDetailGetResult(detailFor(request.identity))
         : { ok: true, resource: request.resource, items: [], nextCursor: null, ...pullRequestFreshness() },
     ),
-    timeline: vi.fn().mockResolvedValue({
+    timeline: vi.fn().mockImplementation(async (request: PullRequestTimelineRequest) => ({
       ok: true,
-      lane: "initial",
+      lane: request.lane,
       items: [],
       olderCursor: null,
       newerCursor: "timeline-end",
       hasMoreOlder: false,
       hasMoreNewer: false,
       ...pullRequestFreshness(),
-    }),
+    })),
     files: vi.fn().mockResolvedValue({
       ok: true,
       items: [file(1), file(2), file(3)],
@@ -189,7 +190,9 @@ describe("PullRequestDetailPane tab prefetch", () => {
   }, 30_000);
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // The interval and the clock too: the poll is an interval, and a lane is stale when the clock passes its staleAt.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });
     usePullRequestCodeStore.getState().reset();
@@ -209,6 +212,7 @@ describe("PullRequestDetailPane tab prefetch", () => {
 
   afterEach(() => {
     cleanup();
+    vi.mocked(document.hasFocus).mockRestore();
     vi.useRealTimers();
   });
 
@@ -318,6 +322,88 @@ describe("PullRequestDetailPane tab prefetch", () => {
     await settle();
 
     expectEachReadSentOnce(transport);
+  });
+
+  describe("the 30 s poll and the prefetched Timeline", () => {
+    const POLL_MS = 30_000;
+
+    async function advancePolls(count: number): Promise<void> {
+      for (let poll = 0; poll < count; poll += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(POLL_MS);
+        });
+      }
+    }
+
+    function timelineCalls(transport: PullRequestTransport): number {
+      return vi.mocked(transport.timeline).mock.calls.length;
+    }
+
+    function detailCalls(transport: PullRequestTransport): number {
+      return vi.mocked(transport.get).mock.calls.filter(([request]) => request.resource === "detail").length;
+    }
+
+    async function openOnSummary(transport: PullRequestTransport) {
+      const key = await openLoaded(FIXTURE_IDENTITY, transport);
+      const view = renderPane(FIXTURE_IDENTITY, key, transport);
+      await settle();
+      // The first Timeline page came with the prefetch, so the page is read and nobody has opened its tab.
+      expect(timelineCalls(transport)).toBe(1);
+      return view;
+    }
+
+    it("sends no Timeline request while Summary is open, however many polls pass", async () => {
+      const transport = fakeTransport();
+      await openOnSummary(transport);
+      const detailBefore = detailCalls(transport);
+
+      await advancePolls(4);
+
+      // The polls ran, so the silence is the Timeline being left alone and not a dead poll.
+      expect(detailCalls(transport)).toBeGreaterThan(detailBefore);
+      expect(timelineCalls(transport)).toBe(1);
+    });
+
+    it("refreshes the Timeline on each poll while its tab is showing, and stops when the tab is left", async () => {
+      const transport = fakeTransport();
+      const view = await openOnSummary(transport);
+      fireEvent.click(view.getByRole("tab", { name: "timeline" }));
+      await settle();
+      const shown = timelineCalls(transport);
+
+      await advancePolls(2);
+      expect(timelineCalls(transport)).toBe(shown + 2);
+
+      fireEvent.click(view.getByRole("tab", { name: "summary" }));
+      await settle();
+      const left = timelineCalls(transport);
+      await advancePolls(3);
+      expect(timelineCalls(transport)).toBe(left);
+    });
+
+    it("sends no catch-up read when its tab opens on a first page read seconds ago", async () => {
+      const transport = fakeTransport();
+      const view = await openOnSummary(transport);
+
+      fireEvent.click(view.getByRole("tab", { name: "timeline" }));
+      await settle();
+
+      expect(vi.mocked(transport.timeline).mock.calls.map(([request]) => request.lane)).toEqual(["initial"]);
+    });
+
+    it("catches the Timeline up once when its tab opens on a first page older than the poll interval", async () => {
+      const transport = fakeTransport();
+      const view = await openOnSummary(transport);
+      await advancePolls(3);
+      expect(timelineCalls(transport)).toBe(1);
+
+      fireEvent.click(view.getByRole("tab", { name: "timeline" }));
+      await settle();
+
+      const requests = vi.mocked(transport.timeline).mock.calls.map(([request]) => request);
+      expect(requests.map((request) => request.lane)).toEqual(["initial", "newer"]);
+      expect(requests[1]?.cursor).toBe("timeline-end");
+    });
   });
 
   it("leaves the file list to the Code tab when a commit comparison is picked", async () => {
