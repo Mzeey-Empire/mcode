@@ -867,16 +867,30 @@ describe("PullRequestCode comparison, tree and reveal", () => {
       expect(treeWidth()).toBe(160);
     });
 
-    it("leaves the diff at least 320px when the pane is measured", async () => {
+    it("leaves the diff at least 240px when the pane is measured", async () => {
       vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 800 } as DOMRect);
       renderCode(serve().transport);
       await waitFor(() => expect(seamPaths()).toHaveLength(3));
-      expect(treeSeam()).toHaveAttribute("aria-valuemax", "480");
+      expect(treeSeam()).toHaveAttribute("aria-valuemax", "560");
 
       fireEvent.pointerDown(treeSeam(), { button: 0, pointerId: 1, clientX: 240 });
       fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 700 });
 
-      expect(treeWidth()).toBe(480);
+      expect(treeWidth()).toBe(560);
+    });
+
+    it("never draws the tree narrower than its old fixed width in a narrow pane, and still lets it widen", async () => {
+      // The Pull requests screen's detail pane measured about 520px wide in the running app.
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 520 } as DOMRect);
+      renderCode(serve().transport, "screen");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(240);
+      expect(treeSeam()).toHaveAttribute("aria-valuemax", "280");
+
+      fireEvent.pointerDown(treeSeam(), { button: 0, pointerId: 1, clientX: 240 });
+      fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 400 });
+
+      expect(treeWidth()).toBe(280);
     });
 
     it("keeps the width after Code is left and opened again, apart for the panel and the screen", async () => {
