@@ -60,7 +60,12 @@ export interface PullRequestFileHeaderProps {
   viewedError: string | undefined;
   onToggle: (path: string) => void;
   onViewedChange: (path: string, viewed: boolean) => void;
-  /** Called when the header mounts or its file opens, which is when the file is on screen and may need its patch. */
+  /**
+   * The comparison the file is drawn in, or null while the store has not caught up with it. A file that stays
+   * on screen across a comparison switch reports again, because the new comparison may not hold its patch.
+   */
+  comparisonKey: string | null;
+  /** Called when the header mounts, its file opens, or its comparison changes: when the file is on screen and may need its patch. */
   onShown: (path: string) => void;
 }
 
@@ -78,12 +83,13 @@ export function PullRequestFileHeader({
   viewedError,
   onToggle,
   onViewedChange,
+  comparisonKey,
   onShown,
 }: PullRequestFileHeaderProps) {
   const { name, folder } = splitPath(file.path);
   useEffect(() => {
     onShown(file.path);
-  }, [expanded, file.path, onShown]);
+  }, [comparisonKey, expanded, file.path, onShown]);
   return (
     <div
       data-file-header={file.path}

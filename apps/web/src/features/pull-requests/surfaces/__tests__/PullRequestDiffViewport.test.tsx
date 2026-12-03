@@ -442,6 +442,34 @@ describe("PullRequestDiffViewport", () => {
     });
   });
 
+  describe("a comparison switch", () => {
+    it("asks again for the patch of an open file that stays on screen, because the new comparison may not hold it", () => {
+      seed({ files: [fileA], open: ["src/a.ts"], loaded: ["src/a.ts"] });
+      const { rerenderViewport } = renderViewport();
+      ensurePatch.mockClear();
+      const reviewedOid = "e".repeat(40);
+
+      // The comparison switched to is cached with the file open but its patch evicted.
+      act(() => {
+        seed({ files: [fileA], open: ["src/a.ts"], base: reviewedOid });
+      });
+      rerenderViewport({ baseOid: reviewedOid });
+
+      expect(ensurePatch).toHaveBeenCalledWith(fileA, undefined);
+      expect(ensurePatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not ask again while the same comparison redraws", () => {
+      seed({ files: [fileA], open: ["src/a.ts"], loaded: ["src/a.ts"] });
+      const { rerenderViewport } = renderViewport();
+      ensurePatch.mockClear();
+
+      rerenderViewport({});
+
+      expect(ensurePatch).not.toHaveBeenCalled();
+    });
+  });
+
   describe("conversations", () => {
     it("draws a thread under its line and counts it on the file header", () => {
       seed({ files: [fileA], open: ["src/a.ts"], loaded: ["src/a.ts"] });
