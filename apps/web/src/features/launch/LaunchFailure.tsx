@@ -1,4 +1,10 @@
-import { launchFailureFacts, type LaunchBridge, type LaunchFailure } from "@mcode/contracts/launch";
+import {
+  launchFailureFacts,
+  launchFailureRetryable,
+  type LaunchBridge,
+  type LaunchFailure,
+  type LaunchFailureFacts,
+} from "@mcode/contracts/launch";
 import { Check, ChevronRight, Copy, FolderOpen } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
@@ -7,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { failureCopy } from "./failure-copy";
 
 /** What the failure card needs from the desktop. */
-export type FailureControls = Pick<LaunchBridge, "animatesResize" | "quit" | "copyDetails" | "openDataFolder">;
+export type FailureControls = Pick<LaunchBridge, "animatesResize" | "quit" | "copyDetails" | "openDataFolder" | "retry">;
 
 const COPIED_MS = 2000;
 
@@ -31,12 +37,39 @@ function PathWrappedAtSeparators({ path }: { readonly path: string }) {
   );
 }
 
-interface CopyToolProps {
+interface FailureViewProps {
+  readonly failure: LaunchFailure;
+  readonly controls: FailureControls;
+}
+
+interface CopyProps {
   readonly copied: boolean;
   readonly onCopy: () => void;
 }
 
-function CopyTool({ copied, onCopy }: CopyToolProps) {
+/** The error and the backup, in the inset the Details panel opens on. It scrolls when the window is shorter than the card. */
+function Facts({ error, backupPath }: LaunchFailureFacts) {
+  return (
+    <div
+      className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text in-data-[scrolling]:scroll-fade-y", NO_DRAG)}
+    >
+      <p className="flex flex-col gap-0.5">
+        <span className="font-mono text-code wrap-anywhere [font-variant-ligatures:none]">{error}</span>
+      </p>
+      {backupPath ? (
+        <p className="flex flex-col gap-0.5">
+          <span className="text-body-small text-muted">Backup</span>
+          <span className="font-mono text-code wrap-normal [font-variant-ligatures:none]">
+            <PathWrappedAtSeparators path={backupPath} />
+          </span>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Copy details as a quiet tool in the Details panel. */
+function CopyTool({ copied, onCopy }: CopyProps) {
   return (
     <Button
       variant="ghost"
@@ -49,20 +82,14 @@ function CopyTool({ copied, onCopy }: CopyToolProps) {
   );
 }
 
-interface FailureViewProps {
-  readonly failure: LaunchFailure;
-  readonly controls: FailureControls;
-}
-
 /**
  * The failure card's content: what happened and what to do, a Details panel with the error, the backup and the tools
- * (Copy details, Open data folder), and the button row. Quit is the primary button, because nothing else on the card
- * is a way forward. The caller supplies the card around it.
+ * (Copy details, Open data folder), and the button row. The primary button is Try again when starting again can help,
+ * and Quit otherwise. The caller supplies the card around it.
  */
 export function FailureView({ failure, controls }: FailureViewProps) {
   const { title, sentence } = failureCopy(failure);
-  const { error, backupPath } = launchFailureFacts(failure);
-  const { animatesResize } = controls;
+  const retryable = launchFailureRetryable(failure);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -89,28 +116,14 @@ export function FailureView({ failure, controls }: FailureViewProps) {
         className={cn(
           // While the window is shorter than the card, the panel gives up height and its error box scrolls (see LaunchSurface).
           "in-data-[scrolling]:min-h-0 in-data-[scrolling]:[&>div]:flex in-data-[scrolling]:[&>div]:flex-col",
-          animatesResize
+          controls.animatesResize
             ? "[&>div]:transition-opacity [&>div]:duration-(--duration-standard) [&>div]:ease-(--ease-standard) motion-reduce:[&>div]:duration-(--duration-fast)"
             : "transition-none",
-          animatesResize && !open && "[&>div]:opacity-0",
+          controls.animatesResize && !open && "[&>div]:opacity-0",
         )}
       >
         <div id={panelId} className="flex flex-col gap-3 pt-4 in-data-[scrolling]:min-h-0">
-          <div
-            className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text in-data-[scrolling]:scroll-fade-y", NO_DRAG)}
-          >
-            <p className="flex flex-col gap-0.5">
-              <span className="font-mono text-code wrap-anywhere [font-variant-ligatures:none]">{error}</span>
-            </p>
-            {backupPath ? (
-              <p className="flex flex-col gap-0.5">
-                <span className="text-body-small text-muted">Backup</span>
-                <span className="font-mono text-code wrap-normal [font-variant-ligatures:none]">
-                  <PathWrappedAtSeparators path={backupPath} />
-                </span>
-              </p>
-            ) : null}
-          </div>
+          <Facts {...launchFailureFacts(failure)} />
           <div className="-ml-2 flex flex-wrap gap-1">
             <CopyTool copied={copied} onCopy={() => void copyDetails()} />
             <Button
@@ -140,9 +153,14 @@ export function FailureView({ failure, controls }: FailureViewProps) {
           />
           <span>Details</span>
         </Button>
-        <Button variant="ink" className={NO_DRAG} onClick={() => void controls.quit()}>
+        <Button variant={retryable ? "ghost" : "ink"} className={NO_DRAG} onClick={() => void controls.quit()}>
           Quit
         </Button>
+        {retryable ? (
+          <Button variant="ink" className={NO_DRAG} onClick={() => void controls.retry()}>
+            Try again
+          </Button>
+        ) : null}
       </div>
     </>
   );

@@ -10,6 +10,7 @@ export function createControls(overrides: Partial<FailureControls> = {}) {
     quit: vi.fn<FailureControls["quit"]>(() => Promise.resolve()),
     copyDetails: vi.fn<FailureControls["copyDetails"]>(() => Promise.resolve()),
     openDataFolder: vi.fn<FailureControls["openDataFolder"]>(() => Promise.resolve()),
+    retry: vi.fn<FailureControls["retry"]>(() => Promise.resolve()),
     ...overrides,
   } satisfies FailureControls;
 }
