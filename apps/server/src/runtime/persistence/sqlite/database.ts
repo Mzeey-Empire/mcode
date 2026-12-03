@@ -160,8 +160,19 @@ function pendingMigrations(db: Database, migrationsDir: string) {
   db.exec('CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)');
   const last = db.prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1')
     .get() as { created_at: number } | null;
+  const watermark = last ? Number(last.created_at) : 0;
   return readMigrationFiles({ migrationsFolder: migrationsFolderForDrizzle(migrationsDir) })
-    .filter((migration) => !last || Number(last.created_at) < migration.folderMillis);
+    .filter((migration) => watermark < migration.folderMillis);
+}
+
+/**
+ * How many migrations a plan will apply, read from the inspection before anything is written, so the backup can
+ * report it. A repair may record later migrations as applied, so on that path the applying stage reports fewer.
+ */
+function plannedMigrationCount(inspection: PresentInspection, plan: ExecutablePlan, catalogue: MigrationCatalogue): number {
+  const baselineWhen = plan.kind === "migrate" && plan.baseline ? catalogue.entries[0]?.when ?? 0 : 0;
+  const watermark = inspection.receipts.reduce((latest, receipt) => Math.max(latest, receipt.createdAt ?? 0), baselineWhen);
+  return catalogue.entries.filter((entry) => watermark < entry.when).length;
 }
 
 /**
@@ -184,7 +195,7 @@ function applyPendingMigrations(db: Database, migrations: ReturnType<typeof pend
 }
 
 /** The steps of a plan. The caller supplies the transaction: nothing restores the file, so a failure at any step must leave the ledger as it was. */
-function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations, onWork?: (work: StartupWork) => void, beforeMigrations?: (total: number) => void): void {
+function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations, onWork?: (work: StartupWork) => void): void {
   const dir = catalogue.directory;
   if (plan.kind === "migrate") {
     if (plan.baseline) bootstrapDrizzle(db, dir);
@@ -193,7 +204,6 @@ function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: Migration
       assertLedgerMigratable(db, catalogue, databasePath);
     }
     const pending = pendingMigrations(db, dir);
-    beforeMigrations?.(pending.length);
     applyPendingMigrations(db, pending, onWork);
     onWork?.({ kind: "working", stage: "checking", done: pending.length, total: pending.length });
     telemetry?.marks.push({ name: "migrations applied", at: Date.now() });
@@ -233,6 +243,21 @@ function hasApplicationTables(inspection: PresentInspection): boolean {
   return inspection.schema.tables.size > 0;
 }
 
+/** The backup comes before any repair, so a repair that fails still leaves the way back. */
+function backUpBeforeMigrating(
+  inspection: PresentInspection,
+  plan: ExecutablePlan,
+  catalogue: MigrationCatalogue,
+  databasePath: string,
+  opts: OpenDatabaseOptions | undefined,
+): string | null {
+  if (plan.kind !== "migrate" || !hasApplicationTables(inspection)) return null;
+  opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total: plannedMigrationCount(inspection, plan, catalogue) });
+  const backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
+  opts?.launchTelemetry?.marks.push({ name: "migration backup created", at: Date.now() });
+  return backupPath;
+}
+
 /**
  * Runs inside the write transaction. SQLite's own write lock is the only cross-process lock: the
  * inspection is repeated here because the earlier read-only one may be stale by the time the lock
@@ -255,19 +280,11 @@ function applyUnderWriteLock(
   const plan = planFor(inspection, catalogue, databasePath);
   const telemetry = opts?.launchTelemetry;
   telemetry?.marks.push({ name: "migration plan read", at: Date.now() });
+  progress.backupPath = backUpBeforeMigrating(inspection, plan, catalogue, databasePath, opts);
   progress.migrating = plan.kind === "migrate";
   if (telemetry) telemetry.migrated = progress.migrating;
   if (!progress.migrating) opts?.onWork?.({ kind: "no-work" });
-  applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork, (total) => {
-    if (!hasApplicationTables(inspection)) return;
-    // Repairs establish the pending count first; the backup's separate connection still sees the pre-transaction data.
-    // A failed copy changed nothing, so it must surface as itself rather than as a failed migration with no backup.
-    progress.migrating = false;
-    opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total });
-    progress.backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
-    progress.migrating = true;
-    telemetry?.marks.push({ name: "migration backup created", at: Date.now() });
-  });
+  applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork);
 }
 
 /** Only a failure of the migration itself is `migration-failed`: the file is as it was, and the backup is the way back. */

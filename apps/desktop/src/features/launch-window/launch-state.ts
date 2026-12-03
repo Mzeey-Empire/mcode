@@ -10,7 +10,7 @@ function wouldRegress(previous: LaunchState, work: Extract<StartupWork, { kind: 
   return previous.kind === "updating" && (stageOrder[work.stage] < stageOrder[previous.stage] || work.done < previous.done);
 }
 
-/** Ignore stale reports and keep progress monotonic until a new process starts. */
+/** Ignore stale reports and keep progress monotonic until a new process starts. The total follows the server, which lowers it when a repair records migrations as applied. */
 export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): LaunchMachine {
   if (event.type === "spawned") return { startupId: event.startupId, state: { kind: "starting" } };
   if (event.type === "work" && event.startupId !== machine.startupId) return machine;
@@ -19,6 +19,5 @@ export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): Launch
   const work = event.work;
   const previous = machine.state;
   if (wouldRegress(previous, work)) return machine;
-  const total = previous.kind === "updating" ? previous.total : work.total;
-  return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, total), total } };
+  return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, work.total), total: work.total } };
 }

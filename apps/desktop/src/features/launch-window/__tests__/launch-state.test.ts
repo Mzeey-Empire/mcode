@@ -3,14 +3,19 @@ import { reduceLaunch, type LaunchMachine } from "../launch-state.js";
 
 describe("launch progress", () => {
   const start: LaunchMachine = { startupId: "a", state: { kind: "starting" } };
-  it("drops stale IDs and backward stages and counts, retaining the first total", () => {
+  it("drops stale IDs and backward stages and counts", () => {
     let machine = reduceLaunch(start, { type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 2, total: 5 } });
     const expected = { startupId: "a", state: { kind: "updating", stage: "applying", done: 2, total: 5 } };
     for (const [startupId, stage, done] of [["b", "checking", 5], ["a", "saving", 3], ["a", "applying", 1]] as const) {
       machine = reduceLaunch(machine, { type: "work", startupId, work: { kind: "working", stage, done, total: 9 } });
       expect(machine).toEqual(expected);
     }
-    expect(reduceLaunch(machine, { type: "work", startupId: "a", work: { kind: "working", stage: "checking", done: 5, total: 9 } }).state).toEqual({ kind: "updating", stage: "checking", done: 5, total: 5 });
+    expect(reduceLaunch(machine, { type: "work", startupId: "a", work: { kind: "working", stage: "checking", done: 5, total: 5 } }).state).toEqual({ kind: "updating", stage: "checking", done: 5, total: 5 });
+  });
+  it("takes a lower total once a repair has recorded migrations as applied", () => {
+    const saving = reduceLaunch(start, { type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 40 } });
+    const applying = reduceLaunch(saving, { type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 38, total: 38 } });
+    expect(applying.state).toEqual({ kind: "updating", stage: "applying", done: 38, total: 38 });
   });
   it.each(["no-work", "done"] as const)("%s is terminal until another spawn", (kind) => {
     const ready = reduceLaunch(start, { type: "work", startupId: "a", work: { kind } });
