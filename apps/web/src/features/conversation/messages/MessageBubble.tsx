@@ -13,7 +13,7 @@ import {
   subscribeToAttachmentTransportUrl,
 } from "@/lib/attachment-url";
 import { FileAttachmentTile } from "@/components/chat/FileAttachmentTile";
-import { ImageAttachmentLightbox } from "@/components/chat/ImageAttachmentLightbox";
+import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/chat/ImageAttachmentLightbox";
 import { SentBrowserNotesTile } from "@/features/preview/notes/SentBrowserNotesTile";
 import { readSentNotes } from "@/features/preview/notes/sentBrowserNotes";
 import { useThreadRecord } from "../state";
@@ -461,6 +461,7 @@ function useMessageAttachments(message: Message) {
     () => {
       void attachmentTransportUrl;
       return imageAttachments.map((image) => ({
+        kind: "image" as const,
         src: buildStoredAttachmentImageSrc(message.thread_id, image.id, image.mimeType),
         title: image.name,
       }));
@@ -531,7 +532,7 @@ function MessageImageLightbox({
   onClose,
 }: {
   imagePreviewIndex: number | null;
-  imageSlides: { src: string; title: string }[];
+  imageSlides: ImageLightboxSlide[];
   onClose: () => void;
 }) {
   return (

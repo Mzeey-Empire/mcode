@@ -125,6 +125,86 @@ describe("PullRequestDescription", () => {
     expect(image).not.toHaveAttribute("height");
   });
 
+  it("steps through every picture and video in the comment from whichever image was opened", async () => {
+    const user = userEvent.setup();
+    renderDescription({
+      bodyHtml:
+        `<img src="${SIGNED_IMAGE}" alt="first">` +
+        `<img src="${SIGNED_IMAGE}?second" alt="second">` +
+        `<video src="${ATTACHMENT_VIDEO}" controls></video>`,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open image: second" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("2 / 3")).toBeVisible();
+    expect(within(dialog).getByRole("img", { name: "second" })).toBeVisible();
+
+    await user.click(within(dialog).getByRole("button", { name: "Next slide" }));
+    expect(within(dialog).getByText("3 / 3")).toBeVisible();
+    expect(dialog.querySelector(`video source[src="${ATTACHMENT_VIDEO}"]`)).not.toBeNull();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Previous slide" }));
+    await user.click(within(dialog).getByRole("button", { name: "Previous slide" }));
+    expect(within(dialog).getByText("1 / 3")).toBeVisible();
+    expect(within(dialog).getByRole("img", { name: "first" })).toBeVisible();
+    expect(dialog.querySelector("video")).toBeNull();
+  });
+
+  it("steps to a video written with a child source, and labels the steps for both kinds", async () => {
+    const user = userEvent.setup();
+    renderDescription({
+      bodyHtml:
+        `<img src="${SIGNED_IMAGE}" alt="shot">` +
+        `<video controls><source src="${ATTACHMENT_VIDEO}" type="video/mp4"></video>`,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open image: shot" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("1 / 2")).toBeVisible();
+
+    await user.click(within(dialog).getByRole("button", { name: "Next slide" }));
+    expect(within(dialog).getByText("2 / 2")).toBeVisible();
+    expect(dialog.querySelector(`video source[src="${ATTACHMENT_VIDEO}"]`)).not.toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /image/i })).toBeNull();
+  });
+
+  it("carries every format of a video into the viewer, in order, so the viewer can play what the inline player can", async () => {
+    const user = userEvent.setup();
+    renderDescription({
+      bodyHtml:
+        `<img src="${SIGNED_IMAGE}" alt="shot">` +
+        `<video controls><source src="${ATTACHMENT_VIDEO}" type="video/quicktime">` +
+        `<source src="${ATTACHMENT_VIDEO}-web" type="video/mp4"></video>`,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open image: shot" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Next slide" }));
+
+    const sources = Array.from(dialog.querySelectorAll("video source"));
+    expect(sources.map((source) => [source.getAttribute("src"), source.getAttribute("type")])).toEqual([
+      [ATTACHMENT_VIDEO, "video/quicktime"],
+      [`${ATTACHMENT_VIDEO}-web`, "video/mp4"],
+    ]);
+  });
+
+  it("opens the viewer on the clicked image, ignoring an image inside a link, and shows no carousel for a lone image", async () => {
+    const user = userEvent.setup();
+    renderDescription({
+      bodyHtml:
+        `<a href="https://github.com/acme/app/pull/1"><img src="${SIGNED_IMAGE}?linked" alt="linked"></a>` +
+        `<img src="${SIGNED_IMAGE}" alt="shot">`,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open image: shot" }));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getByRole("img", { name: "shot" })).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "Next slide" })).toBeNull();
+    expect(within(dialog).queryByText(/\d+ \/ \d+/)).toBeNull();
+  });
+
   it("plays a GitHub attachment's video and audio in place", () => {
     const { container } = renderDescription({
       bodyHtml:
