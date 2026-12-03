@@ -3,6 +3,7 @@ import type { PullRequestCapabilities, PullRequestCapabilitiesResult, PullReques
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockTransport } from "@/__tests__/mocks/transport";
 import { getPullRequestDetailKey, usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
@@ -11,6 +12,11 @@ import type { PullRequestTransport } from "@/transport/pull-requests";
 import { createDetailGetResult, createPullRequestDetail, createPullRequestMergeState, pullRequestFreshness } from "../../__tests__/fixtures";
 import { MERGE_DOUBLE_CLICK_MS } from "../../hooks/useMergeArming";
 import { STALE_ACTION_REASON } from "../PullRequestLifecycleActions";
+
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
+}));
 
 vi.mock("../PullRequestCode", () => ({
   PullRequestCode: () => <div data-testid="pull-request-code-panel" />,

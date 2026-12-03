@@ -73,6 +73,7 @@ import {
 } from "./PullRequestMutationError";
 import { PullRequestDetailStackChip } from "./PullRequestDetailStackChip";
 import { PullRequestMergeBar } from "./PullRequestMergeBar";
+import { usePullRequestTabPrefetch } from "@/features/pull-requests/hooks/usePullRequestTabPrefetch";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
 const DETAIL_POLL_INTERVAL_MS = 30_000;
@@ -1059,6 +1060,7 @@ function usePullRequestDetailPaneController({
     useShallow(selectPullRequestDetailCore(identityKey)),
   );
   const activeHeadOid = core.detail?.head.oid ?? null;
+  usePullRequestTabPrefetch(identityKey, core.detail, transport);
   const [localActiveTab, setLocalActiveTab] =
     useState<PullRequestDetailTab>("summary");
   const activeTab = controlledActiveTab ?? localActiveTab;
