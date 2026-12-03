@@ -418,6 +418,68 @@ describe("pull request saved copies across a restart", () => {
       expect(checkNames()).toEqual(["build-for-new-head"]);
     });
 
+    /**
+     * Opens the pull request with a saved copy, lets checks answer for the old head, then lands the detail at the new
+     * head, so the second checks read (the one that confirms the new head) is the one the test controls.
+     */
+    async function landNewHeadWithCheckedOldHead() {
+      await saveCopy(makeSavedCopy("viewer-a"));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      let checksReads = 0;
+      let answerSecondChecksRead!: (result: PullRequestGetResult) => void;
+      const secondChecksRead = new Promise<PullRequestGetResult>((resolve) => {
+        answerSecondChecksRead = resolve;
+      });
+      const answer = vi.mocked(github.get).getMockImplementation();
+      if (!answer) throw new Error("The fake GitHub has no read");
+      vi.mocked(github.get).mockImplementation(async (request) => {
+        if (request.resource !== "checks") return answer(request);
+        checksReads += 1;
+        return checksReads === 1 ? checksNamed("build-for-old-head") : secondChecksRead;
+      });
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      await vi.waitFor(() => expect(checkNames()).toEqual(["build-for-old-head"]));
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
+      expect(entry().lanes.checks.status).toBe("refreshing");
+      return { answerSecondChecksRead };
+    }
+
+    function storedCopy() {
+      return backend.records.get(COPY_KEY) as
+        | { detail: { title: string }; checks: { items: { name: string }[] } | null }
+        | undefined;
+    }
+
+    it("leaves checks out of the copy while the new head's checks read is still running, and adds them once it lands", async () => {
+      const { answerSecondChecksRead } = await landNewHeadWithCheckedOldHead();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(storedCopy()?.detail.title).toBe("Live title"));
+      expect(storedCopy()?.checks).toBeNull();
+
+      answerSecondChecksRead(checksNamed("build-for-new-head"));
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("ready"));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedCopy()?.checks?.items.map((item) => item.name)).toEqual(["build-for-new-head"]));
+    });
+
+    it("leaves checks out of the copy when the new head's checks read fails", async () => {
+      const { answerSecondChecksRead } = await landNewHeadWithCheckedOldHead();
+      answerSecondChecksRead(unavailable as unknown as PullRequestGetResult);
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("error"));
+      expect(checkNames()).toEqual(["build-for-old-head"]);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedCopy()?.detail.title).toBe("Live title"));
+      expect(storedCopy()?.checks).toBeNull();
+    });
+
     /** Makes each Checks read wait for the test; `answers[n]` answers the n-th read started, in start order. */
     function holdChecksReads(github: PullRequestTransport): ((result: PullRequestGetResult) => void)[] {
       const answers: ((result: PullRequestGetResult) => void)[] = [];

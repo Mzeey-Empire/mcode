@@ -13,7 +13,6 @@ import {
   getPullRequestDetailKey,
   isPullRequestDeniedError,
   isPullRequestKeyShown,
-  isSavedLaneStatus,
   usePullRequestDetailStore,
   type PullRequestDetailEntry,
   type PullRequestDetailLane,
@@ -175,9 +174,12 @@ function hydrateCodeSnapshots(identityKey: string, session: SavedCopySession, co
 
 function hasContent(entry: PullRequestDetailEntry, lane: PullRequestDetailLane): boolean {
   const state = entry.lanes[lane];
-  // A lane still showing saved data was not read this visit; writing it would give old data the new record's date.
+  // Only a lane whose last read finished and confirmed its data is written. A saved lane was not read this visit, so
+  // writing it would give old data the new record's date. A lane kept on screen while a replacement read runs
+  // ("refreshing") or after that read failed ("error") may hold data for the previous head, and the record would pair
+  // it with the new detail; the next save after the read lands writes it.
   // A lane stopped at a limit is a partial copy that would lose the note saying so.
-  return state.fetchedAt !== null && state.boundedData === null && !isSavedLaneStatus(state.status);
+  return state.fetchedAt !== null && state.boundedData === null && state.status === "ready";
 }
 
 function timelineSavable(entry: PullRequestDetailEntry): boolean {
