@@ -283,7 +283,7 @@ export function PullRequestDiffViewport({
     },
     [entryMatches, expandedPaths, filesByPath, transport],
   );
-  // A header reports once per mount or open, so a later change of what load needs does not refetch every mounted file.
+  // A header reports once per mount, open or comparison switch, so a later change of what load needs does not refetch every mounted file.
   const loadPatchRef = useRef(loadPatch);
   loadPatchRef.current = loadPatch;
   const onFileShown = useCallback((path: string) => loadPatchRef.current(path), []);
@@ -428,6 +428,7 @@ export function PullRequestDiffViewport({
                   viewedError={viewedErrors[file.path]}
                   onToggle={toggleFile}
                   onViewedChange={changeViewed}
+                  comparisonKey={entryMatches ? activeSnapshotKey : null}
                   onShown={onFileShown}
                 />
               );
