@@ -226,7 +226,7 @@ function identityKey(summary: PullRequestSummary): string {
   return pullRequestIdentityKey(summary.identity);
 }
 
-function pullRequestIdentityKey(identity: PullRequestIdentity): string {
+function pullRequestIdentityKey(identity: Pick<PullRequestIdentity, "provider" | "owner" | "repository" | "number">): string {
   return `${identity.provider}\0${identity.owner.toLowerCase()}/${identity.repository.toLowerCase()}\0${identity.number}`;
 }
 
@@ -1618,7 +1618,7 @@ export class PullRequestService {
   /** Invalidate observed lanes for every viewer before publishing replacement reads. */
   invalidateFromWatch(change: { owner: string; repository: string; number: number; changed: readonly string[] }): void {
     this.cacheRevision += 1;
-    const key = `github\0${change.owner.toLowerCase()}/${change.repository.toLowerCase()}\0${change.number}`;
+    const key = pullRequestIdentityKey({ provider: "github", ...change });
     const headChanged = change.changed.includes("head");
     for (const [cacheKey, cached] of this.mutableCache) {
       if (cached.identityKey !== key) continue;
