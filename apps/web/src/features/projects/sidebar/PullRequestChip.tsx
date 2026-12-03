@@ -5,7 +5,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import { MENU_LIST_CLASS } from "@/components/ui/menu-row";
 import { POPOVER_FADE_CLASS, POPOVER_SURFACE_CLASS } from "@/components/ui/overlay-surface";
 import { openLink } from "@/features/links/open-link";
-import { activateThread } from "@/features/pull-requests/panel/open-pull-request-panel";
+import { activateThread, openPullRequestListInPanel } from "@/features/pull-requests/panel/open-pull-request-panel";
 import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { cn } from "@/lib/utils";
 import { useHoldThreadMenuOpen } from "./thread-menu";
@@ -47,20 +47,21 @@ function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.M
   openLink({ url: pr.url, threadId, event });
 }
 
-// Activating a lone-PR chip opens the PR, but Base UI's hover rest timer started on the way in
-// survives the activation and would open the list after the PR. The list refuses hover opens from
-// an activated chip until the pointer next enters or leaves it.
-const pressedLoneChips = new WeakSet<Element>();
+// Activating a chip opens a PR or the panel's list, but Base UI's hover rest timer started on the way
+// in survives the activation and would open the hover list over what the person just opened. The
+// list refuses hover opens from an activated chip until the pointer next enters or leaves it.
+const activatedChips = new WeakSet<Element>();
 
 function chipLabel(ranked: readonly ThreadPullRequest[], primary: ThreadPullRequest): string {
-  return ranked.length > 1 ? `${ranked.length} pull requests` : `PR #${primary.number}, ${primary.state}`;
+  return ranked.length > 1 ? `${ranked.length} pull requests, open list` : `PR #${primary.number}, ${primary.state}`;
 }
 
 /**
  * The row's PR chip: the top-ranked PR's state icon and number, then `+N` for the rest when
- * several are linked. Pointing at it opens the shared list of every PR. Activating it opens a lone
- * PR directly (or does nothing when that PR has no link) and opens the list only when several PRs
- * are linked.
+ * several are linked. Pointing at it opens the shared hover list of every PR, and Arrow Down on the
+ * focused chip opens it from the keyboard. Activating it (click, Enter, Space) opens a lone PR
+ * directly (or does nothing when that PR has no link), and with several PRs opens the thread's
+ * pull request list in the right panel.
  */
 export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked: readonly ThreadPullRequest[] }) {
   const handle = useContext(PullRequestListHandleContext);
@@ -79,6 +80,13 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
   const label = <><StateIcon pr={primary} />{primary.number}{ranked.length > 1 ? <span>+{ranked.length - 1}</span> : null}</>;
   if (!handle) return <span role="img" {...props}>{label}</span>;
   const isLone = ranked.length === 1;
+  const activate = (event: React.MouseEvent) => {
+    if (isLone) openPullRequest(primary, threadId, event);
+    else {
+      event.stopPropagation();
+      openPullRequestListInPanel(threadId);
+    }
+  };
   return (
     // Base UI's safe triangle gives up as soon as the pointer moves slower than 0.1px/ms or pauses
     // 40ms short of the list, even inside the cone, and a steep path to a tall list does both. The
@@ -91,18 +99,17 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
       delay={150}
       closeDelay={PULL_REQUEST_LIST_CLOSE_DELAY_MS}
       {...props}
-      // Base UI opens the list on mousedown, before the click, so a lone PR skips its handler on both.
-      {...(isLone && {
-        onMouseDown: (event: BaseUIEvent<React.MouseEvent>) => event.preventBaseUIHandler(),
-        onMouseEnter: (event: React.MouseEvent) => pressedLoneChips.delete(event.currentTarget),
-        onMouseLeave: (event: React.MouseEvent) => pressedLoneChips.delete(event.currentTarget),
-        onClick: (event: BaseUIEvent<React.MouseEvent>) => {
-          event.preventBaseUIHandler();
-          pressedLoneChips.add(event.currentTarget);
-          handle.close();
-          openPullRequest(primary, threadId, event);
-        },
-      })}
+      // Base UI toggles the list on mousedown, before the click, so the chip skips its handler on both
+      // and only the hover (and Arrow Down) open the list.
+      onMouseDown={(event: BaseUIEvent<React.MouseEvent>) => event.preventBaseUIHandler()}
+      onMouseEnter={(event: React.MouseEvent) => activatedChips.delete(event.currentTarget)}
+      onMouseLeave={(event: React.MouseEvent) => activatedChips.delete(event.currentTarget)}
+      onClick={(event: BaseUIEvent<React.MouseEvent>) => {
+        event.preventBaseUIHandler();
+        activatedChips.add(event.currentTarget);
+        handle.close();
+        activate(event);
+      }}
     >
       {label}
     </MenuPrimitive.Trigger>
@@ -159,7 +166,7 @@ export function PullRequestListMenu({ handle }: { handle: PullRequestListHandle 
       handle={handle}
       modal={false}
       onOpenChange={(next, details) => {
-        if (next && details.reason === "trigger-hover" && details.trigger && pressedLoneChips.has(details.trigger)) {
+        if (next && details.reason === "trigger-hover" && details.trigger && activatedChips.has(details.trigger)) {
           details.cancel();
           return;
         }
