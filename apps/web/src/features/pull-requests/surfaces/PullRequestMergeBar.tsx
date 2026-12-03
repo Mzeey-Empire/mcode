@@ -148,7 +148,6 @@ function FailureNotice({ detail, error, effect, mutationTransport, transport, on
   return <PullRequestMutationError error={error} onRetry={retry} onRefresh={() => void refresh()} />;
 }
 
-/** The merge bar's model from GitHub's merge state, with the in-flight merge folded in. */
 function useMergeBarModel(props: PullRequestMergeBarProps, selectedMethod: PullRequestMergeMethod | null): MergeBarModel | null {
   const { detail, capabilities, stale } = props;
   const mergeLane = useMutationLane(detail, "merge");
@@ -165,7 +164,6 @@ function useMergeBarModel(props: PullRequestMergeBarProps, selectedMethod: PullR
   });
 }
 
-/** Whether a non-merge action of the bar is in flight; the merge's own progress shows in the model. */
 function useBarBusy(detail: PullRequestDetail): boolean {
   const enableLane = useMutationLane(detail, "enableAutoMerge");
   const disableLane = useMutationLane(detail, "disableAutoMerge");
@@ -173,7 +171,6 @@ function useBarBusy(detail: PullRequestDetail): boolean {
   return enableLane.status === "submitting" || disableLane.status === "submitting" || readinessLane.status === "submitting";
 }
 
-/** The click on the bar's main button: schedule at once, otherwise arm, and merge on the confirming click. */
 function pressMain(model: MergeBarModel, arming: MergeArming, actions: BarActions): void {
   const { armed } = arming;
   if (armed) {
