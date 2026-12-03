@@ -3,7 +3,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
-import { withoutThreadChecks } from "@/features/pull-requests/checks/link-checks";
 import { sanitizeCustomBranchInput, trimTrailingBranchChars } from "@/lib/branch-name";
 import { getTransport, type Thread } from "@/transport";
 import { GitBranch } from "lucide-react";
@@ -31,14 +30,9 @@ function updateThreadToNamedBranch(threadId: string, branch: string): void {
           ...candidate,
           branch,
           checkout_state: "named" as const,
-          pull_requests: [],
         }
         : candidate,
     ),
-    prUrlsByThreadId: Object.fromEntries(
-      Object.entries(state.prUrlsByThreadId).filter(([candidateId]) => candidateId !== threadId),
-    ),
-    linkChecks: withoutThreadChecks(state.linkChecks, threadId),
   }));
 }
 

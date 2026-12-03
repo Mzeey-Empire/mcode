@@ -374,13 +374,6 @@ export function PullRequestForkDialog({
   const handleThreadCreated = useCallback(
     (thread: Thread): void => {
       completedRef.current = true;
-      const workspace = useWorkspaceStore.getState();
-      workspace.recordPullRequestLink(
-        thread.id,
-        detail.identity.number,
-        detail.url,
-        detail.state,
-      );
       if (mode === "background") {
         restorePreviousContext();
         useToastStore
@@ -397,9 +390,6 @@ export function PullRequestForkDialog({
       onOpenChange(false);
     },
     [
-      detail.identity.number,
-      detail.state,
-      detail.url,
       mode,
       onOpenChange,
       restorePreviousContext,

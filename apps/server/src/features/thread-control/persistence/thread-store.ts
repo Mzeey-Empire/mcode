@@ -5,7 +5,7 @@
 
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import { forgetThreadPullRequests, readLinks, pullRequestWatchProjection } from "../../pull-requests/links/pull-request-link-funnel.js";
+import { readLinks, pullRequestWatchProjection } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { rankPullRequests, ThreadPullRequestSchema } from "@mcode/contracts/models/thread-pull-request";
 import { PROVIDER_CATALOG } from "@mcode/contracts/providers/catalog";
 import { MessageStore } from "../../agents/conversation/persistence/message-store.js";
@@ -926,8 +926,7 @@ export class ThreadStore {
   private persistNamedCheckout(id: string, branch: string): { thread: Thread; pullRequestsChanged: boolean } | null {
     const current = this.findById(id);
     if (!current) return null;
-    const refChanged = current.branch !== branch || current.checkout_state !== "named";
-    const pullRequestsChanged = refChanged && forgetThreadPullRequests(this.db, id) !== null;
+    const pullRequestsChanged = false;
     const now = new Date().toISOString();
     const result = runChanges(this.orm.update(threads)
       .set({ branch, checkoutState: "named", headSha: null, updatedAt: now })
@@ -976,7 +975,7 @@ export class ThreadStore {
     }
 
     const now = new Date().toISOString();
-    const pullRequestsChanged = refChanged && forgetThreadPullRequests(this.db, id) !== null;
+    const pullRequestsChanged = false;
     this.orm
       .update(threads)
       .set({

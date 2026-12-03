@@ -31,6 +31,11 @@ export const FLOOR_TABLE_NAME = "mcode_schema_compatibility";
  * contain {@link floorUpsertStatement} for that migration's `when` and the step's own tag.
  */
 export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
+  "0115_pr_links_cutover": {
+    breaks: [],
+    expandedIn: "0114_pr_links_expand_settled",
+    reason: "Only builds carrying the settled-link and pending-notice rules may open the cutover database.",
+  },
   "0112_eminent_millenium_guard": {
     breaks: [],
     expandedIn: "0112_eminent_millenium_guard",
