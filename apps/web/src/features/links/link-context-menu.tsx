@@ -32,7 +32,6 @@ const ICON: Record<LinkDestination, ReactNode> = {
   system: <ExternalLink />,
 };
 
-/** One place a menu row opens a link, and the settings values whose click already goes there. */
 interface MenuDestination {
   readonly destination: LinkDestination;
   readonly label: string;
