@@ -308,7 +308,6 @@ describe("migration history integrity", () => {
       expect(readLinks(db, "empty")).toMatchObject([{ number: 10, state: "unresolved", repository: null }]);
       const links = readLinks(db, "linked");
       expect(links.map((link) => link.number).sort()).toEqual([20, 30]);
-      // Replay checkout clear, delete-all-then-insert observation, and the legacy mirror.
       db.exec(`DELETE FROM thread_pull_requests WHERE thread_id = 'linked';
         INSERT INTO thread_pull_requests (thread_id, number, state, observed_at)
         VALUES ('linked', 20, 'closed', 'later'), ('linked', 77, 'open', 'later');

@@ -16,7 +16,6 @@ const databasePathSchema = z.object({ file: z.string() });
 
 async function setup() {
   const runtime = createThreadPersistenceTestRuntime();
-  // Exercise the expand release and its guarded legacy writers before cutover.
   runtime.database.exec("DELETE FROM pull_request_link_cutover; DROP TRIGGER pr_links_ignore_legacy_insert; DROP TRIGGER pr_links_ignore_legacy_delete;");
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("PR links", "/fixture");
