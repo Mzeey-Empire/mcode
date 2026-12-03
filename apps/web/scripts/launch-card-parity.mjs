@@ -504,9 +504,10 @@ const roundedPx = (value) => Math.round(Number.parseFloat(value)) + "px";
  * Rewrites the prototype's failed card into what the built card draws instead of its primary Copy details button, and
  * drops the built card's Copy details tool, so the two trees pair up. Every other property of the button row and the
  * Details panel's tool row is still compared: Quit must look like the prototype's primary button and sit at the row's end,
- * and Open data folder must sit where the tool before it pushes it. Returns what does not hold.
+ * and Open data folder must sit where the tool before it pushes it. Returns what does not hold, and the note to print.
  */
-function takeKnownPrimaryButton(protoCard, builtCard) {
+function takeKnownPrimaryButton(state, protoCard, builtCard) {
+  if (!KNOWN_PRIMARY_STATES.has(state)) return { problems: [], note: null };
   const rows = (root) => {
     const card = root.children[0];
     const toolRow = card.children[1].children[0].children[0].children.at(-1);
@@ -516,7 +517,9 @@ function takeKnownPrimaryButton(protoCard, builtCard) {
   const built = rows(builtCard);
   const primary = proto.buttons.children.findIndex(isCopyButton);
   const copyTool = built.tools.children.findIndex(isCopyButton);
-  if (primary < 0 || copyTool < 0) return ["could not find the prototype's primary Copy details button or the built Copy details tool"];
+  if (primary < 0 || copyTool < 0) {
+    return { problems: ["could not find the prototype's primary Copy details button or the built Copy details tool"], note: null };
+  }
   const [protoPrimary] = proto.buttons.children.splice(primary, 1);
   const [builtCopy] = built.tools.children.splice(copyTool, 1);
   const [protoDetails, protoQuit] = proto.buttons.children;
@@ -527,7 +530,7 @@ function takeKnownPrimaryButton(protoCard, builtCard) {
   for (const details of [protoDetails, builtDetails]) details.style["margin-right"] = roundedPx(details.style["margin-right"]);
   protoDetails.style["margin-right"] = roundedPx(Number.parseFloat(protoDetails.style["margin-right"]) + protoPrimary.rect.w + Number.parseFloat(proto.buttons.style["column-gap"]));
   proto.tools.children[0].rect.x += builtCopy.rect.w + Number.parseFloat(built.tools.style["column-gap"]);
-  return [];
+  return { problems: [], note: "known button difference (" + KNOWN_PRIMARY_REASON + ")" };
 }
 
 function takeKnownFileNameWrap(node) {
@@ -583,8 +586,8 @@ async function compareStateCard(browser, state, viewport, theme) {
   const known = takeKnownSentenceDifference(protoCard.tree);
   const wrapped = takeKnownFileNameWrap(protoCard.tree);
   const found = [];
-  const primaryKnown = KNOWN_PRIMARY_STATES.has(state);
-  if (primaryKnown) found.push(...takeKnownPrimaryButton(protoCard.tree, builtCard.tree));
+  const primary = takeKnownPrimaryButton(state, protoCard.tree, builtCard.tree);
+  found.push(...primary.problems);
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
   }
@@ -594,7 +597,7 @@ async function compareStateCard(browser, state, viewport, theme) {
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
   for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
-  if (primaryKnown) console.log("       known button difference (" + KNOWN_PRIMARY_REASON + ")");
+  if (primary.note) console.log("       " + primary.note);
   for (const [what, protoText, builtText] of diskTexts) console.log("       known text difference (#2782 adds a disk-full cause): the prototype's " + what + " is " + JSON.stringify(protoText) + ", the built busy card's is " + JSON.stringify(builtText));
   for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
