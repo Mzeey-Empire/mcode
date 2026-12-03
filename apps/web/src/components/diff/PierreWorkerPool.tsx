@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { WorkerPoolContextProvider } from "@pierre/diffs/react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useWorkerPool, WorkerPoolContextProvider } from "@pierre/diffs/react";
 
 const PIERRE_WORKER_POOL_SIZE = 3;
 
@@ -12,9 +12,10 @@ const pierrePoolOptions = {
 };
 
 /**
- * Highlights every pierre diff below it on a shared pool of workers, so Review and
- * the pull request Code tab pay for one set of highlighter threads. jsdom and other
- * non-DOM environments have no Worker; pierre then highlights on the main thread.
+ * Highlights every pierre diff below it on one pool of workers. The pool is a singleton, so every provider
+ * mounted at once shares one set of threads, and the last one to unmount terminates them: a view that mounts its
+ * own provider pays for the threads again each time it opens. jsdom and other non-DOM environments have no
+ * Worker; pierre then highlights on the main thread.
  */
 export function PierreWorkerPool({ children }: { readonly children: ReactNode }) {
   if (typeof Worker === "undefined") return <>{children}</>;
@@ -23,4 +24,26 @@ export function PierreWorkerPool({ children }: { readonly children: ReactNode })
       {children}
     </WorkerPoolContextProvider>
   );
+}
+
+function noUnsubscribe(): void {}
+
+/**
+ * True while the pool below has not finished starting its workers. The library's CodeView draws nothing, not
+ * even file headers, until then, so a view that would otherwise sit blank can draw its own placeholder.
+ */
+function useWorkerPoolStarting(): boolean {
+  const pool = useWorkerPool();
+  // Stable per pool: React resubscribes whenever this function changes, so one built in the render body would
+  // unsubscribe and subscribe again on every render of every view that waits on the pool.
+  const subscribe = useCallback((notify: () => void) => pool?.subscribeToStatChanges(notify) ?? noUnsubscribe, [pool]);
+  return useSyncExternalStore(
+    subscribe,
+    () => pool !== undefined && !pool.isInitialized() && !pool.getStats().workersFailed,
+  );
+}
+
+/** Renders `children` only while the pool below is still starting; see {@link useWorkerPoolStarting}. */
+export function WhileWorkerPoolStarting({ children }: { readonly children: ReactNode }) {
+  return useWorkerPoolStarting() ? <>{children}</> : null;
 }

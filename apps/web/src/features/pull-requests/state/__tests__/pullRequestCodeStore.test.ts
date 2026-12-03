@@ -6,6 +6,7 @@ import {
   patchRetainedBytes,
   PULL_REQUEST_CODE_CACHE_MAX_BYTES,
   usePullRequestCodeStore,
+  type PullRequestPatchLaneState,
 } from "../pullRequestCodeStore";
 import {
   selectPullRequestCodeCore,
@@ -73,6 +74,11 @@ function patchResult(item: PullRequestFile, patch = "@@ -1 +1 @@\n-old\n+new"): 
     fetchedAt: FRESHNESS.fetchedAt,
     staleAt: FRESHNESS.staleAt,
   };
+}
+
+/** The bytes the memory limit counts: only a lane that holds its patch counts. */
+function heldBytes(lanes: readonly PullRequestPatchLaneState[]): number {
+  return lanes.reduce((bytes, lane) => (lane.status === "ready" ? bytes + lane.rawBytes : bytes), 0);
 }
 
 function fakeTransport(
@@ -290,12 +296,58 @@ describe("pullRequestCodeStore", () => {
     );
     const lane = usePullRequestCodeStore.getState().patches[patchKey];
     expect(lane?.snapshotKey).toBe(snapshotKey);
-    expect(lane?.result).toMatchObject({
-      status: "too_large",
-      patch: null,
-      parsedLineCount: null,
+    expect(lane).toMatchObject({
+      status: "ready",
+      rawBytes: 0,
+      result: { status: "too_large", patch: null, parsedLineCount: null },
     });
-    expect(lane?.rawBytes).toBe(0);
+  });
+
+  it("says why a patch read failed, and reads it again when asked", async () => {
+    const item = file(1);
+    const patch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: "remote_unavailable", message: "GitHub is unavailable" } })
+      .mockResolvedValue(patchResult(item));
+    const transport = fakeTransport({ patch });
+    activate(transport);
+    const patchKey = getPullRequestPatchKey("VIEWER_1", IDENTITY, BASE_OID, HEAD_OID, item.locator);
+
+    await usePullRequestCodeStore.getState().ensurePatch(item, transport);
+    expect(usePullRequestCodeStore.getState().patches[patchKey]).toMatchObject({
+      status: "error",
+      error: { message: "GitHub is unavailable" },
+    });
+
+    await usePullRequestCodeStore.getState().ensurePatch(item, transport);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(usePullRequestCodeStore.getState().patches[patchKey]?.status).toBe("ready");
+  });
+
+  it("leaves a patch read that a comparison switch cancelled idle, not loading and not failed", async () => {
+    const item = file(1);
+    const patch = vi.fn().mockReturnValue(new Promise(() => {}));
+    const transport = fakeTransport({
+      patch,
+      files: vi.fn().mockResolvedValue(filesResult([item])),
+    });
+    activate(transport);
+    const patchKey = getPullRequestPatchKey("VIEWER_1", IDENTITY, BASE_OID, HEAD_OID, item.locator);
+    void usePullRequestCodeStore.getState().ensurePatch(item, transport);
+    expect(usePullRequestCodeStore.getState().patches[patchKey]?.status).toBe("loading");
+
+    usePullRequestCodeStore.getState().activateSnapshot(
+      {
+        viewerNodeId: "VIEWER_1",
+        identity: IDENTITY,
+        baseOid: "c".repeat(40),
+        headOid: "d".repeat(40),
+        commitOid: "d".repeat(40),
+      },
+      transport,
+    );
+
+    expect(usePullRequestCodeStore.getState().patches[patchKey]).toMatchObject({ status: "idle" });
   });
 
   it("keeps patch text within the 16 MiB LRU and evicts the oldest patch", async () => {
@@ -314,10 +366,31 @@ describe("pullRequestCodeStore", () => {
     }
 
     const { patches } = usePullRequestCodeStore.getState();
-    const total = Object.values(patches).reduce((bytes, lane) => bytes + lane.rawBytes, 0);
-    expect(total).toBeLessThanOrEqual(16 * 1024 * 1024);
-    expect(patches[keyOf(1)]).toBeUndefined();
+    expect(heldBytes(Object.values(patches))).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(patches[keyOf(1)]?.status).toBe("evicted");
     expect(patches[keyOf(12)]?.status).toBe("ready");
+  });
+
+  it("loads an evicted patch again when its file asks for it", async () => {
+    const bigPatch = `@@ -1,1500 +1,1500 @@\n${Array.from({ length: 1500 }, () => `+${"x".repeat(1_000)}`).join("\n")}`;
+    const patch = vi.fn().mockImplementation(async (request) => {
+      const index = Number(request.locator.split("_")[1]);
+      return patchResult(file(index), bigPatch);
+    });
+    const transport = fakeTransport({ patch });
+    activate(transport);
+    const keyOf = (index: number) =>
+      getPullRequestPatchKey("VIEWER_1", IDENTITY, BASE_OID, HEAD_OID, file(index).locator);
+    for (let index = 1; index <= 12; index += 1) {
+      await usePullRequestCodeStore.getState().ensurePatch(file(index), transport);
+    }
+    expect(usePullRequestCodeStore.getState().patches[keyOf(1)]?.status).toBe("evicted");
+    const requestsBefore = patch.mock.calls.length;
+
+    await usePullRequestCodeStore.getState().ensurePatch(file(1), transport);
+
+    expect(patch).toHaveBeenCalledTimes(requestsBefore + 1);
+    expect(usePullRequestCodeStore.getState().patches[keyOf(1)]?.status).toBe("ready");
   });
 
   it("counts the parsed diff a loaded patch brings, so a large pull request keeps fewer patches than its text alone would allow", async () => {
@@ -337,11 +410,13 @@ describe("pullRequestCodeStore", () => {
     }
 
     const lanes = Object.values(usePullRequestCodeStore.getState().patches);
-    const rawBytes = lanes.reduce((bytes, lane) => bytes + lane.rawBytes, 0);
-    const retainedBytes = lanes.reduce((bytes, lane) => bytes + patchRetainedBytes(lane.rawBytes), 0);
+    const held = lanes.filter((lane) => lane.status === "ready");
+    const rawBytes = heldBytes(lanes);
+    const retainedBytes = held.reduce((bytes, lane) => bytes + patchRetainedBytes(lane.rawBytes), 0);
     expect(rawBytes).toBeLessThan(PULL_REQUEST_CODE_CACHE_MAX_BYTES);
     expect(retainedBytes).toBeLessThanOrEqual(PULL_REQUEST_CODE_CACHE_MAX_BYTES);
-    expect(lanes.length).toBeLessThan(fileCount / 2);
+    expect(held.length).toBeLessThan(fileCount / 2);
+    expect(lanes.filter((lane) => lane.status === "evicted").length).toBe(fileCount - held.length);
     expect(lanes.some((lane) => lane.path === file(fileCount).path && lane.status === "ready")).toBe(true);
   });
 

@@ -7,9 +7,9 @@ import type {
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { CodeView, type CodeViewHandle, type CodeViewReactOptions } from "@pierre/diffs/react";
 import { MessageSquare } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
-import { PierreWorkerPool } from "@/components/diff/PierreWorkerPool";
+import { PierreWorkerPool, WhileWorkerPoolStarting } from "@/components/diff/PierreWorkerPool";
 import { DIFF_UNSAFE_CSS, labelExpandButtons } from "@/components/diff/pierre-code-view-shared";
 import { Button } from "@/components/ui/button";
 import { usePullRequestCodeItems } from "@/features/pull-requests/hooks/usePullRequestCodeItems";
@@ -19,8 +19,10 @@ import {
 } from "@/features/pull-requests/hooks/usePullRequestDiffReveal";
 import {
   originalLineOf,
+  pullRequestPatchLoadingNotice,
   suggestionTargetLines,
   type PullRequestCodeAnnotation,
+  type PullRequestCodeItem,
   type PullRequestCodeNotice,
   type PullRequestDiffConversation,
 } from "@/features/pull-requests/lib/pull-request-code-items";
@@ -144,6 +146,51 @@ function PatchNotice({
   );
 }
 
+/** The most files the placeholder lists; the library draws them all once its workers are up. */
+const PENDING_FILE_LIMIT = 50;
+
+/**
+ * The note under an open file while the library cannot draw it. A patch that is idle, loading or already read
+ * has no code to show yet, because the workers that draw it are not up, so each says it is loading. Any other
+ * note is a settled answer the library draws the same way later.
+ */
+function pendingFileNotice(item: PullRequestCodeItem): PullRequestCodeNotice | null {
+  if (item.type !== "diff" || item.collapsed) return null;
+  const notice = item.annotations?.find((annotation) => annotation.lineNumber === 0)?.metadata?.notice ?? null;
+  if (notice && notice.state !== "idle" && notice.state !== "loading") return notice;
+  return pullRequestPatchLoadingNotice(item.id);
+}
+
+/**
+ * What the pane draws while the library cannot: each file's header, and under an open file the note that says
+ * where its patch stands. The library draws nothing until its workers are up, which on a large pull request is
+ * seconds of blank pane under a header that already counts the files. The open file's patch can be read before
+ * then, so a file with no note is not a file with nothing to wait for.
+ */
+function PullRequestDiffPending({
+  items,
+  renderHeader,
+  onReloadPatch,
+}: {
+  items: readonly PullRequestCodeItem[];
+  renderHeader: (path: string, expanded: boolean) => ReactNode;
+  onReloadPatch: (path: string) => void;
+}) {
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-background">
+      {items.slice(0, PENDING_FILE_LIMIT).map((item) => {
+        const notice = pendingFileNotice(item);
+        return (
+          <div key={item.id}>
+            {renderHeader(item.id, item.type === "diff" && !item.collapsed)}
+            {notice ? <PatchNotice notice={notice} onReloadPatch={onReloadPatch} /> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function EmptyDiff() {
   return (
     <div className="px-4 py-12 text-center">
@@ -254,7 +301,6 @@ export function PullRequestDiffViewport({
     reviewThreads: commitMode ? NO_REVIEW_THREADS : allReviewThreads,
     commitMode,
     identityKey,
-    activeSnapshotKey,
     activeEntry,
     entryMatches,
     expandedPaths,
@@ -269,7 +315,6 @@ export function PullRequestDiffViewport({
     expandedPaths,
     items: built.items,
     patchLanes: built.patchLanes,
-    evictedPatchPaths: built.evictedPatchPaths,
     handleRef,
     containerRef: scrollerRef,
     onTargetSettled,
@@ -299,15 +344,13 @@ export function PullRequestDiffViewport({
     [expandedPaths, filesByPath, onActivePathChange, transport],
   );
 
-  const { forgetEvictedPatch } = built;
   const reloadPatch = useCallback(
     (path: string): void => {
       const file = filesByPath.get(path);
       if (!file) return;
-      forgetEvictedPatch(path);
       void usePullRequestCodeStore.getState().ensurePatch(file, transport);
     },
-    [filesByPath, forgetEvictedPatch, transport],
+    [filesByPath, transport],
   );
 
   const changeViewed = useCallback(
@@ -386,6 +429,26 @@ export function PullRequestDiffViewport({
     [commitMode, effectiveMode, shikiTheme],
   );
 
+  const renderFileHeader = (path: string, expanded: boolean): ReactNode => {
+    const file = filesByPath.get(path);
+    if (!file) return null;
+    return (
+      <PullRequestFileHeader
+        file={file}
+        expanded={expanded}
+        active={file.path === activePath}
+        conversationCount={built.conversationCounts.get(file.path) ?? 0}
+        viewed={Boolean(viewedPaths[file.path])}
+        viewedPending={threadContext.expected === null || Boolean(viewedPending[file.path])}
+        viewedError={viewedErrors[file.path]}
+        onToggle={toggleFile}
+        onViewedChange={changeViewed}
+        comparisonKey={entryMatches ? activeSnapshotKey : null}
+        onShown={onFileShown}
+      />
+    );
+  };
+
   const renderConversation = (conversation: PullRequestDiffConversation, fileDiff: FileDiffMetadata | undefined) => (
     <PullRequestInlineThread
       conversation={conversation}
@@ -408,71 +471,58 @@ export function PullRequestDiffViewport({
         <EmptyDiff />
       ) : (
         <PierreWorkerPool>
-          <CodeView
-            ref={handleRef}
-            containerRef={scrollerRef}
-            items={built.items}
-            options={options}
-            className="min-h-0 flex-1 overflow-y-auto"
-            renderCustomHeader={(item) => {
-              const file = filesByPath.get(item.id);
-              if (!file) return null;
-              return (
-                <PullRequestFileHeader
-                  file={file}
-                  expanded={!item.collapsed}
-                  active={file.path === activePath}
-                  conversationCount={built.conversationCounts.get(file.path) ?? 0}
-                  viewed={Boolean(viewedPaths[file.path])}
-                  viewedPending={threadContext.expected === null || Boolean(viewedPending[file.path])}
-                  viewedError={viewedErrors[file.path]}
-                  onToggle={toggleFile}
-                  onViewedChange={changeViewed}
-                  comparisonKey={entryMatches ? activeSnapshotKey : null}
-                  onShown={onFileShown}
-                />
-              );
-            }}
-            renderAnnotation={(annotation, item) => {
-              const meta = annotation.metadata;
-              const fileDiff = item.type === "diff" ? item.fileDiff : undefined;
-              return (
-                <>
-                  {meta?.notice ? <PatchNotice notice={meta.notice} onReloadPatch={reloadPatch} /> : null}
-                  {meta?.conversation ? renderConversation(meta.conversation, fileDiff) : null}
-                </>
-              );
-            }}
-            renderGutterUtility={
-              commitMode
-                ? undefined
-                : (getHoveredLine, item) => (
-                    <button
-                      type="button"
-                      aria-label={`Add comment on line in ${item.id}`}
-                      className="relative z-(--layer-sticky) flex h-5 w-5 items-center justify-center rounded-md bg-ink text-background transition-colors hover:bg-ink/90"
-                      // The library's line-number span overlaps the utility slot, and a press on it would start a line selection.
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onClick={() => createDraft(item.id, getHoveredLine() as HoveredLine)}
-                    >
-                      +
-                    </button>
-                  )
-            }
-            renderCodeViewFooter={() =>
-              built.orphans.length > 0 ? (
-                <div className="space-y-2 py-2">
-                  {built.orphans.map((conversation) => (
-                    <section key={conversation.path} aria-label={`Outdated conversations on ${conversation.path}`}>
-                      <p className="px-3 font-mono text-caption text-muted">{conversation.path}</p>
-                      {renderConversation(conversation, undefined)}
-                    </section>
-                  ))}
-                </div>
-              ) : null
-            }
-          />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <CodeView
+              ref={handleRef}
+              containerRef={scrollerRef}
+              items={built.items}
+              options={options}
+              className="min-h-0 flex-1 overflow-y-auto"
+              renderCustomHeader={(item) => renderFileHeader(item.id, !item.collapsed)}
+              renderAnnotation={(annotation, item) => {
+                const meta = annotation.metadata;
+                const fileDiff = item.type === "diff" ? item.fileDiff : undefined;
+                return (
+                  <>
+                    {meta?.notice ? <PatchNotice notice={meta.notice} onReloadPatch={reloadPatch} /> : null}
+                    {meta?.conversation ? renderConversation(meta.conversation, fileDiff) : null}
+                  </>
+                );
+              }}
+              renderGutterUtility={
+                commitMode
+                  ? undefined
+                  : (getHoveredLine, item) => (
+                      <button
+                        type="button"
+                        aria-label={`Add comment on line in ${item.id}`}
+                        className="relative z-(--layer-sticky) flex h-5 w-5 items-center justify-center rounded-md bg-ink text-background transition-colors hover:bg-ink/90"
+                        // The library's line-number span overlaps the utility slot, and a press on it would start a line selection.
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={() => createDraft(item.id, getHoveredLine() as HoveredLine)}
+                      >
+                        +
+                      </button>
+                    )
+              }
+              renderCodeViewFooter={() =>
+                built.orphans.length > 0 ? (
+                  <div className="space-y-2 py-2">
+                    {built.orphans.map((conversation) => (
+                      <section key={conversation.path} aria-label={`Outdated conversations on ${conversation.path}`}>
+                        <p className="px-3 font-mono text-caption text-muted">{conversation.path}</p>
+                        {renderConversation(conversation, undefined)}
+                      </section>
+                    ))}
+                  </div>
+                ) : null
+              }
+            />
+            <WhileWorkerPoolStarting>
+              <PullRequestDiffPending items={built.items} renderHeader={renderFileHeader} onReloadPatch={reloadPatch} />
+            </WhileWorkerPoolStarting>
+          </div>
         </PierreWorkerPool>
       )}
     </section>

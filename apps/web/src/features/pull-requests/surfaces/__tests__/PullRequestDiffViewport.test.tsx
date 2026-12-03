@@ -197,9 +197,7 @@ function seed({ files, loaded = [], open = [], sinceReview = false, base = baseO
             path: target.path,
             blobOid: target.blobOid,
             status: "ready" as const,
-            operationId: null,
             generation: 1,
-            error: null,
             result: patchSuccess(target, base, PATCH),
             rawBytes: PATCH.length,
             lastAccessedAt: 1,
@@ -329,9 +327,7 @@ describe("PullRequestDiffViewport", () => {
             path: fileA.path,
             blobOid: fileA.blobOid,
             status: "ready",
-            operationId: null,
             generation: 1,
-            error: null,
             result: patchSuccess(fileA, baseOid, PATCH),
             rawBytes: PATCH.length,
             lastAccessedAt: 1,
@@ -359,11 +355,8 @@ describe("PullRequestDiffViewport", () => {
             path: fileA.path,
             blobOid: fileA.blobOid,
             status: "error",
-            operationId: null,
             generation: 1,
             error: { code: "remote_unavailable", message: "GitHub timed out" },
-            result: null,
-            rawBytes: 0,
             lastAccessedAt: 1,
           },
         },
@@ -379,13 +372,24 @@ describe("PullRequestDiffViewport", () => {
     });
 
     it("offers to load again a patch the memory limit unloaded", async () => {
-      seed({ files: [fileA], open: ["src/a.ts"], loaded: ["src/a.ts"] });
+      const { snapshotKey, patchKeys } = seed({ files: [fileA], open: ["src/a.ts"], loaded: ["src/a.ts"] });
       renderViewport();
       expect(codeView.items[0]!.fileDiff.hunks).toHaveLength(1);
 
       act(() => {
         usePullRequestCodeStore.setState((state) => ({
-          patches: {},
+          patches: {
+            [patchKeys[0]!]: {
+              patchKey: patchKeys[0]!,
+              snapshotKey,
+              locator: fileA.locator,
+              path: fileA.path,
+              blobOid: fileA.blobOid,
+              status: "evicted",
+              generation: 1,
+              lastAccessedAt: 1,
+            },
+          },
           patchPresentationRevision: state.patchPresentationRevision + 1,
         }));
       });
@@ -393,8 +397,8 @@ describe("PullRequestDiffViewport", () => {
       ensurePatch.mockClear();
       await userEvent.click(screen.getByRole("button", { name: "Load patch again" }));
 
+      // The store's own ensurePatch takes the evicted lane to loading, which the store tests cover.
       expect(ensurePatch).toHaveBeenCalledWith(fileA, undefined);
-      expect(screen.queryByText("Patch unloaded to stay within the review memory limit.")).not.toBeInTheDocument();
     });
   });
 

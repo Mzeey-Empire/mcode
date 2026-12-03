@@ -124,7 +124,9 @@ function ComparisonList({
   onPickSinceReview: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const sinceReview = usePullRequestCommitsStore((state) => state.sinceReview.baseline);
+  const sinceReview = usePullRequestCommitsStore((state) =>
+    state.sinceReview.status === "available" ? state.sinceReview.baseline : null,
+  );
   const commits = usePullRequestCommitsStore((state) => state.commits);
   const status = usePullRequestCommitsStore((state) => state.status);
   const error = usePullRequestCommitsStore((state) => state.error);

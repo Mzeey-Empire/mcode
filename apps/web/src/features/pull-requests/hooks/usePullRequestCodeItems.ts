@@ -1,12 +1,14 @@
 import type { PullRequestFile, PullRequestReviewThread } from "@mcode/contracts/pull-requests";
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import {
   buildOrphanConversations,
   buildPullRequestCodeItem,
   buildPullRequestFilePatch,
+  failedPatchMessage,
   pullRequestCodeItemSignature,
   pullRequestPatchState,
+  readyPatchResult,
   type PullRequestCodeItem,
   type PullRequestDiffConversation,
   type PullRequestDiffDraftLike,
@@ -47,12 +49,12 @@ function ownsPath(file: PullRequestFile, path: string): boolean {
   return path === file.path || (file.previousPath !== null && path === file.previousPath);
 }
 
-/** The store key of each file's patch, or null while the active snapshot is not the comparison on screen. */
+/** Each file's patch lane, or null while it has none or the active snapshot is not the comparison on screen. */
 function usePatchLanes(
   files: readonly PullRequestFile[],
   activeEntry: PullRequestCodeEntry | null,
   entryMatches: boolean,
-): { patchKeys: (string | null)[]; patchLanes: PatchLane[] } {
+): PatchLane[] {
   const patchKeys = useMemo(() => {
     if (!entryMatches || !activeEntry) return files.map(() => null);
     return files.map((file) =>
@@ -73,11 +75,10 @@ function usePatchLanes(
     () => ({ revision, patches: usePullRequestCodeStore.getState().patches }),
     [revision],
   );
-  const patchLanes = useMemo(
+  return useMemo(
     () => patchKeys.map((key) => (key ? (snapshot.patches[key] ?? null) : null)),
     [patchKeys, snapshot],
   );
-  return { patchKeys, patchLanes };
 }
 
 /** The local drafts of this pull request, in the shape the placement code reads. Typing in a draft does not change them. */
@@ -101,59 +102,6 @@ function useDraftLikes(commitMode: boolean, draftIdentityKey: string): PullReque
   }, [commitMode, draftIdentityKey, placement]);
 }
 
-interface EvictionInput {
-  files: readonly PullRequestFile[];
-  patchKeys: readonly (string | null)[];
-  patchLanes: readonly PatchLane[];
-  expandedPaths: Readonly<Record<string, true>>;
-  seen: Set<string>;
-}
-
-function nextEvictedPaths(current: ReadonlySet<string>, input: EvictionInput): ReadonlySet<string> {
-  const next = new Set(current);
-  input.files.forEach((file, index) => {
-    const key = input.patchKeys[index];
-    const lane = input.patchLanes[index];
-    if (!key) return;
-    if (lane?.status === "ready") {
-      input.seen.add(key);
-      next.delete(file.path);
-    } else if (lane === null && input.expandedPaths[file.path] && input.seen.has(key)) {
-      next.add(file.path);
-    }
-  });
-  return next.size === current.size && [...next].every((path) => current.has(path)) ? current : next;
-}
-
-/** Files whose patch was loaded and then dropped by the memory limit, so the file can offer to load it again. */
-function useEvictedPatchPaths(
-  input: Omit<EvictionInput, "seen">,
-  snapshotKey: string | null,
-): { evictedPatchPaths: ReadonlySet<string>; forgetEvictedPatch: (path: string) => void } {
-  const [evictedPatchPaths, setEvicted] = useState<ReadonlySet<string>>(new Set());
-  const seenPatchKeys = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- A pull request snapshot change resets patch-resource state before the new items render.
-    setEvicted(new Set());
-    seenPatchKeys.current.clear();
-  }, [snapshotKey]);
-  const { files, patchKeys, patchLanes, expandedPaths } = input;
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Patch eviction from the shared cache must synchronize the file's note.
-    setEvicted((current) =>
-      nextEvictedPaths(current, { files, patchKeys, patchLanes, expandedPaths, seen: seenPatchKeys.current }),
-    );
-  }, [expandedPaths, files, patchKeys, patchLanes]);
-  const forgetEvictedPatch = useCallback((path: string) => {
-    setEvicted((current) => {
-      const next = new Set(current);
-      next.delete(path);
-      return next;
-    });
-  }, []);
-  return { evictedPatchPaths, forgetEvictedPatch };
-}
-
 interface ItemVersion {
   sig: string;
   version: number;
@@ -175,7 +123,7 @@ function readableFileDiff(
   scope: string,
   cache: FileDiffCache,
 ): FileDiffMetadata | null {
-  const result = lane?.result;
+  const result = readyPatchResult(lane);
   if (!expanded || result?.ok !== true) return null;
   if (result.status !== "available" && result.status !== "generated") return null;
   return cache.get(scope, file.path, buildPullRequestFilePatch(file, result.patch)) ?? null;
@@ -185,7 +133,6 @@ interface BuildInput {
   files: readonly PullRequestFile[];
   expandedPaths: Readonly<Record<string, true>>;
   patchLanes: readonly PatchLane[];
-  evictedPatchPaths: ReadonlySet<string>;
   reviewThreads: readonly PullRequestReviewThread[];
   draftLikes: readonly PullRequestDiffDraftLike[];
   snapshotScope: string;
@@ -209,9 +156,9 @@ function buildItems(input: BuildInput, cache: FileDiffCache, versions: Map<strin
       {
         file,
         expanded,
-        patchState: pullRequestPatchState(file, lane, input.evictedPatchPaths.has(file.path)),
-        patchResult: lane?.result ?? null,
-        errorMessage: lane?.error?.message ?? null,
+        patchState: pullRequestPatchState(file, lane),
+        patchResult: readyPatchResult(lane),
+        errorMessage: failedPatchMessage(lane),
         threads,
         drafts,
       },
@@ -234,7 +181,6 @@ export interface PullRequestCodeItemsInput {
   /** A single commit or a net range holds no threads and no drafts. */
   commitMode: boolean;
   identityKey: string;
-  activeSnapshotKey: string | null;
   activeEntry: PullRequestCodeEntry | null;
   entryMatches: boolean;
   expandedPaths: Readonly<Record<string, true>>;
@@ -250,8 +196,6 @@ export interface PullRequestCodeItems {
   /** Conversations on files that are no longer in the comparison. */
   orphans: PullRequestDiffConversation[];
   patchLanes: readonly PatchLane[];
-  evictedPatchPaths: ReadonlySet<string>;
-  forgetEvictedPatch: (path: string) => void;
   /** The identity local drafts of this pull request are stored under. */
   draftIdentityKey: string;
   /** No file and no conversation to draw. */
@@ -264,14 +208,10 @@ export interface PullRequestCodeItems {
  * draft do not make the library redraw every file.
  */
 export function usePullRequestCodeItems(input: PullRequestCodeItemsInput): PullRequestCodeItems {
-  const { files, reviewThreads, commitMode, activeEntry, activeSnapshotKey, expandedPaths, snapshotScope } = input;
+  const { files, reviewThreads, commitMode, activeEntry, expandedPaths, snapshotScope } = input;
   const draftIdentityKey = activeEntry?.identityKey ?? input.identityKey;
-  const { patchKeys, patchLanes } = usePatchLanes(files, activeEntry, input.entryMatches);
+  const patchLanes = usePatchLanes(files, activeEntry, input.entryMatches);
   const draftLikes = useDraftLikes(commitMode, draftIdentityKey);
-  const { evictedPatchPaths, forgetEvictedPatch } = useEvictedPatchPaths(
-    { files, patchKeys, patchLanes, expandedPaths },
-    activeSnapshotKey,
-  );
   // The library's virtualizer commits the object it prepared its layout from, so a diff has to keep its identity
   // while its patch is unchanged.
   const diffCache = useRef(new FileDiffCache()).current;
@@ -279,12 +219,12 @@ export function usePullRequestCodeItems(input: PullRequestCodeItemsInput): PullR
   const built = useMemo(
     () =>
       buildItems(
-        { files, expandedPaths, patchLanes, evictedPatchPaths, reviewThreads, draftLikes, snapshotScope },
+        { files, expandedPaths, patchLanes, reviewThreads, draftLikes, snapshotScope },
         diffCache,
         versions,
       ),
-    [diffCache, draftLikes, evictedPatchPaths, expandedPaths, files, patchLanes, reviewThreads, snapshotScope, versions],
+    [diffCache, draftLikes, expandedPaths, files, patchLanes, reviewThreads, snapshotScope, versions],
   );
   const isEmpty = files.length === 0 && built.orphans.length === 0;
-  return { ...built, patchLanes, evictedPatchPaths, forgetEvictedPatch, draftIdentityKey, isEmpty };
+  return { ...built, patchLanes, draftIdentityKey, isEmpty };
 }

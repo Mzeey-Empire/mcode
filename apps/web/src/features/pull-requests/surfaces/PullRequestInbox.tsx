@@ -786,7 +786,7 @@ export function PullRequestInbox({
   return (
     <div className={inboxSurfaceClassName(spacious)}>
       <PullRequestInboxHeading
-        viewerLogin={viewer?.login}
+        viewerLogin={viewer.status === "ready" ? viewer.viewer.login : undefined}
         
       />
       <div
