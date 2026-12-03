@@ -290,7 +290,6 @@ function writeTransactionFailure(error: unknown, progress: WriteTransactionProgr
   if (!progress.began) return busyRefusalFor(error, databasePath) ?? error;
   const diskFull = diskFullRefusalFor(error, databasePath);
   if (diskFull && rolledBack) {
-    // The failed transaction is gone, so only this attempt's redundant copy can be removed.
     if (progress.backupPath) NodeFS.rmSync(progress.backupPath);
     return diskFull;
   }

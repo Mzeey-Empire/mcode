@@ -61,8 +61,7 @@ describe("database migration recovery", () => {
       vi.stubEnv("MCODE_DEV_DISK_SPACE_FILE", spaceFile);
     }
     if (stage === "copy") {
-      // VACUUM's output cannot be limited with the source's max_page_count. Inject the
-      // real SQLite failure at that boundary and leave a partial file to prove cleanup.
+      // VACUUM INTO writes a separate database, so the source's max_page_count cannot force its output to fill.
       const limited = new Database(":memory:");
       limited.run("PRAGMA max_page_count = 1");
       let full: unknown;
