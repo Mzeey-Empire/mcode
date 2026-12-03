@@ -1,4 +1,5 @@
 import { CanonicalAgentStore } from "./canonical-agent-store.js";
+import { assertPullRequestWakeAdmission } from "../../pull-requests/status/pull-request-wake-store.js";
 import { endingOutcome } from "./canonical-parent-turn-lifecycle.js";
 import { PlanImplementStore } from "../planning/persistence/plan-implement-store.js";
 import { PlanCommentStore } from "../planning/persistence/plan-comment-store.js";
@@ -68,6 +69,7 @@ export type ParentUserMessageWrite =
       origin?: CreateMessageArgument[11];
       selectedTextComments?: CreateMessageArgument[13];
       systemNotice?: CreateMessageArgument[14];
+      pullRequestWake?: CreateMessageArgument[15];
     };
 
 /** Project prepared user-message data on the transaction's SQLite connection. */
@@ -95,6 +97,7 @@ export function projectParentUserMessage(messages: MessageRepo, threadId: string
     userMessage.messageId,
     userMessage.selectedTextComments,
     userMessage.systemNotice,
+    userMessage.pullRequestWake,
   );
 }
 
@@ -296,6 +299,9 @@ export class CanonicalParentTurnWrite {
     return this.canonical.startParentTurn({
       ...input,
       projectUserMessage: () => {
+        if (input.userMessage.kind === "create" && input.userMessage.pullRequestWake) {
+          assertPullRequestWakeAdmission(this.db, input.thread.id, input.userMessage.messageId ?? "", input.userMessage.pullRequestWake);
+        }
         // Claimed before the insert: a second window's copy carries the same replacement id and
         // would otherwise fail on the messages primary key instead of reporting the closed resend.
         this.claimSteerResend(input.resendOfSteerId, input.userMessage.messageId);

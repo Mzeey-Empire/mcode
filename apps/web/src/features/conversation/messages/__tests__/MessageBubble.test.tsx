@@ -39,6 +39,12 @@ vi.mock("@/transport", async (importOriginal) => ({
   getTransport: () => mockTransport,
 }));
 
+const openUrlInPreview = vi.hoisted(() => vi.fn());
+vi.mock("@/features/preview/navigation/open-url-in-preview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/preview/navigation/open-url-in-preview")>()),
+  openUrlInPreview,
+}));
+
 // Mock MarkdownContent to detect when it's used
 vi.mock("@/components/chat/MarkdownContent", () => ({
   __esModule: true,
@@ -315,6 +321,32 @@ describe("MessageBubble copy", () => {
 });
 
 describe("MessageBubble user messages", () => {
+  it.each([
+    ["checks-passed", "Checks passed on #412"], ["changes-requested", "Changes requested on #412"],
+    ["review", "New review on #412"], ["comment", "New comment on #412"],
+    ["conflicted", "#412 has conflicts"], ["closed", "#412 closed"],
+    ["watch-ended", "Stopped watching #412: checks stalled"], ["checks-failed", "lint and build failed on #412"],
+  ] as const)("renders the %s timeline note without exposing its prompt", (changeKind, text) => {
+    const view = render(<MessageBubble message={createMockMessage({ role: "user", content: "private provider prompt",
+      systemNotice: { kind: "delegated-task", presentation: "timeline" },
+      pullRequestWake: [{ number: 412, repository: "o/r", watchInstance: "instance", changeKind,
+        failedCheckCount: 2, failedCheckNames: ["lint", "build"], endReason: changeKind === "watch-ended" ? "checks-stalled" : null }],
+    })} />);
+    expect(view.getByRole("note")).toHaveTextContent(text);
+    expect(view.getByRole("link", { name: "#412" })).toBeVisible();
+    expect(view.queryByText("private provider prompt")).toBeNull();
+    expect(view.queryByText("Prompt")).toBeNull();
+  });
+  it("opens a wake note's pull request by the click rule, in the in-app Browser on Ctrl+click", () => {
+    openUrlInPreview.mockClear();
+    const view = render(<MessageBubble message={createMockMessage({ role: "user", thread_id: "thread-1", content: "prompt",
+      systemNotice: { kind: "delegated-task", presentation: "timeline" },
+      pullRequestWake: [{ number: 412, repository: "o/r", watchInstance: "instance", changeKind: "review",
+        failedCheckCount: 0, failedCheckNames: [], endReason: null }],
+    })} />);
+    fireEvent.click(view.getByRole("link", { name: "#412" }), { ctrlKey: true });
+    expect(openUrlInPreview).toHaveBeenCalledWith({ url: "https://github.com/o/r/pull/412", threadId: "thread-1" });
+  });
   it.each([false, true])("hides the wake prompt with PR evidence (mixed: %s)", (mixed) => {
     const message = createMockMessage({
       role: "user", content: "private wake prompt",
@@ -325,7 +357,8 @@ describe("MessageBubble user messages", () => {
         failedCheckCount: 19, failedCheckNames: ["lint"], endReason: null }],
     });
     const view = render(<MessageBubble message={message} />);
-    expect(view.getByText("19 checks failed on #412")).toBeVisible();
+    expect(view.getAllByRole("note").at(-1)).toHaveTextContent("Error: 19 checks failed on #412");
+    expect(view.getByRole("link", { name: "#412" })).toHaveAttribute("href", "https://github.com/o/r/pull/412");
     expect(view.queryByText("Prompt")).toBeNull();
     expect(view.queryByText("private wake prompt")).toBeNull();
     if (mixed) expect(view.getByText("Implementation")).toBeVisible();

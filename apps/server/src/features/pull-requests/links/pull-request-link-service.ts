@@ -22,14 +22,16 @@ export class PullRequestLinkService {
     @inject(PullRequestWatchService, { isOptional: true }) private readonly watches?: PullRequestWatchService,
   ) {}
 
-  /** User watch entry point; agent exposure remains gated until wake delivery ships. */
+  /** Watch calls refuse delegated children even when a tool name is called directly. */
   watch(threadId: string, input: { url: string } | { number: number }, until: "checks" | "merged" = "checks") {
+    if (this.threads.findById(threadId)?.delegation_coordinator_thread_id) throw new Error("Delegated children cannot watch pull requests");
     if (!this.watches) throw new Error("PR watch service is unavailable");
     return this.watches.watch(threadId, input, until);
   }
 
   /** Cancel a watch or any completed instance's undelivered terminal notice. */
   unwatch(threadId: string, input: { url: string } | { number: number }) {
+    if (this.threads.findById(threadId)?.delegation_coordinator_thread_id) throw new Error("Delegated children cannot watch pull requests");
     if (!this.watches) throw new Error("PR watch service is unavailable");
     return this.watches.unwatch(threadId, input);
   }

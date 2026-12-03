@@ -145,6 +145,7 @@ export type SendMessageCommand = Omit<SendMessageInput, "permissionMode" | "prov
   delegationWake?: boolean;
   /** Server-only timeline attribution for an admitted user-role message. */
   systemNotice?: SystemNoticeMetadata;
+  pullRequestWake?: import("@mcode/contracts/models/message").PullRequestWake;
 };
 
 /** Excludes provider-started turns and coordinator wakes. */
@@ -1004,6 +1005,7 @@ export class TurnAdmissionDispatchCoordinator {
           origin: this.messageOrigin(command),
           selectedTextComments: command.selectedTextComments,
           systemNotice: this.systemNotice(command),
+          pullRequestWake: command.pullRequestWake,
         };
     return {
       thread: {
