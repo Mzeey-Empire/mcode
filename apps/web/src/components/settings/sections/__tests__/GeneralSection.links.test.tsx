@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -24,6 +25,8 @@ const trigger = (kind: "pullRequest" | "web", click: "click" | "modifiedClick") 
 async function optionsOf(kind: "pullRequest" | "web", click: "click" | "modifiedClick"): Promise<string[]> {
   fireEvent.click(trigger(kind, click));
   const list = await screen.findByRole("listbox");
+  expect(screen.queryByPlaceholderText("Search places")).not.toBeInTheDocument();
+  expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   return within(list).getAllByRole("option").map((option) => option.textContent ?? "");
 }
 
@@ -78,7 +81,7 @@ describe("the Links settings on the desktop app", () => {
     render(<GeneralSection />);
     await optionsOf(kind, click);
 
-    fireEvent.click(screen.getByRole("option", { name: choice }));
+    await userEvent.click(screen.getByRole("option", { name: choice }));
 
     expect(update).toHaveBeenCalledWith(patch);
     expect(update).toHaveBeenCalledTimes(1);
@@ -117,7 +120,7 @@ describe("the Links settings in the web app", () => {
     render(<GeneralSection />);
     await optionsOf("pullRequest", "click");
 
-    fireEvent.click(screen.getByRole("option", { name: "New tab" }));
+    await userEvent.click(screen.getByRole("option", { name: "New tab" }));
 
     expect(update).toHaveBeenCalledWith({ links: { pullRequest: { click: "browser" } } });
   });
