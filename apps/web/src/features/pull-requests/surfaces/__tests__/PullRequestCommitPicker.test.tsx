@@ -43,7 +43,7 @@ async function renderPicker(selectedOid: string | null = null) {
     await usePullRequestCommitsStore.getState().loadMore();
   });
   const onSelect = vi.fn();
-  render(<PullRequestCommitPicker selectedOid={selectedOid} changedFiles={5} onSelect={onSelect} />);
+  render(<PullRequestCommitPicker selectedOid={selectedOid} onSelect={onSelect} />);
   return { onSelect };
 }
 
@@ -62,8 +62,7 @@ describe("PullRequestCommitPicker", () => {
     await userEvent.click(trigger);
 
     const options = await screen.findAllByRole("option");
-    expect(options[0]).toHaveTextContent("All commits");
-    expect(options[0]).toHaveTextContent("5 files");
+    expect(options[0]).toHaveTextContent(/^All commits$/);
     expect(options[0]).toHaveAttribute("aria-selected", "true");
     expect(options[1]).toHaveTextContent("Commit 34");
     expect(options[1]).toHaveTextContent(fixtureOid(34).slice(0, 7));
