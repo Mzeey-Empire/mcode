@@ -13,6 +13,7 @@ import {
   getPullRequestDetailKey,
   isPullRequestDeniedError,
   isPullRequestKeyShown,
+  isSavedLaneStatus,
   usePullRequestDetailStore,
   type PullRequestDetailEntry,
   type PullRequestDetailLane,
@@ -174,8 +175,9 @@ function hydrateCodeSnapshots(identityKey: string, session: SavedCopySession, co
 
 function hasContent(entry: PullRequestDetailEntry, lane: PullRequestDetailLane): boolean {
   const state = entry.lanes[lane];
+  // A lane still showing saved data was not read this visit; writing it would give old data the new record's date.
   // A lane stopped at a limit is a partial copy that would lose the note saying so.
-  return state.fetchedAt !== null && state.boundedData === null;
+  return state.fetchedAt !== null && state.boundedData === null && !isSavedLaneStatus(state.status);
 }
 
 function timelineSavable(entry: PullRequestDetailEntry): boolean {
@@ -260,8 +262,7 @@ function patchesWithinBudget(patches: PullRequestPatchLaneState[], snapshotKey: 
 /** The record for one pull request from what the stores hold now, or null when its detail has not been read live. */
 function buildSavedCopy(session: SavedCopySession, entry: PullRequestDetailEntry): Omit<PullRequestSavedCopy, "bytes"> | null {
   // The detail anchors the copy. One shown from a copy and not yet confirmed must not be written back with a new date.
-  if (!entry.detail || entry.lanes.detail.status === "saved-refreshing" || entry.lanes.detail.status === "saved-error") return null;
-  if (!hasContent(entry, "detail")) return null;
+  if (!entry.detail || !hasContent(entry, "detail")) return null;
   const now = Date.now();
   return {
     key: savedCopyKey(keyPartsFor(session, entry.identity)),

@@ -299,6 +299,28 @@ describe("pull request saved copies across a restart", () => {
     expect(entry().detail?.title).toBe("Live title");
   });
 
+  it("does not write checks GitHub failed to refresh back under a new date", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    const github = githubAnswering(() => detailAt("Live title"));
+    const answer = vi.mocked(github.get).getMockImplementation();
+    if (!answer) throw new Error("The fake GitHub has no read");
+    vi.mocked(github.get).mockImplementation(async (request) =>
+      request.resource === "checks" ? (unavailable as unknown as PullRequestGetResult) : answer(request),
+    );
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+    await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("ready"));
+    expect(entry().lanes.checks.status).toBe("saved-error");
+    expect(checkNames()).toEqual(["saved-build"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const stored = backend.records.get(COPY_KEY) as { detail: { title: string }; checks: unknown } | undefined;
+    expect(stored?.detail.title).toBe("Live title");
+    expect(stored?.checks).toBeNull();
+  });
+
   describe("when the pull request has a new head since the copy was saved", () => {
     const savedPatchFile = changedFile(1);
     const oldHeadCode = {
