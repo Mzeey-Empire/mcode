@@ -31,6 +31,26 @@ describe("launch controller", () => {
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
     expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
   });
+  it("shows the card when the server has not answered after 2 s, and only once", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    vi.advanceTimersByTime(1999);
+    expect(calls).toEqual(["hidden main"]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 3 } });
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual(["hidden main", "card"]);
+  });
+  it("does not show a second card when work already showed one", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 3 } });
+    vi.advanceTimersByTime(3000);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
   it.each(["same", "fresh"] as const)("opens %s immediately without recording success", (classification) => {
     const { calls, controller } = setup(classification);
     expect(calls).toEqual(["visible main"]);
