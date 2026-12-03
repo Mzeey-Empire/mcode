@@ -3,6 +3,7 @@ import type {
   PullRequestFilesResult,
   PullRequestGetResult,
   PullRequestPatchResult,
+  PullRequestTimelineResult,
 } from "@mcode/contracts/pull-requests";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAttachmentTransportWsUrlCache, setAttachmentTransportWsUrl } from "@/lib/attachment-url";
@@ -34,6 +35,7 @@ import {
   keyPartsFor,
   makeSavedCopy,
   patchOf,
+  timelineItem,
   viewerActor,
 } from "./savedCopyFixtures";
 
@@ -381,6 +383,83 @@ describe("pull request saved copies across a restart", () => {
       expect(entry().detail?.head.oid).toBe(NEW_HEAD);
       expect(checkNames()).toEqual(["live-build"]);
       expect(entry().lanes.checks.status).toBe("ready");
+    });
+
+    it("reads checks again when the detail names a new head after live checks landed", async () => {
+      await saveCopy(makeSavedCopy("viewer-a"));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      let checksReads = 0;
+      let answerSecondChecksRead!: (result: PullRequestGetResult) => void;
+      const secondChecksRead = new Promise<PullRequestGetResult>((resolve) => {
+        answerSecondChecksRead = resolve;
+      });
+      const answer = vi.mocked(github.get).getMockImplementation();
+      if (!answer) throw new Error("The fake GitHub has no read");
+      vi.mocked(github.get).mockImplementation(async (request) => {
+        if (request.resource !== "checks") return answer(request);
+        checksReads += 1;
+        return checksReads === 1 ? checksNamed("build-for-old-head") : secondChecksRead;
+      });
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      await vi.waitFor(() => expect(checkNames()).toEqual(["build-for-old-head"]));
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
+
+      // The old head's checks stay on screen, marked as being read again, until the new head's answer replaces them.
+      expect(checksReads).toBe(2);
+      expect(checkNames()).toEqual(["build-for-old-head"]);
+      expect(entry().lanes.checks.status).toBe("refreshing");
+      answerSecondChecksRead(checksNamed("build-for-new-head"));
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("ready"));
+      expect(checkNames()).toEqual(["build-for-new-head"]);
+    });
+
+    it("drops a timeline read that was running when the saved detail was replaced on a new head", async () => {
+      await saveCopy(
+        makeSavedCopy("viewer-a", {
+          timelineFirstPage: {
+            items: [timelineItem("saved-event")],
+            olderCursor: "older-1",
+            newerCursor: null,
+            hasMoreOlder: true,
+            hasMoreNewer: false,
+          },
+        }),
+      );
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      let answerOlderRead!: (result: PullRequestTimelineResult) => void;
+      vi.mocked(github.timeline).mockReturnValue(
+        new Promise<PullRequestTimelineResult>((resolve) => {
+          answerOlderRead = resolve;
+        }),
+      );
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      expect(entry().timeline).toHaveLength(1);
+      const reading = usePullRequestDetailStore.getState().loadOlderTimeline(IDENTITY_KEY, github);
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
+      expect(entry().timeline).toEqual([]);
+      answerOlderRead({
+        ok: true,
+        lane: "older",
+        items: [timelineItem("older-event")],
+        olderCursor: null,
+        newerCursor: null,
+        hasMoreOlder: false,
+        hasMoreNewer: false,
+        ...pullRequestFreshness(),
+      });
+      await reading;
+
+      expect(entry().timeline).toEqual([]);
     });
 
     it("restores nothing for a pull request GitHub already answered with the new head", async () => {
