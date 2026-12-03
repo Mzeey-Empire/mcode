@@ -84,6 +84,14 @@ describe("failure card", () => {
     expect(screen.getByText(/Another Mcode process is updating this database/)).toBeInTheDocument();
   });
 
+  it("shows what ran out on a full disk as the error", async () => {
+    drawFailure(refused("disk-full"));
+
+    await press("Details");
+
+    expect(screen.getByText("SQLITE_FULL: database or disk is full")).toBeInTheDocument();
+  });
+
   it("shows the message of an unexpected failure as the error", async () => {
     drawFailure(UNEXPECTED);
 
