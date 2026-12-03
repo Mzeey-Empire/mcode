@@ -1,7 +1,6 @@
 import { destinationOf, hasInAppBrowser, type LinkDestination, type LinkSettings } from "@/features/links/link-destinations";
 import { isMac } from "@/lib/platform";
 
-/** The words after "Click:" for each place a pull request opens. */
 const DESTINATION_HINT: Record<LinkDestination, string> = {
   panel: "right panel",
   browser: "in-app Browser",

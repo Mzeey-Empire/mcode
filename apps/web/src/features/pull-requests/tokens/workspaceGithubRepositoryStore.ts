@@ -3,7 +3,6 @@ import { create } from "zustand";
 import { githubRepositoryOfWebUrl } from "@/features/conversation/composer/execution/pull-request-pick";
 import { getTransport } from "@/transport";
 
-/** State of the per-workspace cache of each project's GitHub repository. */
 interface WorkspaceGithubRepositoryState {
   /** `owner/name` (lowercase) by workspace id; null when its origin is not on GitHub. */
   readonly repositories: Readonly<Record<string, string | null>>;

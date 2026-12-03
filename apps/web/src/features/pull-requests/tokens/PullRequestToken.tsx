@@ -43,7 +43,6 @@ const CHIP_CLASS: Record<PullRequestTokenTone, string> = {
 
 const NOTE_CLASS = "mx-0 rounded-[4px] text-current underline-offset-3 hover:underline";
 
-/** State colour on the icon and number; a state the client does not know falls back to the link colour. */
 function tokenClassName(variant: PullRequestTokenVariant, tone: PullRequestTokenTone, known: KnownPullRequest): string {
   if (variant === "note") return cn(BASE_CLASS, NOTE_CLASS);
   return cn(BASE_CLASS, CHIP_CLASS[tone], known.state ? pullRequestStateTextClass(known.state) : "text-link");
@@ -61,7 +60,6 @@ function linkToThreadItem(threadId: string, repository: string, number: number):
   };
 }
 
-/** What a token knows and offers, all from the client: the thread's link, a tab's lookup, and the workspace's repository. */
 function useTokenFacts(target: PullRequestUrlTarget) {
   const threadId = useWorkspaceStore((state) => state.activeThreadId);
   const thread = useWorkspaceStore((state) => state.threads.find((candidate) => candidate.id === threadId));
