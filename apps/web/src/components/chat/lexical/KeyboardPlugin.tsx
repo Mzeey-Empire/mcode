@@ -87,7 +87,6 @@ function handleSubmitEnter(event: KeyboardEvent | null, refs: KeyboardRefs): boo
   return true;
 }
 
-/** Returns whether a Lexical node is a mention, slash-command, or pull request chip. */
 function isDecoratorShortcutNode(node: LexicalNode): boolean {
   return $isMentionNode(node) || $isSlashCommandNode(node) || $isPullRequestNode(node);
 }

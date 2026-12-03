@@ -37,7 +37,6 @@ function sameTrigger(a: PullRequestMenuTrigger | null, b: PullRequestMenuTrigger
   return a === b || (a !== null && b !== null && a.nodeKey === b.nodeKey && a.start === b.start && a.query === b.query);
 }
 
-/** Whether the repository search has rows to show: not while the typed text is ahead of the search or it is running. */
 function searchPhase(
   settled: boolean,
   status: "loading" | "ready" | "failed",
@@ -77,7 +76,6 @@ export interface UsePullRequestMenuReturn {
   readonly onRetry: () => void;
 }
 
-/** What the menu shows for the typed text: the thread's links filtered locally plus the debounced repository search. */
 function useMenuView({
   isOpen,
   workspaceId,
@@ -140,7 +138,6 @@ export function usePullRequestMenu({
     setMenu((current) => {
       if (next === null) return current === CLOSED ? current : CLOSED;
       if (sameTrigger(current.trigger, next)) return current;
-      // A `#` elsewhere forgets what Escape closed.
       const dismissedAt = current.dismissedAt === anchorId(next) ? current.dismissedAt : null;
       return { trigger: next, dismissedAt, highlight: 0 };
     });

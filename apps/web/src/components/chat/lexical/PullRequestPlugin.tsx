@@ -5,7 +5,6 @@ import { readPullRequestMenuTrigger } from "@/features/pull-requests/composer-me
 import { $createPullRequestNode, type PullRequestNodeData } from "./PullRequestNode";
 import { replaceActiveTrigger } from "./SlashCommandPlugin";
 
-/** Props for the plugin that watches for the `#` that opens the pull request menu. */
 interface PullRequestPluginProps {
   /** Called when the caret sits on a `#` word, with the text before the caret and its text node's key. */
   readonly onTrigger: (textBeforeCaret: string, nodeKey: string) => void;

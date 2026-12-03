@@ -89,7 +89,6 @@ function seedThread(links: ThreadPullRequest[] = LINKS) {
   });
 }
 
-/** Answers the search the way GitHub does: digits are an exact number in any state, words match titles. */
 function answerSearches(): void {
   listPullRequestTargets.mockImplementation(async (params) => {
     const query = params.query ?? "";
@@ -122,7 +121,6 @@ async function openComposer() {
     }, { discrete: true });
   });
 
-  /** Types one character at a time through Lexical's own text-insertion command, as its beforeinput handler does. */
   async function type(text: string) {
     for (const character of text) {
       await act(async () => {
