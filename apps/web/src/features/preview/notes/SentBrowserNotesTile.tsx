@@ -135,7 +135,7 @@ export function SentBrowserNotesTile({ bundle, threadId, variant = "bubble" }: S
     void attachmentTransportUrl;
     if (!model || !threadId) return [];
     return model.pages.flatMap((page) => page.snapshot
-      ? [{ pageIdentity: page.pageIdentity, src: buildStoredAttachmentImageSrc(threadId, page.snapshot.id, page.snapshot.mimeType), title: page.snapshot.name }]
+      ? [{ kind: "image" as const, pageIdentity: page.pageIdentity, src: buildStoredAttachmentImageSrc(threadId, page.snapshot.id, page.snapshot.mimeType), title: page.snapshot.name }]
       : []);
   }, [attachmentTransportUrl, model, threadId]);
   if (!model) return null;

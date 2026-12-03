@@ -1,7 +1,11 @@
-import { createElement, memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createElement, memo, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/chat/ImageAttachmentLightbox";
+import {
+  ImageAttachmentLightbox,
+  type ImageLightboxSlide,
+  type LightboxVideoSource,
+} from "@/components/chat/ImageAttachmentLightbox";
 import type { CommentHtmlNode } from "../lib/sanitize-comment-html";
 
 const VOID_TAGS: ReadonlySet<string> = new Set(["br", "hr", "input", "source"]);
@@ -12,9 +16,62 @@ const MEDIA_CLASS = "h-auto max-h-80 max-w-full object-contain rounded-md border
 type ElementNode = Extract<CommentHtmlNode, { kind: "element" }>;
 
 interface RenderContext {
-  readonly onZoom: (slide: ImageLightboxSlide) => void;
+  readonly onZoom: (index: number) => void;
+  /** Where each picture and video sits among the comment's viewer slides. */
+  readonly slideIndex: ReadonlyMap<ElementNode, number>;
   /** An image inside a link keeps the link's click, so it does not also open the lightbox. */
   readonly inLink: boolean;
+}
+
+interface CommentSlides {
+  readonly slides: ImageLightboxSlide[];
+  readonly indexOf: ReadonlyMap<ElementNode, number>;
+}
+
+/**
+ * A video or audio element's formats, in document order: its own `src`, else every permitted child `source`.
+ * An element with a `src` ignores its children, as a browser does.
+ */
+function mediaElementSources(node: ElementNode): LightboxVideoSource[] {
+  if (typeof node.attrs.src === "string") return [{ src: node.attrs.src }];
+  const sources: LightboxVideoSource[] = [];
+  for (const child of node.children) {
+    if (child.kind !== "element" || child.tag !== "source" || typeof child.attrs.src !== "string") continue;
+    sources.push({ src: child.attrs.src, ...(typeof child.attrs.type === "string" ? { type: child.attrs.type } : {}) });
+  }
+  return sources;
+}
+
+function mediaElementSource(node: ElementNode): string | undefined {
+  return mediaElementSources(node)[0]?.src;
+}
+
+/**
+ * The viewer's slides in document order: every image that opens it (one not inside a link) and every
+ * video with a source. A video stays playable inline and joins the viewer only for stepping through.
+ */
+function collectSlides(nodes: readonly CommentHtmlNode[]): CommentSlides {
+  const slides: ImageLightboxSlide[] = [];
+  const indexOf = new Map<ElementNode, number>();
+  const visit = (list: readonly CommentHtmlNode[], inLink: boolean) => {
+    for (const node of list) {
+      if (node.kind !== "element") continue;
+      const src = node.attrs.src;
+      if (node.tag === "img" && !inLink) {
+        indexOf.set(node, slides.length);
+        slides.push({ kind: "image", src: String(src), title: String(node.attrs.alt ?? "") || "Image" });
+      } else if (node.tag === "video") {
+        const [first, ...rest] = mediaElementSources(node);
+        if (first) {
+          indexOf.set(node, slides.length);
+          slides.push({ kind: "video", sources: [first, ...rest], title: "Video" });
+        }
+      }
+      visit(node.children, inLink || node.tag === "a");
+    }
+  };
+  visit(nodes, false);
+  return { slides, indexOf };
 }
 
 function reactProps(attrs: ElementNode["attrs"]): Record<string, unknown> {
@@ -42,6 +99,7 @@ function sizeProps(node: ElementNode): { width?: string; height?: string; style?
 function renderImage(node: ElementNode, key: number, context: RenderContext): ReactNode {
   const src = String(node.attrs.src);
   const alt = String(node.attrs.alt ?? "");
+  const index = context.inLink ? undefined : context.slideIndex.get(node);
   const picture = (
     <img
       src={src}
@@ -50,17 +108,17 @@ function renderImage(node: ElementNode, key: number, context: RenderContext): Re
       decoding="async"
       referrerPolicy="no-referrer"
       {...sizeProps(node)}
-      className={`${MEDIA_CLASS} ${context.inLink ? "" : "cursor-zoom-in"}`}
+      className={`${MEDIA_CLASS} ${index === undefined ? "" : "cursor-zoom-in"}`}
     />
   );
-  if (context.inLink) return <span key={key}>{picture}</span>;
+  if (index === undefined) return <span key={key}>{picture}</span>;
   return (
     <button
       key={key}
       type="button"
       aria-label={alt ? `Open image: ${alt}` : "Open image"}
       className="block max-w-full cursor-zoom-in rounded-md p-0 text-left"
-      onClick={() => context.onZoom({ src, title: alt || "Image" })}
+      onClick={() => context.onZoom(index)}
     >
       {picture}
     </button>
@@ -80,14 +138,6 @@ function renderMedia(node: ElementNode, key: number, children: ReactNode): React
   return createElement(node.tag, props, children);
 }
 
-function audioSource(node: ElementNode): string | undefined {
-  if (typeof node.attrs.src === "string") return node.attrs.src;
-  for (const child of node.children) {
-    if (child.kind === "element" && child.tag === "source" && typeof child.attrs.src === "string") return child.attrs.src;
-  }
-  return undefined;
-}
-
 function audioName(src: string | undefined): string {
   // The sanitiser keeps only absolute GitHub media URLs, but a malformed one must not break the whole comment.
   if (!src || !URL.canParse(src)) return "Audio attachment";
@@ -100,7 +150,7 @@ function CommentAudio({ node, children }: { node: ElementNode; children: ReactNo
   const [duration, setDuration] = useState(0);
   const [position, setPosition] = useState(0);
   const [failed, setFailed] = useState(false);
-  const name = audioName(audioSource(node));
+  const name = audioName(mediaElementSource(node));
   const seconds = Math.floor(duration);
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return <span className="my-2 flex min-w-0 items-center gap-2 rounded-lg bg-hover px-2 py-1.5">
@@ -147,18 +197,23 @@ function renderNode(node: CommentHtmlNode, key: number, context: RenderContext):
   return node.kind === "text" ? node.text : renderElement(node, key, context);
 }
 
-/** Renders a sanitised comment tree. Pictures open in a lightbox that closes on Escape. */
+/**
+ * Renders a sanitised comment tree. A picture opens a lightbox on its own slide, and the lightbox steps
+ * through every picture and video in the comment. It closes on Escape.
+ */
 export const CommentHtml = memo(function CommentHtml({ nodes }: { readonly nodes: readonly CommentHtmlNode[] }) {
-  const [zoomed, setZoomed] = useState<ImageLightboxSlide | null>(null);
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+  const { slides, indexOf } = useMemo(() => collectSlides(nodes), [nodes]);
   return (
     <>
-      {renderChildren(nodes, { onZoom: setZoomed, inLink: false })}
+      {renderChildren(nodes, { onZoom: setOpenIndex, slideIndex: indexOf, inLink: false })}
       <ImageAttachmentLightbox
-        open={zoomed !== null}
+        open={openIndex !== null}
         onOpenChange={(open) => {
-          if (!open) setZoomed(null);
+          if (!open) setOpenIndex(null);
         }}
-        items={zoomed ? [zoomed] : []}
+        items={slides}
+        initialIndex={openIndex ?? 0}
       />
     </>
   );
