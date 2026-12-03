@@ -83,6 +83,48 @@ describe("PullRequestDescription", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("draws an image and a video at the size the comment gives them", () => {
+    const { container } = renderDescription({
+      bodyHtml:
+        `<img alt="Prove it works" src="${SIGNED_IMAGE}" width="129" height="28">` +
+        `<video src="${ATTACHMENT_VIDEO}" width="640" height="360" controls></video>`,
+    });
+
+    const image = screen.getByRole("img", { name: "Prove it works" });
+    expect(image).toHaveAttribute("width", "129");
+    expect(image).toHaveAttribute("height", "28");
+    const video = container.querySelector("video");
+    expect(video).toHaveAttribute("width", "640");
+    expect(video).toHaveAttribute("height", "360");
+  });
+
+  // jsdom does no layout, so this reads the inline style that beats the `h-auto` class; whether the browser then
+  // draws the picture at the right pixel size needs a real render.
+  it("sizes an image from a height alone, and from a width alone, without squashing it", () => {
+    renderDescription({
+      bodyHtml:
+        `<img alt="tall only" src="${SIGNED_IMAGE}?a" height="28">` +
+        `<img alt="wide only" src="${SIGNED_IMAGE}?b" width="129">` +
+        `<img alt="both" src="${SIGNED_IMAGE}?c" width="129" height="28">`,
+    });
+
+    const heightOnly = screen.getByRole("img", { name: "tall only" });
+    expect(heightOnly.style.height).toBe("28px");
+    expect(heightOnly.style.width).toBe("auto");
+    const widthOnly = screen.getByRole("img", { name: "wide only" });
+    expect(widthOnly).toHaveAttribute("width", "129");
+    expect(widthOnly.style.height).toBe("");
+    expect(screen.getByRole("img", { name: "both" }).getAttribute("style")).toBeNull();
+  });
+
+  it("leaves an image the comment does not size to its natural size", () => {
+    renderDescription({ bodyHtml: `<img alt="shot" src="${SIGNED_IMAGE}">` });
+
+    const image = screen.getByRole("img", { name: "shot" });
+    expect(image).not.toHaveAttribute("width");
+    expect(image).not.toHaveAttribute("height");
+  });
+
   it("plays a GitHub attachment's video and audio in place", () => {
     const { container } = renderDescription({
       bodyHtml:
