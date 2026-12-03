@@ -189,6 +189,17 @@ import {
   PullRequestEnableAutoMergeResultSchema,
   PullRequestDisableAutoMergeRequestSchema,
   PullRequestDisableAutoMergeResultSchema,
+  PullRequestCandidatesRequestSchema,
+  PullRequestReviewerCandidatesResultSchema,
+  PullRequestLabelCandidatesResultSchema,
+  PullRequestRequestReviewRequestSchema,
+  PullRequestRequestReviewResultSchema,
+  PullRequestRemoveReviewRequestRequestSchema,
+  PullRequestRemoveReviewRequestResultSchema,
+  PullRequestAddLabelRequestSchema,
+  PullRequestAddLabelResultSchema,
+  PullRequestRemoveLabelRequestSchema,
+  PullRequestRemoveLabelResultSchema,
 } from "../pull-requests.js";
 import {
   ThreadStartupAcknowledgeFailureInputSchema,
@@ -1468,6 +1479,30 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.disableAutoMerge": {
     params: PullRequestDisableAutoMergeRequestSchema(),
     result: PullRequestDisableAutoMergeResultSchema(),
+  },
+  "pullRequest.reviewerCandidates": {
+    params: PullRequestCandidatesRequestSchema(),
+    result: PullRequestReviewerCandidatesResultSchema(),
+  },
+  "pullRequest.labelCandidates": {
+    params: PullRequestCandidatesRequestSchema(),
+    result: PullRequestLabelCandidatesResultSchema(),
+  },
+  "pullRequest.requestReview": {
+    params: PullRequestRequestReviewRequestSchema(),
+    result: PullRequestRequestReviewResultSchema(),
+  },
+  "pullRequest.removeReviewRequest": {
+    params: PullRequestRemoveReviewRequestRequestSchema(),
+    result: PullRequestRemoveReviewRequestResultSchema(),
+  },
+  "pullRequest.addLabel": {
+    params: PullRequestAddLabelRequestSchema(),
+    result: PullRequestAddLabelResultSchema(),
+  },
+  "pullRequest.removeLabel": {
+    params: PullRequestRemoveLabelRequestSchema(),
+    result: PullRequestRemoveLabelResultSchema(),
   },
   "git.push": {
     params: z.object({

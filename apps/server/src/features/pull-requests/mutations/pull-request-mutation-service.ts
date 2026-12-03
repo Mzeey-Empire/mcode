@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -27,7 +27,11 @@ type PullRequestMutationRequest =
   | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest
   | PullRequestEnableAutoMergeRequest
-  | PullRequestDisableAutoMergeRequest;
+  | PullRequestDisableAutoMergeRequest
+  | PullRequestRequestReviewRequest
+  | PullRequestRemoveReviewRequestRequest
+  | PullRequestAddLabelRequest
+  | PullRequestRemoveLabelRequest;
 type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
@@ -39,7 +43,11 @@ type PullRequestMutationResult =
   | PullRequestReplyToThreadResult
   | PullRequestMergeResult
   | PullRequestEnableAutoMergeResult
-  | PullRequestDisableAutoMergeResult;
+  | PullRequestDisableAutoMergeResult
+  | PullRequestRequestReviewResult
+  | PullRequestRemoveReviewRequestResult
+  | PullRequestAddLabelResult
+  | PullRequestRemoveLabelResult;
 type PullRequestMutationEffect =
   | "comment"
   | "review"
@@ -51,7 +59,11 @@ type PullRequestMutationEffect =
   | "fileViewed"
   | "merge"
   | "enableAutoMerge"
-  | "disableAutoMerge";
+  | "disableAutoMerge"
+  | "requestReview"
+  | "removeReviewRequest"
+  | "addLabel"
+  | "removeLabel";
 
 interface PullRequestMutationServiceOptions {
   now?: () => number;
@@ -568,6 +580,99 @@ export class PullRequestMutationService {
     }) as Promise<PullRequestDisableAutoMergeResult>;
   }
 
+  /**
+   * Ask one user or team to review, keeping the reviewers already requested. Only an open pull request has
+   * anyone left to ask; GitHub itself refuses the author and a team without access to the repository.
+   */
+  async requestReview(request: PullRequestRequestReviewRequest): Promise<PullRequestRequestReviewResult> {
+    return this.runIdempotent("requestReview", request, async (viewer, preflight, signal) => {
+      if (preflight.snapshot.state !== "open") {
+        return conflict("state_changed", "Only open pull requests take review requests.", preflight.snapshot);
+      }
+      const access = this.checkRepositoryAccess(preflight, "request a review");
+      if (access) return access;
+      try {
+        await this.client.requestReview({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          reviewer: request.reviewer,
+          clientMutationId: `${request.idempotencyKey}:requestReview`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "requestReview", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestRequestReviewResult>;
+  }
+
+  /**
+   * Withdraw one pending review request, keeping the others. Only an open pull request has requests to
+   * withdraw. GitHub's REST write names the pull request by owner, repository, and number, so the receipt
+   * must carry back the node id the preflight saw or the withdrawal is not reported as made.
+   */
+  async removeReviewRequest(request: PullRequestRemoveReviewRequestRequest): Promise<PullRequestRemoveReviewRequestResult> {
+    return this.runIdempotent("removeReviewRequest", request, async (viewer, preflight, signal) => {
+      if (preflight.snapshot.state !== "open") {
+        return conflict("state_changed", "Only open pull requests have review requests to withdraw.", preflight.snapshot);
+      }
+      const access = this.checkRepositoryAccess(preflight, "withdraw a review request");
+      if (access) return access;
+      try {
+        await this.client.removeReviewRequest({
+          identity: request.identity,
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          reviewer: request.reviewer,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "removeReviewRequest", idempotencyKey: request.idempotencyKey, reviewer: request.reviewer };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestRemoveReviewRequestResult>;
+  }
+
+  /** Put one repository label on a pull request, whatever its state: GitHub labels merged pull requests too. */
+  async addLabel(request: PullRequestAddLabelRequest): Promise<PullRequestAddLabelResult> {
+    return this.runIdempotent("addLabel", request, async (viewer, preflight, signal) => {
+      const access = this.checkRepositoryAccess(preflight, "change labels");
+      if (access) return access;
+      try {
+        await this.client.addLabel({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          labelProviderNodeId: request.label.providerNodeId,
+          clientMutationId: `${request.idempotencyKey}:addLabel`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "addLabel", idempotencyKey: request.idempotencyKey, label: request.label };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestAddLabelResult>;
+  }
+
+  /** Take one label off a pull request. */
+  async removeLabel(request: PullRequestRemoveLabelRequest): Promise<PullRequestRemoveLabelResult> {
+    return this.runIdempotent("removeLabel", request, async (viewer, preflight, signal) => {
+      const access = this.checkRepositoryAccess(preflight, "change labels");
+      if (access) return access;
+      try {
+        await this.client.removeLabel({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          labelProviderNodeId: request.label.providerNodeId,
+          clientMutationId: `${request.idempotencyKey}:removeLabel`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "removeLabel", idempotencyKey: request.idempotencyKey, label: request.label };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestRemoveLabelResult>;
+  }
+
   private async runIdempotent(
     effect: PullRequestMutationEffect,
     request: PullRequestMutationRequest,
@@ -651,6 +756,19 @@ export class PullRequestMutationService {
     }
     const stale = snapshotConflict(request, preflight.snapshot);
     return stale ?? execute(viewer, preflight, signal);
+  }
+
+  /**
+   * The viewer must have some access to the repository. Which permission level reviewing and labelling need is
+   * GitHub's rule, not this service's, so a refusal from GitHub reaches the viewer as a permission failure.
+   */
+  private checkRepositoryAccess(
+    preflight: PullRequestRemoteMutationPreflight,
+    action: string,
+  ): PullRequestMutationResult | null {
+    return preflight.viewerPermission === null
+      ? conflict("permission_changed", `GitHub no longer permits this viewer to ${action}.`, preflight.snapshot)
+      : null;
   }
 
   private checkCommentPolicy(

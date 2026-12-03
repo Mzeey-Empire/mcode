@@ -57,6 +57,7 @@ import {
   CiWatcherService,
   PrDraftService,
   PullRequestMutationService,
+  PullRequestCandidateService,
   PullRequestService,
   ReviewWorktreeService,
   TurnPullRequestCompletionEffect,
@@ -458,6 +459,7 @@ const pullRequestReviews = container.resolve(PullRequestReviewGitService);
 const githubService = container.resolve(GithubService);
 const pullRequestService = container.resolve(PullRequestService);
 const pullRequestMutationService = container.resolve(PullRequestMutationService);
+const pullRequestCandidateService = container.resolve(PullRequestCandidateService);
 const reviewWorktreeService = container.resolve(ReviewWorktreeService);
 const fileService = container.resolve(FileService);
 const projectIconService = container.resolve(ProjectIconService);
@@ -1025,6 +1027,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   pullRequestLinkFunnel,
   pullRequestLinkService: container.resolve(PullRequestLinkService),
   pullRequestMutationService,
+  pullRequestCandidateService,
   reviewWorktreeService,
   fileService,
   projectIconService,

@@ -2,13 +2,26 @@ import * as NodeChildProcess from "node:child_process";
 import { z } from "zod";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
 import type { RemarkMarks } from "../status/pull-request-watch-state.js";
+import {
+  ADD_LABELS_MUTATION,
+  LABEL_CANDIDATES_QUERY,
+  REMOVE_LABELS_MUTATION,
+  REQUEST_REVIEWS_MUTATION,
+  REVIEWER_CANDIDATES_QUERY,
+  labelWriteReceiptSchema,
+  parseLabelCandidates,
+  parseReviewerCandidates,
+  removeReviewRequestBody,
+  removeReviewRequestReceiptSchema,
+  requestReviewsReceiptSchema,
+} from "./github-pull-request-candidates.js";
 import { parseResolvedPullRequest, resolvePullRequestQuery, ResolvePullRequestNotFoundError } from "./github-pull-request-resolve.js";
 import {
   repositoryPullRequestTargetsQuery, searchPullRequestTargetsQuery, parsePullRequestTargetPage,
   exactPullRequestTargetQuery, parseExactPullRequestTarget,
   type RepositoryPullRequestTargetsRequest,
 } from "./github-pull-request-targets.js";
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState } from "@mcode/contracts/pull-requests";
 import {
   conversationBoundedData,
   normalizeGithubCheck,
@@ -66,6 +79,7 @@ import type {
   PullRequestRemoteTimelineRequest,
   PullRequestViewerContext,
   PullRequestRemoteMutationClient,
+  PullRequestRemoteCandidateClient,
   PullRequestRemoteMutationPreflight,
   PullRequestRemoteMutationPreflightRequest,
   PullRequestRemoteCommentReceipt,
@@ -401,6 +415,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         reviewRequests(first: 50) {
           nodes { requestedReviewer { ...PullRequestReviewerFields } }
         }
+        labels(first: 100) { nodes { id name } }
         latestReviews(first: 50) {
           nodes {
             state
@@ -964,6 +979,63 @@ export type GithubPullRequestMutationFailureKind =
   | "merge_blocked"
   | "rate_limited"
   | "other";
+
+/** How a definite HTTP 4xx refusal of a REST write reaches the viewer, by status. */
+function restRefusal(status: number, rateLimited: boolean): {
+  code: PullRequestErrorCode;
+  message: string;
+  kind: GithubPullRequestMutationFailureKind;
+} {
+  if (status === 429 || rateLimited) {
+    return { code: "rate_limited", message: safeMutationErrorMessage("rate_limited", "rate_limited"), kind: "rate_limited" };
+  }
+  switch (status) {
+    case 403:
+      return { code: "forbidden", message: safeMutationErrorMessage("forbidden", "permission"), kind: "permission" };
+    case 401:
+      return { code: "unauthenticated", message: safeErrorMessage("unauthenticated"), kind: "other" };
+    case 404:
+      return { code: "not_found", message: "GitHub could not find the pull request.", kind: "other" };
+    default:
+      return { code: "invalid_input", message: "GitHub refused the review request withdrawal.", kind: "other" };
+  }
+}
+
+/**
+ * A failed `gh api` REST write. Only an HTTP 4xx answer proves GitHub refused it; a timeout, a cancel, a
+ * 5xx, or no status at all may have applied the change, so those stay an unknown outcome.
+ */
+function restMutationError(error: unknown, signal: AbortSignal): GithubPullRequestMutationClientError {
+  const normalized = normalizeCommandError(error, signal);
+  const parsed = commandErrorSchema.safeParse(error);
+  const diagnostic = parsed.success ? commandErrorDiagnostic(parsed.data) : "";
+  const status = Number(/\(HTTP (\d{3})\)/.exec(diagnostic)?.[1] ?? 0);
+  if (status < 400 || status >= 500) {
+    return new GithubPullRequestMutationClientError(
+      normalized.code,
+      "The outcome of the GitHub pull request action is unknown.",
+      "unknown",
+      "other",
+      normalized.retryAfterSeconds,
+      normalized.resetAt,
+    );
+  }
+  const refusal = restRefusal(status, status === 403 && mutationFailureKind(diagnostic) === "rate_limited");
+  return new GithubPullRequestMutationClientError(
+    refusal.code, refusal.message, "definite", refusal.kind,
+    refusal.kind === "rate_limited" ? normalized.retryAfterSeconds : undefined,
+    refusal.kind === "rate_limited" ? normalized.resetAt : undefined,
+  );
+}
+
+function unknownMutationOutcome(): GithubPullRequestMutationClientError {
+  return new GithubPullRequestMutationClientError(
+    "remote_unavailable",
+    "The outcome of the GitHub pull request action is unknown.",
+    "unknown",
+    "other",
+  );
+}
 
 /** Typed mutation failure that distinguishes definite rejection from an unknown outcome. */
 export class GithubPullRequestMutationClientError extends GithubPullRequestClientError {
@@ -2125,7 +2197,7 @@ function buildGithubReviewDraftMutation(
 
 /** GitHub CLI adapter for bounded, batched pull request inbox reads. */
 export class GithubPullRequestClient
-implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
+implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequestRemoteCandidateClient {
   private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
   constructor(
     private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
@@ -2292,6 +2364,35 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       "unknown",
       "other",
     );
+  }
+
+  /** Send one REST write with its body on stdin, and parse the response the schema expects. */
+  private async runRestMutation<T>(
+    args: readonly string[],
+    body: Readonly<Record<string, unknown>>,
+    schema: z.ZodType<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    let commandResult: GithubPullRequestCommandResult;
+    try {
+      commandResult = await this.runner.run(args, {
+        signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: MAX_GITHUB_RESPONSE_BYTES,
+        stdin: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw restMutationError(error, signal);
+    }
+    let responseBody: unknown;
+    try {
+      responseBody = parseIncludedResponse(commandResult.stdout).body;
+    } catch {
+      throw unknownMutationOutcome();
+    }
+    const parsed = schema.safeParse(responseBody);
+    if (!parsed.success) throw unknownMutationOutcome();
+    return parsed.data;
   }
 
   private async runJsonApi(
@@ -3163,6 +3264,139 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
         "unknown",
         "other",
       );
+    }
+  }
+
+  /**
+   * Ask one more user or team for review. `union` keeps the reviewers already requested, and the receipt must
+   * list the new one, so a request GitHub quietly dropped (an author, a team without access) is not reported
+   * as made.
+   */
+  async requestReview(input: {
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestReviewerTarget;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const reviewerId = input.reviewer.kind === "user" ? input.reviewer.actor.providerNodeId : input.reviewer.providerNodeId;
+    const payload = await this.runMutationPayload(
+      REQUEST_REVIEWS_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        ...(input.reviewer.kind === "user" ? { userIds: [reviewerId] } : { teamIds: [reviewerId] }),
+        union: true,
+        clientMutationId: input.clientMutationId,
+      } },
+      "requestReviews",
+      requestReviewsReceiptSchema,
+      input.signal,
+    );
+    const requested = payload.pullRequest.reviewRequests.nodes.some((node) => node.requestedReviewer?.id === reviewerId);
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || !requested) throw unknownMutationOutcome();
+  }
+
+  /**
+   * Withdraw one pending review request. GraphQL has no mutation that removes a single request, so this goes
+   * through REST (`gh api -X DELETE`), which names the pull request by owner, repository, and number. The
+   * response is the pull request with its remaining requests, and it must be the same pull request and no
+   * longer list the reviewer, so a withdrawal GitHub did not apply is not reported as made.
+   */
+  async removeReviewRequest(input: {
+    identity: PullRequestIdentity;
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestWithdrawnReviewer;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const { identity } = input;
+    const path = `repos/${encodeURIComponent(identity.owner)}/${encodeURIComponent(identity.repository)}/pulls/${identity.number}/requested_reviewers`;
+    const receipt = await this.runRestMutation(
+      ["api", "--method", "DELETE", path, "--input", "-"],
+      removeReviewRequestBody(input.reviewer),
+      removeReviewRequestReceiptSchema,
+      input.signal,
+    );
+    const reviewerId = input.reviewer.kind === "user" ? input.reviewer.actor.providerNodeId : input.reviewer.providerNodeId;
+    const stillRequested = [...receipt.requested_reviewers, ...receipt.requested_teams].some((node) => node.node_id === reviewerId);
+    if (receipt.node_id !== input.pullRequestProviderNodeId || stillRequested) throw unknownMutationOutcome();
+  }
+
+  /** Put one label on a pull request; the receipt must list it. */
+  async addLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      ADD_LABELS_MUTATION,
+      { input: {
+        labelableId: input.pullRequestProviderNodeId,
+        labelIds: [input.labelProviderNodeId],
+        clientMutationId: input.clientMutationId,
+      } },
+      "addLabelsToLabelable",
+      labelWriteReceiptSchema,
+      input.signal,
+    );
+    const carried = payload.labelable.labels.nodes.some((label) => label.id === input.labelProviderNodeId);
+    if (payload.labelable.id !== input.pullRequestProviderNodeId || !carried) throw unknownMutationOutcome();
+  }
+
+  /** Take one label off a pull request; the receipt must no longer list it. */
+  async removeLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      REMOVE_LABELS_MUTATION,
+      { input: {
+        labelableId: input.pullRequestProviderNodeId,
+        labelIds: [input.labelProviderNodeId],
+        clientMutationId: input.clientMutationId,
+      } },
+      "removeLabelsFromLabelable",
+      labelWriteReceiptSchema,
+      input.signal,
+    );
+    const carried = payload.labelable.labels.nodes.some((label) => label.id === input.labelProviderNodeId);
+    if (payload.labelable.id !== input.pullRequestProviderNodeId || carried) throw unknownMutationOutcome();
+  }
+
+  /** The repository's first assignable users and, when asked, its organization teams. */
+  async listReviewerCandidates(input: {
+    identity: PullRequestIdentity;
+    includeTeams: boolean;
+    signal: AbortSignal;
+  }): Promise<PullRequestReviewerTarget[]> {
+    const data = await this.runGraphql(
+      REVIEWER_CANDIDATES_QUERY,
+      {
+        repositoryId: input.identity.repositoryNodeId,
+        repositoryName: input.identity.repository,
+        includeTeams: input.includeTeams,
+      },
+      input.signal,
+    );
+    try {
+      return parseReviewerCandidates(data, input.identity.repositoryNodeId);
+    } catch {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid reviewer data.");
+    }
+  }
+
+  /** The repository's first labels. */
+  async listLabelCandidates(input: { identity: PullRequestIdentity; signal: AbortSignal }): Promise<PullRequestLabel[]> {
+    const data = await this.runGraphql(
+      LABEL_CANDIDATES_QUERY,
+      { repositoryId: input.identity.repositoryNodeId },
+      input.signal,
+    );
+    try {
+      return parseLabelCandidates(data, input.identity.repositoryNodeId);
+    } catch {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid label data.");
     }
   }
 
