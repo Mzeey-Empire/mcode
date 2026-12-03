@@ -288,12 +288,16 @@ function buildSavedCopy(session: SavedCopySession, entry: PullRequestDetailEntry
 // What decides whether a write would change the record: when each Summary lane was read, and for each saved Code
 // snapshot how long its file list is and which patches it carries. A file list that finishes or a patch that becomes
 // ready changes it, while a patch touched when scrolling does not. It holds no patch text, so a store change never
-// serializes a whole copy.
+// serializes a whole copy. Patches are listed by locator, not in the recency order the budget uses: reopening a file
+// that is already loaded reorders them without changing what the record holds.
 function writeSignature(entry: PullRequestDetailEntry, codeSnapshots: PullRequestSavedCopy["codeSnapshots"]): string {
   const reads = SUMMARY_AND_TIMELINE_LANES.map((lane) => `${entry.lanes[lane].status}:${entry.lanes[lane].fetchedAt}`);
   const code = codeSnapshots.map((snapshot) => [
     snapshot.files.length,
-    snapshot.patches.map((patch) => patch.locator).join(","),
+    snapshot.patches
+      .map((patch) => patch.locator)
+      .sort()
+      .join(","),
   ]);
   return JSON.stringify([...reads, entry.detail?.head.oid ?? null, code]);
 }

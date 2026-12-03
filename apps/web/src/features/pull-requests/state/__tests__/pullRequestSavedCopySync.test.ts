@@ -468,6 +468,31 @@ describe("pull request saved copies across a restart", () => {
 
       await vi.waitFor(() => expect(storedSnapshots()?.[0]?.patches).toHaveLength(1));
     });
+
+    it("does not write the copy again when a patch that is already loaded is opened again", async () => {
+      const github = githubAnswering(() => detailAt("Live title"));
+      const files = [changedFile(1), changedFile(2)];
+      vi.mocked(github.files).mockResolvedValue(filesPage(...files));
+      vi.mocked(github.patch).mockImplementation(async (request) => {
+        const file = files.find((candidate) => candidate.locator === request.locator);
+        if (!file) throw new Error(`The fake GitHub has no patch for ${request.locator}`);
+        return patchOf(file, OLD_HEAD);
+      });
+      const put = vi.spyOn(backend, "put");
+      await openWithLiveDetail(github);
+      activateAllCommits(github);
+      await usePullRequestCodeStore.getState().loadFiles({ transport: github });
+      for (const file of files) await usePullRequestCodeStore.getState().ensurePatch(file, github);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(storedSnapshots()?.[0]?.patches).toHaveLength(2));
+      const writes = put.mock.calls.length;
+
+      // The first file was loaded first, so opening it again moves it ahead of the second in recency order.
+      await usePullRequestCodeStore.getState().ensurePatch(files[0]!, github);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(put).toHaveBeenCalledTimes(writes);
+    });
   });
 
   async function saveCopy(copy: ReturnType<typeof makeSavedCopy>): Promise<void> {
