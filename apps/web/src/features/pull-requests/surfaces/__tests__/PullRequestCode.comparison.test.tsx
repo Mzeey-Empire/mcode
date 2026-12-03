@@ -797,5 +797,26 @@ describe("PullRequestCode comparison, tree and reveal", () => {
         expect(entry?.expandedPaths["apps/web/src/store.ts"]).toBe(true);
       });
     });
+
+    it("keeps a viewed file open after the viewer reopens it and comes back to Code", async () => {
+      const { transport } = serve({ viewed: ["docs/guide.md"] });
+      const view = renderCode(transport);
+      const openPaths = () => {
+        const state = usePullRequestCodeStore.getState();
+        return Object.keys(state.entries[state.activeSnapshotKey ?? ""]?.expandedPaths ?? {});
+      };
+      await waitFor(() => expect(openPaths()).toEqual(["apps/web/src/store.ts"]));
+
+      act(() => usePullRequestCodeStore.getState().revealPath("docs/guide.md"));
+      expect(openPaths()).toContain("docs/guide.md");
+
+      // Summary and Code are sibling tabs, so leaving Code unmounts it and returning mounts a new one.
+      view.unmount();
+      renderCode(transport);
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toBeVisible());
+      await act(async () => {});
+
+      expect(openPaths()).toContain("docs/guide.md");
+    });
   });
 });
