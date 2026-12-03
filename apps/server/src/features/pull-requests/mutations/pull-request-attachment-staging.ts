@@ -172,7 +172,6 @@ export class PullRequestAttachmentStaging {
     }
   }
 
-  /** Append one frame in order; returns the reason it was refused, or null. */
   private async append(
     request: PullRequestStageAttachmentRequest,
     session: StagingSession,

@@ -173,7 +173,6 @@ function renderPane(
 
 const allowed = { allowed: true } as const;
 
-/** Capabilities that let the viewer comment and attach files. */
 function commentingCapabilities(
   attachments: PullRequestCapability = allowed,
 ): PullRequestCapabilitiesResult {

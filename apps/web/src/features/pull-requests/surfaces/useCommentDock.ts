@@ -52,7 +52,6 @@ interface CommentDockFacts {
   uploading: boolean;
 }
 
-/** Whether something other than the text itself stops a send: no permission, a send in flight, or an unresolved failure. */
 function isSendBlocked(
   unavailableReason: string | null,
   submitting: boolean,
@@ -62,7 +61,6 @@ function isSendBlocked(
   return Boolean(unavailableReason) || submitting || Boolean(outcomeUnknownLane) || lane.status === "error";
 }
 
-/** What the box may do right now, derived from its draft and the comment lane. */
 function deriveCommentDockState(facts: CommentDockFacts) {
   const { body, lane, outcomeUnknownLane } = facts;
   const unavailableReason =
@@ -81,7 +79,6 @@ function deriveCommentDockState(facts: CommentDockFacts) {
   };
 }
 
-/** Focus the field, cursor at the end, each time something outside the box raises a new focus request. */
 function useCommentFocusRequest(fieldRef: RefObject<HTMLTextAreaElement | null>, onFocus: () => void): void {
   const focusRequest = usePullRequestMutationStore((state) => state.commentFocusRequest);
   const handled = useRef(focusRequest);
@@ -172,7 +169,6 @@ export function useCommentDock(options: CommentDockOptions) {
     if (accepted && nextBody.length > 0) setExpanded(true);
   };
 
-  /** Discard the draft, chosen files and any failed attempt, and return to one line. */
   const cancel = (): void => {
     const store = usePullRequestMutationStore.getState();
     store.setCommentDraft(identity, "");

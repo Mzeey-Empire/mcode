@@ -23,7 +23,6 @@ function viewerResponse(extraHeaders: string[] = []): string {
   ].join("\r\n");
 }
 
-/** Answers `gh --version` and `gh api -i user` the way the real CLI does. */
 function cliRunner(options: { version?: string | Error; headers?: string[] }): GithubPullRequestCommandRunner["run"] {
   return vi.fn(async (args: readonly string[]) => {
     if (args[0] === "--version") {
