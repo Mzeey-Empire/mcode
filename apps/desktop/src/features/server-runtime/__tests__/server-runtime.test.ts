@@ -395,3 +395,15 @@ describe("ServerRuntime Desktop Window seam", () => {
     await expect(createRuntime(0).getActiveAgentCount()).rejects.toThrow("port is not available");
   });
 });
+
+describe("ServerRuntime startup replay", () => {
+  it("replays finished database work as work, never as a server that answered", () => {
+    const manager = createManager(43125);
+    const runtime = createRuntime(43125, { manager });
+    manager.onStartupEvent?.({ type: "spawned", startupId: "b" });
+    manager.onStartupEvent?.({ type: "work", startupId: "b", work: { kind: "done" } });
+    const seen: unknown[] = [];
+    runtime.observeStartup((event) => seen.push(event));
+    expect(seen).toEqual([{ type: "spawned", startupId: "b" }, { type: "work", startupId: "b", work: { kind: "done" } }]);
+  });
+});

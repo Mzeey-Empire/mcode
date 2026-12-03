@@ -20,6 +20,17 @@ describe("launch controller", () => {
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
+  it("shows no card when the database finishes quickly but the server connects later", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 1 } });
+    vi.advanceTimersByTime(100);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
   it("loads main hidden before work and reveals it only on completion", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();

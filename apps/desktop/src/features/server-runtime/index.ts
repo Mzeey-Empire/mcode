@@ -127,7 +127,8 @@ export class ServerRuntime {
     if (startupId) {
       observer({ type: "spawned", startupId });
       if (state.kind === "updating") observer({ type: "work", startupId, work: { ...state, kind: "working" } });
-      if (state.kind === "ready") observer({ type: "ready" });
+      // The runtime's ready means the database finished, not that the server answered; only connectWindow says that.
+      if (state.kind === "ready") observer({ type: "work", startupId, work: { kind: "done" } });
     }
     return () => this.startupObservers.delete(observer);
   }

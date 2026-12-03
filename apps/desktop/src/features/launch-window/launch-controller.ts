@@ -38,8 +38,12 @@ export class LaunchController {
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
-    // Database completion precedes the authenticated server connection, which can still fail.
-    if (event.type === "work" && event.work.kind !== "working") return;
+    // Database completion precedes the authenticated server connection, which can still fail, so it only stops a
+    // pending card from showing for work that has already finished.
+    if (event.type === "work" && event.work.kind !== "working") {
+      clearTimeout(this.timer);
+      return;
+    }
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
     this.machine = next;
