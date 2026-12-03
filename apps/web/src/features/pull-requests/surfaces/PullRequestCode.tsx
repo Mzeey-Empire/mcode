@@ -44,11 +44,10 @@ import { cn } from "@/lib/utils";
 import { useShallow } from "zustand/shallow";
 import { PullRequestCodeFileTree } from "./PullRequestCodeFileTree";
 import { PullRequestCommitPicker } from "./PullRequestCommitPicker";
-import { PullRequestDiffViewport } from "./PullRequestDiffViewport";
+import { PullRequestDiffViewport, type PullRequestDiffTarget } from "./PullRequestDiffViewport";
 import type { PullRequestDetailPlacement } from "./PullRequestDetailToolbar";
 import { pullRequestMutationExpected } from "./PullRequestMutationError";
 import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
-import type { PullRequestDiffTarget } from "./PullRequestVirtualDiff";
 import {
   PullRequestCodeThreadProvider,
   type PullRequestCodeThreadContextValue,
