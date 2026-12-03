@@ -28,6 +28,11 @@ export function getMcodeDir(): string {
   );
 }
 
+/** Database file opened by the server, using MCODE_DB_PATH or mcode.db in the data directory. */
+export function getDatabasePath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MCODE_DB_PATH ?? NodePath.join(getMcodeDir(), "mcode.db");
+}
+
 /**
  * Safe single path segment under `browser-capture-spill/` derived from a workspace id.
  * Falls back to a short hash when the id contains characters unsafe for directory names.

@@ -183,7 +183,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeNet from "node:net";
-import { describeRefusal, type StartupRefusal } from "@mcode/contracts/startup-failure";
+import { STARTUP_DISK_FULL_EXIT_CODE, describeRefusal, type StartupRefusal } from "@mcode/contracts/startup-failure";
 import { SERVER_HEAP_DEFAULT_MB, SERVER_HEAP_LEGACY_DEFAULT_MB } from "@mcode/contracts/models/settings";
 
 // ---------------------------------------------------------------------------
@@ -1765,7 +1765,7 @@ describe("ServerManager", () => {
       raisedBy: "0093_next",
     };
 
-    async function startExitedServer(failureFile: (startupId: string) => string | null): Promise<unknown> {
+    async function startExitedServer(failureFile: (startupId: string) => string | null, exitCode = 78, logTail = ""): Promise<unknown> {
       vi.spyOn(manager, "isHealthy").mockResolvedValue(false);
       vi.useFakeTimers();
       try {
@@ -1781,11 +1781,12 @@ describe("ServerManager", () => {
           return text === null ? refs.missingFile() : { size: Buffer.byteLength(text) };
         });
         vi.mocked(NodeFS.readFileSync).mockReset().mockImplementation((path) => {
+          if (String(path).endsWith("server-stderr.log")) return logTail;
           const text = failureText(path);
           if (text !== null) return text;
           return refs.missingFile();
         });
-        refs.getExitCallback()!(78);
+        refs.getExitCallback()!(exitCode);
         await vi.advanceTimersByTimeAsync(400);
         return await startup;
       } finally {
@@ -1795,10 +1796,25 @@ describe("ServerManager", () => {
     }
 
     it("returns the refusal the server recorded for this spawn", async () => {
-      const error = await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal }));
+      const error = await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal }), STARTUP_DISK_FULL_EXIT_CODE);
 
       expect(error).toBeInstanceOf(ServerStartupRefusedError);
       expect(error).toMatchObject({ refusal, message: describeRefusal(refusal) });
+    });
+
+    it("returns disk-full for exit 79 when the server left no record", async () => {
+      vi.stubEnv("MCODE_DB_PATH", "/tmp/custom-data/app.sqlite");
+      try {
+        const error = await startExitedServer(() => null, STARTUP_DISK_FULL_EXIT_CODE);
+        expect(error).toBeInstanceOf(ServerStartupRefusedError);
+        expect(error).toMatchObject({ refusal: {
+          kind: "disk-full",
+          databasePath: "/tmp/custom-data/app.sqlite",
+          detail: "The disk was too full for Mcode to record how much space the update needs.",
+        } });
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it("returns disk-full from startup-failure.json as a typed refusal", async () => {
@@ -1860,10 +1876,14 @@ describe("ServerManager", () => {
     });
 
     it("falls back to the stderr tail when the server left no file", async () => {
-      const error = await startExitedServer(() => null);
+      vi.mocked(NodeFS.existsSync).mockImplementation((path) =>
+        String(path).endsWith("server-stderr.log") || String(path).includes("/test/bun"),
+      );
+      const error = await startExitedServer(() => null, 78, "Startup log tail");
 
       expect(error).not.toBeInstanceOf(ServerStartupRefusedError);
       expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("Server process exited before becoming ready") }));
+      expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("Startup log tail") }));
     });
   });
 

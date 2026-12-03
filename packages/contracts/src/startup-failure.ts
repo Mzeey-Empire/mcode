@@ -7,6 +7,9 @@ export const STARTUP_FAILURE_FILE_NAME = "startup-failure.json";
 /** Process exit code the server uses when startup failed and `startup-failure.json` explains it (EX_CONFIG). */
 export const STARTUP_FAILURE_EXIT_CODE = 78;
 
+/** Server exit code for a full-disk refusal, so the desktop can show the disk-full card even when the full disk prevented writing startup-failure.json. */
+export const STARTUP_DISK_FULL_EXIT_CODE = 79;
+
 /** Largest `startup-failure.json` the desktop reads. The file is written by a process it does not fully trust. */
 export const STARTUP_FAILURE_FILE_MAX_BYTES = 64 * 1024;
 

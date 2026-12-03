@@ -13,6 +13,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared";
+import { getDatabasePath } from "@mcode/shared/paths";
+import { STARTUP_DISK_FULL_EXIT_CODE } from "@mcode/contracts/startup-failure";
 import {
   getServerPortBand,
   SERVER_LOG_PATH,
@@ -83,6 +85,7 @@ export class ServerManager {
   private ownedServerProcess: NodeChildProcess.ChildProcess | null = null;
   private _port = 0;
   private startupId = "";
+  private serverExitCode: number | null = null;
   private _authToken = "";
   private _ipcPath = "";
   private _reusedExisting = false;
@@ -326,6 +329,7 @@ export class ServerManager {
   private async startNewServer(): Promise<{ port: number; authToken: string }> {
     this._port = await this.findStartupPort();
     this.startupId = NodeCrypto.randomUUID();
+    this.serverExitCode = null;
     const launchId = this.launchServerSpawned ? undefined : this.launch?.launchId;
     this.launchServerSpawned = true;
     // The quit can arrive while the port search is pending.
@@ -394,7 +398,12 @@ export class ServerManager {
       clearCurrentProcess: () => {
         this.detachServerProcess();
       },
-      onChildExit: () => this.releaseOwnedServerProcess(child),
+      onChildExit: (code) => {
+        if (this.serverProcess === child && this.serverProcessGeneration === generation) {
+          this.serverExitCode = code;
+        }
+        this.releaseOwnedServerProcess(child);
+      },
       onUnexpectedExit: (code) => this.onUnexpectedExit?.(code),
     });
   }
@@ -540,6 +549,13 @@ export class ServerManager {
   private createStartupFailureError(): Error {
     const refusal = readStartupRefusal(getMcodeDir(), this.startupId);
     if (refusal) return new ServerStartupRefusedError(refusal);
+    if (this.serverExitCode === STARTUP_DISK_FULL_EXIT_CODE) {
+      return new ServerStartupRefusedError({
+        kind: "disk-full",
+        databasePath: getDatabasePath(),
+        detail: "The disk was too full for Mcode to record how much space the update needs.",
+      });
+    }
     const logExcerpt = this.readServerLogTail();
     return new Error(
       "Server process exited before becoming ready." +

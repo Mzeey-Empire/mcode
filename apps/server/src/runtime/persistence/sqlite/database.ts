@@ -7,7 +7,8 @@ import { sleepSync } from "bun";
 import type { StartupWork } from "@mcode/contracts/launch";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { getMcodeDir, logger } from "@mcode/shared";
+import { logger } from "@mcode/shared";
+import { getDatabasePath } from "@mcode/shared/paths";
 import type { LaunchMark } from "@mcode/contracts/launch-telemetry";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { bootstrapDrizzle } from "./bootstrap-drizzle.js";
@@ -398,7 +399,7 @@ export function openDatabase(opts?: OpenDatabaseOptions): Database {
  * the explicit option, then `MCODE_DB_PATH`, then `mcode.db` in the data directory.
  */
 export function resolveDatabasePath(opts?: OpenDatabaseOptions): string {
-  return opts?.dbPath ?? process.env.MCODE_DB_PATH ?? NodePath.join(getMcodeDir(), "mcode.db");
+  return opts?.dbPath ?? getDatabasePath();
 }
 
 /**
