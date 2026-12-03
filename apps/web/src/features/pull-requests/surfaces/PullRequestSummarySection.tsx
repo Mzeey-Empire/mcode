@@ -49,7 +49,6 @@ function useSectionJump(
   return sectionRef;
 }
 
-/** The heading's right side: the section's action while open, its one-line summary while folded. */
 function HeadingAside({ open, action, summary }: { open: boolean; action: ReactNode; summary: string | null }) {
   if (open) return action;
   return summary ? <span className="text-caption text-muted">{summary}</span> : null;

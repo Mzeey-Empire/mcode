@@ -4,7 +4,6 @@ import { formatDuration } from "@/lib/time";
 /** The detail fields the Checks section reads its counts from: the same ones the tab row's check status reads. */
 export type PullRequestChecksCounts = Pick<PullRequestDetail, "checks" | "checkCount">;
 
-/** Checks that need a look come first: failures, then running ones, then every other state. */
 const LISTED_ORDER: Readonly<Record<PullRequestCheckState, number>> = {
   failing: 0,
   cancelled: 0,

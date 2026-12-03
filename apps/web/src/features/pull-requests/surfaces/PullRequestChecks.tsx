@@ -40,7 +40,6 @@ function checkIcon(state: PullRequestCheckState): { Icon: LucideIcon; className:
 
 function CheckStateIcon({ state }: { state: PullRequestCheckState }) {
   const visual = checkIcon(state);
-  // A running check shows the shared spinner, with the margin that makes it as wide as the 14px icons.
   if (!visual) return <Spinner size={12} data-check-state={state} className="m-px shrink-0 text-warning" />;
   return <visual.Icon aria-hidden data-check-state={state} className={cn("size-3.5 shrink-0", visual.className)} />;
 }
