@@ -11,10 +11,7 @@ import "./index.css";
 const app = window.desktopBridge?.app;
 if (!app) throw new Error("update-pill.html needs the fake desktop bridge the parity script installs");
 
-const hydrate = async () => {
-  useUpdateStore.setState({ version: await app.getVersion(), stage: "stable" });
-};
-void hydrate();
+void app.getVersion().then((version) => useUpdateStore.setState({ version, stage: "stable" }));
 
 createRoot(document.getElementById("root")!).render(
   <div className="flex h-screen bg-page">
