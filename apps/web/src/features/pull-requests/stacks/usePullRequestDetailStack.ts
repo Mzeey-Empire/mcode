@@ -29,7 +29,6 @@ function candidateOf(detail: PullRequestDetail): StackCandidate {
   };
 }
 
-/** A link that only carries what a stack read needs, standing for the pull request on screen. */
 function ownLinkOf(detail: PullRequestDetail): ThreadPullRequest[] {
   if (detail.state !== "open") return [];
   return [{

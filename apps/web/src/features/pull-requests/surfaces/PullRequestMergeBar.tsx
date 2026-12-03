@@ -247,7 +247,6 @@ function wasEnqueued(lane: PullRequestMutationLane): boolean {
   return lane.status === "accepted" && result?.ok === true && result.effect === "mergeStack" && result.outcome === "enqueued";
 }
 
-/** A merge of either kind that was sent and whose pull request still shows open. */
 function mergeProgress(merge: PullRequestMutationLane, stack: PullRequestMutationLane, state: PullRequestDetail["state"]): MergeProgress {
   const open = state === "open";
   const queued = open && wasEnqueued(stack);

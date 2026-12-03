@@ -235,7 +235,6 @@ function readySubText(detail: PullRequestDetail, failures: BlockingFailures): st
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** The first member of a merge, besides this pull request, that GitHub says cannot merge now. */
 function blockedMember(stack: PullRequestStack, members: readonly number[], number: number): number | null {
   const blocked = stack.entries.find(
     (entry) => entry.number !== number && members.includes(entry.number) && entry.readiness === "blocked",
@@ -247,7 +246,6 @@ function ownScopeText(own: readonly number[], number: number, base: string): str
   return own.length > 1 ? `${sequence(own)} · all or nothing` : `#${number} into ${base}`;
 }
 
-/** The unmerged members of a GitHub stack and this pull request's place among them, or null when it is not stacked. */
 function liveMembers(
   stack: PullRequestStack | null | undefined,
   number: number,
@@ -287,7 +285,6 @@ export function planStackMerge(
   };
 }
 
-/** A merge that takes more than this pull request, which the bar words as a stack. */
 function takesMany(stack: PullRequestMergeBarStack | null): stack is PullRequestMergeBarStack {
   return stack !== null && stack.members.length > 1;
 }
@@ -357,7 +354,6 @@ function failingRow(
   return { status: status("failed", "error", blockedByText(failures)), action };
 }
 
-/** The ready row of a merge that takes several pull requests: it names them, or the one that holds them back. */
 function stackReadyRow(
   stack: PullRequestMergeBarStack,
   methodAction: string,
@@ -415,7 +411,6 @@ function rowFor(
   }
 }
 
-/** What a merge in flight or queued names beneath its status: the sequence it takes, or just this pull request. */
 function mergingSubText(number: number, stack: PullRequestMergeBarStack | null): string {
   return takesMany(stack) ? sequence(stack.members) : `#${number}`;
 }
@@ -435,7 +430,6 @@ function scheduledRow(viewer: Viewer, method: PullRequestMergeMethod): Pick<Pull
   };
 }
 
-/** The rows that come before GitHub's merge state is read: a merge under way or queued, and a draft. */
 function inFlightOrDraftBar(
   input: PullRequestMergeBarInput,
   stack: PullRequestMergeBarStack | null,

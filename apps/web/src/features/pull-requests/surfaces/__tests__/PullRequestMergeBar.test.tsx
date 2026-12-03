@@ -570,7 +570,6 @@ describe("PullRequestMergeBar in a stack", () => {
     });
   }
 
-  /** A read transport that answers the top pull request's detail with its own head, as the whole-stack merge confirms it. */
   function readerOf(head = "c".repeat(40)): PullRequestTransport {
     return {
       ...readTransport(),
