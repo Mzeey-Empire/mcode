@@ -70,7 +70,9 @@ function audioSource(node: ElementNode): string | undefined {
 }
 
 function audioName(src: string | undefined): string {
-  return src ? new URL(src).pathname.split("/").at(-1) || "Audio attachment" : "Audio attachment";
+  // The sanitiser keeps only absolute GitHub media URLs, but a malformed one must not break the whole comment.
+  if (!src || !URL.canParse(src)) return "Audio attachment";
+  return new URL(src).pathname.split("/").at(-1) || "Audio attachment";
 }
 
 function CommentAudio({ node, children }: { node: ElementNode; children: ReactNode }) {
