@@ -46,12 +46,31 @@ export const LaunchFailureSchema = lazySchema(() =>
 /** Why this launch's server did not start. */
 export type LaunchFailure = z.infer<ReturnType<typeof LaunchFailureSchema>>;
 
+/**
+ * Whether a newer Mcode can get past a failure, and how far installing it has gone. A failed migration looks for a
+ * newer version first; data from a newer version proves one exists, so it offers the latest at once. An `installing`
+ * version is null while the latest version is still being looked up.
+ */
+export const LaunchFixSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("checking") }),
+    z.object({ kind: z.literal("found"), version: z.string().min(1) }),
+    z.object({ kind: z.literal("none") }),
+    z.object({ kind: z.literal("check-failed") }),
+    z.object({ kind: z.literal("latest") }),
+    z.object({ kind: z.literal("installing"), version: z.string().min(1).nullable() }),
+    z.object({ kind: z.literal("install-failed") }),
+  ]),
+);
+/** Whether a newer Mcode can get past a failure, and how far installing it has gone. */
+export type LaunchFix = z.infer<ReturnType<typeof LaunchFixSchema>>;
+
 /** What the launch card draws. The desktop owns this state; the card only renders it. */
 export const LaunchStateSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("starting") }),
     z.object({ kind: z.literal("updating"), stage: DatabaseUpdateStageSchema(), ...countsShape() }),
-    z.object({ kind: z.literal("failed"), failure: LaunchFailureSchema() }),
+    z.object({ kind: z.literal("failed"), failure: LaunchFailureSchema(), fix: LaunchFixSchema().nullable() }),
     z.object({ kind: z.literal("ready") }),
   ]),
 );
@@ -85,6 +104,19 @@ export function launchFailureRetryable(failure: LaunchFailure): boolean {
   return failure.kind === "unexpected" || RETRYABLE_REFUSALS.has(failure.refusal.kind);
 }
 
+/** The fix a failure starts with, or null when a newer version is not the way out. */
+export function initialLaunchFix(failure: LaunchFailure): LaunchFix | null {
+  if (failure.kind !== "refused") return null;
+  if (failure.refusal.kind === "migration-failed") return { kind: "checking" };
+  if (failure.refusal.kind === "database-newer") return { kind: "latest" };
+  return null;
+}
+
+/** Whether the card offers to install a newer version now. */
+export function launchFixInstallable(fix: LaunchFix | null): boolean {
+  return fix?.kind === "found" || fix?.kind === "latest";
+}
+
 /** The text Copy details puts on the clipboard: the error, then the backup location when there is one. */
 export function launchFailureClipboardText(failure: LaunchFailure): string {
   const { error, backupPath } = launchFailureFacts(failure);
@@ -109,5 +141,7 @@ export interface LaunchBridge {
   openDataFolder(): Promise<void>;
   /** Starts the server again under a new startup ID; the desktop acts only while the failure is retryable. */
   retry(): Promise<void>;
+  /** Downloads and installs the version the card offers, then restarts into it; the desktop acts only while {@link launchFixInstallable}. */
+  installUpdate(): Promise<void>;
   quit(): Promise<void>;
 }
