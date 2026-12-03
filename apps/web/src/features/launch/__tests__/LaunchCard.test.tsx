@@ -1,10 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LaunchCard } from "../LaunchCard";
+import { createControls } from "./launch-fixtures";
 
 describe("LaunchCard", () => {
   it("shows the stage, the count, and a progress bar with matching values while updating", () => {
-    render(<LaunchCard state={{ kind: "updating", stage: "applying", done: 12, total: 20 }} />);
+    render(<LaunchCard state={{ kind: "updating", stage: "applying", done: 12, total: 20 }} controls={createControls()} />);
 
     expect(screen.getByRole("heading", { name: "Mcode is updating your data" })).toBeInTheDocument();
     expect(screen.getByText("Applying changes")).toBeInTheDocument();
@@ -16,7 +17,7 @@ describe("LaunchCard", () => {
   });
 
   it("names the saving stage before any change is applied", () => {
-    render(<LaunchCard state={{ kind: "updating", stage: "saving", done: 0, total: 20 }} />);
+    render(<LaunchCard state={{ kind: "updating", stage: "saving", done: 0, total: 20 }} controls={createControls()} />);
 
     expect(screen.getByText("Saving a copy of your data")).toBeInTheDocument();
     expect(screen.getByText("0 of 20")).toBeInTheDocument();
@@ -24,7 +25,7 @@ describe("LaunchCard", () => {
   });
 
   it("gives the progress bar no value before the first report, so it reads as indeterminate", () => {
-    render(<LaunchCard state={{ kind: "starting" }} />);
+    render(<LaunchCard state={{ kind: "starting" }} controls={createControls()} />);
 
     expect(screen.getByText("Starting")).toBeInTheDocument();
     const bar = screen.getByRole("progressbar");

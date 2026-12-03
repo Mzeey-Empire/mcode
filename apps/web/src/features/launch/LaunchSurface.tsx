@@ -1,6 +1,7 @@
 import type { LaunchState } from "@mcode/contracts/launch";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LaunchCard, type LaunchCardState } from "./LaunchCard";
+import type { FailureControls } from "./LaunchFailure";
 
 interface Shown {
   readonly card: LaunchCardState;
@@ -8,6 +9,25 @@ interface Shown {
 }
 
 const STARTING: Shown = { card: { kind: "starting" }, leaving: false };
+
+/** Stands in when the page has no desktop bridge, as in a browser tab, where no failure can arrive. */
+const NO_BRIDGE: FailureControls = {
+  animatesResize: false,
+  quit: () => Promise.reject(new Error("The launch card has no desktop bridge")),
+  copyDetails: () => Promise.reject(new Error("The launch card has no desktop bridge")),
+  openDataFolder: () => Promise.reject(new Error("The launch card has no desktop bridge")),
+};
+
+const FADE_IN = ["animate-in", "fade-in", "fill-mode-backwards", "duration-(--duration-fast)", "ease-(--ease-standard)"] as const;
+
+/** Plays a quick fade-in on each of the card's direct children, restarting one that is already playing. */
+function replayFade(card: HTMLElement): void {
+  for (const child of card.children) {
+    child.classList.remove(...FADE_IN);
+    child.getBoundingClientRect();
+    child.classList.add(...FADE_IN);
+  }
+}
 
 function show(previous: Shown, next: LaunchState): Shown {
   return next.kind === "ready" ? { card: previous.card, leaving: true } : { card: next, leaving: false };
@@ -22,6 +42,16 @@ export function LaunchSurface() {
   const bridge = window.desktopBridge?.launch;
   const [shown, setShown] = useState<Shown>(STARTING);
   const card = useRef<HTMLElement>(null);
+  const animatesResize = bridge?.animatesResize ?? false;
+  const failed = shown.card.kind === "failed";
+  const lastFailed = useRef(failed);
+
+  // Where the window glides (macOS), the card's contents fade in as it grows into the failure.
+  useLayoutEffect(() => {
+    const changed = lastFailed.current !== failed;
+    lastFailed.current = failed;
+    if (changed && animatesResize && card.current) replayFade(card.current);
+  }, [failed, animatesResize]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -43,9 +73,14 @@ export function LaunchSurface() {
   useEffect(() => {
     const box = card.current;
     if (!bridge || !box) return;
+    let lastHeight: number | undefined;
     const observer = new ResizeObserver((entries) => {
       const height = entries[0]?.borderBoxSize[0]?.blockSize;
-      if (height) bridge.reportContentSize(Math.ceil(height));
+      if (!height) return;
+      // The window resizes in one step here, so the card fades its contents in to hide the jump.
+      if (!bridge.animatesResize && lastHeight !== undefined && height !== lastHeight) replayFade(box);
+      lastHeight = height;
+      bridge.reportContentSize(Math.ceil(height));
     });
     observer.observe(box);
     return () => observer.disconnect();
@@ -53,7 +88,7 @@ export function LaunchSurface() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-(--neutral-200) text-body px-4 py-8 max-[520px]:items-start max-[520px]:p-0 dark:bg-(--neutral-700)">
-      <LaunchCard ref={card} state={shown.card} leaving={shown.leaving} />
+      <LaunchCard ref={card} state={shown.card} controls={bridge ?? NO_BRIDGE} leaving={shown.leaving} />
     </main>
   );
 }

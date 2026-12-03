@@ -1,13 +1,16 @@
 import type { LaunchBridge, LaunchState } from "@mcode/contracts/launch";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchSurface } from "../LaunchSurface";
+import { refused } from "./launch-fixtures";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
 
 function createFakeBridge(initial: Promise<LaunchState>) {
   const listeners = new Set<(state: LaunchState) => void>();
   const reportContentSize = vi.fn<(height: number) => void>();
+  const quit = vi.fn<LaunchBridge["quit"]>(() => Promise.resolve());
   const bridge: LaunchBridge = {
     getState: () => initial,
     onState: (listener) => {
@@ -15,10 +18,13 @@ function createFakeBridge(initial: Promise<LaunchState>) {
       return () => listeners.delete(listener);
     },
     reportContentSize,
-    quit: () => Promise.resolve(),
+    animatesResize: false,
+    quit,
+    copyDetails: () => Promise.resolve(),
+    openDataFolder: () => Promise.resolve(),
   };
   const push = (state: LaunchState) => act(() => listeners.forEach((listener) => listener(state)));
-  return { bridge, push, reportContentSize, listeners };
+  return { bridge, push, reportContentSize, quit, listeners };
 }
 
 let resizeCallbacks: ResizeCallback[] = [];
@@ -96,6 +102,19 @@ describe("LaunchSurface", () => {
     act(() => resizeCallbacks.forEach((callback) => callback([{ borderBoxSize: [{ blockSize: 114.4 }] } as unknown as ResizeObserverEntry])));
 
     expect(fake.reportContentSize).toHaveBeenCalledExactlyOnceWith(115);
+  });
+
+  it("draws the failure the desktop pushes, and Quit reaches the desktop", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+
+    await fake.push({ kind: "failed", failure: refused("database-newer") });
+    await userEvent.click(screen.getByRole("button", { name: "Quit" }));
+
+    expect(screen.getByRole("heading", { name: "Mcode cannot open this data" })).toBeInTheDocument();
+    expect(fake.quit).toHaveBeenCalledOnce();
   });
 
   it("stops listening to the desktop once it is gone", async () => {

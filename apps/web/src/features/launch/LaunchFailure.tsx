@@ -1,0 +1,134 @@
+import { launchFailureFacts, type LaunchBridge, type LaunchFailure } from "@mcode/contracts/launch";
+import { Check, ChevronRight, FolderOpen } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { failureCopy } from "./failure-copy";
+
+/** What the failure card needs from the desktop. */
+export type FailureControls = Pick<LaunchBridge, "animatesResize" | "quit" | "copyDetails" | "openDataFolder">;
+
+/** How long Copy details says "Copied" before it goes back. */
+const COPIED_MS = 2000;
+
+/** The whole card is a window drag handle, so everything the user presses or selects opts out. */
+const NO_DRAG = "[-webkit-app-region:no-drag]";
+
+/**
+ * A path that wraps only after a separator, so a folder name stays whole unless it alone is wider than the line.
+ * The file name after the last separator is kept whole.
+ */
+function PathWithBreaks({ path }: { readonly path: string }) {
+  const folders = path.split(/(?<=[\\/])(?![\\/])/);
+  const file = folders.pop() ?? "";
+  return (
+    <>
+      {folders.map((folder, index) => (
+        <Fragment key={index}>
+          {folder}
+          <wbr />
+        </Fragment>
+      ))}
+      <span className="whitespace-nowrap">{file}</span>
+    </>
+  );
+}
+
+interface FailureViewProps {
+  readonly failure: LaunchFailure;
+  readonly controls: FailureControls;
+}
+
+/**
+ * The failure card's content: what happened and what to do, a Details panel with the error and the backup, and the
+ * button row. The caller supplies the card around it.
+ */
+export function FailureView({ failure, controls }: FailureViewProps) {
+  const { title, sentence } = failureCopy(failure);
+  const { error, backupPath } = launchFailureFacts(failure);
+  const { animatesResize } = controls;
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const panelId = useId();
+
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+
+  async function copyDetails() {
+    await controls.copyDetails();
+    setCopied(true);
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <h1 className="text-lg font-semibold">{title}</h1>
+        <p className="text-body text-pretty">{sentence}</p>
+      </div>
+      <AnimatedCollapsible
+        open={open}
+        // Where the window resizes in one step, animating the panel's height would resize it every frame; the card fades its contents instead.
+        className={cn(
+          animatesResize
+            ? "[&>div]:transition-opacity [&>div]:duration-(--duration-standard) [&>div]:ease-(--ease-standard) motion-reduce:[&>div]:duration-(--duration-fast)"
+            : "transition-none",
+          animatesResize && !open && "[&>div]:opacity-0",
+        )}
+      >
+        <div id={panelId} className="flex flex-col gap-3 pt-4">
+          <div className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text", NO_DRAG)}>
+            <p className="flex flex-col gap-0.5">
+              <span className="font-mono text-code wrap-anywhere [font-variant-ligatures:none]">{error}</span>
+            </p>
+            {backupPath ? (
+              <p className="flex flex-col gap-0.5">
+                <span className="text-body-small text-muted">Backup</span>
+                <span className="font-mono text-code wrap-normal [font-variant-ligatures:none]">
+                  <PathWithBreaks path={backupPath} />
+                </span>
+              </p>
+            ) : null}
+          </div>
+          <div className="-ml-2 flex flex-wrap gap-1">
+            <Button
+              variant="ghost"
+              className={cn("h-7 gap-1.5 px-2 text-muted hover:text-ink", NO_DRAG)}
+              onClick={() => void controls.openDataFolder()}
+            >
+              <FolderOpen data-icon="inline-start" />
+              Open data folder
+            </Button>
+          </div>
+        </div>
+      </AnimatedCollapsible>
+      <div className="mt-4 flex items-center justify-end gap-2 border-t border-border pt-4">
+        <Button
+          variant="ghost"
+          className={cn("mr-auto pl-2 text-muted hover:text-ink", NO_DRAG)}
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen((wasOpen) => !wasOpen)}
+        >
+          <ChevronRight
+            className={cn(
+              "transition-transform duration-(--duration-fast) ease-(--ease-standard) motion-reduce:transition-none",
+              open && "rotate-90",
+            )}
+          />
+          <span>Details</span>
+        </Button>
+        <Button variant="ghost" className={NO_DRAG} onClick={() => void controls.quit()}>
+          Quit
+        </Button>
+        {/* One minimum width fits "Copy details" and "Copied", so the label change shifts nothing. */}
+        <Button variant="ink" className={cn("min-w-[10.6rem]", NO_DRAG)} onClick={() => void copyDetails()}>
+          {copied ? <Check /> : null}
+          <span>{copied ? "Copied" : "Copy details"}</span>
+        </Button>
+      </div>
+    </>
+  );
+}
