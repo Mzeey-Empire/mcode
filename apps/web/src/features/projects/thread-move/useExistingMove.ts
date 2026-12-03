@@ -1,0 +1,46 @@
+import { useState } from "react";
+import { getTransport } from "@/transport";
+import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
+import { useWorkspaceStore } from "../state/workspaceStore";
+import { describeException, describeRefusal, type ExistingMoveFailure } from "./move-failure-copy";
+import { closeMoveThreadDialog } from "./move-thread-store";
+import type { MoveTarget } from "./useMoveTarget";
+
+export interface ExistingMove {
+  readonly moving: boolean;
+  readonly failure: ExistingMoveFailure | null;
+  /** Moves the thread into a project. Resolves to the failure, or null when the thread moved and the dialog closed. */
+  readonly move: (projectId: string, target: MoveTarget) => Promise<ExistingMoveFailure | null>;
+  /** Forgets a failure, once the user changes what was attempted. */
+  readonly clearFailure: () => void;
+}
+
+/** The thread's move into a project that already exists, from the request to the sidebar showing it there. */
+export function useExistingMove(threadId: string): ExistingMove {
+  const applyMoved = useWorkspaceStore((state) => state.applyThreadMovedToProject);
+  const [moving, setMoving] = useState(false);
+  const [failure, setFailure] = useState<ExistingMoveFailure | null>(null);
+
+  const move = async (projectId: string, target: MoveTarget): Promise<ExistingMoveFailure | null> => {
+    setMoving(true);
+    setFailure(null);
+    let failed: ExistingMoveFailure;
+    try {
+      const result = await getTransport().moveThreadToProject({ threadId, workspaceId: projectId, target });
+      if (result.status === "moved") {
+        applyMoved(result.thread);
+        useSidebarUiStore.getState().expandProject(result.thread.workspace_id);
+        closeMoveThreadDialog();
+        return null;
+      }
+      failed = describeRefusal(result);
+    } catch (error) {
+      failed = describeException(error);
+    }
+    setFailure(failed);
+    setMoving(false);
+    return failed;
+  };
+
+  return { moving, failure, move, clearFailure: () => setFailure(null) };
+}

@@ -5,7 +5,7 @@ import { isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { closeMoveThreadDialog, type MoveBlock } from "./move-thread-store";
 import { fieldMessages, isSubmittable, type FieldMessages, type FieldProblem, type NewProjectValues } from "./new-project-fields";
-import type { BusyThread } from "./NewProjectNotices";
+import type { BusyThread } from "./move-failure-copy";
 import type { NewProjectRun } from "./new-project-run";
 import { useMoveBlocks } from "./use-move-block";
 import { preflightOf, type MovePreflightRead } from "./useMovePreflight";
@@ -31,11 +31,17 @@ export interface NewProjectMove {
    * which other threads move along.
    */
   readonly canCreate: boolean;
+  /** Whether the same checks pass for a folder the user is looking at, before it becomes the Location. */
+  readonly canCreateAt: (location: string) => boolean;
+  /**
+   * Whether a failure stands that trying again can get past, such as a copy that failed or a thread that was busy. A
+   * refusal about the name or the Location is not one: the same request fails the same way until a field changes.
+   */
+  readonly retryable: boolean;
   readonly retryLookup: (() => void) | null;
-  /** Threads in the folder, this one included. */
-  readonly threadCount: number;
   readonly setValues: (values: NewProjectValues) => void;
-  readonly create: () => void;
+  /** Asks the server to create the project. A location given here also becomes the Location, so a retry keeps it. */
+  readonly create: (location?: string) => void;
   readonly reset: () => void;
 }
 
@@ -120,17 +126,31 @@ export function useNewProjectMove(threadId: string, read: MovePreflightRead): Ne
     if (run.kind === "created") closeMoveThreadDialog();
   }, [run]);
 
+  // A refusal of these exact values takes Create away, so nothing offers a request that is known to fail again.
+  const canCreateAt = (location: string) =>
+    read.status === "ready"
+    && lookedUp
+    && (run.kind === "form" || run.kind === "failed")
+    && live === null
+    && refusedProblem(run, { ...values, location }) === null
+    && isSubmittable({ ...values, location }, projectNames);
+
   return {
     values,
     messages: fieldMessages(values, projectNames, refusedProblem(run, values)),
     run,
     sharers,
     busy,
-    canCreate: read.status === "ready" && lookedUp && (run.kind === "form" || run.kind === "failed") && live === null && isSubmittable(values, projectNames),
+    canCreate: canCreateAt(values.location),
+    canCreateAt,
+    retryable: run.kind === "failed" || (run.kind === "form" && run.refusal?.kind === "busy"),
     retryLookup,
-    threadCount: 1 + (sharers?.count ?? 0),
     setValues: editValues,
-    create: () => create(values),
+    create: (location) => {
+      const target = location === undefined ? values : { ...values, location };
+      if (target !== values) editValues(target);
+      create(target);
+    },
     reset,
   };
 }

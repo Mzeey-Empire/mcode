@@ -37,36 +37,18 @@ function ForkTargetSelection({ sourceThread, mode }: { sourceThread: ForkSourceT
   return <TargetTriggers selection={useForkTargetSelection(sourceThread, mode)} />;
 }
 
-export type TargetPickerSide = "top" | "bottom";
-
-interface TargetTriggersProps {
-  selection: ComposerTargetSelectionState;
-  side?: TargetPickerSide;
-  onOpenChange?: (picker: "target" | "baseBranch", open: boolean) => void;
-}
-
-/** Renders the active target picker and, for a detached worktree, its base-branch picker. */
-export function TargetTriggers({ selection, side = "top", onOpenChange }: TargetTriggersProps) {
+function TargetTriggers({ selection }: { selection: ComposerTargetSelectionState }) {
   const { workspaceId, contextThreadId, target, baseBranch } = selection;
   if (!workspaceId) return null;
   return (
     <>
-      <TargetTrigger
-        pick={target}
-        workspaceId={workspaceId}
-        threadId={contextThreadId}
-        testId="composer-branch-trigger"
-        side={side}
-        onOpenChange={(open) => onOpenChange?.("target", open)}
-      />
+      <TargetTrigger pick={target} workspaceId={workspaceId} threadId={contextThreadId} testId="composer-branch-trigger" />
       {baseBranch ? (
         <TargetTrigger
           pick={baseBranch}
           workspaceId={workspaceId}
           threadId={contextThreadId}
           testId="composer-base-branch-trigger"
-          side={side}
-          onOpenChange={(open) => onOpenChange?.("baseBranch", open)}
         />
       ) : null}
     </>
@@ -78,19 +60,13 @@ interface TargetTriggerProps {
   workspaceId: string;
   threadId: string | undefined;
   testId: string;
-  side: TargetPickerSide;
-  onOpenChange: (open: boolean) => void;
 }
 
-function TargetTrigger({ pick, workspaceId, threadId, testId, side, onOpenChange }: TargetTriggerProps) {
+function TargetTrigger({ pick, workspaceId, threadId, testId }: TargetTriggerProps) {
   const [open, setOpen] = useState(false);
-  const changeOpen = (next: boolean) => {
-    setOpen(next);
-    onOpenChange(next);
-  };
   const Icon = pick.list === "worktrees" ? GitFork : GitBranch;
   return (
-    <Popover open={open} onOpenChange={changeOpen}>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
@@ -107,7 +83,7 @@ function TargetTrigger({ pick, workspaceId, threadId, testId, side, onOpenChange
         }
       />
       {/* Triggers are right-pinned and grow leftward, so end alignment keeps the panel still when the label changes. */}
-      <PopoverContent align="end" side={side} sideOffset={4} className={PICKER_PANEL_CLASS}>
+      <PopoverContent align="end" side="top" sideOffset={4} className={PICKER_PANEL_CLASS}>
         <BranchTargetPicker
           workspaceId={workspaceId}
           threadId={threadId}
@@ -116,7 +92,7 @@ function TargetTrigger({ pick, workspaceId, threadId, testId, side, onOpenChange
           footer={pick.origin ? <StartFromOriginSwitch origin={pick.origin} /> : undefined}
           onSelect={(picked) => {
             pick.select(picked);
-            changeOpen(false);
+            setOpen(false);
           }}
         />
       </PopoverContent>

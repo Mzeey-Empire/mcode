@@ -437,6 +437,19 @@
   }
 }
 
+/* The left-edge twin of text-fade, for a path whose end is the part to read. The right-to-left box keeps the end in
+   view and puts the overflow on the left; the content sits in a left-to-right bdi so the path still reads forward. */
+@utility text-fade-start {
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+  direction: rtl;
+  @supports (animation-timeline: scroll()) {
+    animation: text-fade-inline-start linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+
 /* A horizontal scroller (tab strips) that fades 24px at each edge hiding
    content. The owner sets data-overflow-start / data-overflow-end from its
    scroll position, since a scroll timeline cannot tell which edge is hidden.
@@ -529,6 +542,10 @@
 
 @keyframes text-fade-inline {
   from, to { mask-image: linear-gradient(to right, black calc(100% - var(--spacing-text-fade)), transparent); }
+}
+
+@keyframes text-fade-inline-start {
+  from, to { mask-image: linear-gradient(to left, black calc(100% - var(--spacing-text-fade)), transparent); }
 }
 
 @keyframes text-fade-block {

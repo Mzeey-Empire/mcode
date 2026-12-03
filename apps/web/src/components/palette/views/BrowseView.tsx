@@ -83,38 +83,24 @@ export function BrowseView() {
   const createWorkspace = useWorkspaceStore((state) => state.createWorkspace);
   const beginNewThread = useWorkspaceStore((state) => state.beginNewThread);
 
-  const isDrivesMode = getPaletteMode(query) === "drives";
-  const { directoryPath, leafFilter } = getBrowseQueryParts(query, isDrivesMode);
-  const [browseAttempt, setBrowseAttempt] = useState(0);
-  const { result, loading, error } = useBrowseDirectory(directoryPath, browseAttempt);
+  const folders = useBrowseFolders(query, setQuery);
   const { addError, canAdd, handleAdd, handlePickFolder } = useBrowseAddAction({
     query,
-    leafFilter,
-    isDrivesMode,
-    result,
-    loading,
-    error,
+    leafFilter: folders.leafFilter,
+    isDrivesMode: folders.isDrivesMode,
+    result: folders.result,
+    loading: folders.loading,
+    error: folders.error,
     createWorkspace,
     beginNewThread,
     close,
   });
-  const { handleSelect, handleAscend } = useBrowseNavigation({
-    directoryPath,
-    isDrivesMode,
-    result,
-    setQuery,
-  });
-  const filteredEntries = useMemo(
-    () => getFilteredEntries(result, leafFilter),
-    [result, leafFilter],
-  );
-  const canAscend = Boolean(!isDrivesMode && leafFilter === "" && result?.parent);
 
   useRegisteredBrowseActions({
     canAddCurrentDirectory: canAdd,
     handleAdd,
-    canAscend,
-    handleAscend,
+    canAscend: folders.canAscend,
+    handleAscend: folders.handleAscend,
     setPendingConfirm,
     setPendingBack,
   });
@@ -122,15 +108,15 @@ export function BrowseView() {
   return (
     <>
       <BrowseList
-        loading={loading}
-        error={error}
-        result={result}
-        isDrivesMode={isDrivesMode}
-        leafFilter={leafFilter}
-        filteredEntries={filteredEntries}
-        onSelect={handleSelect}
+        loading={folders.loading}
+        error={folders.error}
+        result={folders.result}
+        isDrivesMode={folders.isDrivesMode}
+        leafFilter={folders.leafFilter}
+        filteredEntries={folders.filteredEntries}
+        onSelect={folders.handleSelect}
       />
-      <BrowseError error={error} onRetry={() => setBrowseAttempt((attempt) => attempt + 1)} />
+      <BrowseError error={folders.error} onRetry={folders.retry} />
       <BrowseAddError addError={addError} />
       <PaletteFooterHints
         hints={BROWSE_HINTS}
@@ -138,6 +124,34 @@ export function BrowseView() {
       />
     </>
   );
+}
+
+/**
+ * What a path query shows: the listing of its folder, the entries its last segment filters to, and the moves
+ * around it. The palette's browser and the move dialog's folder step both read it, so they list, filter and
+ * step into folders the same way.
+ */
+export function useBrowseFolders(query: string, setQuery: (query: string) => void) {
+  const isDrivesMode = getPaletteMode(query) === "drives";
+  const { directoryPath, leafFilter } = getBrowseQueryParts(query, isDrivesMode);
+  const [browseAttempt, setBrowseAttempt] = useState(0);
+  const { result, loading, error } = useBrowseDirectory(directoryPath, browseAttempt);
+  const { handleSelect, handleAscend } = useBrowseNavigation({ directoryPath, isDrivesMode, result, setQuery });
+  const filteredEntries = useMemo(() => getFilteredEntries(result, leafFilter), [result, leafFilter]);
+  const canAscend = Boolean(!isDrivesMode && leafFilter === "" && result?.parent);
+  return {
+    isDrivesMode,
+    directoryPath,
+    leafFilter,
+    result,
+    loading,
+    error,
+    filteredEntries,
+    handleSelect,
+    handleAscend,
+    canAscend,
+    retry: () => setBrowseAttempt((attempt) => attempt + 1),
+  };
 }
 
 function getBrowseQueryParts(query: string, isDrivesMode: boolean) {
@@ -347,7 +361,8 @@ function useRegisteredBrowseActions({
   }, [canAscend, handleAscend, setPendingBack]);
 }
 
-function BrowseList({
+/** The folders of a listing, or why there are none. Rows are cmdk items, so a cmdk root above supplies the keyboard. */
+export function BrowseList({
   loading,
   error,
   result,
@@ -355,6 +370,7 @@ function BrowseList({
   leafFilter,
   filteredEntries,
   onSelect,
+  namesAnyFolder = false,
 }: {
   loading: boolean;
   error: string | null;
@@ -363,6 +379,8 @@ function BrowseList({
   leafFilter: string;
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
+  /** Heads the list with the folder's name for any folder, including home, where the palette's Add refuses one. */
+  namesAnyFolder?: boolean;
 }) {
   return (
     <CommandList className="max-h-80">
@@ -373,6 +391,7 @@ function BrowseList({
         leafFilter={leafFilter}
         filteredEntries={filteredEntries}
         onSelect={onSelect}
+        namesAnyFolder={namesAnyFolder}
       />
       <BrowseMessages
         loading={loading}
@@ -481,6 +500,7 @@ function BrowseEntries({
   leafFilter,
   filteredEntries,
   onSelect,
+  namesAnyFolder,
 }: {
   error: string | null;
   result: BrowseResult | null;
@@ -488,11 +508,12 @@ function BrowseEntries({
   leafFilter: string;
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
+  namesAnyFolder: boolean;
 }) {
   if (error) return null;
 
   return (
-    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter)}>
+    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter, namesAnyFolder)}>
       {filteredEntries.map((entry) => (
         <CommandItem
           key={entry.name}
@@ -511,9 +532,10 @@ function BrowseEntries({
 }
 
 // Naming the folder only once it can be added tells the user which folder Add would register.
-function getEntriesHeading(result: BrowseResult | null, isDrivesMode: boolean, leafFilter: string): string {
+function getEntriesHeading(result: BrowseResult | null, isDrivesMode: boolean, leafFilter: string, namesAnyFolder: boolean): string {
   if (isDrivesMode) return "Drives";
-  if (leafFilter !== "" || !isAddableFolder(result)) return "Folders";
+  const nameable = namesAnyFolder ? result?.requestedPath === "folder" : isAddableFolder(result);
+  if (leafFilter !== "" || !nameable) return "Folders";
   return `Folders in ${folderName(result?.path ?? "")}`;
 }
 
@@ -521,7 +543,8 @@ function folderName(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 }
 
-function BrowseError({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+/** The line under a listing that failed, with its retry. */
+export function BrowseError({ error, onRetry }: { error: string | null; onRetry: () => void }) {
   if (!error) return null;
 
   return (

@@ -1,9 +1,8 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
 import type { WorkspaceMoveFrame, WorkspaceMoveStatusInput } from "@mcode/contracts/ws/workspace-move";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { getTransport, pushEmitter } from "@/transport";
-import { rpcFailureMessage } from "@/transport/rpc-failure-message";
 import { describeFieldRefusal, type NewProjectValues } from "./new-project-fields";
 import { FORM_RUN, followedOperation, newProjectRunReducer, type NewProjectRun, type NewProjectRunAction } from "./new-project-run";
 
@@ -114,9 +113,22 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
     };
   }, [operationId]);
 
+  // A request that got no reply may still have started the move, so the thread is asked before anything is offered.
+  // The server records a move only after it has prepared the paths, so a thread with no move yet may still be about
+  // to get one from that request: nothing is known, and a second request could start a second move.
+  const stopLostReplyRead = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopLostReplyRead.current?.(), []);
   const create = (values: NewProjectValues) => {
+    stopLostReplyRead.current?.();
     dispatch({ type: "submitted" });
-    void requestCreation(threadId, values).then(dispatch);
+    void requestCreation(threadId, values).then((action) => {
+      if (action !== null) return dispatch(action);
+      stopLostReplyRead.current = readStatusWithRetry(
+        { threadId },
+        (frame) => dispatch(frame ? { type: "adopted", frame } : { type: "result-unreadable", operationId: null }),
+        () => dispatch({ type: "result-unreadable", operationId: null }),
+      );
+    });
   };
 
   const lookupStatus = lookup?.threadId === threadId ? lookup.status : null;
@@ -129,7 +141,8 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
   };
 }
 
-async function requestCreation(threadId: string, values: NewProjectValues): Promise<NewProjectRunAction> {
+/** The run's next step for the server's answer, or null when no answer came. */
+async function requestCreation(threadId: string, values: NewProjectValues): Promise<NewProjectRunAction | null> {
   try {
     const result = await getTransport().createProjectFromFolder({ threadId, name: values.name, parentPath: values.location.trim() });
     if ("operationId" in result) return { type: "started", operationId: result.operationId };
@@ -137,8 +150,8 @@ async function requestCreation(threadId: string, values: NewProjectValues): Prom
     const problem = describeFieldRefusal(result.error, values);
     return problem
       ? { type: "refused", refusal: { kind: "field", problem, values } }
-      : { type: "failed", error: result.error, outcome: "rolled-back", cause: result.cause };
-  } catch (error) {
-    return { type: "failed", error: rpcFailureMessage(error), outcome: "unconfirmed" };
+      : { type: "failed", error: result.error, cause: result.cause };
+  } catch {
+    return null;
   }
 }
