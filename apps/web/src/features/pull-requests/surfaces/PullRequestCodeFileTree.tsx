@@ -322,7 +322,8 @@ export function PullRequestCodeFileTree({
   );
   // Selection follows the path, not a row number, because results reorder as more files page in.
   const selected = results.find((result) => result.path === selectedPath) ?? results[0];
-  const optionId = (path: string): string => `${listId}-${path}`;
+  // An id with whitespace is not a valid reference for aria-activedescendant, and file paths can hold spaces.
+  const optionId = (path: string): string => `${listId}-${encodeURIComponent(path)}`;
   const roots = useMemo(() => buildPullRequestFileTree(files.map((file) => file.path)), [files]);
   const rows = useMemo(() => {
     const open = new Set(collectPullRequestDirectoryIds(roots).filter((id) => !collapsed.has(id)));

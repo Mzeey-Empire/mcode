@@ -90,6 +90,21 @@ describe("PullRequestCodeFileTree search", () => {
     expect(screen.getByRole("option", { name: "src/alpha.ts" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("names the selected result with a valid id when file paths contain spaces", async () => {
+    await renderTree(["docs/release notes.md", "docs/release plan.md"]);
+
+    await userEvent.type(filterBox(), "release");
+    await userEvent.keyboard("{ArrowDown}");
+
+    const activeId = filterBox().getAttribute("aria-activedescendant") ?? "";
+    const optionIds = screen.getAllByRole("option").map((option) => option.id);
+    expect(activeId).not.toMatch(/\s/);
+    expect(optionIds.every((id) => id !== "" && !/\s/.test(id))).toBe(true);
+    expect(new Set(optionIds).size).toBe(2);
+    const selectedOption = screen.getAllByRole("option").find((option) => option.getAttribute("aria-selected") === "true");
+    expect(selectedOption).toHaveAttribute("id", activeId);
+  });
+
   it("opens a result on click", async () => {
     const { onSelect } = await renderTree(["src/alpha.ts", "src/alpine.ts"]);
 
