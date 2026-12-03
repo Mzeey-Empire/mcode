@@ -33,7 +33,6 @@ export function DiffPreview({ lines, threadId = null }: DiffPreviewProps) {
     () => reconstructWithChangeMap(lines),
     [lines],
   );
-  // Only web links follow the click rule; anything else keeps the browser's own handling.
   const onLinkClick = useCallback(
     (href: string, event: MouseEvent<HTMLAnchorElement>) => {
       if (!isWebLink(href)) return;

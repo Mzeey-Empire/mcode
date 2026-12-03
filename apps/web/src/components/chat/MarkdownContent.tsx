@@ -102,7 +102,6 @@ function resolveInlineEntity(value: string): { kind: EntityKind; label: string }
 
 const MODIFIER_LABEL = isMac ? "\u2318" : "Ctrl";
 
-/** Tooltip label for the Ctrl/Cmd+click preview hint on a project file. */
 const previewHint = `${MODIFIER_LABEL}+click to open in preview`;
 
 const DESTINATION_PHRASE: Record<LinkDestination, string> = {
