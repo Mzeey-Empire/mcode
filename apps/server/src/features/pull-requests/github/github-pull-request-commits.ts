@@ -159,13 +159,6 @@ export const GITHUB_SINCE_REVIEW_QUERY = `query PullRequestSinceReview($reposito
   }
 }`;
 
-/** The projection that keeps a REST comparison response to the few fields the Since your last review check reads. */
-export const GITHUB_COMPARISON_SUMMARY_PROJECTION = `{
-  status: .status,
-  total_commits: .total_commits,
-  files: ((.files // []) | length)
-}`;
-
 const githubComparisonSummarySchema = z.object({
   status: z.enum(["ahead", "behind", "diverged", "identical"]),
   total_commits: z.number().int().nonnegative(),

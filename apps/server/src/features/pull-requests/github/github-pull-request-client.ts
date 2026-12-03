@@ -43,7 +43,6 @@ import {
 } from "./github-pull-request-detail-normalizers.js";
 import {
   GITHUB_COMMITS_QUERY,
-  GITHUB_COMPARISON_SUMMARY_PROJECTION,
   GITHUB_MARK_FILE_VIEWED_MUTATION,
   GITHUB_SINCE_REVIEW_QUERY,
   GITHUB_UNMARK_FILE_VIEWED_MUTATION,
@@ -120,28 +119,50 @@ const MAX_GIT_ATTRIBUTE_FILES = 32;
 const MAX_GIT_ATTRIBUTE_BYTES = 64 * 1_024;
 const MAX_GITHUB_MUTATION_INPUT_BYTES = 2 * 1_024 * 1_024;
 
-const GITHUB_FILE_METADATA_PROJECTION = `map({
-  sha: .sha,
-  filename: .filename,
-  status: .status,
-  additions: .additions,
-  deletions: .deletions,
-  changes: .changes,
-  previous_filename: (.previous_filename // null),
-  has_patch: (.patch != null)
-})`;
+// Raw comparisons contain up to 300 patches. Allow 1 MiB per file plus JSON overhead;
+// larger responses still use the existing oversized-response error handling.
+const MAX_GITHUB_FILES_RESPONSE_BYTES = 320 * 1024 * 1024;
+const githubRawFilesSchema = z.array(z.record(z.string(), z.unknown()));
+const githubRawComparisonSchema = z.object({ files: githubRawFilesSchema.nullish() });
+const githubRawComparisonSummarySchema = z.object({
+  status: z.unknown(),
+  total_commits: z.unknown(),
+  files: z.array(z.unknown()).nullish(),
+});
 
-const GITHUB_FILE_PATCH_PROJECTION = `map({
-  sha: .sha,
-  filename: .filename,
-  status: .status,
-  additions: .additions,
-  deletions: .deletions,
-  changes: .changes,
-  previous_filename: (.previous_filename // null),
-  has_patch: (.patch != null),
-  patch: (.patch // null)
-})`;
+function projectGithubFiles(
+  input: unknown,
+  page: number,
+  perPage: number,
+  includePatch: boolean,
+  comparison?: GithubFixedComparison,
+): unknown {
+  let files = input;
+  if (comparison) {
+    const parsed = githubRawComparisonSchema.safeParse(input);
+    if (!parsed.success) {
+      return null;
+    }
+    files = parsed.data.files ?? [];
+  }
+  const parsed = githubRawFilesSchema.safeParse(files);
+  if (!parsed.success) {
+    return null;
+  }
+  const start = (page - 1) * perPage;
+  const selected = comparison?.kind === "range" ? parsed.data.slice(start, start + perPage) : parsed.data;
+  return selected.map((file) => ({
+    sha: file.sha ?? null,
+    filename: file.filename ?? null,
+    status: file.status ?? null,
+    additions: file.additions ?? null,
+    deletions: file.deletions ?? null,
+    changes: file.changes ?? null,
+    previous_filename: file.previous_filename ?? null,
+    has_patch: file.patch != null,
+    ...(includePatch ? { patch: file.patch ?? null } : {}),
+  }));
+}
 
 const githubViewerSchema = z.object({
   node_id: z.string().min(1).max(256),
@@ -1616,21 +1637,19 @@ function githubRepositoryPath(identity: PullRequestRemoteFilesRequest["identity"
 
 /**
  * Arguments for one page of changed files. A commit's own endpoint returns an object that holds the page
- * under `files`, so its projection first selects that array to give both endpoints the same shape.
+ * under `files`, which is selected after parsing the raw response.
  *
  * GitHub's comparison endpoint lists all of its files (at most 300) on its first page of commits and pages only
- * the commits. A range therefore asks for one commit on page 1 and takes the wanted slice of files with jq.
+ * the commits. A range therefore asks for one commit on page 1 and slices the files in TypeScript.
  */
 function githubFilesArgs(
   identity: PullRequestRemoteFilesRequest["identity"],
   page: number,
   perPage: number,
-  projection: string,
   comparison?: GithubFixedComparison,
 ): string[] {
   const repository = githubRepositoryPath(identity);
   if (comparison?.kind === "range") {
-    const start = (page - 1) * perPage;
     return [
       "api",
       "--method",
@@ -1640,8 +1659,6 @@ function githubFilesArgs(
       "per_page=1",
       "-F",
       "page=1",
-      "--jq",
-      `(.files // [])[${start}:${start + perPage}] | ${projection}`,
     ];
   }
   return [
@@ -1655,8 +1672,6 @@ function githubFilesArgs(
     `per_page=${perPage}`,
     "-F",
     `page=${page}`,
-    "--jq",
-    comparison ? `(.files // []) | ${projection}` : projection,
   ];
 }
 
@@ -2816,12 +2831,14 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         request.identity,
         request.page,
         GITHUB_FILES_PER_PAGE,
-        GITHUB_FILE_METADATA_PROJECTION,
         fixedComparisonOf(request),
       ),
       request.signal,
+      MAX_GITHUB_FILES_RESPONSE_BYTES,
     );
-    const page = githubProjectedFilesSchema.safeParse(input);
+    const page = githubProjectedFilesSchema.safeParse(
+      projectGithubFiles(input, request.page, GITHUB_FILES_PER_PAGE, false, fixedComparisonOf(request)),
+    );
     if (!page.success) {
       throw new GithubPullRequestClientError(
         "remote_unavailable",
@@ -2924,21 +2941,24 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       "per_page=1",
       "-F",
       "page=1",
-      "--jq",
-      GITHUB_COMPARISON_SUMMARY_PROJECTION,
     ];
     let result: GithubPullRequestCommandResult;
     try {
       result = await this.runner.run(args, {
         signal: request.signal,
         timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
-        maxBuffer: 64 * 1024,
+        maxBuffer: MAX_GITHUB_FILES_RESPONSE_BYTES,
       });
     } catch (error) {
       if (!request.signal.aborted && isMissingComparison(error)) return null;
       throw normalizeCommandError(error, request.signal);
     }
-    const summary = parseGithubComparisonSummary(parseIncludedResponse(result.stdout).body);
+    const raw = githubRawComparisonSummarySchema.safeParse(parseIncludedResponse(result.stdout).body);
+    const summary = raw.success ? parseGithubComparisonSummary({
+      status: raw.data.status,
+      total_commits: raw.data.total_commits,
+      files: (raw.data.files ?? []).length,
+    }) : null;
     if (!summary) {
       throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned an invalid comparison.");
     }
@@ -2975,12 +2995,14 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         request.identity,
         request.position + 1,
         1,
-        GITHUB_FILE_PATCH_PROJECTION,
         fixedComparisonOf(request),
       ),
       request.signal,
+      MAX_GITHUB_FILES_RESPONSE_BYTES,
     );
-    const page = githubProjectedFilesSchema.safeParse(input);
+    const page = githubProjectedFilesSchema.safeParse(
+      projectGithubFiles(input, request.position + 1, 1, true, fixedComparisonOf(request)),
+    );
     const rawFile = page.success && page.data.length === 1
       ? githubProjectedPatchFileSchema.safeParse(page.data[0])
       : null;
