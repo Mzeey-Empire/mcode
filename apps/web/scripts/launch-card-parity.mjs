@@ -13,13 +13,10 @@
  * the Details panel and the chevron, the card's fade durations and the Details open and close curve against
  * ?state=play, and writes stacked screenshots (prototype above built) to the output folder.
  *
- * Three differences are known and reported apart from the failures: the prototype's failed sentence has the clause
- * "No fix is out yet." that arrives with the update check (#2781); the prototype's failed-disk sentence and error say the
- * disk is full, while the built card is shown a database-busy failure until a disk-full cause exists (#2782), so the
- * script writes the built card's two texts into the prototype before reading it and every box, still laid out by the
- * prototype's own CSS, is compared with the same words; and a glyph the prototype draws with a CSS mask
+ * Two differences are known and reported apart from the failures: the prototype's failed sentence has the clause
+ * "No fix is out yet." that arrives with the update check (#2781); and a glyph the prototype draws with a CSS mask
  * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
- * A fourth is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
+ * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
  * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
  * A fourth is kept on purpose: the prototype makes Copy details the primary button and the built card makes Quit
  * primary and keeps Copy details in the Details panel (#2779, #2781). In failed, failed-details and failed-copied only, the
@@ -64,9 +61,12 @@ const FAILED = {
 const PROGRESS_READY = "[role=progressbar][aria-valuenow]";
 const FAILED_READY = "section[role=alert]";
 const RUNNING = { kind: "updating", stage: "applying", done: 12, total: 20 };
-const FAILED_BUSY = {
+const FAILED_DISK = {
   kind: "failed",
-  failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: DATABASE_PATH } },
+  failure: {
+    kind: "refused",
+    refusal: { kind: "disk-full", databasePath: DATABASE_PATH, detail: "SQLITE_FULL: database or disk is full" },
+  },
 };
 const STATES = {
   running: { launch: RUNNING, ready: PROGRESS_READY, press: [] },
@@ -75,10 +75,10 @@ const STATES = {
   "failed-details": { launch: FAILED, ready: FAILED_READY, press: ["Details"] },
   // Copy details lives in the Details panel, so the card opens it, copies, and closes it again to match the prototype's closed card.
   "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Details", "Copy details", "Details"] },
-  "failed-disk": { launch: FAILED_BUSY, ready: FAILED_READY, press: [], diskTexts: true },
+  "failed-disk": { launch: FAILED_DISK, ready: FAILED_READY, press: [] },
   // Everything the failed card could leave behind (open Details, Copied) is pressed in first, then Try again.
   "retry-running": {
-    launch: FAILED_BUSY,
+    launch: FAILED_DISK,
     ready: FAILED_READY,
     press: ["Details", "Copy details", "Try again"],
     thenPush: RUNNING,
@@ -544,26 +544,6 @@ function takeKnownFileNameWrap(node) {
   return node.children.flatMap(takeKnownFileNameWrap);
 }
 
-/**
- * Writes the built card's sentence and error into the prototype's failed-disk window, so the two are laid out with the
- * same words and only the layout is compared. Returns what each text was, as [what, prototype, built].
- */
-async function writeBuiltDiskTextsIntoPrototype(proto, built) {
-  const builtTexts = await built.evaluate(() => ({
-    sentence: document.querySelector("section[role=alert] h1 + p").textContent,
-    error: document.querySelector("section[role=alert] .font-mono").textContent,
-  }));
-  return proto.evaluate((texts) => {
-    const win = [...document.querySelectorAll(".win")].find((w) => getComputedStyle(w).display !== "none");
-    const sentence = win.querySelector(".sentence");
-    const error = win.querySelector(".facts .value");
-    const before = [["sentence", sentence.textContent, texts.sentence], ["error", error.textContent, texts.error]];
-    sentence.textContent = texts.sentence;
-    error.textContent = texts.error;
-    return before;
-  }, builtTexts);
-}
-
 async function callDifferences(built, expected) {
   if (!expected) return [];
   const calls = await built.evaluate(() => window.__calls);
@@ -577,10 +557,8 @@ async function compareStateCard(browser, state, viewport, theme) {
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
   const proto = await openPrototype(context, STATES[state].prototypeState ?? state, theme);
   const built = await openBuilt(context, state, theme);
-  // Shot before the disk texts are swapped, so the stacked screenshot shows the prototype as drawn.
   const protoShot = await proto.screenshot({ fullPage: true });
   const builtShot = await built.screenshot({ fullPage: true });
-  const diskTexts = STATES[state].diskTexts ? await writeBuiltDiskTextsIntoPrototype(proto, built) : [];
   const protoCard = await proto.evaluate(readCard, ["body > main.desk", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const builtCard = await built.evaluate(readCard, ["#root > main", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const known = takeKnownSentenceDifference(protoCard.tree);
@@ -598,7 +576,6 @@ async function compareStateCard(browser, state, viewport, theme) {
   for (const line of found) console.log("       " + line);
   for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
   if (primary.note) console.log("       " + primary.note);
-  for (const [what, protoText, builtText] of diskTexts) console.log("       known text difference (#2782 adds a disk-full cause): the prototype's " + what + " is " + JSON.stringify(protoText) + ", the built busy card's is " + JSON.stringify(builtText));
   for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
   await stack(browser, protoShot, builtShot, file, label);
