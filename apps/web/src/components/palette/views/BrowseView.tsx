@@ -7,6 +7,7 @@ import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { getTransport } from "@/transport";
 import { isMac, isWindows } from "@/lib/platform";
+import { cn } from "@/lib/utils";
 import {
   splitBrowseQuery,
   filterBrowseEntries,
@@ -371,6 +372,7 @@ export function BrowseList({
   filteredEntries,
   onSelect,
   namesAnyFolder = false,
+  roomy = false,
 }: {
   loading: boolean;
   error: string | null;
@@ -381,10 +383,13 @@ export function BrowseList({
   onSelect: (entryName: string) => void;
   /** Heads the list with the folder's name for any folder, including home, where the palette's Add refuses one. */
   namesAnyFolder?: boolean;
+  /** Draws the rows as the move palette's rows are: a 16px lead, a 12px chevron, the selected fill, and 44px high on a narrow screen. */
+  roomy?: boolean;
 }) {
   return (
-    <CommandList className="max-h-80">
+    <CommandList className={cn("max-h-80", roomy && "scroll-fade-y max-[560px]:max-h-[min(39.6rem,calc(100vh-30rem))]")}>
       <BrowseEntries
+        roomy={roomy}
         error={error}
         result={result}
         isDrivesMode={isDrivesMode}
@@ -501,6 +506,7 @@ function BrowseEntries({
   filteredEntries,
   onSelect,
   namesAnyFolder,
+  roomy,
 }: {
   error: string | null;
   result: BrowseResult | null;
@@ -509,22 +515,25 @@ function BrowseEntries({
   filteredEntries: BrowseResult["entries"];
   onSelect: (entryName: string) => void;
   namesAnyFolder: boolean;
+  roomy: boolean;
 }) {
   if (error) return null;
 
   return (
-    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter, namesAnyFolder)}>
+    <CommandGroup heading={getEntriesHeading(result, isDrivesMode, leafFilter, namesAnyFolder)} className={roomy ? "[&_[cmdk-group-heading]]:pb-1.5!" : undefined}>
       {filteredEntries.map((entry) => (
         <CommandItem
           key={entry.name}
           value={entry.name}
           keywords={[entry.name]}
           onSelect={() => onSelect(entry.name)}
-          className="group/row gap-2 px-2 py-1.5 text-body-small"
+          className={cn("group/row gap-2 px-2 py-1.5 text-body-small", roomy && "aria-selected:bg-selected! max-[560px]:min-h-11")}
         >
-          <Folder aria-hidden className="size-[1.4rem] shrink-0 text-muted group-aria-selected/row:text-ink" />
+          <span className={cn("flex shrink-0 items-center justify-center text-muted group-aria-selected/row:text-ink", roomy ? "size-4" : "size-[1.4rem]")}>
+            <Folder aria-hidden className="size-[1.4rem]" />
+          </span>
           <span className="text-fade text-ink group-aria-selected/row:font-medium">{entry.name}</span>
-          <ChevronRight aria-hidden className="ml-auto hidden size-[1.4rem] shrink-0 text-muted group-aria-selected/row:block" />
+          <ChevronRight aria-hidden className={cn("ml-auto hidden shrink-0 text-muted group-aria-selected/row:block", roomy ? "size-3" : "size-[1.4rem]")} />
         </CommandItem>
       ))}
     </CommandGroup>

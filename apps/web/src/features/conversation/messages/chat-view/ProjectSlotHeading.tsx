@@ -2,6 +2,13 @@ import { InboxIcon } from "lucide-react";
 import { ProjectChooser } from "@/features/projects/ProjectChooser";
 import { cn } from "@/lib/utils";
 
+/**
+ * The project name as the heading's slot: amber, with a dashed underline, so a name that is a button reads as one. A
+ * host that puts the same name in its own heading, such as the move palette, takes it from here.
+ */
+export const PROJECT_SLOT_CLASS =
+  "flex min-w-0 border-b-2 border-dashed border-primary pb-0.5 text-primary transition-colors hover:border-primary/60 hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+
 /** Props for {@link ProjectSlotHeading}. */
 export interface ProjectSlotHeadingProps {
   /** Active project name, or undefined before a project is chosen. */
@@ -28,10 +35,7 @@ export function ProjectSlotHeading({ projectName, noProject = false }: ProjectSl
             <button
               type="button"
               data-testid="new-thread-project-slot"
-              className={cn(
-                "flex min-w-0 border-b-2 border-dashed border-primary pb-0.5 text-primary transition-colors hover:border-primary/60 hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
-                !projectName && "px-1",
-              )}
+              className={cn(PROJECT_SLOT_CLASS, !projectName && "px-1")}
             >
               {/* The fade masks only the name; masking the button would clip its focus outline. */}
               <span className="text-fade">{projectName ?? "choose a project"}</span>

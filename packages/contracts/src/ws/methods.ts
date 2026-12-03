@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   CreateProjectFromFolderInputSchema, CreateProjectFromFolderResultSchema,
+  CancelProjectMoveInputSchema, CancelProjectMoveResultSchema,
   WorkspaceMoveFrameSchema, WorkspaceMoveStatusInputSchema,
 } from "./workspace-move.js";
 import { HandoffAuditMetadataSchema } from "../handoff.js";
@@ -943,6 +944,10 @@ export const WS_METHODS = lazySchema(() => ({
   "thread.createProjectFromFolder": {
     params: CreateProjectFromFolderInputSchema(),
     result: CreateProjectFromFolderResultSchema(),
+  },
+  "thread.cancelProjectMove": {
+    params: CancelProjectMoveInputSchema(),
+    result: CancelProjectMoveResultSchema(),
   },
   "workspace.move.status": {
     params: WorkspaceMoveStatusInputSchema(),

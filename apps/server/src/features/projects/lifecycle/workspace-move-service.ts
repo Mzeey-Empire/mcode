@@ -34,7 +34,7 @@ type Placement = Parameters<WorkspaceMoveStore["convert"]>[1];
 type Receipt = Parameters<WorkspaceMoveStore["advance"]>[2];
 type RollbackAction = "rename-back" | "remove-claim" | "finish";
 type MoveFailure = { error: string; cause: WorkspaceMoveFailureCause };
-type LiveMove = { claimedDestination: boolean; createdStaging: boolean; crossDrive: boolean };
+type LiveMove = { claimedDestination: boolean; createdStaging: boolean; crossDrive: boolean; controller: AbortController };
 type RollbackPaths = { markerPath: string | null; copyPath: string | null };
 
 // Intent and renamed use the same observations because the phase write can lag the rename.
@@ -147,6 +147,7 @@ type MoveDeps = WorkspaceMoveDeleteOptions & {
 export class WorkspaceMoveService {
   private readonly root: string;
   private readonly cleaning = new Set<string>();
+  private readonly liveMoves = new Map<string, LiveMove>();
 
   constructor(mcodeDir: string, private readonly deps: MoveDeps) {
     this.root = NodePath.join(mcodeDir, "no-project");
@@ -177,9 +178,14 @@ export class WorkspaceMoveService {
         id, workspaceId: workspace.id, name: input.name, createdAt: this.now(), ...paths,
       }, [...reservations.keys()]]);
       const move = this.requireMove(id);
+      const live: LiveMove = { claimedDestination: false, createdStaging: false, crossDrive: false, controller: new AbortController() };
+      this.liveMoves.set(id, live);
       this.deps.publishProgress(moveFrame(move));
       setImmediate(() => {
-        void this.run(move, reservations).catch((error: unknown) => this.logFailure(move, error)).finally(release);
+        void this.run(move, reservations, live).catch((error: unknown) => this.logFailure(move, error)).finally(() => {
+          this.liveMoves.delete(id);
+          release();
+        });
       });
       scheduled = true;
       return { operationId: id };
@@ -188,6 +194,16 @@ export class WorkspaceMoveService {
     } finally {
       if (!scheduled) release();
     }
+  }
+
+  /** Cancel a live move only while its durable phase still permits rollback. */
+  cancel(operationId: string): boolean {
+    const live = this.liveMoves.get(operationId);
+    const move = this.deps.store.find(operationId);
+    if (!live || live.controller.signal.aborted || !move) return false;
+    if (move.phase !== "intent" && move.phase !== "renamed" && move.phase !== "copying") return false;
+    live.controller.abort();
+    return true;
   }
 
   /** Read the newest operation revision, or find an unfinished move through any sharer. */
@@ -315,20 +331,25 @@ export class WorkspaceMoveService {
     }
   }
 
-  private async run(intent: WorkspaceMove, reservations: ReadonlyMap<string, string>): Promise<void> {
-    const live: LiveMove = { claimedDestination: false, createdStaging: false, crossDrive: false };
+  private async run(intent: WorkspaceMove, reservations: ReadonlyMap<string, string>, live: LiveMove): Promise<void> {
     let converted: ReturnType<WorkspaceMoveStore["convert"]>;
     try {
       await this.closeFolderUsers(intent.workspaceId, intent.sourcePath, reservations);
+      live.controller.signal.throwIfAborted();
       const sourceRoot = await NodeFSPromises.lstat(intent.sourcePath, { bigint: true });
       await writeMoveMarker(intent.sourcePath, intent.id);
       await this.moveFolder(intent, live, sourceRoot);
+      live.controller.signal.throwIfAborted();
       const git = await this.gitPlacement(intent.destinationPath);
+      live.controller.signal.throwIfAborted();
       converted = await this.deps.writer.execute(workspaceMoveWrites.convert, [intent.id, git ?? { isGitRepo: false, branch: "main" }, this.now()]);
     } catch (error) {
       // An unknown commit outcome may still succeed on the writer. Only startup can safely decide.
       if (error instanceof DatabaseWriteOutcomeUnknown) throw error;
-      await this.rollback(this.requireMove(intent.id), await this.failure(error, intent.destinationPath), live);
+      const failure: MoveFailure = live.controller.signal.aborted
+        ? { error: "Copy cancelled", cause: { kind: "cancelled" } }
+        : await this.failure(error, intent.destinationPath);
+      await this.rollback(this.requireMove(intent.id), failure, live);
       return;
     }
     const move = this.requireMove(intent.id);
@@ -380,6 +401,7 @@ export class WorkspaceMoveService {
     const manifest = await copyWorkspaceFolder({
       source: move.sourcePath, staging, moveId: move.id, platform: this.deps.platform, sourceRoot,
       openDestination: this.deps.openCopyDestination,
+      signal: live.controller.signal,
       progress: async (copiedBytes, totalBytes) => {
         const now = Date.parse(this.now());
         if (now - lastProgress < 100) return;
@@ -387,7 +409,9 @@ export class WorkspaceMoveService {
         move = await this.save(move, { phase: "copying", copiedBytes, totalBytes });
       },
     });
+    live.controller.signal.throwIfAborted();
     move = await this.save(move, { phase: "copied", manifest });
+    live.controller.signal.throwIfAborted();
     await this.preparePublication(staging, move, live);
     await renameWorkspaceFolder(staging, move.destinationPath, this.deps);
     await this.save(move, { phase: "published" });

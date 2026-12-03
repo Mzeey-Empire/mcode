@@ -4,7 +4,7 @@ import type { WorkspaceMoveFrame, WorkspaceMoveStatusInput } from "@mcode/contra
 import { useConnectionStore } from "@/stores/connectionStore";
 import { getTransport, pushEmitter } from "@/transport";
 import { describeFieldRefusal, type NewProjectValues } from "./new-project-fields";
-import { FORM_RUN, followedOperation, newProjectRunReducer, type NewProjectRun, type NewProjectRunAction } from "./new-project-run";
+import { FORM_RUN, cancellableOperation, followedOperation, newProjectRunReducer, type NewProjectRun, type NewProjectRunAction } from "./new-project-run";
 
 function subscribeToMoveFrames(onFrame: (frame: WorkspaceMoveFrame) => void): () => void {
   return pushEmitter.on("workspace.move.progress", (data) => {
@@ -58,6 +58,11 @@ export interface NewProjectRunControls {
   readonly create: (values: NewProjectValues) => void;
   /** Leaves a failed attempt behind, for a user who picked another destination. */
   readonly reset: () => void;
+  /**
+   * Asks the server to stop the copy. Null once the server has answered for this operation, because it either
+   * stopped the copy or can no longer stop it, and a second ask would change nothing.
+   */
+  readonly cancelCopy: (() => void) | null;
 }
 
 /**
@@ -120,7 +125,7 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
   useEffect(() => () => stopLostReplyRead.current?.(), []);
   const create = (values: NewProjectValues) => {
     stopLostReplyRead.current?.();
-    dispatch({ type: "submitted" });
+    dispatch({ type: "submitted", destination: values.name });
     void requestCreation(threadId, values).then((action) => {
       if (action !== null) return dispatch(action);
       stopLostReplyRead.current = readStatusWithRetry(
@@ -131,13 +136,35 @@ export function useNewProjectRun(threadId: string): NewProjectRunControls {
     });
   };
 
+  const cancelCopy = useCancelCopy(cancellableOperation(run));
+
   const lookupStatus = lookup?.threadId === threadId ? lookup.status : null;
   return {
+    cancelCopy,
     run,
     lookedUp: lookupStatus === "ready",
     retryLookup: lookupStatus === "failed" ? () => { setLookup(null); retry(); } : null,
     create,
     reset: () => dispatch({ type: "reset" }),
+  };
+}
+
+/**
+ * The cancel of the copy on `operationId`, or null when there is nothing to cancel. Any answer ends the offer: a
+ * cancelled copy ends as a failed result that arrives as a frame, and a refused cancel means the copy is past the
+ * point where it can stop. A request that gets no answer leaves it, so the user can ask again.
+ */
+function useCancelCopy(operationId: string | null): (() => void) | null {
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  if (operationId === null || answeredFor === operationId) return null;
+  return () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    getTransport().cancelProjectMove({ operationId }).then(
+      () => setAnsweredFor(operationId),
+      () => undefined,
+    ).finally(() => { inFlight.current = false; });
   };
 }
 

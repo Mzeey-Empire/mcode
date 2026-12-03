@@ -19,6 +19,7 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { MoveThreadDialogHost } from "../MoveThreadDialog";
 import { closeMoveThreadDialog, openMoveThreadDialog } from "../move-thread-store";
 
+
 const ALPHA = createMockWorkspace({ id: "ws-alpha", name: "alpha", path: "/work/alpha", is_git_repo: false });
 const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: "/home/.mcode/no-project/a", kind: "no_project", is_git_repo: false });
 const THREAD = createMockThread({ id: "t-1", title: "SQLite WAL vs rollback journal", workspace_id: HIDDEN.id });
@@ -26,8 +27,10 @@ const OPERATION = "op-1";
 const SUGGESTED_NAME = "sqlite-wal-vs-rollback";
 const MB = 1024 * 1024;
 const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null };
-const IN_USE_LINE = "A file in the old folder is in use. Close any app using it, then try again.";
-const RESULT_UNKNOWN = "Couldn't get the result of the move";
+const IN_USE_LEAD = "A file in the old folder is in use.";
+const IN_USE_SUB = "Close any app using it, then try again.";
+const RESULT_UNKNOWN = "Lost contact during the move.";
+const SIDEBAR_NOTICE = /Check the sidebar once Mcode reconnects/;
 
 const PREFLIGHT: ThreadMovePreflight = {
   hasFiles: true,
@@ -49,12 +52,22 @@ function push(next: WorkspaceMoveFrame): void {
   act(() => pushEmitter.emit("workspace.move.progress", next));
 }
 
+/** The running view's steps, which every running move shows in the same list. */
+const progress = () => screen.getByRole("list", { name: "Progress" });
+const expectInUse = (alert: HTMLElement) => {
+  expect(alert).toHaveTextContent(IN_USE_LEAD);
+  expect(alert).toHaveTextContent(IN_USE_SUB);
+};
+
 const read = () => vi.mocked(mockTransport.readWorkspaceMoveStatus);
 const threadLookups = () => read().mock.calls.filter(([input]) => "threadId" in input);
 const operationReads = () => read().mock.calls.filter(([input]) => "operationId" in input);
 
 const option = (name: string | RegExp) => screen.findByRole("option", { name });
-const nameField = () => screen.getByLabelText("Project name");
+const nameField = () => screen.getByLabelText("Name");
+/** The form's one action: Create, or Try again once a failure that a retry can pass stands. It stays in place, disabled, until it could work. */
+const createButton = () => screen.findByRole("button", { name: /^(Create|Try again)$/ });
+const createEnabled = async () => { await waitFor(async () => expect(await createButton()).not.toHaveAttribute("aria-disabled", "true")); };
 
 async function openDialog(): Promise<UserEvent> {
   const user = userEvent.setup();
@@ -69,14 +82,14 @@ async function openNewProject(): Promise<UserEvent> {
   const user = await openDialog();
   await user.click(await option("New project"));
   await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
-  await option(/^Create /);
+  await createEnabled();
   return user;
 }
 
 /** Clicks Create with only the timeouts faked, so the status read's backoff is under the test's control. */
 async function createWithFakeBackoff(): Promise<void> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await act(async () => { fireEvent.click(screen.getByRole("option", { name: /^Create / })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create" })); });
 }
 
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
@@ -115,9 +128,9 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       await openDialog();
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.getByText("Move to a new project")).toBeVisible();
-      expect(screen.queryByText("Move to a project")).toBeNull();
+      await screen.findByRole("list", { name: "Progress" });
+      expect(progress()).toHaveTextContent("In progress: Move thread");
+      expect(screen.getByRole("heading", { name: "Move to a new project" })).toBeVisible();
       expect(screen.queryByRole("option")).toBeNull();
     });
 
@@ -126,25 +139,26 @@ describe("MoveThreadDialog following a new-project move", () => {
       read().mockImplementation((input) => "threadId" in input ? new Promise((resolve) => { endLookup = resolve; }) : Promise.resolve(frame(1)));
       const user = await openDialog();
       await user.click(await option("alpha"));
-      await option("Move to alpha");
+      await screen.findByRole("heading", { name: "Move to alpha" });
 
       await act(async () => endLookup(frame(1)));
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
-      expect(screen.getByText("Move to a new project")).toBeVisible();
+      await screen.findByRole("list", { name: "Progress" });
+      expect(progress()).toHaveTextContent("In progress: Move thread");
+      expect(screen.getByRole("heading", { name: "Move to a new project" })).toBeVisible();
+      expect(screen.queryByRole("heading", { name: "Move to alpha" })).toBeNull();
       expect(screen.queryByRole("option")).toBeNull();
     });
 
     it("shows its failure on the new project's step, with the way back to the list", async () => {
       read().mockResolvedValue(frame(1));
       const user = await openDialog();
-      await screen.findByRole("status");
+      await screen.findByRole("list", { name: "Progress" });
 
       push(frame(2, FAILED_RESULT));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(await screen.findByRole("alert"));
       expect(nameField()).toHaveValue(SUGGESTED_NAME);
-      expect(screen.getByText("Move to a new project")).toBeVisible();
 
       await user.click(screen.getByRole("button", { name: "Back" }));
       expect(await option("alpha")).toBeVisible();
@@ -160,12 +174,11 @@ describe("MoveThreadDialog following a new-project move", () => {
       await user.click(await option("New project"));
       await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
 
-      await option("Choose another location");
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(await createButton()).toHaveAttribute("aria-disabled", "true");
 
       await act(async () => endLookup(null));
 
-      expect(await option(/^Create /)).toBeVisible();
+      await createEnabled();
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
     });
 
@@ -177,10 +190,11 @@ describe("MoveThreadDialog following a new-project move", () => {
       await waitFor(() => expect(nameField()).toHaveValue(SUGGESTED_NAME));
 
       await act(async () => endLookup(frame(1)));
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
+      await screen.findByRole("list", { name: "Progress" });
+      expect(progress()).toHaveTextContent("In progress: Move thread");
       push(frame(2, FAILED_RESULT));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(await screen.findByRole("alert"));
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
     });
 
@@ -203,13 +217,13 @@ describe("MoveThreadDialog following a new-project move", () => {
       });
 
       expect(screen.getByRole("alert")).toHaveTextContent("Couldn't check this thread's folder.");
-      expect(screen.queryByRole("option", { name: /^Create / })).toBeNull();
+      expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("aria-disabled", "true");
       expect(threadLookups()).toHaveLength(3);
 
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); });
 
       // The dialog moved to the step that follows the move it found.
-      expect(screen.getByRole("status")).toHaveTextContent("Moving thread");
+      expect(progress()).toHaveTextContent("In progress: Move thread");
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
     });
 
@@ -218,7 +232,7 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       await openDialog();
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(await screen.findByRole("alert"));
       expect(read()).toHaveBeenNthCalledWith(1, { threadId: THREAD.id });
       expect(read()).toHaveBeenNthCalledWith(2, { operationId: OPERATION });
     });
@@ -228,12 +242,12 @@ describe("MoveThreadDialog following a new-project move", () => {
     it("ignores progress frames of another move", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       act(() => pushEmitter.emit("workspace.move.progress", { ...frame(9, { status: "created", workspaceId: "ws-other" }), operationId: "op-other" }));
 
-      expect(screen.getByRole("status")).toHaveTextContent("Moving thread");
+      expect(progress()).toHaveTextContent("In progress: Move thread");
       expect(screen.getByRole("dialog", { name: "Move to project" })).toBeVisible();
     });
 
@@ -242,14 +256,14 @@ describe("MoveThreadDialog following a new-project move", () => {
       const user = await openNewProject();
       read().mockImplementation((input) => "operationId" in input ? new Promise((resolve) => { answerStatus = resolve; }) : Promise.resolve(null));
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(3, { status: "failed", error: "EBUSY: locked", cause: { kind: "other" }, copy: null }));
       await act(async () => answerStatus(frame(1)));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Your files are still in the old folder.");
-      expect(screen.queryByText("Moving thread")).toBeNull();
+      expect(screen.queryByRole("list", { name: "Progress" })).toBeNull();
     });
   });
 
@@ -269,16 +283,16 @@ describe("MoveThreadDialog following a new-project move", () => {
 
     it("ends the moving status with the sidebar notice, and leaves only closing", async () => {
       await startWithStatusReads([]);
-      expect(screen.getByRole("status")).toHaveTextContent("Moving thread");
+      expect(progress()).toHaveTextContent("In progress: Move thread");
 
       await settle();
 
       expect(screen.getByRole("alert")).toHaveTextContent(RESULT_UNKNOWN);
-      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
-      expect(screen.queryByText("Moving thread")).toBeNull();
+      expect(screen.getByText(SIDEBAR_NOTICE)).toBeVisible();
+      expect(screen.queryByRole("list", { name: "Progress" })).toBeNull();
       expect(screen.queryByRole("option")).toBeNull();
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-      expect(nameField()).toHaveAttribute("readonly");
+      expect(screen.queryByLabelText("Name")).toBeNull();
       expect(operationReads()).toHaveLength(3);
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
 
@@ -294,7 +308,7 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       push(frame(4, FAILED_RESULT));
 
-      expect(screen.getByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(screen.getByRole("alert"));
     });
 
     it("shows the real result when a later attempt succeeds", async () => {
@@ -302,7 +316,7 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       await settle();
 
-      expect(screen.getByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(screen.getByRole("alert"));
       expect(screen.queryByText(RESULT_UNKNOWN)).toBeNull();
     });
 
@@ -312,7 +326,7 @@ describe("MoveThreadDialog following a new-project move", () => {
 
       await settle();
 
-      expect(screen.getByRole("status")).toHaveTextContent("Moving thread");
+      expect(progress()).toHaveTextContent("In progress: Move thread");
       expect(screen.queryByText(RESULT_UNKNOWN)).toBeNull();
     });
 
@@ -330,13 +344,13 @@ describe("MoveThreadDialog following a new-project move", () => {
       expect(operationReads()).toHaveLength(4);
       await act(async () => finishRead(frame(4, FAILED_RESULT)));
 
-      expect(screen.getByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(screen.getByRole("alert"));
     });
 
     it("restores the copy's progress when a reconnect returns the same revision after the reads failed", async () => {
       const inProgress = copyingFrame(7, 10);
       await startWithStatusReads([inProgress]);
-      expect(screen.getByRole("progressbar", { name: "Copying files" })).toHaveAttribute("aria-valuenow", "20");
+      expect(screen.getByRole("progressbar", { name: "Copy progress" })).toHaveAttribute("aria-valuenow", "20");
       const reconnect = () => act(async () => {
         useConnectionStore.setState({ status: "reconnecting" });
         useConnectionStore.setState({ status: "connected" });
@@ -351,7 +365,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       await reconnect();
 
       expect(screen.queryByText(RESULT_UNKNOWN)).toBeNull();
-      expect(screen.getByRole("progressbar", { name: "Copying files" })).toHaveAttribute("aria-valuenow", "20");
+      expect(screen.getByRole("progressbar", { name: "Copy progress" })).toHaveAttribute("aria-valuenow", "20");
     });
   });
 
@@ -361,14 +375,15 @@ describe("MoveThreadDialog following a new-project move", () => {
       vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
       read().mockImplementation(async () => frame(1));
 
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Moving thread");
+      await screen.findByRole("list", { name: "Progress" });
+      expect(progress()).toHaveTextContent("In progress: Move thread");
       expect(screen.queryByRole("option")).toBeNull();
       expect(screen.queryByText("Try again")).toBeNull();
 
       push(frame(2, FAILED_RESULT));
-      expect(await screen.findByRole("alert")).toHaveTextContent(IN_USE_LINE);
+      expectInUse(await screen.findByRole("alert"));
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
     });
 
@@ -376,10 +391,10 @@ describe("MoveThreadDialog following a new-project move", () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
 
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
 
       expect(await screen.findByRole("alert")).toHaveTextContent(RESULT_UNKNOWN);
-      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
+      expect(screen.getByText(SIDEBAR_NOTICE)).toBeVisible();
       expect(screen.queryByRole("option")).toBeNull();
       expect(screen.queryByText("Try again")).toBeNull();
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
@@ -396,7 +411,7 @@ describe("MoveThreadDialog following a new-project move", () => {
       await settle();
 
       expect(screen.getByRole("alert")).toHaveTextContent(RESULT_UNKNOWN);
-      expect(screen.getByText("Check the sidebar to see where the thread is.")).toBeVisible();
+      expect(screen.getByText(SIDEBAR_NOTICE)).toBeVisible();
       expect(screen.queryByRole("option")).toBeNull();
       expect(screen.queryByText("Try again")).toBeNull();
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(1);
@@ -407,29 +422,29 @@ describe("MoveThreadDialog following a new-project move", () => {
     it("tells a file in use from a failed copy, and never as a problem with the location", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(2, FAILED_RESULT));
 
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent(IN_USE_LINE);
+      expectInUse(alert);
       expect(alert).not.toHaveTextContent(/location/i);
       expect(nameField()).not.toHaveAttribute("aria-invalid", "true");
       // The same attempt can be tried again once the app lets go of the file.
-      expect(await option(/^Create /)).toBeVisible();
+      expect(await createButton()).toBeVisible();
     });
 
     it("does not read raw error text that mentions EPERM as a file in use when the cause is other", async () => {
       const user = await openNewProject();
       vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
-      await user.click(await option(/^Create /));
+      await user.click(await createButton());
       await waitFor(() => expect(read()).toHaveBeenCalledWith({ operationId: OPERATION }));
 
       push(frame(2, { status: "failed", error: "EPERM: operation not permitted, rename 'a'", cause: { kind: "other" }, copy: null }));
 
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("Your files are still in the old folder. Try again in a moment.");
+      expect(alert).toHaveTextContent("Your files are still in the old folder. Check Details, then try again.");
       expect(alert).not.toHaveTextContent("Close any app");
     });
   });

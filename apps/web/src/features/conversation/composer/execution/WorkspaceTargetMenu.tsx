@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import type { ComponentProps, CSSProperties } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,6 +21,20 @@ export interface WorkspaceTargetMenuProps {
   readonly folder: string;
   readonly onModeChange: (mode: ComposerMode) => void;
   readonly className?: string;
+  /** The workspaces the menu lists, in the menu's order. A host that cannot offer one leaves it out. Defaults to every one. */
+  readonly modes?: readonly ComposerMode[];
+  /** Which side the menu opens on. The composer's rail sits above its input, so it opens upward; a host with room below opens down. */
+  readonly side?: "top" | "bottom";
+  /** Dims the trigger and keeps the menu shut. */
+  readonly disabled?: boolean;
+  /** Where focus goes when the menu closes. Defaults to the trigger. */
+  readonly finalFocus?: ComponentProps<typeof DropdownMenuContent>["finalFocus"];
+  /** Classes for the menu surface, for a host that sets how it opens. */
+  readonly contentClassName?: string;
+  /** Inline style for the menu surface, for a host that holds its fade-in. */
+  readonly contentStyle?: CSSProperties;
+  /** Called when the menu opens or closes, for a host that clears what the menu covers. */
+  readonly onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -27,7 +42,7 @@ export interface WorkspaceTargetMenuProps {
  * the mode; the branch trigger beside it then picks the branch or worktree. A project that is not a
  * git repo can only run Local, so it gets a static label instead of a menu.
  */
-export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, className }: WorkspaceTargetMenuProps) {
+export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, className, modes, side = "top", disabled = false, finalFocus, contentClassName, contentStyle, onOpenChange }: WorkspaceTargetMenuProps) {
   if (!isGitRepo) {
     const { Icon, label } = COMPOSER_MODE_OPTIONS.direct;
     return (
@@ -40,7 +55,7 @@ export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, cla
 
   const { Icon, label } = COMPOSER_MODE_OPTIONS[mode];
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
         render={
           <Button
@@ -48,6 +63,7 @@ export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, cla
             variant="ghost"
             size="compact"
             data-testid="workspace-target-trigger"
+            disabled={disabled}
             className={cn(TARGET_TRIGGER_CLASS, "min-w-[15.2rem] justify-start", className)}
           >
             <Icon className="size-3.5" />
@@ -56,25 +72,26 @@ export function WorkspaceTargetMenu({ mode, isGitRepo, folder, onModeChange, cla
           </Button>
         }
       />
-      <DropdownMenuContent align="start" side="top" className="w-[28.8rem]">
-        <WorkspaceModeMenuGroup mode={mode} folder={folder} onModeChange={onModeChange} />
+      <DropdownMenuContent align="start" side={side} finalFocus={finalFocus} className={cn("w-[28.8rem]", contentClassName)} style={contentStyle}>
+        <WorkspaceModeMenuGroup mode={mode} folder={folder} onModeChange={onModeChange} modes={modes} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 /** Props for {@link WorkspaceModeMenuGroup}. */
-export type WorkspaceModeMenuGroupProps = Pick<WorkspaceTargetMenuProps, "mode" | "folder" | "onModeChange">;
+export type WorkspaceModeMenuGroupProps = Pick<WorkspaceTargetMenuProps, "mode" | "folder" | "onModeChange" | "modes">;
 
 /**
  * The "Workspace" menu rows for a git project, shared by the rail trigger and the Overview row so
  * both list the same names, order and folder meta. Render inside a `DropdownMenuContent`.
  */
-export function WorkspaceModeMenuGroup({ mode, folder, onModeChange }: WorkspaceModeMenuGroupProps) {
+export function WorkspaceModeMenuGroup({ mode, folder, onModeChange, modes }: WorkspaceModeMenuGroupProps) {
+  const options = composerModeOptions(true).filter((option) => modes === undefined || modes.includes(option.mode));
   return (
     <DropdownMenuGroup>
       <DropdownMenuGroupLabel>Workspace</DropdownMenuGroupLabel>
-      {composerModeOptions(true).map((option) => (
+      {options.map((option) => (
         <DropdownMenuItem
           key={option.mode}
           label={option.label}

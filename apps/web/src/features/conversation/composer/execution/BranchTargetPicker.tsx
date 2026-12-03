@@ -28,6 +28,8 @@ export interface BranchTargetPickerProps {
   readonly disabledReason?: (target: BranchTarget) => string | undefined;
   /** Shown under the Branches list, never on Pull requests and never while the list failed. */
   readonly footer?: ReactNode;
+  /** Lists about nine rows instead of five, for a popover with room below its trigger. */
+  readonly tall?: boolean;
 }
 
 type TargetTab = "branches" | "pull-requests";
@@ -76,6 +78,7 @@ export function BranchTargetPicker(props: BranchTargetPickerProps) {
       onRetry={view.retry}
       selectedKey={value ? valueKey(value) : undefined}
       renderItem={renderItem}
+      tall={props.tall}
       footer={!onPullRequestTab && typeof view.status !== "object" ? props.footer : undefined}
       onSelect={onSelect}
     />

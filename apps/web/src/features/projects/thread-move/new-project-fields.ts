@@ -16,9 +16,20 @@ const SERVER_REFUSALS = {
 
 export type NewProjectField = "name" | "location";
 
+/** One piece of a field's message: plain words, or a path or name that reads in the code font. */
+export type FieldTextPart = string | { readonly code: string };
+
+/** A field's message as pieces, so the dialog can set paths and names in the code font without parsing a sentence. */
+export type FieldText = readonly FieldTextPart[];
+
 export interface FieldProblem {
   readonly field: NewProjectField;
-  readonly message: string;
+  readonly message: FieldText;
+}
+
+/** The message as the words a screen reader and a test read. */
+export function fieldTextString(text: FieldText): string {
+  return text.map((part) => (typeof part === "string" ? part : part.code)).join("");
 }
 
 export interface NewProjectValues {
@@ -29,6 +40,9 @@ export interface NewProjectValues {
 export const LOCATION_PROBLEM = "Enter a full path, such as ~/src.";
 
 const CHARACTER_PROBLEM = "Use letters, numbers, dots, dashes or underscores.";
+
+/** A slash is the mistake a user makes most, since it reads as a path, so it gets its own words. */
+const SLASH_PROBLEM = "Names can't contain a slash.";
 
 function reservedProblem(name: string): string {
   return `${name} can't be used as a folder name. Choose another name.`;
@@ -43,15 +57,9 @@ export function destinationPath(values: NewProjectValues): string {
   return joinPaths(values.location.trim(), values.name);
 }
 
-/** The last part of a path, so a message can name a folder without the whole way to it. A root names itself. */
-function lastPart(path: string): string {
-  const trimmed = path.trim().replace(/[\\/]+$/, "");
-  return trimmed.split(/[\\/]/).pop() || path.trim();
-}
-
-/** The one line for a folder that is already there: it names the folder and the one it would go in, not the path. */
-export function alreadyExistsLine(values: NewProjectValues): string {
-  return `${values.name} already exists in ${lastPart(values.location)}. Choose another name or location.`;
+/** The one line for a folder that is already there: the Location and the name that is taken in it. */
+export function alreadyExistsLine(values: NewProjectValues): FieldText {
+  return [{ code: values.location.trim() }, " already has a ", { code: values.name }, " folder. Pick another name or location."];
 }
 
 /** The Windows drive a path starts with, such as "D:", or null for a path that names none. */
@@ -71,6 +79,7 @@ function isFolderNameReserved(name: string): boolean {
 export function nameProblem(name: string, projectNames: readonly string[]): string | null {
   if (name === "") return null;
   if (isFolderNameReserved(name)) return reservedProblem(name);
+  if (/[\\/]/.test(name)) return SLASH_PROBLEM;
   if (!NAME_PATTERN.test(name)) return CHARACTER_PROBLEM;
   const lowered = name.toLowerCase();
   return projectNames.some((existing) => existing.toLowerCase() === lowered) ? duplicateProblem(name) : null;
@@ -105,13 +114,13 @@ export function isSubmittable(values: NewProjectValues, projectNames: readonly s
 export function describeFieldRefusal(error: string, values: NewProjectValues): FieldProblem | null {
   switch (error) {
     case SERVER_REFUSALS.invalidName:
-      return { field: "name", message: nameProblem(values.name, []) ?? CHARACTER_PROBLEM };
+      return { field: "name", message: [nameProblem(values.name, []) ?? CHARACTER_PROBLEM] };
     case SERVER_REFUSALS.duplicateName:
-      return { field: "name", message: duplicateProblem(values.name) };
+      return { field: "name", message: [duplicateProblem(values.name)] };
     case SERVER_REFUSALS.destinationExists:
       return { field: "name", message: alreadyExistsLine(values) };
     case SERVER_REFUSALS.relativeLocation:
-      return { field: "location", message: LOCATION_PROBLEM };
+      return { field: "location", message: [LOCATION_PROBLEM] };
     default:
       return null;
   }
@@ -119,8 +128,8 @@ export function describeFieldRefusal(error: string, values: NewProjectValues): F
 
 /** The message under each field, or null for a field with nothing wrong. */
 export interface FieldMessages {
-  readonly name: string | null;
-  readonly location: string | null;
+  readonly name: FieldText | null;
+  readonly location: FieldText | null;
 }
 
 /**
@@ -129,8 +138,10 @@ export interface FieldMessages {
  * already exists.
  */
 export function fieldMessages(values: NewProjectValues, projectNames: readonly string[], serverProblem: FieldProblem | null): FieldMessages {
+  const clientName = nameProblem(values.name, projectNames);
+  const clientLocation = locationProblem(values.location);
   return {
-    name: nameProblem(values.name, projectNames) ?? (serverProblem?.field === "name" ? serverProblem.message : null),
-    location: locationProblem(values.location) ?? (serverProblem?.field === "location" ? serverProblem.message : null),
+    name: clientName === null ? (serverProblem?.field === "name" ? serverProblem.message : null) : [clientName],
+    location: clientLocation === null ? (serverProblem?.field === "location" ? serverProblem.message : null) : [clientLocation],
   };
 }

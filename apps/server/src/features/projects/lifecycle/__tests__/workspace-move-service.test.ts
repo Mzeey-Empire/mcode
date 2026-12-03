@@ -594,6 +594,75 @@ function addReadOnlyDirectory(source: string, child: "file" | "empty folder" = "
 }
 
 describe("cross-drive project creation", () => {
+  it("cancels mid-file and removes the staging copy without moving the threads", async () => {
+    const f = await fixture();
+    const payload = Buffer.alloc(3 * 1024 * 1024, 7);
+    NodeFS.writeFileSync(NodePath.join(f.source, "large.bin"), payload);
+    const done = Promise.withResolvers<WorkspaceMoveFrame>();
+    let clock = NOW.getTime();
+    let cancelAccepted = false;
+    let repeatedCancelAccepted = false;
+    let partialSize = 0;
+    let asked = false;
+    const { service, operationId } = await startCopy(f, {
+      now: () => new Date(clock += 100),
+      publishProgress(frame) {
+        // The small notes file may be copied before or after large.bin, since readdir order differs by file system.
+        if (!asked && frame.phase === "copying" && (frame.copiedBytes ?? 0) >= 1024 * 1024) {
+          asked = true;
+          const staging = NodePath.join(f.parent, `.mcode-copy-${frame.operationId}`);
+          partialSize = NodeFS.statSync(NodePath.join(staging, "large.bin")).size;
+          cancelAccepted = service.cancel(frame.operationId);
+          repeatedCancelAccepted = service.cancel(frame.operationId);
+        }
+        if (frame.result) done.resolve(frame);
+      },
+    });
+    const staging = NodePath.join(f.parent, `.mcode-copy-${operationId}`);
+    expect((await done.promise).result).toEqual({
+      status: "failed", error: "Copy cancelled", cause: { kind: "cancelled" }, copy: { kind: "removed" },
+    });
+    expect(partialSize).toBe(1024 * 1024);
+    expect(cancelAccepted).toBe(true);
+    expect(repeatedCancelAccepted).toBe(false);
+    expect(NodeFS.existsSync(staging)).toBe(false);
+    expect(NodeFS.readdirSync(f.parent)).toEqual([]);
+    expect(Buffer.compare(NodeFS.readFileSync(NodePath.join(f.source, "large.bin")), payload)).toBe(0);
+    expect(f.readNotes(f.source)).toBe("keep these files");
+    expect(f.workspaces.findById(f.id)).toMatchObject({ path: f.source, kind: "no_project" });
+    expect(f.threads.findById(f.first.id)?.workspace_id).toBe(f.id);
+    expect(f.threads.findById(f.fork.id)?.workspace_id).toBe(f.id);
+    expect(service.cancel(operationId)).toBe(false);
+    await vi.waitFor(() => expect(f.store.find(operationId)?.cleanup).toBe("done"));
+  });
+
+  it("refuses cancellation after copying and for unknown operations", async () => {
+    const f = await fixture();
+    const copied = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const rename = crossDriveRename(f);
+    const { service, operationId } = await startCopy(f, {
+      rename: async (from, to) => {
+        if (from !== f.source) {
+          copied.resolve();
+          await resume.promise;
+        }
+        await rename(from, to);
+      },
+    });
+    await copied.promise;
+    const before = service.status({ operationId });
+    expect(before?.phase).toBe("copied");
+    expect(service.cancel(operationId)).toBe(false);
+    expect(service.cancel("unknown-operation")).toBe(false);
+    expect(service.status({ operationId })).toEqual(before);
+    resume.resolve();
+    expect((await f.terminal).result).toEqual({ status: "created", workspaceId: f.id });
+    expect(f.workspaces.findById(f.id)).toMatchObject({ path: f.destination, kind: "project" });
+    expect(f.readNotes(f.destination)).toBe("keep these files");
+    expect(service.cancel(operationId)).toBe(false);
+  });
+
   it.each(["win32", "linux", "darwin"] as const)("reclaims the destination and converts every sharer (%s)", async (platform) => {
     const f = await fixture();
     const claims: string[][] = [];

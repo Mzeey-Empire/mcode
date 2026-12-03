@@ -429,6 +429,8 @@ export interface McodeTransport {
   readThreadMovePreflight(threadId: string): Promise<ThreadMovePreflight | null>;
   /** Turn a No project thread's folder into a project, taking every thread in the folder with it. Resolves once the move is reserved, not finished. */
   createProjectFromFolder(input: CreateProjectFromFolderInput): Promise<CreateProjectFromFolderResult>;
+  /** Stop a live project move before its copy has committed. */
+  cancelProjectMove(input: { operationId: string }): Promise<{ cancelled: boolean }>;
   /** The newest frame of a project move, found by operation id or through any thread in its folder; null when there is none. */
   readWorkspaceMoveStatus(input: WorkspaceMoveStatusInput): Promise<WorkspaceMoveFrame | null>;
   /** Persist per-thread composer settings (reasoning, mode, permission, copilot agent, context window, thinking). */

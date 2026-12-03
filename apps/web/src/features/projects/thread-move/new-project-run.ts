@@ -2,6 +2,7 @@ import type {
   WorkspaceMoveCopyLeftover,
   WorkspaceMoveFailureCause,
   WorkspaceMoveFrame,
+  WorkspaceMovePhase,
 } from "@mcode/contracts/ws/workspace-move";
 import { dirname } from "@/lib/path";
 import type { FieldProblem, NewProjectValues } from "./new-project-fields";
@@ -24,7 +25,15 @@ export interface CopyProgress {
  */
 export type NewProjectRun =
   | { readonly kind: "form"; readonly refusal: FormRefusal | null }
-  | { readonly kind: "moving"; readonly operationId: string | null; readonly revision: number; readonly copy: CopyProgress | null }
+  | {
+    readonly kind: "moving";
+    readonly operationId: string | null;
+    readonly revision: number;
+    /** The server's checkpoint, which the steps follow. Null until the first frame arrives. */
+    readonly phase: WorkspaceMovePhase | null;
+    readonly copy: CopyProgress | null;
+    readonly destination: string | null;
+  }
   /** The folder and the threads are back where they were. `copy` describes what a cross-drive move left behind. */
   | {
     readonly kind: "failed";
@@ -42,19 +51,21 @@ export type NewProjectRun =
     readonly error: string;
     readonly folder: string | null;
     readonly copyPath: string | null;
+    readonly destination: string | null;
   }
   /**
    * The status of a move that was started could not be read, and no frame arrived to say how it ended. Nothing is
    * known about where the thread is, so the user is sent to the sidebar rather than offered a retry that could
    * start a second move. The operation is unknown when the request's own reply was lost.
    */
-  | { readonly kind: "result-unknown"; readonly operationId: string | null; readonly revision: number }
+  | { readonly kind: "result-unknown"; readonly operationId: string | null; readonly revision: number; readonly destination: string | null }
   | { readonly kind: "created"; readonly workspaceId: string };
 
 export const FORM_RUN: NewProjectRun = { kind: "form", refusal: null };
 
 export type NewProjectRunAction =
-  | { readonly type: "submitted" }
+  /** `destination` is the name the user asked for, which the running view names. A move found by lookup has none. */
+  | { readonly type: "submitted"; readonly destination: string }
   | { readonly type: "reset" }
   | { readonly type: "refused"; readonly refusal: FormRefusal }
   | { readonly type: "failed"; readonly error: string; readonly cause: WorkspaceMoveFailureCause }
@@ -81,15 +92,21 @@ export function failureIsAboutLocation(failure: Extract<NewProjectRun, { kind: "
     case "other":
       return failure.copy !== null;
     case "in-use":
+    case "cancelled":
       return false;
     default:
       throw new Error(`Unhandled move failure cause: ${failure.cause satisfies never}`);
   }
 }
 
-function runOfFrame(frame: WorkspaceMoveFrame): NewProjectRun {
+/** The name the user asked for, which only the dialog that started the move knows. */
+function destinationOf(run: NewProjectRun): string | null {
+  return run.kind === "moving" || run.kind === "rollback-pending" || run.kind === "result-unknown" ? run.destination : null;
+}
+
+function runOfFrame(frame: WorkspaceMoveFrame, destination: string | null): NewProjectRun {
   const { result } = frame;
-  if (!result) return { kind: "moving", operationId: frame.operationId, revision: frame.revision, copy: copyOfFrame(frame) };
+  if (!result) return { kind: "moving", operationId: frame.operationId, revision: frame.revision, phase: frame.phase, copy: copyOfFrame(frame), destination };
   switch (result.status) {
     case "created":
       return { kind: "created", workspaceId: result.workspaceId };
@@ -104,6 +121,7 @@ function runOfFrame(frame: WorkspaceMoveFrame): NewProjectRun {
         error: result.error,
         folder: result.markerPath === null ? null : dirname(result.markerPath),
         copyPath: result.copyPath,
+        destination,
       };
     default:
       throw new Error(`Unhandled move result: ${result satisfies never}`);
@@ -115,6 +133,14 @@ function followed(run: NewProjectRun): { readonly operationId: string; readonly 
     return { operationId: run.operationId, revision: run.revision };
   }
   return null;
+}
+
+/**
+ * The operation a copy can still be cancelled on, or null. The server accepts a cancel only until the copy ends, so
+ * the checkpoints after `copying` offer none.
+ */
+export function cancellableOperation(run: NewProjectRun): string | null {
+  return run.kind === "moving" && run.phase === "copying" ? run.operationId : null;
 }
 
 export function followedOperation(run: NewProjectRun): string | null {
@@ -133,12 +159,12 @@ function applyFrame(run: NewProjectRun, frame: WorkspaceMoveFrame): NewProjectRu
   const current = followed(run);
   if (!current || current.operationId !== frame.operationId || frame.revision < current.revision) return run;
   if (frame.revision === current.revision && run.kind !== "result-unknown") return run;
-  return runOfFrame(frame);
+  return runOfFrame(frame, destinationOf(run));
 }
 
 function runAfterUnreadableStatus(run: NewProjectRun, operationId: string | null): NewProjectRun {
   return run.kind === "moving" && run.operationId === operationId
-    ? { kind: "result-unknown", operationId, revision: run.revision }
+    ? { kind: "result-unknown", operationId, revision: run.revision, destination: run.destination }
     : run;
 }
 
@@ -153,7 +179,7 @@ function followUp(run: NewProjectRun, action: FollowUpAction): NewProjectRun {
     case "adopted":
       // The lookup finds a move that was already running, so it is followed from whatever the run shows by now. A
       // run that already follows that operation keeps whichever frame is newer.
-      return followedOperation(run) === action.frame.operationId ? applyFrame(run, action.frame) : runOfFrame(action.frame);
+      return followedOperation(run) === action.frame.operationId ? applyFrame(run, action.frame) : runOfFrame(action.frame, run.kind === "moving" && run.operationId === null ? run.destination : null);
   }
 }
 
@@ -170,7 +196,7 @@ function resetRun(run: NewProjectRun): NewProjectRun {
 function respond(run: NewProjectRun, action: Exclude<NewProjectRunAction, FollowUpAction>): NewProjectRun {
   switch (action.type) {
     case "submitted":
-      return { kind: "moving", operationId: null, revision: -1, copy: null };
+      return { kind: "moving", operationId: null, revision: -1, phase: null, copy: null, destination: action.destination };
     case "reset":
       return resetRun(run);
     case "refused":
