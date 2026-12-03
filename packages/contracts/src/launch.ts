@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { describeRefusal, StartupRefusalSchema } from "./startup-failure.js";
 import { lazySchema } from "./utils/lazySchema.js";
 
 /** File name, inside the data directory, in which a starting server reports its database work. */
@@ -35,16 +36,50 @@ export const StartupProgressFileSchema = lazySchema(() =>
 /** The record a starting server writes for the desktop. */
 export type StartupProgressFile = z.infer<ReturnType<typeof StartupProgressFileSchema>>;
 
+/** Why this launch's server did not start: a refusal it explained, or anything else (it exited, timed out, or threw). */
+export const LaunchFailureSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("refused"), refusal: StartupRefusalSchema() }),
+    z.object({ kind: z.literal("unexpected"), message: z.string() }),
+  ]),
+);
+/** Why this launch's server did not start. */
+export type LaunchFailure = z.infer<ReturnType<typeof LaunchFailureSchema>>;
+
 /** What the launch card draws. The desktop owns this state; the card only renders it. */
 export const LaunchStateSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("starting") }),
     z.object({ kind: z.literal("updating"), stage: DatabaseUpdateStageSchema(), ...countsShape() }),
+    z.object({ kind: z.literal("failed"), failure: LaunchFailureSchema() }),
     z.object({ kind: z.literal("ready") }),
   ]),
 );
 /** What the launch card draws. */
 export type LaunchState = z.infer<ReturnType<typeof LaunchStateSchema>>;
+
+/** What a failure card's Details shows and Copy details copies. */
+export interface LaunchFailureFacts {
+  /** The error as the server reported it. */
+  readonly error: string;
+  /** The copy of the data taken just before the update, when there is one. */
+  readonly backupPath: string | null;
+}
+
+/** The facts of a failure. A failed migration shows SQLite's own message; every other refusal shows its explanation. */
+export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
+  if (failure.kind === "unexpected") return { error: failure.message, backupPath: null };
+  const { refusal } = failure;
+  return refusal.kind === "migration-failed"
+    ? { error: refusal.sqliteMessage, backupPath: refusal.backupPath }
+    : { error: describeRefusal(refusal), backupPath: null };
+}
+
+/** The text Copy details puts on the clipboard: the error, then the backup location when there is one. */
+export function launchFailureClipboardText(failure: LaunchFailure): string {
+  const { error, backupPath } = launchFailureFacts(failure);
+  return backupPath ? `${error}\nBackup: ${backupPath}` : error;
+}
 
 /** The launch card's bridge to the desktop, exposed as `window.desktopBridge.launch`. */
 export interface LaunchBridge {
@@ -53,5 +88,14 @@ export interface LaunchBridge {
   onState(listener: (state: LaunchState) => void): () => void;
   /** Asks the desktop to fit the window to the card's rendered height in CSS pixels. */
   reportContentSize(height: number): void;
+  /**
+   * True where the desktop animates the window's resize itself (macOS). Elsewhere the window resizes in one step, and
+   * the card hides the jump with a quick fade of its contents.
+   */
+  readonly animatesResize: boolean;
+  /** Puts {@link launchFailureClipboardText} of the current failure on the clipboard. */
+  copyDetails(): Promise<void>;
+  /** Opens the folder that holds the database, and the backup beside it, in the system file manager. */
+  openDataFolder(): Promise<void>;
   quit(): Promise<void>;
 }
