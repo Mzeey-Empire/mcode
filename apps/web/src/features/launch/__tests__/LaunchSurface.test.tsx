@@ -141,6 +141,30 @@ describe("LaunchSurface", () => {
     expect(card).not.toHaveAttribute("data-scrolling");
   });
 
+  it("keeps reporting a failure card's whole height once a window too short for it holds the card to its own height", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    // The window still has the progress card's height when the failure arrives.
+    vi.stubGlobal("innerHeight", 114);
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    const measure = () => act(() => resizeCallbacks.forEach((callback) => callback([])));
+
+    stubBox(card, { height: 200 });
+    measure();
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(200);
+    expect(card).toHaveAttribute("data-scrolling");
+
+    // Held to the window, the card's button row overflows it: 86 px of the card is out of sight below a 1 px border.
+    stubBox(card, { height: 114, clientHeight: 112, scrollHeight: 198 });
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(200);
+    expect(card).toHaveAttribute("data-scrolling");
+  });
+
   it("leaves out what a closed Details panel holds when it reports the card's height", async () => {
     const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
     installBridge(fake.bridge);

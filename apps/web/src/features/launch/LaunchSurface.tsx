@@ -25,11 +25,13 @@ function replayFade(card: HTMLElement): void {
 }
 
 /**
- * What the card's scrolling regions hide from view: the height the card would have with nothing scrolled, minus the
- * height it has. A collapsed panel squeezes its region to nothing, but what it holds is not part of the card.
+ * What the card hides while it is held to the window's height: the height it would have with nothing scrolled, minus
+ * the height it has. That is what overflows the card itself, such as the button row of a failure card with nothing to
+ * scroll, plus what its scrolling regions hide. A collapsed panel squeezes its region to nothing, but what it holds is
+ * not part of the card.
  */
 function scrolledAwayHeight(card: HTMLElement): number {
-  let hidden = 0;
+  let hidden = Math.max(0, card.scrollHeight - card.clientHeight);
   for (const region of card.querySelectorAll<HTMLElement>("[data-launch-scroll]")) {
     if (!region.closest("[inert]")) hidden += Math.max(0, region.scrollHeight - region.clientHeight);
   }
