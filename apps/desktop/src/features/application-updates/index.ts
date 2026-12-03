@@ -122,25 +122,6 @@ export function createApplicationUpdates(
   return api;
 }
 
-let activeApplicationUpdates: ApplicationUpdates | null = null;
-
-/** Initialize the process-level feature after desktop dependencies exist. */
-export function initializeApplicationUpdates(
-  dependencies: ApplicationUpdatesDependencies,
-): ApplicationUpdates {
-  activeApplicationUpdates?.cleanup();
-  const feature = createApplicationUpdates(dependencies);
-  feature.initialize();
-  activeApplicationUpdates = feature;
-  return feature;
-}
-
-/** Clean up the process-level feature and release all owned resources. */
-export function cleanupApplicationUpdates(): void {
-  activeApplicationUpdates?.cleanup();
-  activeApplicationUpdates = null;
-}
-
 /** Public update status channel and state type. */
 export {
   UPDATE_STATUS_CHANNEL,

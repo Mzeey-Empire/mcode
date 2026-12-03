@@ -45,8 +45,9 @@ export class LaunchFixDriver {
       const status = await this.bounded(this.updates.checkForUpdatesNow());
       if (this.failure !== failure) return;
       this.observeStatus(status);
-    } catch {
-      // A rejected check has the same card state as a quiet network failure.
+    } catch (error) {
+      // A rejected check shows as check-failed, like a quiet network failure.
+      console.error("Launch fix: checking for a newer version failed", error);
     } finally {
       const state = this.launch.getState();
       if (state.kind === "failed" && state.failure === failure && state.fix?.kind === "checking") this.setFix({ kind: "check-failed" });
@@ -61,8 +62,8 @@ export class LaunchFixDriver {
     this.setFix({ kind: "installing", version: state.fix?.kind === "found" ? state.fix.version : null });
     try {
       if (await this.installDownloadedUpdate()) return;
-    } catch {
-      // The failure card is the error surface while the server is unavailable.
+    } catch (error) {
+      console.error("Launch fix: installing a newer version failed", error);
     }
     const current = this.launch.getState();
     if (current.kind === "failed" && current.failure === failure) this.setFix({ kind: "install-failed" });

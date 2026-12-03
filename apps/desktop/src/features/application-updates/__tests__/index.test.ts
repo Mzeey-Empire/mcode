@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  cleanupApplicationUpdates,
-  createApplicationUpdates,
-  initializeApplicationUpdates,
-} from "../index";
+import { createApplicationUpdates } from "../index";
 
 const { notificationMock } = vi.hoisted(() => ({
   notificationMock: { on: vi.fn(), show: vi.fn() },
@@ -112,7 +108,6 @@ function createDependencies() {
 
 describe("Application Updates feature seam", () => {
   afterEach(() => {
-    cleanupApplicationUpdates();
     vi.unstubAllEnvs();
   });
 
@@ -185,21 +180,6 @@ describe("Application Updates feature seam", () => {
     expect(feature.getUpdateStatus()).toEqual({
       state: "checking",
     });
-  });
-
-  it("cleans the previous instance before process-level reinitialization", () => {
-    const first = createDependencies();
-    initializeApplicationUpdates(first.dependencies);
-    const second = createDependencies();
-
-    initializeApplicationUpdates(second.dependencies);
-
-    expect(first.updater.removeAllListeners).toHaveBeenCalledOnce();
-    expect(first.application.removeListener).toHaveBeenCalledOnce();
-    expect(first.ipc.removeHandler).toHaveBeenCalledTimes(8);
-    expect(second.updater.on).toHaveBeenCalledTimes(6);
-    expect(second.application.on).toHaveBeenCalledOnce();
-    expect(second.ipc.handle).toHaveBeenCalledTimes(8);
   });
 
   it("reinitializes the same public feature with fresh checks and status", async () => {
