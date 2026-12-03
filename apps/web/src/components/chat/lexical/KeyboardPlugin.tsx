@@ -18,6 +18,7 @@ import {
 } from "lexical";
 import { $isMentionNode } from "./MentionNode";
 import { $isSlashCommandNode } from "./SlashCommandNode";
+import { $isPullRequestNode } from "./PullRequestNode";
 import { evaluateWhen } from "@/lib/context-tracker";
 
 /** Keyboard handling callbacks for the Lexical chat composer. */
@@ -86,9 +87,8 @@ function handleSubmitEnter(event: KeyboardEvent | null, refs: KeyboardRefs): boo
   return true;
 }
 
-/** Returns whether a Lexical node is a mention or slash-command chip. */
 function isDecoratorShortcutNode(node: LexicalNode): boolean {
-  return $isMentionNode(node) || $isSlashCommandNode(node);
+  return $isMentionNode(node) || $isSlashCommandNode(node) || $isPullRequestNode(node);
 }
 
 /** Removes selected chips and preserves Lexical's node-selection delete behavior. */
