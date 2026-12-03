@@ -303,12 +303,10 @@ describe("PullRequestTabPanel", () => {
       useWorkspaceStore.setState({ threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, pull_requests: links })] });
     }
 
-    /** The thread's links as they stand when the tab opens, for example after a reconnect. */
     function publishInitial(overrides: Partial<ThreadPullRequest>): void {
       holdLinks([createMockThreadPullRequest({ number: 42, repository: "Mzeey-Empire/mcode", ...overrides })]);
     }
 
-    /** The server publishing the thread's links, as it does whenever a watch starts, ends, is delivered or cancelled. */
     function publish(overrides: Partial<ThreadPullRequest>): void {
       act(() => {
         useWorkspaceStore.getState().applyThreadPullRequests(THREAD_ID, [

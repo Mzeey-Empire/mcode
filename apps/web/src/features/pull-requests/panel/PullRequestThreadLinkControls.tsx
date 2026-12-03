@@ -49,7 +49,6 @@ function LinkToThreadButton({ threadId, repository, number }: { threadId: string
   );
 }
 
-/** Watch with agent or Stop watching, whichever the link's watch allows; Stop does what the eye's click does. */
 function WatchMenuItem({ threadId, number, action }: { threadId: string; number: number; action: "start" | "stop" }) {
   if (action === "stop") {
     return <DropdownMenuItem label="Stop watching" icon={<EyeOff />} onClick={() => void unwatchThreadPullRequest(threadId, number)} />;

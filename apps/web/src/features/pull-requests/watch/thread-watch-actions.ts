@@ -4,7 +4,6 @@ import { getTransport } from "@/transport";
 
 type WatchOutcome = ThreadPullRequestWatchResult["outcome"];
 
-/** Why a start that began no watch began none; `watching` and `wasWatching` mean one is running. */
 const NO_WATCH_REASON: Partial<Record<WatchOutcome, string>> = {
   merged: "It is already merged.",
   closed: "It is closed.",
