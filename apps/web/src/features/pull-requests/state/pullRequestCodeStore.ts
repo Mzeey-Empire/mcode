@@ -74,6 +74,11 @@ export interface PullRequestCodeEntry {
   files: PullRequestFile[];
   filesLane: PullRequestFilesLaneState;
   expandedPaths: Record<string, true>;
+  /**
+   * Files already folded because they are marked Viewed. Each folds at most once per snapshot, so a file the
+   * viewer reopens stays open when they leave Code and come back.
+   */
+  foldedViewedPaths: Record<string, true>;
   activePath: string | null;
   viewMode: PullRequestCodeViewMode;
   lastAccessedAt: number;
@@ -160,6 +165,11 @@ export interface PullRequestCodeStoreState {
   setViewMode: (mode: PullRequestCodeViewMode) => void;
   /** Fold the given files without changing which file is active. */
   collapsePaths: (paths: readonly string[]) => void;
+  /**
+   * Fold files marked Viewed that have not been folded for this reason yet, and remember them. A path already
+   * remembered is left as the viewer has it.
+   */
+  foldViewedPathsOnce: (paths: readonly string[]) => void;
   /** Open one file and make it active, leaving the other files as they are. */
   revealPath: (path: string) => void;
   /** Invalidate remote Code data for one identity while preserving its view choices. */
@@ -322,6 +332,7 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     files: [],
     filesLane: emptyFilesLane(),
     expandedPaths: {},
+    foldedViewedPaths: {},
     activePath: null,
     viewMode: "unified",
     lastAccessedAt: nextAccess(),
@@ -1210,6 +1221,28 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         entries: {
           ...state.entries,
           [key]: { ...entry, expandedPaths, lastAccessedAt: nextAccess() },
+        },
+      });
+    },
+
+    foldViewedPathsOnce: (paths) => {
+      const state = get();
+      const key = state.activeSnapshotKey;
+      const entry = key ? state.entries[key] : undefined;
+      if (!key || !entry) return;
+      const fresh = paths.filter((path) => !entry.foldedViewedPaths[path]);
+      if (fresh.length === 0) return;
+      const expandedPaths = { ...entry.expandedPaths };
+      for (const path of fresh) delete expandedPaths[path];
+      set({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...entry,
+            expandedPaths,
+            foldedViewedPaths: { ...entry.foldedViewedPaths, ...Object.fromEntries(fresh.map((path) => [path, true] as const)) },
+            lastAccessedAt: nextAccess(),
+          },
         },
       });
     },

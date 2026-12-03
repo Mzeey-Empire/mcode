@@ -795,23 +795,17 @@ function usePullRequestCodeReads(
 }
 
 /**
- * Fold the files already marked Viewed, once each: a file the viewer reopens afterwards stays open. Files that page in
- * later fold when they arrive.
+ * Fold the files already marked Viewed, once each per snapshot: a file the viewer reopens stays open, even after they
+ * leave Code and come back. Files that page in later fold when they arrive. The store remembers which are done, so
+ * this component keeps no state of its own.
  */
 function useFoldViewedFiles(snapshotKey: string | null, files: readonly PullRequestFile[]): void {
   const loaded = usePullRequestViewedStore((state) => state.loaded);
   const viewed = usePullRequestViewedStore((state) => state.viewed);
-  const foldedRef = useRef<{ snapshotKey: string | null; paths: Set<string> }>({
-    snapshotKey: null,
-    paths: new Set(),
-  });
   useEffect(() => {
     if (!loaded || !snapshotKey) return;
-    if (foldedRef.current.snapshotKey !== snapshotKey) foldedRef.current = { snapshotKey, paths: new Set() };
-    const fresh = files.map((file) => file.path).filter((path) => viewed[path] && !foldedRef.current.paths.has(path));
-    if (fresh.length === 0) return;
-    for (const path of fresh) foldedRef.current.paths.add(path);
-    usePullRequestCodeStore.getState().collapsePaths(fresh);
+    const viewedPaths = files.map((file) => file.path).filter((path) => viewed[path]);
+    usePullRequestCodeStore.getState().foldViewedPathsOnce(viewedPaths);
   }, [files, loaded, snapshotKey, viewed]);
 }
 
