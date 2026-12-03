@@ -64,11 +64,9 @@ interface TargetTriggerProps {
 }
 
 const STALE_PICK_CLASS = "bg-error/15 text-error hover:bg-error/20 hover:text-error data-[popup-open]:bg-error/20";
-/** A picked pull request is a pill like a filter chip, in ink rather than the rail's muted text. */
 const PICKED_PILL_CLASS = "rounded-full pl-2.5 text-compact font-normal text-ink";
 const STALE_PILL_CLASS = "rounded-full pl-2.5 text-compact font-normal";
 
-/** The trigger's face: a branch or worktree, a picked pull request, or a pick that must be made again. */
 function triggerButton(pick: TargetPick, testId: string) {
   const picked = pick.pullRequest;
   const Icon = pick.list === "worktrees" ? GitFork : picked ? GitPullRequest : GitBranch;
@@ -97,7 +95,6 @@ function triggerButton(pick: TargetPick, testId: string) {
   );
 }
 
-/** Opens the picker; a pick that must be made again also says why on hover. */
 function PickerTrigger({ pick, testId }: { pick: TargetPick; testId: string }) {
   const trigger = <PopoverTrigger render={triggerButton(pick, testId)} />;
   const problem = pick.pullRequest?.problem;
@@ -137,7 +134,6 @@ function TargetTrigger({ pick, workspaceId, threadId, testId }: TargetTriggerPro
   );
 }
 
-/** The chip's ×: one click takes the pull request back out, with no picker and no confirmation. */
 function RemovePullRequestButton({ number, onRemove }: { number: number; onRemove: () => void }) {
   return (
     <Tooltip>
