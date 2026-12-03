@@ -3,8 +3,8 @@ import type { DesktopAppBridge } from "@/features/updates/use-install-update";
 import { readLaunchFacts, readSeenVersion, writeSeenVersion } from "./whats-new";
 
 interface WhatsNewState {
-  /** The version that launched before this one: undefined until the desktop answers, null on a fresh install. */
-  previousVersion: string | null | undefined;
+  /** Whether this launch is a fresh install: undefined until the desktop answers. */
+  freshInstall: boolean | undefined;
   /** Release notes the desktop kept for the running version; null when it kept none (a manual install). */
   notes: string | null;
   /**
@@ -26,16 +26,16 @@ let loading = false;
 
 /** The "Updated to" pill's session state. The desktop's answers do not change while the app runs. */
 export const useWhatsNewStore = create<WhatsNewState>((set, get) => ({
-  previousVersion: undefined,
+  freshInstall: undefined,
   notes: null,
   seenVersion: readSeenVersion(),
   acknowledged: false,
   load: async (app) => {
-    if (loading || get().previousVersion !== undefined) return;
+    if (loading || get().freshInstall !== undefined) return;
     loading = true;
     try {
-      const { previousVersion, notes } = await readLaunchFacts(app);
-      set({ previousVersion, notes });
+      const { freshInstall, notes } = await readLaunchFacts(app);
+      set({ freshInstall, notes });
     } catch (error) {
       console.error("[updates] could not read the launch facts", error);
     } finally {

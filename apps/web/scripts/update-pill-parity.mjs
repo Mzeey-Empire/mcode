@@ -85,7 +85,7 @@ function installBridge({ notes, version, themeName }) {
     openExternalUrl: (url) => { window.__opened.push(url); return Promise.resolve(); },
     app: {
       getVersion: () => Promise.resolve(version),
-      getPreviousLaunchVersion: () => Promise.resolve("0.13.0"),
+      isFreshInstall: () => Promise.resolve(false),
       getInstalledReleaseNotes: () => Promise.resolve(notes),
       getUpdateStatus: () => Promise.resolve({ state: "idle" }),
       checkForUpdates: () => Promise.resolve({ state: "idle" }),

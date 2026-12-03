@@ -74,16 +74,16 @@ describe("keepReleaseNotesForInstall", () => {
 });
 
 describe("registerWhatsNewHandlers", () => {
-  it("answers with the previous launch version and the notes, and null on a fresh install", async () => {
+  it("answers whether this launch is a fresh install, and with the notes", async () => {
     const handlers = new Map<string, () => unknown>();
     const ipc = { handle: vi.fn((channel: string, listener: () => unknown) => void handlers.set(channel, listener)) };
-    registerWhatsNewHandlers(ipc, { previousLaunchVersion: "0.13.0", readNotes: () => "- Faster threads" });
-    expect(handlers.get("app:get-previous-launch-version")?.()).toBe("0.13.0");
+    registerWhatsNewHandlers(ipc, { isFreshInstall: false, readNotes: () => "- Faster threads" });
+    expect(handlers.get("app:is-fresh-install")?.()).toBe(false);
     expect(handlers.get("app:get-installed-release-notes")?.()).toBe("- Faster threads");
 
     const fresh = new Map<string, () => unknown>();
-    registerWhatsNewHandlers({ handle: (channel, listener) => void fresh.set(channel, listener) }, { previousLaunchVersion: null, readNotes: () => null });
-    expect(fresh.get("app:get-previous-launch-version")?.()).toBeNull();
+    registerWhatsNewHandlers({ handle: (channel, listener) => void fresh.set(channel, listener) }, { isFreshInstall: true, readNotes: () => null });
+    expect(fresh.get("app:is-fresh-install")?.()).toBe(true);
     expect(fresh.get("app:get-installed-release-notes")?.()).toBeNull();
   });
 });

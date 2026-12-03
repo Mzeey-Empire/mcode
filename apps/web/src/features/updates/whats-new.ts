@@ -6,8 +6,8 @@ const SEEN_VERSION_KEY = "mcode-whats-new-seen-version";
 export interface WhatsNewFacts {
   /** The last version whose notes were seen; null when none was recorded. */
   readonly seen: string | null;
-  /** The version that launched before this one; null on a fresh install. */
-  readonly previous: string | null;
+  /** True when the desktop classified this launch as a fresh install (no recorded version and no database). */
+  readonly freshInstall: boolean;
   /** The running version. */
   readonly current: string;
   /** True once the card was opened and closed in this session. */
@@ -23,14 +23,14 @@ export interface WhatsNewDecision {
 const HIDDEN: WhatsNewDecision = { show: false, record: false };
 
 /**
- * Decides the "Updated to" pill for a release build. With nothing recorded, a fresh install or a relaunch of the same
- * version records its version silently, so only a real update shows the pill. Otherwise the pill shows until the
- * running version's notes are seen, so reloading the window after opening the card does not bring it back.
+ * Decides the "Updated to" pill for a release build. With nothing recorded, a fresh install records its version
+ * silently and any other launch shows the pill, because an existing user's first update has nothing to compare with.
+ * Once a version is recorded the pill shows exactly while it differs from the running one, so reloading the window
+ * after opening the card does not bring it back.
  */
-export function decideWhatsNew({ seen, previous, current, acknowledged }: WhatsNewFacts): WhatsNewDecision {
+export function decideWhatsNew({ seen, freshInstall, current, acknowledged }: WhatsNewFacts): WhatsNewDecision {
   if (acknowledged) return HIDDEN;
-  const previousDiffers = previous !== null && previous !== current;
-  if (seen === null && !previousDiffers) return { show: false, record: true };
+  if (seen === null) return freshInstall ? { show: false, record: true } : { show: true, record: false };
   return { show: seen !== current, record: false };
 }
 
@@ -53,10 +53,10 @@ export function writeSeenVersion(version: string): void {
 }
 
 /** What the desktop tells the sidebar about this launch. */
-export type LaunchFacts = Readonly<{ previousVersion: string | null; notes: string | null }>;
+export type LaunchFacts = Readonly<{ freshInstall: boolean; notes: string | null }>;
 
-/** Asks the desktop for the previous launch version and the notes saved for the running version. */
-export async function readLaunchFacts(app: Pick<DesktopAppBridge, "getPreviousLaunchVersion" | "getInstalledReleaseNotes">): Promise<LaunchFacts> {
-  const [previousVersion, notes] = await Promise.all([app.getPreviousLaunchVersion(), app.getInstalledReleaseNotes()]);
-  return { previousVersion, notes };
+/** Asks the desktop whether this launch is a fresh install and for the notes saved for the running version. */
+export async function readLaunchFacts(app: Pick<DesktopAppBridge, "isFreshInstall" | "getInstalledReleaseNotes">): Promise<LaunchFacts> {
+  const [freshInstall, notes] = await Promise.all([app.isFreshInstall(), app.getInstalledReleaseNotes()]);
+  return { freshInstall, notes };
 }

@@ -683,7 +683,7 @@ app.whenReady().then(async () => {
     app.once("will-quit", () => updates.cleanup());
     keepReleaseNotesForInstall(updates, userData);
     registerWhatsNewHandlers(ipcMain as unknown as ApplicationUpdateIpc, {
-      previousLaunchVersion,
+      isFreshInstall: launchClassification === "fresh",
       readNotes: () => readInstalledReleaseNotes(userData, app.getVersion()),
     });
     let fixDriver: LaunchFixDriver | undefined;

@@ -234,9 +234,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     getVersion(): Promise<string> {
       return ipcRenderer.invoke("app:get-version");
     },
-    /** The version that last launched successfully before this launch, or null on a fresh install. */
-    getPreviousLaunchVersion(): Promise<string | null> {
-      return ipcRenderer.invoke("app:get-previous-launch-version");
+    /** True only when this launch is a fresh install: no recorded version and no database. */
+    isFreshInstall(): Promise<boolean> {
+      return ipcRenderer.invoke("app:is-fresh-install");
     },
     /** The release notes saved when the running version was downloaded, or null when none were kept. */
     getInstalledReleaseNotes(): Promise<string | null> {

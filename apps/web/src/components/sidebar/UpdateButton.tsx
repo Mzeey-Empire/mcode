@@ -190,7 +190,7 @@ interface WhatsNewPillProps {
 function useWhatsNewPill(app: DesktopAppBridge): WhatsNewPillProps | null {
   const version = useUpdateStore((s) => s.version);
   const stage = useUpdateStore((s) => s.stage);
-  const previousVersion = useWhatsNewStore((s) => s.previousVersion);
+  const freshInstall = useWhatsNewStore((s) => s.freshInstall);
   const notes = useWhatsNewStore((s) => s.notes);
   const seenVersion = useWhatsNewStore((s) => s.seenVersion);
   const acknowledged = useWhatsNewStore((s) => s.acknowledged);
@@ -202,8 +202,8 @@ function useWhatsNewPill(app: DesktopAppBridge): WhatsNewPillProps | null {
     if (release) void load(app);
   }, [app, load, release]);
 
-  const decision = release && previousVersion !== undefined
-    ? decideWhatsNew({ seen: seenVersion, previous: previousVersion, current: version, acknowledged })
+  const decision = release && freshInstall !== undefined
+    ? decideWhatsNew({ seen: seenVersion, freshInstall, current: version, acknowledged })
     : { show: false, record: false };
 
   useEffect(() => {

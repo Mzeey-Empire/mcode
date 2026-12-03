@@ -44,8 +44,8 @@ export function keepReleaseNotesForInstall(updates: UpdateStatusSource, userData
 /** Register the two channels the sidebar's "Updated to" pill reads at startup. */
 export function registerWhatsNewHandlers(
   ipc: Pick<ApplicationUpdateIpc, "handle">,
-  source: { previousLaunchVersion: string | null; readNotes(): string | null },
+  source: { isFreshInstall: boolean; readNotes(): string | null },
 ): void {
-  ipc.handle("app:get-previous-launch-version", () => source.previousLaunchVersion);
+  ipc.handle("app:is-fresh-install", () => source.isFreshInstall);
   ipc.handle("app:get-installed-release-notes", () => source.readNotes());
 }
