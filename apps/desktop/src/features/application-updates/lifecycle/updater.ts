@@ -110,10 +110,18 @@ export function createUpdaterLifecycle(
   let inFlightReleaseLineSwitch: Promise<UpdateStatus> | null = null;
   let generation = 0;
 
+  // electron-updater's channel setter turns allowDowngrade on, which would offer an older build
+  // as an update. Only a release-line switch that asks for a downgrade may allow one.
+  const applyReleaseLine = (releaseLine: ReleaseLine): void => {
+    const allowDowngrade = updater.allowDowngrade;
+    applyChannelConfig(updater, releaseLine);
+    updater.allowDowngrade = allowDowngrade;
+  };
+
   const applyUpdaterChannelFromSettings = (
     updaterSettings: UpdaterSettings,
   ): void => {
-    applyChannelConfig(updater, updaterSettings.releaseLine);
+    applyReleaseLine(updaterSettings.releaseLine);
   };
 
   // electron-updater keeps its download cache per app name, which a dev build shares with the
@@ -186,7 +194,7 @@ export function createUpdaterLifecycle(
   ): Promise<UpdateStatus> => {
     const operationGeneration = generation;
     const runSwitch = async () => {
-      applyChannelConfig(updater, releaseLine);
+      applyReleaseLine(releaseLine);
       const previousAllowDowngrade = updater.allowDowngrade;
       if (options.allowDowngrade) updater.allowDowngrade = true;
       try {

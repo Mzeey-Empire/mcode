@@ -21,8 +21,16 @@ vi.mock("electron", () => ({
 
 function createLifecycle({ isPackaged = false }: { isPackaged?: boolean } = {}) {
   const listeners = new Map<string, (...args: unknown[]) => void>();
+  let channel: string | null = null;
   const updater = {
-    channel: "",
+    get channel() {
+      return channel;
+    },
+    // Like electron-updater, setting the channel turns allowDowngrade on.
+    set channel(value: string | null) {
+      channel = value;
+      this.allowDowngrade = true;
+    },
     allowPrerelease: false,
     allowDowngrade: false,
     autoDownload: true,
@@ -95,6 +103,22 @@ function createLifecycle({ isPackaged = false }: { isPackaged?: boolean } = {}) 
 
 describe("updater lifecycle", () => {
   let current: ReturnType<typeof createLifecycle>;
+
+  it("checks without accepting an older build unless a switch asks for one", async () => {
+    current = createLifecycle();
+    const { updater } = current;
+    const checkedAllowDowngrade: boolean[] = [];
+    updater.checkForUpdates.mockImplementation(() => {
+      checkedAllowDowngrade.push(updater.allowDowngrade);
+      return Promise.resolve();
+    });
+
+    await current.lifecycle.checkForUpdatesNow();
+    await current.lifecycle.applyReleaseLineSwitch("stable", { allowDowngrade: true });
+    await current.lifecycle.checkForUpdatesNow();
+
+    expect(checkedAllowDowngrade).toEqual([false, true, false]);
+  });
 
   it("installs on quit only from a packaged build", async () => {
     current = createLifecycle({ isPackaged: true });
