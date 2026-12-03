@@ -85,7 +85,8 @@ export function PullRequestSummarySection({
     >
       <div className="flex h-8 items-center gap-1">
         <CollapsibleTrigger asChild>
-          <Button type="button" variant="ghost" size="compact" className="-ml-2 gap-2 px-2" aria-label={ariaLabel}>
+          {/* An open section's trigger is always aria-expanded, which would keep the ghost fill on; fill on hover only. */}
+          <Button type="button" variant="ghost" size="compact" className="-ml-2 gap-2 px-2 aria-expanded:not-hover:bg-transparent" aria-label={ariaLabel}>
             {label}
             {count !== null && <span className="font-mono text-caption font-normal text-muted">{count}</span>}
             <Chevron aria-hidden className="size-3 text-muted" />
