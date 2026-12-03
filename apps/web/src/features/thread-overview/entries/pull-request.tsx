@@ -80,7 +80,6 @@ function LineChecksButton({
   );
 }
 
-/** The line's state glyph, number and title; the title is read aloud but hidden when only the number is known. */
 function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: string }) {
   return (
     <>
