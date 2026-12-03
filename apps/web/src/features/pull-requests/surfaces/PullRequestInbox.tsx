@@ -3,6 +3,7 @@ import type { Key, KeyboardEvent, ReactNode, RefObject, MutableRefObject } from 
 import type { PullRequestError, PullRequestState } from "@mcode/contracts/pull-requests";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RefreshCw } from "lucide-react";
+import { arrangeByStack } from "@mcode/contracts/models/pull-request-stack";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -498,6 +499,21 @@ export function PullRequestInbox({
     () => buildPullRequestInboxListItems(relationship, visibleKeys, entities),
     [entities, relationship, visibleKeys],
   );
+  const stackRows = useMemo(() => {
+    const byRepository = new Map<string, typeof candidates>();
+    const candidates = visibleKeys.flatMap((key) => {
+      const pr = entities[key];
+      if (!pr) return [];
+      return [{ key, number: pr.identity.number, repository: `${pr.identity.owner}/${pr.identity.repository}`,
+        headRepository: `${pr.head.owner}/${pr.head.repository}`, headBranch: pr.head.name, baseBranch: pr.base.name, state: pr.state }];
+    });
+    for (const candidate of candidates) {
+      const group = byRepository.get(candidate.repository) ?? [];
+      group.push(candidate);
+      byRepository.set(candidate.repository, group);
+    }
+    return new Map([...byRepository.values()].flatMap((group) => arrangeByStack(group).map((row) => [row.item.key, row] as const)));
+  }, [entities, visibleKeys]);
   const rowKeys = useMemo(
     () => listItems.flatMap((item) => (item.type === "row" ? [item.key] : [])),
     [listItems],
@@ -716,8 +732,11 @@ export function PullRequestInbox({
 
   const renderListItem = (item: PullRequestInboxListItem) => {
     if (item.type === "row") {
+      const stackRow = stackRows.get(item.key);
       return (
         <PullRequestRow
+          depth={stackRow?.depth ?? 0}
+          parent={stackRow?.parent ?? null}
           identityKey={item.key}
           onSelect={onActivate}
           describedBy={item.describedBy}
