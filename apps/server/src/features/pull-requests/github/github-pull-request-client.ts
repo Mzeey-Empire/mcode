@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { z } from "zod";
+import { GithubDirectRunner } from "./github-direct-runner.js";
 import { mergeAsyncBody, mergeAsyncPath, parseMergeAsyncResponse, parseStacksData, stacksQuery, stacksVariables, type GithubRepositoryStack, type GithubStackRef, type StackMergeStatus } from "./github-pull-request-stack.js";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
 import type { RemarkMarks } from "../status/pull-request-watch-state.js";
@@ -2322,7 +2323,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
   private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
   private attachSupport: Promise<boolean> | null = null;
   constructor(
-    private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
+    private readonly runner: GithubPullRequestCommandRunner = new GithubDirectRunner(new ExecFileGithubCommandRunner()),
   ) {}
 
   /** List one repository's PR targets with GitHub totals and continuation cursors. */
