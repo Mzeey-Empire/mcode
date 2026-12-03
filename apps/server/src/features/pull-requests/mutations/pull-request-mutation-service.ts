@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -24,7 +24,9 @@ type PullRequestMutationRequest =
   | PullRequestReopenRequest
   | PullRequestSetThreadResolvedRequest
   | PullRequestReplyToThreadRequest
-  | PullRequestMergeRequest;
+  | PullRequestMergeRequest
+  | PullRequestEnableAutoMergeRequest
+  | PullRequestDisableAutoMergeRequest;
 type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
@@ -33,7 +35,9 @@ type PullRequestMutationResult =
   | PullRequestReopenResult
   | PullRequestSetThreadResolvedResult
   | PullRequestReplyToThreadResult
-  | PullRequestMergeResult;
+  | PullRequestMergeResult
+  | PullRequestEnableAutoMergeResult
+  | PullRequestDisableAutoMergeResult;
 type PullRequestMutationEffect =
   | "comment"
   | "review"
@@ -42,7 +46,9 @@ type PullRequestMutationEffect =
   | "reopen"
   | "threadResolution"
   | "threadReply"
-  | "merge";
+  | "merge"
+  | "enableAutoMerge"
+  | "disableAutoMerge";
 
 interface PullRequestMutationServiceOptions {
   now?: () => number;
@@ -481,6 +487,57 @@ export class PullRequestMutationService {
     }) as Promise<PullRequestMergeResult>;
   }
 
+  /**
+   * Schedule a merge for when GitHub's required checks and reviews pass. It needs the viewer's merge
+   * permission and the repository's auto-merge setting, and a merge-queue base takes no schedule.
+   */
+  async enableAutoMerge(request: PullRequestEnableAutoMergeRequest): Promise<PullRequestEnableAutoMergeResult> {
+    return this.runIdempotent("enableAutoMerge", request, async (viewer, preflight, signal) => {
+      const policy = this.checkEnableAutoMergePolicy(request, preflight);
+      if (policy) return policy;
+      try {
+        const method = await this.client.enableAutoMerge({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          expectedHeadOid: preflight.snapshot.headOid,
+          method: request.method,
+          clientMutationId: `${request.idempotencyKey}:enableAutoMerge`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "enableAutoMerge", idempotencyKey: request.idempotencyKey, method };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestEnableAutoMergeResult>;
+  }
+
+  /** Cancel a scheduled auto-merge. */
+  async disableAutoMerge(request: PullRequestDisableAutoMergeRequest): Promise<PullRequestDisableAutoMergeResult> {
+    return this.runIdempotent("disableAutoMerge", request, async (viewer, preflight, signal) => {
+      if (preflight.snapshot.state !== "open") {
+        return conflict("state_changed", "Only open pull requests have an auto-merge to cancel.", preflight.snapshot);
+      }
+      if (!preflight.viewerCanDisableAutoMerge) {
+        return conflict(
+          "permission_changed",
+          "GitHub no longer permits this viewer to cancel auto-merge.",
+          preflight.snapshot,
+        );
+      }
+      try {
+        await this.client.disableAutoMerge({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          clientMutationId: `${request.idempotencyKey}:disableAutoMerge`,
+          signal,
+        });
+        this.invalidate(viewer, request.identity);
+        return { ok: true, effect: "disableAutoMerge", idempotencyKey: request.idempotencyKey };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestDisableAutoMergeResult>;
+  }
+
   private async runIdempotent(
     effect: PullRequestMutationEffect,
     request: PullRequestMutationRequest,
@@ -789,6 +846,35 @@ export class PullRequestMutationService {
     return null;
   }
 
+  private checkEnableAutoMergePolicy(
+    request: PullRequestEnableAutoMergeRequest,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult | null {
+    if (preflight.snapshot.state !== "open") {
+      return conflict("state_changed", "Only open pull requests can be scheduled to merge.", preflight.snapshot);
+    }
+    if (preflight.snapshot.readiness !== "ready") {
+      return conflict("readiness_changed", "Draft pull requests cannot be scheduled to merge.", preflight.snapshot);
+    }
+    if (!preflight.viewerCanEnableAutoMerge) {
+      return conflict(
+        "permission_changed",
+        "GitHub no longer permits this viewer to enable auto-merge.",
+        preflight.snapshot,
+      );
+    }
+    const unavailable = !preflight.autoMergeAllowed
+      || preflight.mergeQueueRequired
+      || !preflight.allowedMergeMethods.includes(request.method);
+    return unavailable
+      ? conflict(
+        "merge_blocked",
+        "Auto-merge is not available for this repository, branch, or merge method.",
+        preflight.snapshot,
+      )
+      : null;
+  }
+
   private checkMergePermission(
     request: PullRequestMergeRequest,
     preflight: PullRequestRemoteMutationPreflight,
@@ -815,6 +901,8 @@ export class PullRequestMutationService {
     preflight: PullRequestRemoteMutationPreflight,
   ): boolean {
     if (!preflight.allowedMergeMethods.includes(request.method)) return true;
+    // A merge-queue base takes merges only through the queue, which a direct merge would bypass.
+    if (preflight.mergeQueueRequired) return true;
     if (preflight.mergeability === "conflicting") return true;
     if (["dirty", "draft"].includes(preflight.mergeStateStatus)) return true;
     return preflight.mergeStateStatus === "blocked"

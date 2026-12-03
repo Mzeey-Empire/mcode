@@ -423,6 +423,53 @@ describe("pull request WebSocket routing", () => {
     });
   });
 
+  it("routes enable and cancel auto-merge to the mutation service", async () => {
+    const identity = {
+      provider: "github",
+      repositoryNodeId: "R_repo",
+      owner: "Mzeey-Empire",
+      repository: "mcode",
+      number: 42,
+    };
+    const expected = {
+      providerNodeId: "PR_node",
+      state: "open",
+      readiness: "ready",
+      baseOid: "b".repeat(40),
+      headOid: "a".repeat(40),
+    };
+    const idempotencyKey = "11111111-1111-4111-8111-111111111111";
+    const enableAutoMerge = vi.fn().mockResolvedValue({
+      ok: true,
+      effect: "enableAutoMerge",
+      idempotencyKey,
+      method: "squash",
+    });
+    const disableAutoMerge = vi.fn().mockResolvedValue({
+      ok: true,
+      effect: "disableAutoMerge",
+      idempotencyKey,
+    });
+    const deps = {
+      pullRequestMutationService: { enableAutoMerge, disableAutoMerge },
+    } as unknown as RouterDeps;
+    const common = { identity, expected, idempotencyKey };
+
+    await routeMessage(JSON.stringify({
+      id: "enable",
+      method: "pullRequest.enableAutoMerge",
+      params: { ...common, method: "squash" },
+    }), deps, { client: {} as WebSocket });
+    await routeMessage(JSON.stringify({
+      id: "disable",
+      method: "pullRequest.disableAutoMerge",
+      params: common,
+    }), deps, { client: {} as WebSocket });
+
+    expect(enableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({ method: "squash" }));
+    expect(disableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({ identity }));
+  });
+
   it("routes resolve through the requesting connection and returns the failed lookup as data", async () => {
     const connection = {} as WebSocket;
     const resolve = vi.fn().mockResolvedValue({

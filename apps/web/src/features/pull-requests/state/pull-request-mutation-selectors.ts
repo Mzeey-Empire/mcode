@@ -16,6 +16,8 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   reopen: emptyLane("reopen"),
   threadResolution: emptyLane("threadResolution"),
   threadReply: emptyLane("threadReply"),
+  enableAutoMerge: emptyLane("enableAutoMerge"),
+  disableAutoMerge: emptyLane("disableAutoMerge"),
   merge: emptyLane("merge"),
 };
 

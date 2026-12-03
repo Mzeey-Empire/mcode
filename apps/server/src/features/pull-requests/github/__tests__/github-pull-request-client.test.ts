@@ -494,6 +494,7 @@ describe("GithubPullRequestClient", () => {
             mergeCommitAllowed: true,
             squashMergeAllowed: true,
             rebaseMergeAllowed: false,
+            autoMergeAllowed: true,
             pullRequest: {
               id: "PR_node",
               number: 42,
@@ -508,6 +509,9 @@ describe("GithubPullRequestClient", () => {
               viewerCanClose: true,
               viewerCanReopen: true,
               viewerCanMergeAsAdmin: false,
+              viewerCanEnableAutoMerge: true,
+              viewerCanDisableAutoMerge: false,
+              isMergeQueueEnabled: false,
               viewerDidAuthor: false,
             },
           },
@@ -538,6 +542,10 @@ describe("GithubPullRequestClient", () => {
       viewerNodeId: "U_viewer",
       viewerPermission: "write",
       allowedMergeMethods: ["merge", "squash"],
+      viewerCanEnableAutoMerge: true,
+      viewerCanDisableAutoMerge: false,
+      autoMergeAllowed: true,
+      mergeQueueRequired: false,
       snapshot: { providerNodeId: "PR_node", state: "open", readiness: "ready" },
       replyThreads: [{
         providerNodeId: "PRRT_thread",
@@ -663,6 +671,55 @@ describe("GithubPullRequestClient", () => {
       expect(args.join(" ")).not.toContain(commitBody);
     }
     expect(run).toHaveBeenCalledTimes(4);
+  });
+
+  it("schedules auto-merge with the chosen method and expected head, and refuses a receipt that did not schedule", async () => {
+    const respond = (autoMergeRequest: { mergeMethod: string } | null) => vi.fn(async (args: readonly string[], options: { stdin?: string }) => {
+      expect(args).toEqual(["api", "graphql", "--input", "-"]);
+      const body = JSON.parse(options.stdin ?? "{}");
+      expect(body.query).toContain("enablePullRequestAutoMerge");
+      expect(body.variables.input).toMatchObject({
+        pullRequestId: "PR_node",
+        expectedHeadOid: "a".repeat(40),
+        mergeMethod: "SQUASH",
+      });
+      return {
+        stdout: JSON.stringify({ data: { enablePullRequestAutoMerge: { pullRequest: { id: "PR_node", autoMergeRequest } } } }),
+        stderr: "",
+      };
+    });
+    const input = {
+      pullRequestProviderNodeId: "PR_node",
+      expectedHeadOid: "a".repeat(40),
+      method: "squash" as const,
+      clientMutationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+    };
+
+    expect(await new GithubPullRequestClient({ run: respond({ mergeMethod: "SQUASH" }) }).enableAutoMerge(input)).toBe("squash");
+    await expect(new GithubPullRequestClient({ run: respond(null) }).enableAutoMerge(input)).rejects.toMatchObject({
+      outcome: "unknown",
+    });
+  });
+
+  it("cancels auto-merge and refuses a receipt that still shows a schedule", async () => {
+    const respond = (autoMergeRequest: { mergeMethod: string } | null) => vi.fn(async (_args: readonly string[], options: { stdin?: string }) => {
+      expect(JSON.parse(options.stdin ?? "{}").query).toContain("disablePullRequestAutoMerge");
+      return {
+        stdout: JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_node", autoMergeRequest } } } }),
+        stderr: "",
+      };
+    });
+    const input = {
+      pullRequestProviderNodeId: "PR_node",
+      clientMutationId: "11111111-1111-4111-8111-111111111111",
+      signal: new AbortController().signal,
+    };
+
+    await expect(new GithubPullRequestClient({ run: respond(null) }).disableAutoMerge(input)).resolves.toBeUndefined();
+    await expect(new GithubPullRequestClient({ run: respond({ mergeMethod: "SQUASH" }) }).disableAutoMerge(input)).rejects.toMatchObject({
+      outcome: "unknown",
+    });
   });
 
   it("reopens through stdin and refuses a receipt that is not an open pull request", async () => {
@@ -1307,6 +1364,44 @@ describe("GithubPullRequestClient", () => {
     expect(args.join(" ")).not.toMatch(/\bmutation\b/i);
     expect(args).toContain("repositoryId=R_repo");
     expect(args).toContain("number=42");
+  });
+
+  it("reads GitHub's merge state, the viewer's merge rights, and a scheduled auto-merge", async () => {
+    const read = async (overrides: Record<string, unknown>, repository: Record<string, unknown> = {}) => {
+      const node = detailNode(overrides);
+      const run = vi.fn(async () => ({
+        stdout: JSON.stringify({ data: { repositoryNode: repositoryNode({
+          ...node,
+          repository: { ...(node.repository as Record<string, unknown>), ...repository },
+        }) } }),
+        stderr: "",
+      }));
+      const result = await new GithubPullRequestClient({ run }).getDetail({
+        viewer: viewer(), identity: identity(), signal: new AbortController().signal,
+      });
+      return result.item.mergeState;
+    };
+
+    expect(await read({
+      mergeStateStatus: "BLOCKED",
+      viewerCanMergeAsAdmin: false,
+      viewerCanEnableAutoMerge: true,
+      isMergeQueueEnabled: true,
+      autoMergeRequest: { mergeMethod: "REBASE" },
+    }, { viewerPermission: "WRITE", autoMergeAllowed: true })).toEqual({
+      status: "blocked",
+      viewerCanMerge: true,
+      viewerCanEnableAutoMerge: true,
+      viewerCanDisableAutoMerge: false,
+      autoMergeAllowed: true,
+      autoMerge: { method: "rebase" },
+      queueRequired: true,
+    });
+    // Read access cannot merge, but an administrator who can bypass may.
+    expect((await read({ viewerCanMergeAsAdmin: false }, { viewerPermission: "READ" }))?.viewerCanMerge).toBe(false);
+    expect((await read({ viewerCanMergeAsAdmin: true }, { viewerPermission: "READ" }))?.viewerCanMerge).toBe(true);
+    // A node that omits the new fields reads as unknown, never as mergeable.
+    expect(await read({})).toMatchObject({ status: "unknown", viewerCanEnableAutoMerge: false, autoMerge: null });
   });
 
   it("keeps a re-requested reviewer requested over that actor's older review", async () => {

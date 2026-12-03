@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -1271,5 +1271,62 @@ describe("pull request resolve and reopen contracts", () => {
     expect(PullRequestDetailSchema().safeParse({
       ...input, mergeCommit: { oid: "c".repeat(40), url: "javascript:alert(1)" },
     }).success).toBe(false);
+  });
+});
+
+describe("pull request merge state and auto-merge contracts", () => {
+  const identity = {
+    provider: "github" as const,
+    repositoryNodeId: "R_repo",
+    owner: "Mzeey-Empire",
+    repository: "mcode",
+    number: 42,
+  };
+  const mergeState = {
+    status: "blocked",
+    viewerCanMerge: true,
+    viewerCanEnableAutoMerge: true,
+    viewerCanDisableAutoMerge: false,
+    autoMergeAllowed: true,
+    autoMerge: null,
+    queueRequired: false,
+  };
+  const detailInput = {
+    identity, providerNodeId: "PR_42", url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "t", body: "",
+    author: null, state: "open", readiness: "ready",
+    head: { owner: "Mzeey-Empire", repository: "mcode", name: "feature", oid: "a".repeat(40) },
+    base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: "b".repeat(40) },
+    additions: 1, deletions: 1, changedFiles: 1,
+    createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-11T12:00:00.000Z",
+    mergeability: "mergeable", mergeMethods: ["squash"], defaultMergeMethod: "squash",
+    reviewDecision: "unknown", reviewers: [], checks: createMockPullRequestChecks("passing"), checkCount: 0, commentCount: 0, reviewThreadCount: 0,
+  };
+  const base = {
+    identity,
+    idempotencyKey: "11111111-1111-4111-8111-111111111111",
+    expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+  };
+
+  it("registers both auto-merge writes", () => {
+    expect(WS_METHODS()["pullRequest.enableAutoMerge"]).toBeDefined();
+    expect(WS_METHODS()["pullRequest.disableAutoMerge"]).toBeDefined();
+  });
+
+  it("reads GitHub's merge state, and a detail without it still parses", () => {
+    expect(PullRequestDetailSchema().parse({ ...detailInput, mergeState }).mergeState?.status).toBe("blocked");
+    expect(PullRequestDetailSchema().safeParse(detailInput).success).toBe(true);
+    expect(PullRequestDetailSchema().safeParse({ ...detailInput, mergeState: { ...mergeState, status: "draft" } }).success).toBe(false);
+    expect(PullRequestDetailSchema().safeParse({ ...detailInput, mergeState: { ...mergeState, autoMerge: { method: "fast-forward" } } }).success).toBe(false);
+  });
+
+  it("schedules auto-merge with a method and reports the method it used", () => {
+    expect(PullRequestEnableAutoMergeRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestEnableAutoMergeRequestSchema().safeParse({ ...base, method: "squash" }).success).toBe(true);
+    expect(PullRequestEnableAutoMergeResultSchema().safeParse({
+      ok: true, effect: "enableAutoMerge", idempotencyKey: base.idempotencyKey, method: "squash",
+    }).success).toBe(true);
+    expect(PullRequestDisableAutoMergeResultSchema().safeParse({
+      ok: true, effect: "disableAutoMerge", idempotencyKey: base.idempotencyKey,
+    }).success).toBe(true);
   });
 });

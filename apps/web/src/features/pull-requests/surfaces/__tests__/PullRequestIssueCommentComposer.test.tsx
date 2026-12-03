@@ -49,6 +49,8 @@ function transport(postComment: PullRequestMutationTransport["postComment"]): Pu
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
   };
 }
 
