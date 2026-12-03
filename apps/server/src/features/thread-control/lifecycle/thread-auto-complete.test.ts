@@ -428,7 +428,6 @@ const inputTriggers = {
   pull_requests: ["startup", "pull-requests"],
   attention: ["attention"],
   completeOnPrMerge: ["settings"],
-  // The PR wake service will nudge evaluation after delivery or a user-stop hold.
   pendingNotice: [],
   userStopped: [],
 } satisfies Record<keyof AutoCompleteStateInput, Trigger[]>;
