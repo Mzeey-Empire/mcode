@@ -154,26 +154,29 @@ function lineInDiff(fileDiff: FileDiffMetadata, side: LibrarySide, line: number)
 /**
  * The line a conversation sits under, or null when it has none in this diff. The current line wins, then the
  * original one. The library draws an annotation only on a line its hunks hold, so a line that is not there,
- * as for an outdated conversation, has to fall back to the file's own slot.
+ * as for an outdated conversation, has to fall back to the file's own slot. A conversation with no current
+ * line at all never reads its original one: that number counts lines of an older file, so it can match an
+ * unrelated line of this diff.
  */
+type LineCoordinate = PullRequestDiffCoordinate & { line: number };
+
+function hasCurrentLine(coordinate: PullRequestDiffCoordinate | null): coordinate is LineCoordinate {
+  return coordinate !== null && coordinate.subjectType !== "file" && coordinate.line !== null;
+}
+
 function conversationLine(
   coordinate: PullRequestDiffCoordinate | null,
   fileDiff: FileDiffMetadata | null,
 ): { side: LibrarySide; line: number } | null {
-  if (!fileDiff || !coordinate || coordinate.subjectType === "file") return null;
-  const candidates: { side: LibrarySide; line: number | null }[] = [
-    { side: librarySide(coordinate.side ?? "right"), line: coordinate.line },
-    {
-      side: librarySide(coordinate.originalSide ?? coordinate.side ?? "left"),
-      line: coordinate.originalLine,
-    },
-  ];
-  for (const candidate of candidates) {
-    if (candidate.line !== null && lineInDiff(fileDiff, candidate.side, candidate.line)) {
-      return { side: candidate.side, line: candidate.line };
-    }
-  }
-  return null;
+  if (!fileDiff || !hasCurrentLine(coordinate)) return null;
+  const current = { side: librarySide(coordinate.side ?? "right"), line: coordinate.line };
+  if (lineInDiff(fileDiff, current.side, current.line)) return current;
+  if (coordinate.originalLine === null) return null;
+  const original = {
+    side: librarySide(coordinate.originalSide ?? coordinate.side ?? "left"),
+    line: coordinate.originalLine,
+  };
+  return lineInDiff(fileDiff, original.side, original.line) ? original : null;
 }
 
 interface ConversationGroup {
@@ -183,12 +186,21 @@ interface ConversationGroup {
   drafts: PullRequestDiffDraftLike[];
 }
 
+/**
+ * The side the library draws a file's own annotations on. It leaves out additions-side ones for a deleted file
+ * and deletions-side ones for a new file, so a note or conversation on the wrong side would not show at all.
+ */
+function fileSlotSide(fileDiff: FileDiffMetadata): LibrarySide {
+  return fileDiff.type === "deleted" ? "deletions" : "additions";
+}
+
 function groupConversations(
   input: PullRequestCodeFileInput,
   fileDiff: FileDiffMetadata | null,
+  fileSide: LibrarySide,
 ): { lines: Map<string, ConversationGroup>; fileSlot: ConversationGroup } {
   const lines = new Map<string, ConversationGroup>();
-  const fileSlot: ConversationGroup = { side: "additions", line: 0, threads: [], drafts: [] };
+  const fileSlot: ConversationGroup = { side: fileSide, line: 0, threads: [], drafts: [] };
   const groupAt = (target: { side: LibrarySide; line: number } | null): ConversationGroup => {
     if (!target) return fileSlot;
     const key = `${target.side}:${target.line}`;
@@ -251,7 +263,8 @@ export function buildPullRequestCodeItem(
   }
   const notice = noticeFor(input, fileDiff);
   const shown = notice ? null : fileDiff;
-  const { lines, fileSlot } = groupConversations(input, shown);
+  const drawn = shown ?? placeholderFileDiff(file);
+  const { lines, fileSlot } = groupConversations(input, shown, fileSlotSide(drawn));
   const annotations: DiffLineAnnotation<PullRequestCodeAnnotation>[] = [];
   const hasFileSlot = notice !== null || fileSlot.threads.length > 0 || fileSlot.drafts.length > 0;
   if (hasFileSlot) {
@@ -259,7 +272,7 @@ export function buildPullRequestCodeItem(
       fileSlot.threads.length + fileSlot.drafts.length > 0
         ? { path: file.path, threads: fileSlot.threads, drafts: fileSlot.drafts }
         : null;
-    annotations.push({ side: "additions", lineNumber: 0, metadata: { notice, conversation } });
+    annotations.push({ side: fileSlot.side, lineNumber: 0, metadata: { notice, conversation } });
   }
   for (const group of lines.values()) {
     annotations.push({
@@ -272,7 +285,7 @@ export function buildPullRequestCodeItem(
     type: "diff",
     id: file.path,
     collapsed: false,
-    fileDiff: shown ?? placeholderFileDiff(file),
+    fileDiff: drawn,
     annotations,
   };
 }
