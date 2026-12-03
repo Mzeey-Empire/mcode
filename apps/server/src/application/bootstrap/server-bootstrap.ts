@@ -6,6 +6,7 @@
 import { setupContainer } from "../composition/container.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
+import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
@@ -1559,4 +1560,3 @@ process.once("SIGINT", () => {
   requestShutdown({ trigger: "signal", signal: "SIGINT" });
 });
 }
-import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";

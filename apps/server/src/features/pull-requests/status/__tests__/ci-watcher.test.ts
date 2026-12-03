@@ -10,6 +10,7 @@ vi.mock("@mcode/shared", () => ({
 }));
 
 import { CiWatcherService, type PullRequestStateChange } from "../ci-watcher.js";
+import type { WatchChange } from "../pull-request-changes.js";
 
 function link(number: number) {
   return { repository: "o/r", linkVersion: `g${number}` };
@@ -102,6 +103,72 @@ describe("CiWatcherService", () => {
     await watcher.dispose();
     vi.useRealTimers();
   });
+
+  it("keeps a replacement watch when a merged state update is in flight", async () => {
+    let finishUpdate = (_current: boolean) => {};
+    let startedUpdate = () => {};
+    const started = new Promise<void>((resolve) => { startedUpdate = resolve; });
+    mockPullRequestStateChange.mockImplementationOnce(() => {
+      startedUpdate();
+      return new Promise<boolean>((resolve) => { finishUpdate = resolve; });
+    });
+    mockGithubService.getPullRequestWatchSnapshots.mockResolvedValueOnce([{
+      threadId: "t1", prNumber: 42, state: "merged", title: "Feature",
+      url: "https://github.com/o/r/pull/42", checks: makeChecks("passing"),
+    }]);
+    watcher.watch("t1", 42, "/repo", link(42), { skipInitialFetch: true });
+    const polling = watcher.bump("t1");
+    await started;
+    watcher.watch("t1", 42, "/repo", { repository: "o/r", linkVersion: "replacement" }, { skipInitialFetch: true });
+    finishUpdate(true);
+    await polling;
+
+    expect(watcher.getEntry("t1", 42)?.linkVersion).toBe("replacement");
+    expect(watcher.getEntry("t1", 42)?.cache).toBeNull();
+  });
+
+  it("reports a merged change when the committed state update removes its watch", async () => {
+    const changed = vi.fn<(changes: WatchChange[]) => void>();
+    await watcher.dispose();
+    watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, undefined, changed);
+    watcher.watch("t1", 42, "/repo", link(42), { skipInitialFetch: true });
+    await watcher.bump("t1");
+    mockPullRequestStateChange.mockImplementationOnce(() => {
+      watcher.unwatch("t1", 42);
+      return true;
+    });
+    mockGithubService.getPullRequestWatchSnapshots.mockResolvedValueOnce([{
+      threadId: "t1", prNumber: 42, state: "merged", title: "Feature",
+      url: "https://github.com/o/r/pull/42", checks: makeChecks("no_checks"),
+    }]);
+    await watcher.bump("t1");
+
+    expect(watcher.isWatching("t1", 42)).toBe(false);
+    expect(changed.mock.calls).toEqual([[[{ repository: "o/r", number: 42, changed: ["detail", "timeline"] }]]]);
+  });
+
+  it.each([
+    { label: "checks", state: "open", title: "Feature", checks: "passing", lanes: ["checks", "detail"] },
+    { label: "state", state: "draft", title: "Feature", checks: "no_checks", lanes: ["detail", "timeline"] },
+    { label: "title", state: "open", title: "Renamed", checks: "no_checks", lanes: ["detail", "timeline"] },
+    { label: "unchanged", state: "open", title: "Feature", checks: "no_checks", lanes: [] },
+  ] satisfies Array<{ label: string; state: PullRequestWatchSnapshot["state"]; title: string; checks: ChecksStatus["aggregate"]; lanes: WatchChange["changed"] }>) (
+    "reports the expected lanes for a $label snapshot",
+    async ({ state, title, checks, lanes }) => {
+      const changed = vi.fn<(changes: WatchChange[]) => void>();
+      await watcher.dispose();
+      watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, undefined, changed);
+      watcher.watch("t1", 42, "/repo", link(42), { skipInitialFetch: true });
+      await watcher.bump("t1");
+      mockGithubService.getPullRequestWatchSnapshots.mockResolvedValueOnce([{
+        threadId: "t1", prNumber: 42, state, title,
+        url: "https://github.com/o/r/pull/42", checks: makeChecks(checks),
+      }]);
+      await watcher.bump("t1");
+
+      expect(changed.mock.calls).toEqual(lanes.length === 0 ? [] : [[[{ repository: "o/r", number: 42, changed: lanes }]]]);
+    },
+  );
 
   it("watch() adds entry and starts passive timer", () => {
     watcher.watch("t1", 42, "/repo", link(42));
