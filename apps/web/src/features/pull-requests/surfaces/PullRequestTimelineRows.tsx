@@ -70,7 +70,6 @@ function Lane({ children }: { children?: ReactNode }) {
   );
 }
 
-/** The event's age as a bare unit such as "3h", linking to the event on GitHub when it has a safe link. */
 function When({ at, url }: { at: string; url: string | null }) {
   const href = url ? safePullRequestHttpUrl(url) : null;
   const time = <time dateTime={at}>{formatRelativeCompact(at)}</time>;
@@ -341,7 +340,6 @@ function ReviewLine({ item }: { item: ItemOfKind<"review"> }) {
   );
 }
 
-/** A general comment: an attributed row, then the comment in full beneath it. */
 function CommentLine({ item }: { item: ItemOfKind<"issue_comment"> }) {
   return (
     <>
@@ -396,7 +394,6 @@ function threadAuthor(item: ItemOfKind<"review_thread">): ReactNode {
   return <Ink>{item.comments[0]?.author?.login ?? item.actor?.login ?? "Someone"}</Ink>;
 }
 
-/** A line comment is one row: who commented, and the file that opens the thread in Code. */
 function ThreadLine({ item, context }: { item: ItemOfKind<"review_thread">; context: TimelineRowContext }) {
   return (
     <Line icon={<MessageCircle aria-hidden className={ICON} />} at={item.occurredAt} url={item.url}>
