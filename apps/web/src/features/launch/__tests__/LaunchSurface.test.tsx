@@ -7,6 +7,12 @@ import { refused } from "./launch-fixtures";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
 
+interface FakeObserver {
+  readonly callback: ResizeCallback;
+  /** Each watched element and the height the observer last saw it at. */
+  readonly targets: Map<Element, number | undefined>;
+}
+
 function createFakeBridge(initial: Promise<LaunchState>) {
   const listeners = new Set<(state: LaunchState) => void>();
   const reportContentSize = vi.fn<(height: number) => void>();
@@ -27,19 +33,27 @@ function createFakeBridge(initial: Promise<LaunchState>) {
   return { bridge, push, reportContentSize, quit, listeners };
 }
 
-let resizeCallbacks: ResizeCallback[] = [];
+let observers: FakeObserver[] = [];
 
 beforeEach(() => {
-  resizeCallbacks = [];
+  observers = [];
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      private readonly observer: FakeObserver;
       constructor(callback: ResizeCallback) {
-        resizeCallbacks.push(callback);
+        this.observer = { callback, targets: new Map() };
+        observers.push(this.observer);
       }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      observe(target: Element) {
+        this.observer.targets.set(target, undefined);
+      }
+      unobserve(target: Element) {
+        this.observer.targets.delete(target);
+      }
+      disconnect() {
+        this.observer.targets.clear();
+      }
     },
   );
 });
@@ -59,11 +73,18 @@ function layOutCard(card: Element, height: number): void {
   card.getBoundingClientRect = () => ({ height: card.hasAttribute("data-scrolling") ? Math.min(height, window.innerHeight) : height }) as DOMRect;
 }
 
+/** Runs a layout pass: as in a browser, an observer hears only of a watched element whose height changed since it last saw it. */
 function measure(): void {
-  act(() => resizeCallbacks.forEach((callback) => callback([])));
+  act(() => {
+    for (const observer of observers) {
+      const changed = [...observer.targets].filter(([target, seen]) => target.getBoundingClientRect().height !== seen);
+      for (const [target] of changed) observer.targets.set(target, target.getBoundingClientRect().height);
+      if (changed.length > 0) observer.callback([]);
+    }
+  });
 }
 
-function growWindow(height: number): void {
+function resizeWindow(height: number): void {
   vi.stubGlobal("innerHeight", height);
   act(() => window.dispatchEvent(new Event("resize")));
 }
@@ -137,9 +158,29 @@ describe("LaunchSurface", () => {
     expect(card).toHaveAttribute("data-scrolling");
 
     // The desktop grows the window; the held card is back at the size it reported, so only the window's resize says so.
-    growWindow(200);
+    resizeWindow(200);
 
     expect(card).not.toHaveAttribute("data-scrolling");
+  });
+
+  it("reports a failure card that arrives as the window shrinks to the progress card, though the observer never sees it grow", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    vi.stubGlobal("innerHeight", 160);
+    layOutCard(screen.getByLabelText("Mcode launch window"), 114);
+    measure();
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(114);
+
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    layOutCard(card, 161);
+    // The window shrinks to the progress card before the observer runs; held to 114 px, the card looks unchanged to it.
+    resizeWindow(114);
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(161);
   });
 
   it("keeps a card taller than the work area held to the window, and still reports its whole height", async () => {
@@ -155,7 +196,7 @@ describe("LaunchSurface", () => {
 
     measure();
     // The work area stops the window at 768 px.
-    growWindow(768);
+    resizeWindow(768);
     measure();
 
     expect(fake.reportContentSize).toHaveBeenLastCalledWith(1468);

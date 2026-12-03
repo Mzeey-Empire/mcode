@@ -82,22 +82,23 @@ export function LaunchSurface() {
     const box = card.current;
     if (!bridge || !box) return;
     let lastHeight: number | undefined;
-    const observer = new ResizeObserver(() => {
+    const fit = () => {
       const height = measureCard(box);
-      if (!height) return;
+      if (!height || height === lastHeight) return;
       // The window resizes in one step here, so the card fades its contents in to hide the jump.
-      if (!bridge.animatesResize && lastHeight !== undefined && height !== lastHeight) replayFade(box);
+      if (!bridge.animatesResize && lastHeight !== undefined) replayFade(box);
       lastHeight = height;
       bridge.reportContentSize(Math.ceil(height));
-    });
+    };
+    const observer = new ResizeObserver(fit);
     observer.observe(box);
-    // Whether the card is held depends on the window's height too. A held card can return to the size it last reported
-    // when the window grows, and then the observer stays silent, so the window's resize releases the hold.
-    const onWindowResize = () => void measureCard(box);
-    window.addEventListener("resize", onWindowResize);
+    // Whether the card is held depends on the window's height too, and holding it can return it to the size the observer
+    // last saw: a card that grows as the window shrinks to the last report is held back to that size, so the observer
+    // stays silent and only the window's resize can report the new height.
+    window.addEventListener("resize", fit);
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("resize", fit);
     };
   }, [bridge]);
 
