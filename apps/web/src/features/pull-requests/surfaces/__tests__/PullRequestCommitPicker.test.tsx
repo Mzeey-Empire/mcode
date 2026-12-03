@@ -67,7 +67,7 @@ describe("PullRequestCommitPicker", () => {
     expect(options[0]).toHaveAttribute("aria-selected", "true");
     expect(options[1]).toHaveTextContent("Commit 34");
     expect(options[1]).toHaveTextContent(fixtureOid(34).slice(0, 7));
-    expect(screen.getByText("30+ commits")).toBeVisible();
+    expect(screen.queryByText(/^\d+\+? commits?$/)).not.toBeInTheDocument();
   });
 
   it("pages the rest in as the list scrolls to its end", async () => {
@@ -78,8 +78,7 @@ describe("PullRequestCommitPicker", () => {
 
     scrollListTo(0);
 
-    expect(await screen.findByText("34 commits")).toBeVisible();
-    expect(commits).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(commits).toHaveBeenCalledTimes(2));
   });
 
   it("searches the whole list by subject and by SHA prefix, and says when nothing matches", async () => {

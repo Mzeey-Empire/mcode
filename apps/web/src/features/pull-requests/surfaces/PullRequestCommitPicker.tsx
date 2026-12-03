@@ -34,12 +34,6 @@ function pickerStatus(
   return "ready";
 }
 
-function countLabel(query: string, matches: number, loaded: number, complete: boolean): string {
-  const commits = `${loaded}${complete ? "" : "+"} ${loaded === 1 && complete ? "commit" : "commits"}`;
-  if (query.trim() === "") return commits;
-  return `${matches} ${matches === 1 ? "match" : "matches"} in ${commits}`;
-}
-
 function commitRow(commit: PullRequestCommit): PickerRow {
   return {
     key: commit.oid,
@@ -111,7 +105,6 @@ function ComparisonList({
   const commits = usePullRequestCommitsStore((state) => state.commits);
   const status = usePullRequestCommitsStore((state) => state.status);
   const error = usePullRequestCommitsStore((state) => state.error);
-  const complete = usePullRequestCommitsStore((state) => state.complete);
   const searching = query.trim() !== "";
 
   useEffect(() => {
@@ -143,7 +136,6 @@ function ComparisonList({
       searchPlaceholder="Search commits"
       items={items}
       total={null}
-      countLabel={countLabel(query, matches.length, commits.length, complete)}
       onLoadMore={() => void usePullRequestCommitsStore.getState().loadMore()}
       status={pickerStatus(status, error)}
       onRetry={() => void usePullRequestCommitsStore.getState().loadMore()}
