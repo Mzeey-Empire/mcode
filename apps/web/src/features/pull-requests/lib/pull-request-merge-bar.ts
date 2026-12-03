@@ -184,7 +184,6 @@ function nobodyApproved(detail: PullRequestDetail): boolean {
   return !detail.reviewers.some((reviewer) => reviewer.state === "approved");
 }
 
-/** Optional checks still running or failing keep their text on the left of a ready bar. */
 function readySubText(detail: PullRequestDetail, failures: BlockingFailures): string | null {
   const parts: string[] = [];
   if (nobodyApproved(detail)) parts.push("No approvals yet");
@@ -216,7 +215,6 @@ function mergeAction(label: string, style: "primary" | "bypass", disabledReason:
   return { kind: "merge", style, label, disabledReason } as const;
 }
 
-/** The row while required checks or reviews hold the merge and nothing has failed. */
 function pendingRow(
   input: PullRequestMergeBarInput,
   mergeState: PullRequestMergeState,
@@ -234,7 +232,6 @@ function pendingRow(
   return { status: status(glyph, "neutral", text), action };
 }
 
-/** The row while a required check failed. */
 function failingRow(
   failures: BlockingFailures,
   methodAction: string,

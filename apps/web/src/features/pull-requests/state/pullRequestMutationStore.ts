@@ -220,7 +220,6 @@ type PullRequestMutationCall = (
   request: PullRequestMutationRequest,
 ) => Promise<PullRequestMutationResult>;
 
-/** One transport call per effect; a table keeps the dispatch flat as effects are added. */
 const MUTATION_CALLS: Record<PullRequestMutationEffect, PullRequestMutationCall> = {
   comment: (transport, request) => transport.postComment(request as PullRequestPostCommentRequest),
   review: (transport, request) => transport.submitReview(request as PullRequestSubmitReviewRequest),

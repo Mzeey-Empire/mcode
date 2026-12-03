@@ -110,7 +110,6 @@ function splitLabel(action: SplitAction, armed: ArmedMerge | null): string {
   return pullRequestArmedMergeLabel(action.label, armed.now);
 }
 
-/** Merge when ready and the normal merge are the primary fill; every way past GitHub's wait is outline. */
 function splitVariant(action: SplitAction): "default" | "outline" {
   if (action.kind === "merge-now") return "outline";
   return action.kind === "merge" && action.style === "bypass" ? "outline" : "default";
