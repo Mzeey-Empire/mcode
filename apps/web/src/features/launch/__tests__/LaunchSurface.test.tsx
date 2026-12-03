@@ -151,7 +151,7 @@ describe("LaunchSurface", () => {
     await screen.findByText("Starting");
     // The window still has the progress card's height when the failure arrives.
     vi.stubGlobal("innerHeight", 114);
-    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    await fake.push(failedState({ kind: "unexpected", message: "boom" }));
     const card = screen.getByRole("alert");
     layOutCard(card, 200);
 
@@ -193,7 +193,7 @@ describe("LaunchSurface", () => {
     render(<LaunchSurface />);
     await screen.findByText("Starting");
     vi.stubGlobal("innerHeight", 185);
-    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    await fake.push(failedState({ kind: "unexpected", message: "boom" }));
     const card = screen.getByRole("alert");
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
     layOutCard(card, 1468);
