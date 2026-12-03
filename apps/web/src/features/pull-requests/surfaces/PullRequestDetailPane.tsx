@@ -4,18 +4,21 @@ import {
   lazy,
   memo,
   Suspense,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
+import "./pull-request-detail.css";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestSummary as PullRequestSummaryRecord } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { cn } from "@/lib/utils";
 import { registerCommand } from "@/lib/command-registry";
 import {
   selectPullRequestDetailCore,
@@ -35,8 +38,22 @@ import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-re
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import { useShallow } from "zustand/shallow";
 import { PullRequestDetailHeader } from "./PullRequestDetailHeader";
-import { PullRequestDetailToolbar } from "./PullRequestDetailToolbar";
-import { PullRequestSummary } from "./PullRequestSummary";
+import {
+  PullRequestDetailToolbar,
+  type PullRequestDetailPlacement,
+  type PullRequestDetailToolbarProps,
+} from "./PullRequestDetailToolbar";
+import {
+  PullRequestDetailTabsRow,
+  pullRequestChecksStatus,
+  pullRequestDetailTabId,
+  type PullRequestDetailTab,
+} from "./PullRequestDetailTabsRow";
+import type { PullRequestKnownHead } from "./pull-request-known-head";
+import { githubPullRequestUrl, PullRequestUnavailable } from "./PullRequestUnavailable";
+import { PullRequestStaleStrip } from "./PullRequestStaleStrip";
+import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
+import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
 import {
   PullRequestForkDialog,
@@ -56,14 +73,26 @@ const PullRequestCode = lazy(() =>
   })),
 );
 
-const DETAIL_TABS = ["summary", "timeline", "code"] as const;
-/** Stable tabs represented in pull request navigation history. */
-export type PullRequestDetailTab = (typeof DETAIL_TABS)[number];
+export type { PullRequestDetailTab } from "./PullRequestDetailTabsRow";
 
 /** Props for the selected pull request Summary, Timeline, and Code pane. */
 export interface PullRequestDetailPaneProps {
   identityKey: string;
-  summaryFallback?: PullRequestSummaryRecord | null;
+  /** What is already known, so the identity row paints before the detail read lands. */
+  known?: PullRequestKnownHead | null;
+  /** The Pull requests screen's pane, or a tab of the right panel. */
+  placement?: PullRequestDetailPlacement;
+  /** The repository the thread works in, lowercased. Null on the screen, which has no thread. */
+  ownRepository?: string | null;
+  /** The thread the panel tab belongs to. Null on the screen. */
+  threadId?: string | null;
+  /** Switches the Pull requests screen to this pull request. Only the panel passes it. */
+  onOpenInPullRequests?: () => void;
+  /** Seams for the stack chip (23), Link to thread (20), the watching eye (14), and the menu entries behind them. */
+  slots?: Pick<PullRequestDetailToolbarProps, "stackSlot" | "threadLinkSlot" | "watchSlot"> & {
+    moreExtra?: ReactNode;
+    unavailableActions?: ReactNode;
+  };
   isNarrow: boolean;
   onClose: () => void;
   /** Focus target used when narrow activation replaces the inbox. */
@@ -77,10 +106,6 @@ export interface PullRequestDetailPaneProps {
   activeTab?: PullRequestDetailTab;
   /** Called when the user changes the active detail tab. */
   onActiveTabChange?: (tab: PullRequestDetailTab) => void;
-}
-
-function tabId(tab: PullRequestDetailTab): string {
-  return `pull-request-detail-tab-${tab}`;
 }
 
 function laneBusy(lane: PullRequestDetailLaneState): boolean {
@@ -117,7 +142,8 @@ interface PullRequestSummaryPanelProps {
   onPromptFix?: (
     comment: Extract<PullRequestConversationItem, { kind: "issue_comment" }>,
   ) => void;
-  isNarrow: boolean;
+  /** Set when the tab row's check status is pressed: the Checks section opens and scrolls into view. */
+  checksJump: PullRequestChecksJump;
 }
 
 const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
@@ -129,7 +155,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   mutationTransport,
   onRefresh,
   onPromptFix,
-  isNarrow,
+  checksJump,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestSummaryResources(identityKey)),
@@ -142,7 +168,6 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <PullRequestDetailHeader detail={detail} isNarrow={isNarrow} />
       {summaryError && (
         <div
           role="status"
@@ -178,6 +203,11 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
       <PullRequestSummary
         detail={detail}
         detailBoundedData={detailBoundedData}
+        // A merged pull request's checks and comments can no longer change what happens to it, so Summary
+        // folds them and leaves the Description, which is what a reader of a finished PR came for.
+        defaultChecksOpen={detail.state !== "merged"}
+        defaultCommentsOpen={detail.state !== "merged"}
+        checksJump={checksJump}
         checks={resources.checks}
         comments={resources.comments}
         checksHasMore={resources.checksNextCursor !== null}
@@ -323,7 +353,7 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
 PullRequestTimelinePanel.displayName = "PullRequestTimelinePanel";
 
 const REVIEW_TASK_STATE_REASONS: Partial<
-  Record<PullRequestSummaryRecord["state"], string>
+  Record<PullRequestDetail["state"], string>
 > = {
   merged: "Merged pull requests cannot create a new Review task.",
   closed: "Closed pull requests cannot create a new Review task.",
@@ -347,7 +377,7 @@ function reviewTaskCapabilityReason(
 }
 
 function reviewTaskUnavailableReason(
-  state: PullRequestSummaryRecord["state"],
+  state: PullRequestDetail["state"],
   headOid: string | null,
   capability: PullRequestCapability | null,
 ): string | null {
@@ -368,76 +398,6 @@ function refreshSucceeded(
     return false;
   if (lane.status !== "ready" || lane.error !== null) return false;
   return lane.fetchedAt !== null;
-}
-
-function nextDetailTabIndex(key: string, currentIndex: number): number | null {
-  if (key === "ArrowRight") return (currentIndex + 1) % DETAIL_TABS.length;
-  if (key === "ArrowLeft") {
-    return (currentIndex - 1 + DETAIL_TABS.length) % DETAIL_TABS.length;
-  }
-  if (key === "Home") return 0;
-  if (key === "End") return DETAIL_TABS.length - 1;
-  return null;
-}
-
-interface PullRequestDetailTabsProps {
-  activeTab: PullRequestDetailTab;
-  tabRefs: React.MutableRefObject<Array<HTMLButtonElement | null>>;
-  onChange: (tab: PullRequestDetailTab) => void;
-}
-
-function PullRequestDetailTabs({
-  activeTab,
-  tabRefs,
-  onChange,
-}: PullRequestDetailTabsProps) {
-  const handleKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ): void => {
-    const nextIndex = nextDetailTabIndex(event.key, index);
-    if (nextIndex === null) return;
-    const nextTab = DETAIL_TABS[nextIndex];
-    if (!nextTab) return;
-    event.preventDefault();
-    onChange(nextTab);
-    tabRefs.current[nextIndex]?.focus();
-  };
-
-  return (
-    <div
-      role="tablist"
-      aria-label="Pull request detail views"
-      className="flex h-full items-stretch gap-5"
-    >
-      {DETAIL_TABS.map((tab, index) => (
-        <Button
-          key={tab}
-          ref={(node) => {
-            tabRefs.current[index] = node;
-          }}
-          id={tabId(tab)}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === tab}
-          aria-controls="pull-request-detail-tabpanel"
-          tabIndex={activeTab === tab ? 0 : -1}
-          variant="ghost"
-          size="compact"
-          className={cn(
-            "relative h-full rounded-none px-0 text-xs font-medium capitalize after:absolute after:inset-x-0 after:bottom-0 after:h-px after:origin-center after:scale-x-0 after:bg-primary after:transition-transform after:duration-150 motion-reduce:after:transition-none",
-            activeTab === tab
-              ? "bg-transparent text-ink after:scale-x-100"
-              : "text-muted hover:bg-transparent hover:text-ink",
-          )}
-          onClick={() => onChange(tab)}
-          onKeyDown={(event) => handleKeyDown(event, index)}
-        >
-          {tab}
-        </Button>
-      ))}
-    </div>
-  );
 }
 
 function PullRequestReviewAction({
@@ -478,62 +438,6 @@ function PullRequestReviewAction({
   );
 }
 
-interface PullRequestDetailLoadingContentProps {
-  identityKey: string;
-  detailLane: PullRequestDetailLaneState;
-  model: PullRequestSummaryRecord | null;
-  isNarrow: boolean;
-  transport?: PullRequestTransport;
-}
-
-function PullRequestDetailLoadingContent({
-  identityKey,
-  detailLane,
-  model,
-  isNarrow,
-  transport,
-}: PullRequestDetailLoadingContentProps) {
-  const unavailable = detailLane.status === "error";
-
-  return (
-    <>
-      <PullRequestDetailHeader
-        detail={null}
-        summaryFallback={model}
-        isNarrow={isNarrow}
-      />
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        {unavailable ? (
-          <div className="flex max-w-sm flex-col items-center gap-3 px-6 text-center">
-            <ErrorIcon
-              size={22}
-              aria-hidden
-              className="text-destructive/75"
-            />
-            <p className="text-sm text-ink">
-              {detailLane.error?.message ?? "Pull request detail is unavailable."}
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="compact"
-              onClick={() =>
-                void usePullRequestDetailStore
-                  .getState()
-                  .loadDetail(identityKey, transport)
-              }
-            >
-              Retry
-            </Button>
-          </div>
-        ) : (
-          <Spinner size={12} aria-label="Loading pull request detail" />
-        )}
-      </div>
-    </>
-  );
-}
-
 interface PullRequestDetailTabPanelProps {
   activeTab: PullRequestDetailTab;
   identityKey: string;
@@ -545,6 +449,7 @@ interface PullRequestDetailTabPanelProps {
   onRefresh: () => Promise<boolean>;
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
   isNarrow: boolean;
+  checksJump: PullRequestChecksJump;
 }
 
 function PullRequestDetailTabPanel({
@@ -558,6 +463,7 @@ function PullRequestDetailTabPanel({
   onRefresh,
   onPromptFix,
   isNarrow,
+  checksJump,
 }: PullRequestDetailTabPanelProps) {
   if (activeTab === "summary") {
     return (
@@ -570,7 +476,7 @@ function PullRequestDetailTabPanel({
         mutationTransport={mutationTransport}
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
-        isNarrow={isNarrow}
+        checksJump={checksJump}
       />
     );
   }
@@ -640,73 +546,21 @@ function handleDetailPaneEscape(
   onClose();
 }
 
-interface PullRequestDetailLoadedContentProps {
-  activeTab: PullRequestDetailTab;
-  identityKey: string;
-  detail: PullRequestDetail;
-  detailLane: PullRequestDetailLaneState;
-  isNarrow: boolean;
-  capabilities: ReturnType<typeof usePullRequestStore.getState>["capabilities"];
-  mutationTransport?: PullRequestMutationTransport;
-  transport?: PullRequestTransport;
-  onRefresh: () => Promise<boolean>;
-  onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
-}
-
-function PullRequestDetailLoadedContent({
-  activeTab,
-  identityKey,
-  detail,
-  detailLane,
-  isNarrow,
-  capabilities,
-  mutationTransport,
-  transport,
-  onRefresh,
-  onPromptFix,
-}: PullRequestDetailLoadedContentProps) {
+/** Placeholder lines shown while a pull request's detail, or the lookup that precedes it, is running. */
+export function PullRequestDetailLoadingBody() {
   return (
-    <>
-      {detailLane.stale && detailLane.error && (
-        <div className="flex items-center gap-2 bg-destructive/8 px-4 py-2 text-xs text-muted">
-          <span className="min-w-0 flex-1 text-fade">
-            Stale detail. {detailLane.error.message}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="compact"
-            onClick={() =>
-              void usePullRequestDetailStore
-                .getState()
-                .loadDetail(identityKey, transport)
-            }
-          >
-            Retry
-          </Button>
-        </div>
-      )}
-
-      <div
-        id="pull-request-detail-tabpanel"
-        role="tabpanel"
-        aria-labelledby={tabId(activeTab)}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        <PullRequestDetailTabPanel
-          activeTab={activeTab}
-          identityKey={identityKey}
-          detail={detail}
-          detailLane={detailLane}
-          capabilities={capabilities}
-          transport={transport}
-          mutationTransport={mutationTransport}
-          onRefresh={onRefresh}
-          onPromptFix={onPromptFix}
-          isNarrow={isNarrow}
-        />
+    <div aria-busy="true" aria-label="Loading pull request detail" role="status">
+      {/* Holds the tabs row's place, so the document does not jump down when the real row arrives. */}
+      <div className="flex h-12.5 items-center border-y border-border px-6">
+        <Skeleton className="h-8 w-45" />
       </div>
-    </>
+      <div className="flex flex-col gap-1 px-6 pb-6 pt-3">
+        <Skeleton className="mt-1 h-3 w-2/5" />
+        <Skeleton className="mt-4 h-3 w-[94%]" />
+        <Skeleton className="mt-2 h-3 w-[88%]" />
+        <Skeleton className="mt-2 h-3 w-[70%]" />
+      </div>
+    </div>
   );
 }
 
@@ -714,10 +568,19 @@ interface PullRequestDetailPaneContentProps {
   activeTab: PullRequestDetailTab;
   identityKey: string;
   detail: PullRequestDetail | null;
-  summaryFallback: PullRequestSummaryRecord | null;
+  known: PullRequestKnownHead | null;
+  /** The identity the cache entry was opened for, which names the pull request even if nothing loaded. */
+  identity: PullRequestIdentity;
   detailLane: PullRequestDetailLaneState;
-  tabs: ReactNode;
+  tabsRef: React.MutableRefObject<Array<HTMLButtonElement | null>>;
+  onTabChange: (tab: PullRequestDetailTab) => void;
   reviewAction: ReactNode;
+  placement: PullRequestDetailPlacement;
+  ownRepository: string | null;
+  threadId: string | null;
+  onOpenInPullRequests?: () => void;
+  slots?: PullRequestDetailPaneProps["slots"];
+  checksStatus: ReturnType<typeof pullRequestChecksStatus> | null;
   isNarrow: boolean;
   onClose: () => void;
   backButtonRef?: Ref<HTMLButtonElement>;
@@ -726,6 +589,7 @@ interface PullRequestDetailPaneContentProps {
   transport?: PullRequestTransport;
   onRefresh: () => Promise<boolean>;
   onRefreshClick?: () => void;
+  onRetry: () => void;
   reviewWorktreeCapabilityKnown: boolean;
   onFork: () => void;
   onForkInBackground: () => void;
@@ -734,79 +598,160 @@ interface PullRequestDetailPaneContentProps {
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
 }
 
-function PullRequestDetailPaneContent({
-  activeTab,
-  identityKey,
-  detail,
-  summaryFallback,
-  detailLane,
-  tabs,
-  reviewAction,
-  isNarrow,
-  onClose,
-  backButtonRef,
-  capabilities,
-  mutationTransport,
-  transport,
-  onRefresh,
-  onRefreshClick,
-  reviewWorktreeCapabilityKnown,
-  onFork,
-  onForkInBackground,
-  reviewTaskAllowed,
-  reviewTaskReason,
-  onPromptFix,
-}: PullRequestDetailPaneContentProps) {
+function PullRequestDetailBody(props: PullRequestDetailPaneContentProps) {
+  const { detail, known, detailLane, identity, onRetry } = props;
+  if (detail) return null;
+  if (detailLane.status === "error") {
+    const repository = `${identity.owner}/${identity.repository}`;
+    return (
+      <PullRequestUnavailable
+        repository={repository}
+        number={identity.number}
+        url={known?.url ?? githubPullRequestUrl(repository, identity.number)}
+        reason={detailLane.error?.message ?? null}
+        retrying={laneBusy(detailLane)}
+        onRetry={onRetry}
+        actions={props.slots?.unavailableActions}
+      />
+    );
+  }
+  return (
+    <>
+      <PullRequestDetailHeader known={known} isNarrow={props.isNarrow} ownRepository={props.ownRepository} />
+      <PullRequestDetailLoadingBody />
+    </>
+  );
+}
+
+function isStaleLane(lane: PullRequestDetailLaneState): boolean {
+  return lane.stale && lane.error !== null;
+}
+
+function toolbarForkProps(props: PullRequestDetailPaneContentProps) {
+  if (!props.reviewWorktreeCapabilityKnown) return {};
+  return { onFork: props.onFork, onForkInBackground: props.onForkInBackground };
+}
+
+function PullRequestDetailPaneToolbar(props: PullRequestDetailPaneContentProps) {
+  const { detail, known, detailLane, isNarrow, placement, ownRepository } = props;
+  const { stackSlot, threadLinkSlot, watchSlot, moreExtra } = props.slots ?? {};
+  return (
+    <PullRequestDetailToolbar
+      identity={props.identity}
+      model={detail ?? known}
+      detail={detail}
+      unavailable={detail === null && detailLane.status === "error"}
+      placement={placement}
+      ownRepository={ownRepository}
+      isNarrow={isNarrow}
+      onBack={isNarrow && placement === "screen" ? props.onClose : undefined}
+      backButtonRef={props.backButtonRef}
+      onClose={props.onClose}
+      capabilities={props.capabilities}
+      mutationTransport={props.mutationTransport}
+      readTransport={props.transport}
+      onRefresh={props.onRefresh}
+      onRefreshClick={props.onRefreshClick}
+      refreshing={detailLane.status === "refreshing"}
+      stale={isStaleLane(detailLane)}
+      forkAllowed={props.reviewTaskAllowed}
+      forkUnavailableReason={props.reviewTaskReason}
+      stackSlot={stackSlot}
+      threadLinkSlot={threadLinkSlot}
+      watchSlot={watchSlot}
+      moreMenu={{ threadId: props.threadId, onOpenInPullRequests: props.onOpenInPullRequests, extraGroups: moreExtra }}
+      {...toolbarForkProps(props)}
+    />
+  );
+}
+
+interface PullRequestDetailLoadedProps extends PullRequestDetailPaneContentProps {
+  detail: PullRequestDetail;
+  headRef: RefObject<HTMLDivElement | null>;
+  checksJump: PullRequestChecksJump;
+  onJumpToChecks: () => void;
+}
+
+function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
+  const { activeTab, detail, isNarrow } = props;
+  return (
+    <>
+      <div ref={props.headRef} hidden={activeTab === "code"} className="shrink-0 overflow-hidden">
+        <div>
+          <PullRequestDetailHeader detail={detail} ownRepository={props.ownRepository} isNarrow={isNarrow} />
+        </div>
+      </div>
+      <PullRequestDetailTabsRow
+        activeTab={activeTab}
+        tabRefs={props.tabsRef}
+        onChange={props.onTabChange}
+        checksStatus={props.checksStatus}
+        onJumpToChecks={props.onJumpToChecks}
+        viewAction={props.reviewAction}
+        isNarrow={isNarrow}
+      />
+      <div
+        id="pull-request-detail-tabpanel"
+        role="tabpanel"
+        data-pr-tabbody=""
+        aria-labelledby={pullRequestDetailTabId(activeTab)}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <PullRequestDetailTabPanel
+          activeTab={activeTab}
+          identityKey={props.identityKey}
+          detail={detail}
+          detailLane={props.detailLane}
+          capabilities={props.capabilities}
+          transport={props.transport}
+          mutationTransport={props.mutationTransport}
+          onRefresh={props.onRefresh}
+          onPromptFix={props.onPromptFix}
+          isNarrow={isNarrow}
+          checksJump={props.checksJump}
+        />
+      </div>
+    </>
+  );
+}
+
+function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) {
+  const { activeTab, detail, detailLane } = props;
+  const rootRef = useRef<HTMLElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+  const [checksJumpRequested, setChecksJumpRequested] = useState(false);
+  const checksJump = useMemo(
+    () => ({ requested: checksJumpRequested, onHandled: () => setChecksJumpRequested(false) }),
+    [checksJumpRequested],
+  );
+  const stale = isStaleLane(detailLane);
+  usePullRequestHeadCollapse({
+    rootRef,
+    headRef,
+    bodySelector: "[data-pr-tabbody]",
+    resetKey: `${activeTab}:${stale}:${detail !== null}`,
+    disabled: activeTab === "code" || detail === null,
+  });
+  const jumpToChecks = (): void => {
+    props.onTabChange("summary");
+    setChecksJumpRequested(true);
+  };
+
   return (
     <section
+      ref={rootRef}
       aria-label={detail ? "Selected pull request" : "Pull request detail"}
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-page"
-      onKeyDown={(event) => handleDetailPaneEscape(event, onClose)}
+      data-stale={stale}
+      data-placement={props.placement}
+      className="pr-detail flex min-h-0 min-w-0 flex-1 flex-col bg-page"
+      onKeyDown={(event) => handleDetailPaneEscape(event, props.onClose)}
     >
-      <PullRequestDetailToolbar
-        model={detail ?? summaryFallback}
-        detail={detail}
-        tabs={tabs}
-        viewAction={detail ? reviewAction : null}
-        isNarrow={isNarrow}
-        onBack={isNarrow ? onClose : undefined}
-        backButtonRef={backButtonRef}
-        onClose={isNarrow ? undefined : onClose}
-        capabilities={capabilities}
-        mutationTransport={mutationTransport}
-        readTransport={transport}
-        onRefresh={onRefresh}
-        onRefreshClick={onRefreshClick}
-        refreshing={detailLane.status === "refreshing"}
-        onFork={reviewWorktreeCapabilityKnown ? onFork : undefined}
-        onForkInBackground={
-          reviewWorktreeCapabilityKnown ? onForkInBackground : undefined
-        }
-        forkAllowed={reviewTaskAllowed}
-        forkUnavailableReason={reviewTaskReason}
-      />
-
+      <PullRequestDetailPaneToolbar {...props} />
+      {stale ? <PullRequestStaleStrip fetchedAt={detailLane.fetchedAt ?? detailLane.staleAt} retrying={laneBusy(detailLane)} onRetry={props.onRetry} /> : null}
       {detail ? (
-        <PullRequestDetailLoadedContent
-          activeTab={activeTab}
-          identityKey={identityKey}
-          detail={detail}
-          detailLane={detailLane}
-          capabilities={capabilities}
-          mutationTransport={mutationTransport}
-          transport={transport}
-          onRefresh={onRefresh}
-          onPromptFix={onPromptFix}
-          isNarrow={isNarrow}
-        />
+        <PullRequestDetailLoaded {...props} detail={detail} headRef={headRef} checksJump={checksJump} onJumpToChecks={jumpToChecks} />
       ) : (
-        <PullRequestDetailLoadingContent
-          identityKey={identityKey}
-          detailLane={detailLane}
-          model={summaryFallback}
-          isNarrow={isNarrow}
-          transport={transport}
-        />
+        <PullRequestDetailBody {...props} />
       )}
     </section>
   );
@@ -1125,25 +1070,41 @@ function usePullRequestDetailPaneController({
   };
 }
 
-/** Persistent read-only Summary, Timeline, and Code pane for one pull request. */
-export function PullRequestDetailPane({
-  identityKey,
-  summaryFallback = null,
-  isNarrow,
-  onClose,
-  backButtonRef,
-  transport,
-  reviewTaskTransport,
-  mutationTransport,
-  activeTab: controlledActiveTab,
-  onActiveTabChange,
-}: PullRequestDetailPaneProps) {
-  const controller = usePullRequestDetailPaneController({
-    identityKey,
-    controlledActiveTab,
-    onActiveTabChange,
-    transport,
-  });
+/**
+ * The check status the tab row shows, or null when the pull request is no longer open: a merged or closed
+ * pull request's checks can no longer change what happens to it, so the row drops them.
+ */
+function usePullRequestChecksStatus(identityKey: string) {
+  return usePullRequestDetailStore(
+    useShallow((state) => {
+      const entry = state.entries[identityKey];
+      if (!entry?.detail || entry.detail.state !== "open") return null;
+      return pullRequestChecksStatus(entry.detail);
+    }),
+  );
+}
+
+/**
+ * Retry for a view that could not load or refresh: it reads the detail again and the viewer's permissions
+ * with it, so a merge chosen after Retry is checked against what GitHub says now, not what was true before.
+ */
+function useRetryDetail(identityKey: string, transport: PullRequestTransport | undefined): () => void {
+  return useCallback(() => {
+    void usePullRequestDetailStore.getState().loadDetail(identityKey, transport);
+    void usePullRequestStore.getState().loadCapabilities(transport);
+  }, [identityKey, transport]);
+}
+
+interface PullRequestDetailPaneReadyProps extends PullRequestDetailPaneProps {
+  controller: ReturnType<typeof usePullRequestDetailPaneController>;
+  identity: PullRequestIdentity;
+  detailLane: PullRequestDetailLaneState;
+  checksStatus: ReturnType<typeof pullRequestChecksStatus> | null;
+  onRetry: () => void;
+}
+
+function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
+  const { controller, detailLane } = props;
   const {
     core,
     activeTab,
@@ -1153,53 +1114,18 @@ export function PullRequestDetailPane({
     setForkMode,
     forkPrompt,
     setForkPrompt,
-    tabRefs,
-    reviewState: {
-      capabilities,
-      reviewDraftIdentityKey,
-      activeDraftCount,
-      commentsComplete,
-      reviewWorktreeCapabilityKnown,
-      reviewTaskReason,
-      reviewTaskAllowed,
-    },
-    openFork,
-    openForkInBackground,
-    openPromptFix,
+    reviewState: { capabilities, reviewDraftIdentityKey, activeDraftCount, commentsComplete, reviewTaskAllowed },
     refreshSelected,
-    changeTab,
   } = controller;
-
-  const detailTabs = (
-    <PullRequestDetailTabs
-      activeTab={activeTab}
-      tabRefs={tabRefs}
-      onChange={changeTab}
-    />
-  );
+  const detail = core.detail;
   const reviewUnavailableReason =
     pullRequestCapabilityReason(capabilities?.review) ??
     (reviewDraftIdentityKey ? null : "The review snapshot is still loading.");
-  const reviewAction = (
-    <PullRequestReviewAction
-      activeTab={activeTab}
-      unavailableReason={reviewUnavailableReason}
-      draftCount={activeDraftCount}
-      onOpen={() => setSubmitReviewOpen(true)}
-    />
-  );
-
-  if (!core.exists || !core.lane) return null;
-  const detailLane = core.lane;
-  const detail = core.detail;
   const handleRefreshClick = detail
     ? (): void => {
         void usePullRequestMutationStore
           .getState()
-          .acknowledgeOutcomeUnknownAfterRefresh(
-            detail.identity,
-            refreshSelected,
-          );
+          .acknowledgeOutcomeUnknownAfterRefresh(detail.identity, refreshSelected);
       }
     : undefined;
   const handleForkOpenChange = (open: boolean): void => {
@@ -1212,26 +1138,42 @@ export function PullRequestDetailPane({
     <>
       <PullRequestDetailPaneContent
         activeTab={activeTab}
-        identityKey={identityKey}
+        identityKey={props.identityKey}
+        identity={props.identity}
         detail={detail}
-        summaryFallback={summaryFallback}
+        known={props.known ?? null}
         detailLane={detailLane}
-        tabs={detailTabs}
-        reviewAction={reviewAction}
-        isNarrow={isNarrow}
-        onClose={onClose}
-        backButtonRef={backButtonRef}
+        tabsRef={controller.tabRefs}
+        onTabChange={controller.changeTab}
+        reviewAction={
+          <PullRequestReviewAction
+            activeTab={activeTab}
+            unavailableReason={reviewUnavailableReason}
+            draftCount={activeDraftCount}
+            onOpen={() => setSubmitReviewOpen(true)}
+          />
+        }
+        placement={props.placement ?? "screen"}
+        ownRepository={props.ownRepository ?? null}
+        threadId={props.threadId ?? null}
+        onOpenInPullRequests={props.onOpenInPullRequests}
+        slots={props.slots}
+        checksStatus={props.checksStatus}
+        isNarrow={props.isNarrow}
+        onClose={props.onClose}
+        backButtonRef={props.backButtonRef}
         capabilities={capabilities}
-        mutationTransport={mutationTransport}
-        transport={transport}
+        mutationTransport={props.mutationTransport}
+        transport={props.transport}
         onRefresh={refreshSelected}
         onRefreshClick={handleRefreshClick}
-        reviewWorktreeCapabilityKnown={reviewWorktreeCapabilityKnown}
-        onFork={openFork}
-        onForkInBackground={openForkInBackground}
+        onRetry={props.onRetry}
+        reviewWorktreeCapabilityKnown={controller.reviewState.reviewWorktreeCapabilityKnown}
+        onFork={controller.openFork}
+        onForkInBackground={controller.openForkInBackground}
         reviewTaskAllowed={reviewTaskAllowed}
-        reviewTaskReason={reviewTaskReason}
-        onPromptFix={reviewTaskAllowed ? openPromptFix : undefined}
+        reviewTaskReason={controller.reviewState.reviewTaskReason}
+        onPromptFix={reviewTaskAllowed ? controller.openPromptFix : undefined}
       />
       <PullRequestDetailDialogs
         detail={detail}
@@ -1240,14 +1182,39 @@ export function PullRequestDetailPane({
         capabilities={capabilities}
         submitReviewOpen={submitReviewOpen}
         onSubmitReviewOpenChange={setSubmitReviewOpen}
-        mutationTransport={mutationTransport}
-        transport={transport}
+        mutationTransport={props.mutationTransport}
+        transport={props.transport}
         onRefresh={refreshSelected}
         forkMode={forkMode}
         forkPrompt={forkPrompt}
         onForkOpenChange={handleForkOpenChange}
-        reviewTaskTransport={reviewTaskTransport}
+        reviewTaskTransport={props.reviewTaskTransport}
       />
     </>
+  );
+}
+
+/** Persistent read-only Summary, Timeline, and Code pane for one pull request. */
+export function PullRequestDetailPane(props: PullRequestDetailPaneProps) {
+  const controller = usePullRequestDetailPaneController({
+    identityKey: props.identityKey,
+    controlledActiveTab: props.activeTab,
+    onActiveTabChange: props.onActiveTabChange,
+    transport: props.transport,
+  });
+  const checksStatus = usePullRequestChecksStatus(props.identityKey);
+  const identity = usePullRequestDetailStore((state) => state.entries[props.identityKey]?.identity ?? null);
+  const onRetry = useRetryDetail(props.identityKey, props.transport);
+  const { core } = controller;
+  if (!core.exists || !core.lane || !identity) return null;
+  return (
+    <PullRequestDetailPaneReady
+      {...props}
+      controller={controller}
+      identity={identity}
+      detailLane={core.lane}
+      checksStatus={checksStatus}
+      onRetry={onRetry}
+    />
   );
 }

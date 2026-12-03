@@ -42,6 +42,7 @@ describe("shownTabTypes — scope filter", () => {
       "environment",
       "tasks",
       "subagents",
+      "pull-requests",
     ]);
   });
 
@@ -86,7 +87,7 @@ describe("shownTabTypes — cardinality filter", () => {
     expect(ids(shownTabTypes("thread", ["terminal"]))).not.toContain("terminal");
     expect(
       ids(shownTabTypes("thread", ["preview", "terminal", "changes", "environment", "tasks", "subagents"])),
-    ).toEqual(["files"]);
+    ).toEqual(["files", "pull-requests"]);
   });
 
   it("ignores open ids that the scope filter already removed", () => {
@@ -112,7 +113,7 @@ describe("shownTabTypes — Files is creatable", () => {
 
   it("offers nothing when every tool is open", () => {
     expect(
-      ids(shownTabTypes("thread", ["preview", "terminal", "files", "changes", "environment", "tasks", "subagents"])),
+      ids(shownTabTypes("thread", ["preview", "terminal", "files", "changes", "environment", "tasks", "subagents", "pull-requests"])),
     ).toEqual([]);
   });
 });
@@ -131,6 +132,7 @@ describe("shownTabTypes — purity", () => {
       "changes",
       "environment",
       "subagents",
+      "pull-requests",
     ]);
   });
 });

@@ -50,6 +50,7 @@ describe("PanelEmptyState — scope filter", () => {
       "panel-card-environment",
       "panel-card-tasks",
       "panel-card-subagents",
+      "panel-card-pull-requests",
     ]);
   });
 });

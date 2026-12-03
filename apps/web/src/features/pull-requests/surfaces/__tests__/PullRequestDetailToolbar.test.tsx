@@ -3,140 +3,110 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { PullRequestDetailToolbar } from "../PullRequestDetailToolbar";
-import { createMockPullRequestChecks } from "@mcode/contracts/testing";
-
-function detail(
-  url = "https://github.com/Mzeey-Empire/mcode/pull/42",
-): PullRequestDetail {
-  return {
-    identity: {
-      provider: "github",
-      repositoryNodeId: "repo-node",
-      owner: "Mzeey-Empire",
-      repository: "mcode",
-      number: 42,
-    },
-    providerNodeId: "pull-request-node",
-    url,
-    title: "Keep pull request state legible",
-    body: "",
-    author: null,
-    state: "open",
-    readiness: "ready",
-    head: {
-      owner: "contributor",
-      repository: "mcode",
-      name: "feature/detail",
-      oid: "a".repeat(40),
-    },
-    base: {
-      owner: "Mzeey-Empire",
-      repository: "mcode",
-      name: "main",
-      oid: "b".repeat(40),
-    },
-    additions: 1,
-    deletions: 1,
-    changedFiles: 1,
-    createdAt: "2026-07-10T12:00:00.000Z",
-    updatedAt: "2026-07-11T12:00:00.000Z",
-    mergeability: "mergeable",
-    mergeMethods: ["merge"],
-    defaultMergeMethod: "merge",
-    reviewDecision: "review_required",
-    reviewers: [],
-    checks: createMockPullRequestChecks("passing"),
-    checkCount: 1,
-    commentCount: 0,
-    reviewThreadCount: 0,
-  };
-}
+import { createPullRequestDetail } from "../../__tests__/fixtures";
+import {
+  PullRequestDetailToolbar,
+  type PullRequestDetailToolbarProps,
+} from "../PullRequestDetailToolbar";
 
 function renderToolbar(
-  model: PullRequestDetail,
-  props: { isNarrow?: boolean; onBack?: () => void; onClose?: () => void } = {},
+  detail: PullRequestDetail,
+  props: Partial<PullRequestDetailToolbarProps> = {},
 ) {
   return render(
     <TooltipProvider>
-      <PullRequestDetailToolbar
-        model={model}
-        tabs={<div role="tablist" aria-label="Pull request detail views" />}
-        {...props}
-      />
+      <PullRequestDetailToolbar identity={detail.identity} model={detail} placement="screen" {...props} />
     </TooltipProvider>,
   );
 }
 
 describe("PullRequestDetailToolbar", () => {
-  it("keeps navigation and icon-only browser actions in the top toolbar", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    renderToolbar(detail(), { onClose });
+  it("names the pull request and opens GitHub from its number and title", () => {
+    renderToolbar(createPullRequestDetail());
 
-    expect(
-      screen.getByRole("tablist", { name: "Pull request detail views" }),
-    ).toBeVisible();
-    const browserAction = screen.getByRole("link", { name: "Open in browser" });
-    expect(browserAction).toHaveAttribute(
-      "href",
-      "https://github.com/Mzeey-Empire/mcode/pull/42",
-    );
-    expect(browserAction).not.toHaveTextContent("Open in browser");
-    await user.click(
-      screen.getByRole("button", { name: "Close pull request detail" }),
-    );
-    expect(onClose).toHaveBeenCalledOnce();
-  });
-
-  it("uses a back action in the narrow toolbar", async () => {
-    const user = userEvent.setup();
-    const onBack = vi.fn();
-    renderToolbar(detail(), { isNarrow: true, onBack });
-
-    await user.click(
-      screen.getByRole("button", { name: "Back to pull requests" }),
-    );
-    expect(onBack).toHaveBeenCalledOnce();
-    expect(screen.queryByText("Mzeey-Empire/mcode")).not.toBeInTheDocument();
-    expect(screen.queryByText("#42")).not.toBeInTheDocument();
-  });
-
-  it("keeps the refresh spinner aligned inside the actions menu", async () => {
-    const user = userEvent.setup();
-    render(
-      <TooltipProvider>
-        <PullRequestDetailToolbar
-          model={detail()}
-          detail={detail()}
-          tabs={<div />}
-          capabilities={null}
-          onRefresh={vi.fn()}
-          refreshing
-        />
-      </TooltipProvider>,
-    );
-
-    const actions = screen.getByRole("button", {
-      name: "Pull request actions",
-    });
-    actions.focus();
-    await user.keyboard("{Enter}");
-    const refresh = await screen.findByRole("menuitem", { name: "Refresh" });
-    expect(refresh.querySelector('[style*="--spinner-size"]')).toHaveStyle({
-      "--spinner-size": "16px",
-    });
-    expect(refresh).toHaveAccessibleDescription("A refresh is already running");
+    expect(screen.getByText("Mzeey-Empire/mcode")).toBeVisible();
+    const title = screen.getByRole("link", { name: /Keep pull request state legible/ });
+    expect(title).toHaveAttribute("href", "https://github.com/Mzeey-Empire/mcode/pull/42");
+    expect(title).toHaveTextContent("#42");
   });
 
   it.each([
     "https://user:secret@github.com/Mzeey-Empire/mcode/pull/42",
     "javascript:alert(1)",
     "/Mzeey-Empire/mcode/pull/42",
-  ])("omits the browser action for unsafe URL %s", (url) => {
-    renderToolbar(detail(url));
-    expect(
-      screen.queryByRole("link", { name: "Open in browser" }),
-    ).not.toBeInTheDocument();
+  ])("leaves the title as plain text for the unsafe URL %s", (url) => {
+    renderToolbar(createPullRequestDetail({ url }));
+
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.getByText("Keep pull request state legible across surfaces")).toBeVisible();
+  });
+
+  it("shows the repository and number without a title when the pull request is unavailable", () => {
+    const detail = createPullRequestDetail();
+    renderToolbar(detail, { model: null, unavailable: true });
+
+    expect(screen.getByText("Mzeey-Empire/mcode")).toBeVisible();
+    expect(screen.getByText("#42")).toBeVisible();
+    expect(screen.queryByText(detail.title)).not.toBeInTheDocument();
+  });
+
+  it("closes from the screen's header row and has no Close in the panel", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const { unmount } = renderToolbar(createPullRequestDetail(), { onClose });
+
+    await user.click(screen.getByRole("button", { name: "Close pull request detail" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    unmount();
+
+    renderToolbar(createPullRequestDetail(), { placement: "panel", onClose });
+    expect(screen.queryByRole("button", { name: "Close pull request detail" })).not.toBeInTheDocument();
+  });
+
+  it("uses a back action in the narrow screen toolbar", async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    renderToolbar(createPullRequestDetail(), { isNarrow: true, onBack });
+
+    await user.click(screen.getByRole("button", { name: "Back to pull requests" }));
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("says Another repository, with the reason on hover, for a pull request outside the thread's repository", async () => {
+    const user = userEvent.setup();
+    const detail = createPullRequestDetail();
+    renderToolbar(detail, { detail, placement: "panel", ownRepository: "acme/widgets" });
+
+    await user.hover(screen.getByText("Another repository"));
+    expect(await screen.findByText(/Only acme\/widgets pull requests can link to this thread/)).toBeVisible();
+  });
+
+  it("keeps the thread's own repository's pull requests free of the Another repository label", () => {
+    renderToolbar(createPullRequestDetail(), { placement: "panel", ownRepository: "mzeey-empire/mcode" });
+
+    expect(screen.queryByText("Another repository")).not.toBeInTheDocument();
+  });
+
+  it("shows the thread's watch control only once the detail has loaded", () => {
+    const detail = createPullRequestDetail();
+    const watchSlot = <button type="button">Stop watching</button>;
+    const { unmount } = renderToolbar(detail, { watchSlot });
+    expect(screen.queryByRole("button", { name: "Stop watching" })).not.toBeInTheDocument();
+    unmount();
+
+    renderToolbar(detail, { detail, watchSlot });
+    expect(screen.getByRole("button", { name: "Stop watching" })).toBeVisible();
+  });
+
+  it("keeps the refresh spinner aligned inside the actions menu", async () => {
+    const user = userEvent.setup();
+    const detail = createPullRequestDetail();
+    renderToolbar(detail, { detail, capabilities: null, onRefresh: vi.fn(), refreshing: true });
+
+    screen.getByRole("button", { name: "Pull request actions" }).focus();
+    await user.keyboard("{Enter}");
+    const refresh = await screen.findByRole("menuitem", { name: "Refresh" });
+    expect(refresh.querySelector('[style*="--spinner-size"]')).toHaveStyle({ "--spinner-size": "16px" });
+    expect(refresh).toHaveAccessibleDescription("A refresh is already running");
   });
 });

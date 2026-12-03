@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import {
+  pullRequestTabInstance,
   rightPanelSingletonId,
   rightPanelToolInstance,
   subagentTabInstance,
@@ -559,6 +560,81 @@ describe("ActivityRail subagent tabs", () => {
     rerender(subagentRail("finished"));
     expect(screen.queryByTestId("rail-subagent-running")).toBeNull();
     expect(screen.getByRole("tab", { name: "Explore the rail" })).toBeInTheDocument();
+  });
+});
+
+describe("ActivityRail pull request tabs", () => {
+  const pullRequestEntries = new Map([
+    ["acme/app#12", { label: "#12 Keep state legible", state: "open" as const }],
+  ]);
+
+  function pullRequestRail() {
+    return (
+      <ActivityRail
+        tabInstances={[
+          rightPanelToolInstance("changes"),
+          rightPanelToolInstance("pull-requests"),
+          pullRequestTabInstance("acme/app#12"),
+        ]}
+        activeTabId={rightPanelSingletonId("pull-requests")}
+        pullRequestEntries={pullRequestEntries}
+        scope="thread"
+        changesCount={0}
+        changesFresh={false}
+        {...handlers}
+      />
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("names a pull request tab by its number and title and lists it after the Pull requests tool", () => {
+    render(pullRequestRail());
+    const rail = screen.getByTestId("activity-rail-surface");
+    const order = [...rail.querySelectorAll("[data-rail-tab]")].map((node) => node.getAttribute("data-rail-tab"));
+    expect(order).toEqual(["review", "pull-requests", "pull-request:acme/app#12"]);
+    expect(screen.getByRole("tab", { name: "#12 Keep state legible" })).toBeInTheDocument();
+  });
+
+  it.each(["{Delete}", "{Backspace}"])("closes the focused pull request tab on %s", async (key) => {
+    render(pullRequestRail());
+    act(() => screen.getByRole("tab", { name: "#12 Keep state legible" }).focus());
+
+    await userEvent.keyboard(key);
+    expect(handlers.onClose).toHaveBeenCalledExactlyOnceWith("pull-request:acme/app#12");
+  });
+
+  it("closes a pull request tab on a middle click", () => {
+    render(pullRequestRail());
+
+    fireEvent(
+      screen.getByRole("tab", { name: "#12 Keep state legible" }),
+      new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }),
+    );
+    expect(handlers.onClose).toHaveBeenCalledExactlyOnceWith("pull-request:acme/app#12");
+  });
+
+  it("does not close a tool on a middle click or on Backspace", async () => {
+    render(pullRequestRail());
+    const review = screen.getByRole("tab", { name: "Review" });
+
+    fireEvent(review, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+    act(() => review.focus());
+    await userEvent.keyboard("{Backspace}");
+    expect(handlers.onClose).not.toHaveBeenCalled();
+  });
+
+  it("gives the list tab no close control, so only its pull request tabs can be closed", () => {
+    render(pullRequestRail());
+
+    expect(screen.queryByRole("button", { name: "Close Pull requests" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close #12 Keep state legible" })).toBeInTheDocument();
   });
 });
 

@@ -1,4 +1,4 @@
-import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestMutationTransport,
@@ -19,6 +19,7 @@ export type PullRequestMutationEffect =
   | "review"
   | "readiness"
   | "close"
+  | "reopen"
   | "merge";
 
 /** Lifecycle of one explicit, non-cancellable remote mutation. */
@@ -29,14 +30,16 @@ type PullRequestMutationRequest =
   | PullRequestSubmitReviewRequest
   | PullRequestSetReadinessRequest
   | PullRequestCloseRequest
+  | PullRequestReopenRequest
   | PullRequestMergeRequest;
 
-/** Result union returned by the five explicit mutation methods. */
+/** Result union returned by the six explicit mutation methods. */
 export type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
   | PullRequestSetReadinessResult
   | PullRequestCloseResult
+  | PullRequestReopenResult
   | PullRequestMergeResult;
 
 /** One identity-and-effect lane retained for safe same-key retries. */
@@ -84,6 +87,10 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestCloseRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestCloseResult>;
+  reopen: (
+    request: Omit<PullRequestReopenRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestReopenResult>;
   merge: (
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
@@ -187,6 +194,8 @@ function callMutation(
       return transport.setReadiness(request as PullRequestSetReadinessRequest);
     case "close":
       return transport.close(request as PullRequestCloseRequest);
+    case "reopen":
+      return transport.reopen(request as PullRequestReopenRequest);
     case "merge":
       return transport.merge(request as PullRequestMergeRequest);
   }
@@ -383,6 +392,15 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         null,
         dependencies,
       ) as Promise<PullRequestCloseResult>,
+
+    reopen: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "reopen",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestReopenResult>,
 
     merge: (request, dependencies) =>
       dispatchMutation(
