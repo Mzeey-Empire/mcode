@@ -479,7 +479,7 @@ interface DesktopBridge {
   getServerUrl(): Promise<{ url: string; ipcPath: string }>;
   /** Report a renderer launch milestone to the desktop host. */
   reportLaunchMark(name: RendererLaunchMark, at: number): void;
-  /** The launch card's link to the desktop. Only the launch card window's preload exposes it. */
+  /** The launch card's link to the desktop. Every window's preload exposes it, but the desktop answers only the launch card window. */
   launch?: LaunchBridge;
   /**
    * Report the theme preference so the window background matches.
