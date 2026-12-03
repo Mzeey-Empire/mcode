@@ -139,7 +139,8 @@ function PullRequestInlineThreadComponent({
   return (
     <section
       aria-label="Inline review comments"
-      className="mx-3 my-2 min-w-0 max-w-4xl space-y-3"
+      // The library draws annotations inside its code block, so they inherit its monospace face. Only code is meant to be mono.
+      className="mx-3 my-2 min-w-0 max-w-4xl space-y-3 font-sans"
     >
       {conversation.threads.map((thread) => (
         <PullRequestReviewThreadView

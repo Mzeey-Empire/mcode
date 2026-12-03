@@ -125,7 +125,7 @@ function PatchNotice({
 }) {
   const reloadable = notice.state === "evicted" || notice.state === "error";
   return (
-    <div className="flex items-center gap-2 bg-background/45 px-4 py-2 text-xs text-muted">
+    <div className="flex items-center gap-2 bg-background/45 px-4 py-2 font-sans text-xs text-muted">
       <p role="status" className="min-w-0 flex-1">
         {notice.message}
       </p>
