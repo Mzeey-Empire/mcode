@@ -589,7 +589,6 @@ function usePullRequestCodeReviewContext(
   };
 }
 
-/** The comparison the viewer picked, once the lists that name its base have loaded it. */
 function useSelectedComparison(identityKey: string): {
   selectedOid: string | null;
   commit: PullRequestCommit | null;
@@ -694,7 +693,6 @@ function viewedProgress(
   return { totalFiles, viewedCount: Math.min(totalFiles, countViewedFiles(files, viewed, wholePullRequest)) };
 }
 
-/** The oids the snapshot compares: a commit against its parent, the head against the reviewed commit, or the whole pull request. */
 function comparisonOids(
   commit: PullRequestCommit | null,
   sinceReview: PullRequestSinceReviewBaseline | null,

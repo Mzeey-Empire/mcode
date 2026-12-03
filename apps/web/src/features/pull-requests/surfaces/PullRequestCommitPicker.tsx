@@ -139,7 +139,6 @@ function ComparisonList({
   const items = useMemo<ComparisonRow[]>(() => {
     const commitRows = matches.map((commit): ComparisonRow => ({ kind: "commit", commit }));
     if (searching) return commitRows;
-    // The option sits with All commits, above the commit list; searching narrows the list to commits only.
     const sinceRow: ComparisonRow[] = sinceReview ? [{ kind: "since_review", commitCount: sinceReview.commitCount }] : [];
     return [{ kind: "all" }, ...sinceRow, ...commitRows];
   }, [matches, searching, sinceReview]);
