@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PullRequestDetail, PullRequestGetRequest, PullRequestFilesRequest, PullRequestListRequest, PullRequestPatchRequest, PullRequestRelationship, PullRequestSummary, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH } from "@mcode/contracts/pull-requests";
-import { GithubPullRequestClientError } from "../../github/github-pull-request-client.js";
+import { GithubPullRequestClient, GithubPullRequestClientError } from "../../github/github-pull-request-client.js";
 import type {
   PullRequestRemoteClient,
   PullRequestRemoteChecksRequest,
@@ -1467,6 +1467,55 @@ describe("PullRequestService", () => {
       baseOid,
     }));
     expect(getPatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the cached detail when the file list read sees a push, and still reports the conflict", async () => {
+    const pushedHead = "e".repeat(40);
+    let pushed = false;
+    // The real GitHub client reads the files, so the head it hands the service is the one the service records.
+    const run = vi.fn(async (args: readonly string[]) => {
+      if (args.includes("graphql")) {
+        return {
+          stdout: JSON.stringify({
+            data: {
+              repositoryNode: {
+                id: "R_repo",
+                name: "mcode",
+                owner: { login: "Mzeey-Empire" },
+                pullRequest: { number: 10, baseRefOid: "b".repeat(40), headRefOid: pushed ? pushedHead : "a".repeat(40) },
+              },
+            },
+          }),
+          stderr: "",
+        };
+      }
+      pushed = true;
+      return {
+        stdout: JSON.stringify([{
+          sha: "c".repeat(40),
+          filename: "src/file.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          changes: 2,
+          has_patch: true,
+        }]),
+        stderr: "",
+      };
+    });
+    const github = new GithubPullRequestClient({ run });
+    const { client, getDetail } = fakeClient();
+    const service = new PullRequestService({ ...client, listFiles: (request) => github.listFiles(request) });
+    await service.get(getRequest());
+    await service.get(getRequest({ operationId: "get-cached" }));
+    expect(getDetail).toHaveBeenCalledTimes(1);
+
+    const files = await service.files(filesRequest());
+    expect(files).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(run).toHaveBeenCalledTimes(2);
+
+    await service.get(getRequest({ operationId: "get-after-push" }));
+    expect(getDetail).toHaveBeenCalledTimes(2);
   });
 
   it("reports partial search after four provider pages and retains continuation", async () => {

@@ -116,7 +116,7 @@ export interface PullRequestDetailStoreState {
   loadOlderTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Catch up newer Timeline pages, capped at four pages per refresh. */
   catchUpTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
-  /** Refresh stale loaded lanes for one shown entry without overlapping a lane. */
+  /** Refresh stale loaded lanes for one shown entry without overlapping a lane; `includeTimeline: false` leaves the Timeline out. */
   refreshEntry: (key: string, options?: PullRequestRefreshOptions) => Promise<void>;
   /** Mark one identity stale and refresh every loaded lane after a remote mutation. */
   invalidateAfterMutation: (
@@ -154,6 +154,11 @@ export interface PullRequestPageLoadOptions {
 /** Options for refreshing one shown pull request. */
 export interface PullRequestRefreshOptions {
   force?: boolean;
+  /**
+   * Whether a loaded Timeline is refreshed with the rest. Defaults to true. A caller whose viewer is not on the
+   * Timeline tab passes false: each Timeline refresh is one or more GitHub requests for a page nobody is looking at.
+   */
+  includeTimeline?: boolean;
   transport?: PullRequestTransport;
 }
 
@@ -1130,7 +1135,12 @@ function refreshTimelineTask(
   now: number,
   transport: PullRequestTransport | undefined,
 ): Promise<void>[] {
-  const timelineStale = laneIsStale(entry.lanes.timelineInitial, now) || laneIsStale(entry.lanes.timelineNewer, now);
+  const { timelineInitial, timelineNewer } = entry.lanes;
+  // A newer lane that has never run has nothing to go stale: the first page is what it would catch up from, so the
+  // first page's age decides. Counting it stale would send one catch-up read for every Timeline opened on a page
+  // read seconds ago.
+  const newerNeverRun = timelineNewer.staleAt === null && !timelineNewer.stale;
+  const timelineStale = laneIsStale(timelineInitial, now) || (!newerNeverRun && laneIsStale(timelineNewer, now));
   return entry.lanes.timelineInitial.fetchedAt !== null && (force || timelineStale)
     ? [catchUpTimeline(key, transport)]
     : [];
@@ -1197,7 +1207,7 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
     const transport = options?.transport;
     await Promise.all([
       ...refreshResourceTasks(key, entry, force, now, transport),
-      ...refreshTimelineTask(key, entry, force, now, transport),
+      ...(options?.includeTimeline === false ? [] : refreshTimelineTask(key, entry, force, now, transport)),
     ]);
   },
   invalidateAfterMutation: async (identity, transport) => {

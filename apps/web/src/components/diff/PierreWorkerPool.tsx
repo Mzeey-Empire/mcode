@@ -14,8 +14,10 @@ const pierrePoolOptions = {
 /**
  * Highlights every pierre diff below it on one pool of workers. The pool is a singleton, so every provider
  * mounted at once shares one set of threads, and the last one to unmount terminates them: a view that mounts its
- * own provider pays for the threads again each time it opens. jsdom and other non-DOM environments have no
- * Worker; pierre then highlights on the main thread.
+ * own provider pays for the threads again each time it opens. Mount it around the whole surface that can show
+ * diffs (the pull request detail pane does), not around one tab of it, so the workers start while the viewer
+ * reads Summary and survive a switch between tabs. jsdom and other non-DOM environments have no Worker; pierre
+ * then highlights on the main thread.
  */
 export function PierreWorkerPool({ children }: { readonly children: ReactNode }) {
   if (typeof Worker === "undefined") return <>{children}</>;

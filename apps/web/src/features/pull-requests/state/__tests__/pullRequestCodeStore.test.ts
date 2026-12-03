@@ -175,6 +175,76 @@ describe("pullRequestCodeStore", () => {
     expect(entry?.expandedPaths).toEqual({ [file(1).path]: true });
   });
 
+  describe("open files' patches", () => {
+    const patchedLocators = (patch: ReturnType<typeof vi.fn>) =>
+      patch.mock.calls.map(([request]) => (request as { locator: string }).locator);
+
+    it("asks for the open file's patch as soon as the file list lands, and not for the folded files'", async () => {
+      const patch = vi.fn().mockImplementation(async (request) => patchResult(file(Number(request.locator.split("_")[1]))));
+      const transport = fakeTransport({
+        files: vi.fn().mockResolvedValue(filesResult([file(1), file(2), file(3), file(4), file(5)])),
+        patch,
+      });
+      activate(transport);
+
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+
+      expect(patchedLocators(patch)).toEqual(["file_1"]);
+    });
+
+    it("reads no patch when the open file has no text patch, and does not move on to a folded one", async () => {
+      const binary: PullRequestFile = { ...file(1), patchStatus: "binary" };
+      const patch = vi.fn().mockImplementation(async (request) => patchResult(file(Number(request.locator.split("_")[1]))));
+      const transport = fakeTransport({
+        files: vi.fn().mockResolvedValue(filesResult([binary, file(2), file(3)])),
+        patch,
+      });
+      activate(transport);
+
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+
+      expect(patch).not.toHaveBeenCalled();
+    });
+
+    it("does not read more patches when a later page of files lands", async () => {
+      const files = vi.fn().mockImplementation(async (request) =>
+        request.cursor ? filesResult([file(4), file(5)]) : filesResult([file(1), file(2)], "cursor-2"),
+      );
+      const patch = vi.fn().mockImplementation(async (request) => patchResult(file(Number(request.locator.split("_")[1]))));
+      const transport = fakeTransport({ files, patch });
+      activate(transport);
+
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+      await usePullRequestCodeStore.getState().loadFiles({ append: true, transport });
+
+      expect(patchedLocators(patch)).toEqual(["file_1"]);
+    });
+
+    it("reads nothing for a comparison the viewer has already left", async () => {
+      let resolveFirst!: (result: PullRequestFilesResult) => void;
+      const files = vi.fn().mockImplementation((request: { headOid: string }) =>
+        request.headOid === HEAD_OID
+          ? new Promise<PullRequestFilesResult>((resolve) => {
+              resolveFirst = resolve;
+            })
+          : Promise.resolve(filesResult([file(9)], null, { baseOid: BASE_OID, headOid: "c".repeat(40) })),
+      );
+      const patch = vi.fn().mockImplementation(async (request) => patchResult(file(Number(request.locator.split("_")[1]))));
+      const transport = fakeTransport({ files, patch });
+
+      activate(transport);
+      const leaving = usePullRequestCodeStore.getState().loadFiles({ transport });
+      activate(transport, BASE_OID, "c".repeat(40));
+      await usePullRequestCodeStore.getState().loadFiles({ transport });
+      patch.mockClear();
+
+      resolveFirst(filesResult([file(1), file(2)]));
+      await leaving;
+
+      expect(patch).not.toHaveBeenCalled();
+    });
+  });
+
   it("exhausts a filtered file search and marks it complete", async () => {
     const files = vi.fn().mockImplementation(async (request) => {
       if (!request.cursor) return filesResult([file(1)], "cursor-2");

@@ -808,6 +808,26 @@ function commitFilesPage(started: StartedFilesLane, result: PullRequestFilesResp
   });
 }
 
+function hasTextPatch(file: PullRequestFile): boolean {
+  return file.patchStatus === "available" || file.patchStatus === "generated";
+}
+
+/**
+ * Reads the patches of the files that are open the moment the file list lands, instead of waiting for each open
+ * file's header to mount, which on a cold pane means waiting for the diff workers first. Only open files: a folded
+ * file loads its patch when it opens, and each patch read is several GitHub requests on the server, so a patch
+ * nobody is looking at would spend the viewer's rate limit for nothing.
+ */
+function prefetchOpenPatches(started: StartedFilesLane, transport: PullRequestTransport): void {
+  const state = usePullRequestCodeStore.getState();
+  if (started.append || state.activeSnapshotKey !== started.snapshotKey) return;
+  const entry = state.entries[started.snapshotKey];
+  if (!entry) return;
+  for (const file of entry.files) {
+    if (entry.expandedPaths[file.path] && hasTextPatch(file)) void state.ensurePatch(file, transport);
+  }
+}
+
 async function loadFilesLane(
   started: StartedFilesLane,
   transport: PullRequestTransport,
@@ -826,6 +846,7 @@ async function loadFilesLane(
       });
     }
     commitFilesPage(started, result);
+    prefetchOpenPatches(started, transport);
   } catch (error) {
     failFilesLane(started, normalizeError(error));
   }

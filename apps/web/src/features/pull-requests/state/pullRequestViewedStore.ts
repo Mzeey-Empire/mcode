@@ -46,7 +46,11 @@ export interface PullRequestViewedState {
   /** The last failed write per path, shown until the next attempt. */
   writeErrors: Record<string, PullRequestViewedWriteError>;
   activate: (input: ActivatePullRequestViewedInput) => void;
-  /** Read every page of the viewer's marks. Safe to call again after a failure. */
+  /**
+   * Read every page of the viewer's marks. A call made while a read of the same head is running joins it, and one
+   * made within {@link PULL_REQUEST_VIEWED_READ_REUSE_MS} of a complete read reuses it. Safe to call again after
+   * a failure.
+   */
   load: (transport?: PullRequestCommitTransport) => Promise<void>;
   /** Mark or unmark one file. Resolves true only when GitHub confirmed the new state. */
   setViewed: (input: SetPullRequestViewedInput, transport?: PullRequestCommitTransport) => Promise<boolean>;
@@ -62,6 +66,17 @@ let operationSequence = 0;
 let readGeneration = 0;
 /** Paths this session already wrote for the active scope; a read that started earlier must not undo them. */
 let touchedPaths = new Set<string>();
+/** The read now running for a scope, so a second caller joins it instead of sending the same requests again. */
+let runningRead: { key: string; done: Promise<void> } | null = null;
+/** The last read of a scope that reached every page, so a caller shortly after it reuses the marks it left. */
+let completedRead: { key: string; at: number } | null = null;
+
+/**
+ * How long a finished read answers later callers. The Summary tab reads the marks early for the Code tab, which
+ * reads them again when it opens; the same window as the server's pull request cache keeps that second read from
+ * reaching GitHub, while a Code tab opened minutes later still sees marks set on GitHub in the meantime.
+ */
+export const PULL_REQUEST_VIEWED_READ_REUSE_MS = 30_000;
 
 function nextOperationId(): string {
   operationSequence += 1;
@@ -121,6 +136,7 @@ async function readAllPages(read: ViewedRead, transport: PullRequestCommitTransp
     cursor = result.nextCursor;
   }
   usePullRequestViewedStore.setState({ loaded: true, readError: null });
+  completedRead = { key: read.key, at: Date.now() };
 }
 
 function readFailure(error: unknown): PullRequestError {
@@ -210,19 +226,30 @@ export const usePullRequestViewedStore = create<PullRequestViewedState>((set, ge
     if (get().scope?.key === key) return;
     readGeneration += 1;
     touchedPaths = new Set();
+    // The read of the scope left no longer owns its result, so it cannot be joined.
+    runningRead = null;
+    completedRead = null;
     set({ scope: { key, identity: input.identity, headOid: input.headOid }, ...EMPTY });
   },
 
-  load: async (transportOverride) => {
+  load: (transportOverride) => {
     const scope = get().scope;
-    if (!scope) return;
+    if (!scope) return Promise.resolve();
+    if (runningRead?.key === scope.key) return runningRead.done;
+    if (completedRead?.key === scope.key && Date.now() - completedRead.at < PULL_REQUEST_VIEWED_READ_REUSE_MS) {
+      return Promise.resolve();
+    }
     readGeneration += 1;
     const read = { key: scope.key, generation: readGeneration };
-    try {
-      await readAllPages(read, transportOverride ?? getPullRequestCommitTransport());
-    } catch (error) {
-      if (ownsRead(read)) set({ readError: readFailure(error) });
-    }
+    const done = readAllPages(read, transportOverride ?? getPullRequestCommitTransport())
+      .catch((error: unknown) => {
+        if (ownsRead(read)) set({ readError: readFailure(error) });
+      })
+      .finally(() => {
+        if (runningRead?.done === done) runningRead = null;
+      });
+    runningRead = { key: scope.key, done };
+    return done;
   },
 
   setViewed: async (input, transportOverride) => {
@@ -247,6 +274,8 @@ export const usePullRequestViewedStore = create<PullRequestViewedState>((set, ge
   reset: () => {
     readGeneration += 1;
     touchedPaths = new Set();
+    runningRead = null;
+    completedRead = null;
     set({ scope: null, ...EMPTY });
   },
 }));
