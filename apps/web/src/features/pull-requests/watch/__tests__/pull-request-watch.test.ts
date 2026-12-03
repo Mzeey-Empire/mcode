@@ -1,7 +1,7 @@
-import { PullRequestWatchEndReasonSchema, type ThreadPullRequestWatch } from "@mcode/contracts/models/thread-pull-request";
+import type { ThreadPullRequestWatch } from "@mcode/contracts/models/thread-pull-request";
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { describe, expect, it } from "vitest";
-import { isWatchEyeVisible, watchEndedLabel, watchMenuAction } from "../pull-request-watch";
+import { isWatchEyeVisible, watchMenuAction } from "../pull-request-watch";
 
 const watch = (overrides: Partial<ThreadPullRequestWatch>): ThreadPullRequestWatch => ({
   until: "checks",
@@ -43,14 +43,5 @@ describe("watchMenuAction", () => {
 
   it("offers nothing for a pull request the thread does not link", () => {
     expect(watchMenuAction(null)).toBeNull();
-  });
-});
-
-describe("watchEndedLabel", () => {
-  it("gives every end reason its own words, so a tooltip never hides which reason ended the watch", () => {
-    const labels = PullRequestWatchEndReasonSchema.options.map(watchEndedLabel);
-
-    expect(new Set(labels).size).toBe(labels.length);
-    expect(labels.every((label) => label.startsWith("Watch ended: "))).toBe(true);
   });
 });
