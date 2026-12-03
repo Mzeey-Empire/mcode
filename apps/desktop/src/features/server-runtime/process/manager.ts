@@ -40,6 +40,7 @@ import {
   releaseStartupLock,
 } from "./startup.js";
 import { forceKillServerProcessTree, stopServerHeldByLock } from "./shutdown.js";
+import { serverLogTail } from "./server-log-tail.js";
 import { readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
 
 /** Interval between server readiness probes. */
@@ -561,8 +562,7 @@ export class ServerManager {
   private readServerLogTail(): string {
     try {
       if (!NodeFS.existsSync(SERVER_LOG_PATH)) return "";
-      const content = NodeFS.readFileSync(SERVER_LOG_PATH, "utf-8");
-      return content.split("\n").slice(-40).join("\n").trim();
+      return serverLogTail(NodeFS.readFileSync(SERVER_LOG_PATH, "utf-8"));
     } catch {
       return "";
     }
