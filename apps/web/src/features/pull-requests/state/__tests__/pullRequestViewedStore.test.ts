@@ -3,10 +3,10 @@ import type {
   PullRequestSetFileViewedResult,
   PullRequestViewedFilesResult,
 } from "@mcode/contracts/pull-requests";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestCommitTransport } from "@/transport/pull-request-commits";
 import { FIXTURE_IDENTITY } from "../../__tests__/fixtures";
-import { usePullRequestViewedStore } from "../pullRequestViewedStore";
+import { PULL_REQUEST_VIEWED_READ_REUSE_MS, usePullRequestViewedStore } from "../pullRequestViewedStore";
 
 const HEAD = "a".repeat(40);
 const EXPECTED: PullRequestMutationExpected = {
@@ -47,7 +47,12 @@ function activate(headOid = HEAD) {
 
 describe("pullRequestViewedStore", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     usePullRequestViewedStore.getState().reset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("restores the marks GitHub holds after a reload, across pages", async () => {
@@ -81,11 +86,46 @@ describe("pullRequestViewedStore", () => {
     expect(viewedFiles).toHaveBeenCalledTimes(1);
     expect(Object.keys(usePullRequestViewedStore.getState().viewed)).toEqual(["a.ts"]);
 
+    vi.setSystemTime(Date.now() + PULL_REQUEST_VIEWED_READ_REUSE_MS);
     await load(transport);
     expect(usePullRequestViewedStore.getState().readError?.message).toBe("offline");
     await load(transport);
     expect(viewedFiles).toHaveBeenCalledTimes(3);
     expect(usePullRequestViewedStore.getState().readError).toBeNull();
+  });
+
+  it("answers a caller soon after a complete read from that read, and reads again once it is old", async () => {
+    const viewedFiles = vi
+      .fn<PullRequestCommitTransport["viewedFiles"]>()
+      .mockResolvedValueOnce(viewedPage(["a.ts"]))
+      .mockResolvedValueOnce(viewedPage(["a.ts", "b.ts"]));
+    const transport = transportFor({ viewedFiles });
+    activate();
+    const { load } = usePullRequestViewedStore.getState();
+
+    await load(transport);
+    vi.setSystemTime(Date.now() + PULL_REQUEST_VIEWED_READ_REUSE_MS - 1);
+    await load(transport);
+    expect(viewedFiles).toHaveBeenCalledTimes(1);
+    expect(Object.keys(usePullRequestViewedStore.getState().viewed)).toEqual(["a.ts"]);
+
+    vi.setSystemTime(Date.now() + 1);
+    await load(transport);
+    expect(viewedFiles).toHaveBeenCalledTimes(2);
+    expect(Object.keys(usePullRequestViewedStore.getState().viewed).sort()).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("reads a new head's marks even when the last head's read just finished", async () => {
+    const viewedFiles = vi
+      .fn<PullRequestCommitTransport["viewedFiles"]>()
+      .mockImplementation(async (request) => viewedPage([], null, request.headOid));
+    const transport = transportFor({ viewedFiles });
+    activate();
+    await usePullRequestViewedStore.getState().load(transport);
+    activate("d".repeat(40));
+    await usePullRequestViewedStore.getState().load(transport);
+
+    expect(viewedFiles).toHaveBeenCalledTimes(2);
   });
 
   it("reads again for a new head even while the old head's read is running, and keeps only the new head's marks", async () => {

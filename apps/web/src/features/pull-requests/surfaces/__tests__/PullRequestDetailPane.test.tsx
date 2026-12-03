@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockTransport } from "@/__tests__/mocks/transport";
 import {
   getPullRequestDetailKey,
   usePullRequestDetailStore,
@@ -24,6 +25,11 @@ import type { PullRequestMutationTransport } from "@/transport/pull-request-muta
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-review-task";
 import { clearCommands, getCommand } from "@/lib/command-registry";
+
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
+}));
 
 vi.mock("../PullRequestCode", () => ({
   PullRequestCode: ({
