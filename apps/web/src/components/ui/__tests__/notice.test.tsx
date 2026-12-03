@@ -38,6 +38,57 @@ describe("Notice", () => {
     expect(screen.getByRole("button", { name: "Hide details" })).toHaveAttribute("aria-expanded", "true");
   });
 
+  it("keeps the detail on screen and hides the extra text until the user opens it", async () => {
+    const user = userEvent.setup();
+    render(<Notice tone="error" title="Couldn't move the thread" detail="Try again in a moment." more="SQLITE_BUSY: database is locked" />);
+
+    expect(screen.getByText("Try again in a moment.")).toBeVisible();
+    expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+
+    expect(screen.getByText("SQLITE_BUSY: database is locked")).toBeVisible();
+    expect(screen.getByText("Try again in a moment.")).toBeVisible();
+  });
+
+  describe("inline appearance", () => {
+    it("keeps the raw text behind a Details button that reports whether it is open", async () => {
+      const user = userEvent.setup();
+      render(<Notice appearance="inline" tone="error" title="Couldn't move the thread" detail="Try again in a moment." more="SQLITE_BUSY: database is locked" />);
+
+      const details = screen.getByRole("button", { name: "Details" });
+      expect(details).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: "Show details" })).toBeNull();
+      expect(screen.getByText("Try again in a moment.")).toBeVisible();
+      expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
+
+      await user.click(details);
+
+      expect(details).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("SQLITE_BUSY: database is locked")).toBeVisible();
+
+      await user.click(details);
+
+      expect(screen.queryByText("SQLITE_BUSY: database is locked")).toBeNull();
+    });
+
+    it("announces an error as an alert and offers no Details without raw text", () => {
+      render(<Notice appearance="inline" tone="error" title="Couldn't move the thread" />);
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't move the thread");
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("still runs its one action", async () => {
+      const user = userEvent.setup();
+      const onRetry = vi.fn();
+      render(<Notice appearance="inline" tone="error" title="Couldn't check" action={{ label: "Retry", onClick: onRetry }} />);
+
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+
+      expect(onRetry).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([
     ["error", "alert"],
     ["warning", "status"],
