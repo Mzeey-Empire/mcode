@@ -23,7 +23,6 @@ export const watchObservationSchema = z.object({
 });
 /** Snapshot retained only after every remote page succeeds. */
 export type WatchObservation = z.infer<typeof watchObservationSchema>;
-/** Restart-safe progress and stop counters for one watch instance. */
 const baselineObservationSchema = watchObservationSchema.transform(({ remarks, ...observation }) => ({
   ...observation, remarkMarks: observation.remarkMarks
     ? { ...observation.remarkMarks, reviews: observation.remarkMarks.reviews ?? legacyMarks(remarks).reviews }
@@ -52,7 +51,7 @@ export const watchBaselineSchema = z.object({
 });
 /** Persisted polling baseline, fenced by its serialized previous value. */
 export type WatchBaseline = z.infer<typeof watchBaselineSchema>;
-/** Durable wake evidence also retains the author and permalink used by ticket 13. */
+/** Persisted wake evidence includes optional author and permalink provenance. */
 export const pendingWatchNoticeSchema = PullRequestWakeEntrySchema().extend({
   author: z.string().nullable().optional(), url: z.string().url().optional(),
 });
