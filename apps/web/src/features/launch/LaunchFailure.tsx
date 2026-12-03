@@ -114,8 +114,8 @@ export function FailureView({ failure, controls }: FailureViewProps) {
         >
           <ChevronRight
             className={cn(
-              "transition-transform duration-(--duration-fast) ease-(--ease-standard) motion-reduce:transition-none",
-              open && "rotate-90",
+              "transition-[transform] duration-(--duration-fast) ease-(--ease-standard) motion-reduce:transition-none",
+              open && "transform-[rotate(90deg)]",
             )}
           />
           <span>Details</span>
