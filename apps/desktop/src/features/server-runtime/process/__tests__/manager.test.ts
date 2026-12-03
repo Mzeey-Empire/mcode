@@ -1801,6 +1801,13 @@ describe("ServerManager", () => {
       expect(error).toMatchObject({ refusal, message: describeRefusal(refusal) });
     });
 
+    it("returns disk-full from startup-failure.json as a typed refusal", async () => {
+      const diskFull: StartupRefusal = { kind: "disk-full", databasePath: "/tmp/mcode/mcode.db", detail: "SQLITE_FULL: database or disk is full" };
+      const error = await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal: diskFull }));
+      expect(error).toBeInstanceOf(ServerStartupRefusedError);
+      expect(error).toMatchObject({ refusal: diskFull });
+    });
+
     it("retries with a new environment ID and rejects a late refusal from the old spawn", async () => {
       await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal }));
       const oldId = vi.mocked(NodeChildProcess.spawn).mock.calls.at(-1)?.[2]?.env?.MCODE_STARTUP_ID;

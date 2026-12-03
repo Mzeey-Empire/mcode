@@ -33,7 +33,7 @@ import {
   migrationsFolderForDrizzle,
   type MigrationCatalogue,
 } from "./migration-catalogue.js";
-import { DatabaseStartupRefusal, rootCauseMessage } from "./startup-refusal.js";
+import { DatabaseStartupRefusal, diskFullRefusalFor, rootCauseMessage } from "./startup-refusal.js";
 import {
   applySQLiteConnectionPolicy,
   optimizeSQLiteConnection,
@@ -147,6 +147,8 @@ export interface OpenDatabaseOptions {
   migrationBackupSpace?: MigrationBackupSpaceOptions;
   /** How long to wait for another connection's write transaction before refusing as busy. Tests shorten it. */
   writeLockWaitMs?: number;
+  /** Limit SQLite growth on this connection, allowing tests to exercise real SQLITE_FULL rollback. */
+  maxPageCount?: number;
   /**
    * Called after the read-only inspection and before the writable open. Tests change the file here
    * to stand in for another process, because a single thread cannot interleave two opens.
@@ -283,9 +285,15 @@ function applyUnderWriteLock(
 }
 
 /** Only a failure of the migration itself is `migration-failed`: the file is as it was, and the backup is the way back. */
-function writeTransactionFailure(error: unknown, progress: WriteTransactionProgress, databasePath: string): unknown {
+function writeTransactionFailure(error: unknown, progress: WriteTransactionProgress, databasePath: string, rolledBack: boolean): unknown {
   if (error instanceof DatabaseStartupRefusal) return error;
   if (!progress.began) return busyRefusalFor(error, databasePath) ?? error;
+  const diskFull = diskFullRefusalFor(error, databasePath);
+  if (diskFull && rolledBack) {
+    // The failed transaction is gone, so only this attempt's redundant copy can be removed.
+    if (progress.backupPath) NodeFS.rmSync(progress.backupPath);
+    return diskFull;
+  }
   if (!progress.migrating) return error;
   return new DatabaseStartupRefusal(
     { kind: "migration-failed", databasePath, sqliteMessage: rootCauseMessage(error), backupPath: progress.backupPath },
@@ -317,7 +325,7 @@ function migrateUnderWriteLock(
     db.transaction(() => applyUnderWriteLock(db, catalogue, databasePath, opts, progress)).immediate();
     if (progress.migrating) opts?.onWork?.({ kind: "done" });
   } catch (error) {
-    throw writeTransactionFailure(error, progress, databasePath);
+    throw writeTransactionFailure(error, progress, databasePath, !db.inTransaction);
   }
   return progress;
 }
@@ -343,6 +351,10 @@ function openAndMigrate(databasePath: string, catalogue: MigrationCatalogue, opt
   const db = new Database(databasePath, { strict: true });
   try {
     applySQLiteConnectionPolicy(db, true);
+    if (opts?.maxPageCount !== undefined) {
+      if (!Number.isSafeInteger(opts.maxPageCount) || opts.maxPageCount < 1) throw new Error("maxPageCount must be a positive safe integer");
+      db.run(`PRAGMA max_page_count = ${opts.maxPageCount}`);
+    }
     const { backupPath, schemaVersionBeforeMigrations } = migrateUnderWriteLock(db, catalogue, databasePath, opts);
     if (readSchemaVersion(db) !== schemaVersionBeforeMigrations) optimizeSQLiteConnection(db);
     if (backupPath) pruneBackupsAfterMigration(databasePath);

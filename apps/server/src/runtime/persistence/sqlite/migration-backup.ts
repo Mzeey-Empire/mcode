@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { Database } from "bun:sqlite";
+import { DatabaseStartupRefusal, diskFullRefusalFor } from "./startup-refusal.js";
 
 const WAL_SUFFIX = "-wal";
 /** A writer may hold the file briefly while it checkpoints or closes. */
@@ -14,6 +15,22 @@ export const MIGRATION_BACKUP_RETENTION = 5;
 export interface MigrationBackupSpaceOptions {
   availableBytes?: bigint;
   retainedGenerations: number;
+}
+
+function readableBytes(bytes: bigint): string {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
+  return `${Number(value.toFixed(1))} ${units[unit]}`;
+}
+
+function devAvailableBytes(): bigint | undefined {
+  const file = process.env.MCODE_DEV_DISK_SPACE_FILE;
+  if (!file || !NodeFS.existsSync(file)) return undefined;
+  const contents = NodeFS.readFileSync(file, "utf8").trim();
+  if (!/^\d+$/.test(contents)) throw new Error("MCODE_DEV_DISK_SPACE_FILE must contain a nonnegative integer");
+  return BigInt(contents);
 }
 
 /** Suffix used to identify migration backups belonging to a given DB file. */
@@ -49,7 +66,7 @@ export function assertMigrationBackupSpace(
   );
   const additionalGenerations = Math.max(1, missingGenerations);
   const requiredBytes = (databaseBytes + walBytes) * BigInt(additionalGenerations);
-  let availableBytes = options.availableBytes;
+  let availableBytes = options.availableBytes ?? devAvailableBytes();
   if (availableBytes === undefined) {
     const filesystem = NodeFS.statfsSync(NodePath.dirname(dbPath), { bigint: true });
     availableBytes = filesystem.bavail * filesystem.bsize;
@@ -59,9 +76,8 @@ export function assertMigrationBackupSpace(
     throw new Error("availableBytes must not be negative");
   }
   if (availableBytes < requiredBytes) {
-    throw new Error(
-      `Database migration requires ${requiredBytes} bytes for ${options.retainedGenerations} recoverable generations, with ${availableBytes} bytes available.`,
-    );
+    throw new DatabaseStartupRefusal({ kind: "disk-full", databasePath: dbPath,
+      detail: `Saving a copy of your data needs ${readableBytes(requiredBytes)} free, and the disk has ${readableBytes(availableBytes)}.` });
   }
 }
 
@@ -91,7 +107,7 @@ export function createMigrationBackup(
     source.run("VACUUM INTO ?", [backupPath]);
   } catch (error) {
     NodeFS.rmSync(backupPath, { force: true });
-    throw error;
+    throw diskFullRefusalFor(error, dbPath) ?? error;
   } finally {
     source.close(true);
   }

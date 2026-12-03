@@ -67,6 +67,7 @@ describe("server startup error capture", () => {
 describe("server child environment", () => {
   it.each([false, true])("forwards migration delay only when unpackaged (packaged=%s)", async (packaged) => {
     vi.stubEnv("MCODE_DEV_MIGRATION_DELAY_MS", "250");
+    vi.stubEnv("MCODE_DEV_DISK_SPACE_FILE", "space.txt");
     const previousResources = process.resourcesPath;
     Object.defineProperty(process, "resourcesPath", { configurable: true, value: fixture.directory });
     const bin = NodePath.join(fixture.directory, "bin");
@@ -76,6 +77,7 @@ describe("server child environment", () => {
     try {
       const environment = await startServer();
       expect(environment.MCODE_DEV_MIGRATION_DELAY_MS).toBe(packaged ? undefined : "250");
+      expect(environment.MCODE_DEV_DISK_SPACE_FILE).toBe(packaged ? undefined : "space.txt");
     } finally {
       app.isPackaged = false;
       Object.defineProperty(process, "resourcesPath", { configurable: true, value: previousResources });
