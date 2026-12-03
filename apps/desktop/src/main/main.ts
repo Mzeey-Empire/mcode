@@ -719,8 +719,6 @@ app.whenReady().then(async () => {
     console.log(`Server started on port ${port}`);
 
     serverRuntime.registerLifecycle();
-
-
   } catch (error) {
     launchRecord.failed();
     console.error("Failed to start desktop app", error);
@@ -763,4 +761,3 @@ app.on("before-quit", (event) => {
       app.quit();
     });
 });
-
