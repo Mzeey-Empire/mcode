@@ -180,7 +180,6 @@ export function useComposerExecutionTarget({
   };
 }
 
-/** The pull request a new thread is set to start from, and why it cannot start one if it cannot. */
 function useNewThreadPullRequest(isNewThread: boolean, workspaceId: string | undefined): {
   pullRequest: NewThreadPullRequestPick | undefined;
   pullRequestProblem: PullRequestPickProblem | null;

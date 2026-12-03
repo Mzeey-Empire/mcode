@@ -40,7 +40,6 @@ interface RepoFixture {
   root: string;
   remote: string;
   service: GitRepositoryService;
-  /** Fetch request for a pull request against the fixture's bare origin. */
   request(number: number, branch: string): { remoteUrl: string; number: number; branch: string };
 }
 
