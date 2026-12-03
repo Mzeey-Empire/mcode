@@ -348,7 +348,7 @@ export class CiWatcherService {
     if (this.getEntry(entry.threadId, entry.prNumber) !== entry && !terminal) return;
     entry.snapshot = { state: snapshot.state, title: snapshot.title };
     if (terminal) {
-      this.unwatch(entry.threadId, entry.prNumber);
+      if (this.getEntry(entry.threadId, entry.prNumber) === entry) this.unwatch(entry.threadId, entry.prNumber);
       return change;
     }
     this.refresh(entry.threadId, entry.prNumber, linkVersion, snapshot.checks);
