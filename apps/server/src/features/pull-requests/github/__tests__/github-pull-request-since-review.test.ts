@@ -47,7 +47,10 @@ describe("GithubPullRequestClient net range comparison", () => {
   };
 
   it("lists the net files of GitHub's comparison, one commit deep, and slices the page itself", async () => {
-    const run = vi.fn(async (_args: readonly string[]) => ({ stdout: JSON.stringify([rawFile]), stderr: "" }));
+    const run = vi.fn(async (_args: readonly string[]) => ({
+      stdout: JSON.stringify({ files: [...Array(100).fill({ ...rawFile, filename: "skip.ts" }), rawFile] }),
+      stderr: "",
+    }));
 
     const page = await new GithubPullRequestClient({ run }).listFiles({
       viewer: viewer(),
@@ -62,9 +65,9 @@ describe("GithubPullRequestClient net range comparison", () => {
     expect(run).toHaveBeenCalledTimes(1);
     const args = run.mock.calls[0][0];
     expect(args).toContain(`repos/Mzeey-Empire/mcode/compare/${baselineOid}...${headOid}`);
-    // GitHub pages the comparison's commits, not its files, so the file page is cut by jq.
+    // GitHub pages commits; the client slices the raw file array itself.
     expect(args).toContain("per_page=1");
-    expect(args.join(" ")).toContain("(.files // [])[100:200]");
+    expect(args).not.toContain("--jq");
     expect(page).toMatchObject({
       baseOid: baselineOid,
       headOid,
@@ -84,7 +87,7 @@ describe("GithubPullRequestClient net range comparison", () => {
           stderr: "",
         };
       }
-      return { stdout: JSON.stringify([{ ...rawFile, patch: "@@ -1 +1 @@\n-old\n+new" }]), stderr: "" };
+      return { stdout: JSON.stringify({ files: [{ ...rawFile, patch: "@@ -1 +1 @@\n-old\n+new" }] }), stderr: "" };
     });
 
     const result = await new GithubPullRequestClient({ run }).getPatch({
@@ -101,7 +104,7 @@ describe("GithubPullRequestClient net range comparison", () => {
     expect(result).toMatchObject({ kind: "patch", baseOid: baselineOid, headOid, patch: "@@ -1 +1 @@\n-old\n+new" });
     const rest = run.mock.calls.map(([args]) => args).find((args) => !args.includes("graphql"))!;
     expect(rest).toContain(`repos/Mzeey-Empire/mcode/compare/${baselineOid}...${headOid}`);
-    expect(rest.join(" ")).toContain("(.files // [])[0:1]");
+    expect(rest).not.toContain("--jq");
   });
 });
 
@@ -117,7 +120,7 @@ describe("GithubPullRequestClient Since your last review", () => {
   }
 
   function comparison(status: string, totalCommits: number, files = 2) {
-    return JSON.stringify({ status, total_commits: totalCommits, files });
+    return JSON.stringify({ status, total_commits: totalCommits, files: Array(files).fill({}) });
   }
 
   /** A runner that answers the review query, then the comparison with `rest` (a payload, or an Error to throw). */
@@ -154,6 +157,11 @@ describe("GithubPullRequestClient Since your last review", () => {
     const run = runner(review(), comparison("ahead", 5, listed));
 
     await expect(read(run)).resolves.toMatchObject({ baseline: { changedFiles: reported } });
+  });
+
+  it.each([undefined, null])("defaults missing comparison files (%s) to an empty list", async (files) => {
+    const run = runner(review(), JSON.stringify({ status: "ahead", total_commits: 2, files }));
+    await expect(read(run)).resolves.toMatchObject({ baseline: { changedFiles: 0, commitCount: 2 } });
   });
 
   it.each([

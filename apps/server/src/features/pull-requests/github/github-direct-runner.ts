@@ -2,40 +2,84 @@ import * as NodeCrypto from "node:crypto";
 import type { GithubPullRequestCommandResult, GithubPullRequestCommandRunner } from "./github-pull-request-client.js";
 
 type RunOptions = Parameters<GithubPullRequestCommandRunner["run"]>[1];
-type ApiRequest = { host: string; url: string; method: string; headers: Headers; body?: string; include: boolean; cacheable: boolean };
-type TokenState = { token?: string; expiresAt: number; retryAt: number; pending?: Promise<string | undefined> };
-type CachedResponse = { status: number; headers: Headers; body: string; savedAt: number };
+type ApiRequest = {
+  host: string;
+  url: string;
+  method: string;
+  headers: Headers;
+  body?: string;
+  include: boolean;
+  cacheable: boolean;
+};
+type TokenState = {
+  token?: string;
+  expiresAt: number;
+  retryAt: number;
+  pending?: Promise<string | undefined>;
+};
+type CachedResponse = {
+  status: number;
+  headers: Headers;
+  body: string;
+  savedAt: number;
+};
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 function fieldValue(value: string, typed: boolean): unknown {
-  if (!typed) return value;
-  if (value === "true") return true;
-  if (value === "false") return false;
-  if (value === "null") return null;
-  if (/^-?\d+$/.test(value)) return Number(value);
+  if (!typed) {
+    return value;
+  }
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  if (value === "null") {
+    return null;
+  }
+  if (/^-?\d+$/.test(value)) {
+    return Number(value);
+  }
   return value;
 }
 
 function addField(fields: Record<string, unknown>, expression: string, typed: boolean): boolean {
   const separator = expression.indexOf("=");
-  if (separator < 1) return false;
+  if (separator < 1) {
+    return false;
+  }
   const name = expression.slice(0, separator);
   const raw = expression.slice(separator + 1);
-  if (typed && raw.startsWith("@")) return false;
+  if (typed && raw.startsWith("@")) {
+    return false;
+  }
   const value = fieldValue(raw, typed);
   if (name.endsWith("[]")) {
     const key = name.slice(0, -2);
-    if (key.includes("[") || key === "__proto__") return false;
+    if (key.includes("[") || key === "__proto__") {
+      return false;
+    }
     const previous = fields[key];
     fields[key] = Array.isArray(previous) ? [...previous, value] : [value];
   } else {
-    if (name.includes("[") || name === "__proto__") return false;
+    if (name.includes("[") || name === "__proto__") {
+      return false;
+    }
     fields[name] = value;
   }
   return true;
 }
 
-type ApiArguments = { host: string; endpoint?: string; method?: string; include: boolean; input: boolean; fields: Record<string, unknown>; headers: Headers };
+type ApiArguments = {
+  host: string;
+  endpoint?: string;
+  method?: string;
+  include: boolean;
+  input: boolean;
+  fields: Record<string, unknown>;
+  headers: Headers;
+};
 
 function applyFlag(parsed: ApiArguments, flag: string | undefined, value: string): boolean {
   switch (flag) {
@@ -54,17 +98,23 @@ function applyFlag(parsed: ApiArguments, flag: string | undefined, value: string
       return addField(parsed.fields, value, flag === "-F");
     case "-H": {
       const colon = value.indexOf(":");
-      if (colon < 1) return false;
+      if (colon < 1) {
+        return false;
+      }
       parsed.headers.set(value.slice(0, colon).trim(), value.slice(colon + 1).trim());
       return true;
     }
-    default: return false;
+    default:
+      return false;
   }
 }
 
 function parseArguments(args: readonly string[]): ApiArguments | undefined {
   const parsed: ApiArguments = {
-    host: "github.com", include: false, input: false, fields: {},
+    host: "github.com",
+    include: false,
+    input: false,
+    fields: {},
     headers: new Headers({ Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }),
   };
   for (let index = 1; index < args.length; index++) {
@@ -74,12 +124,16 @@ function parseArguments(args: readonly string[]): ApiArguments | undefined {
       continue;
     }
     if (arg && !arg.startsWith("-")) {
-      if (parsed.endpoint) return undefined;
+      if (parsed.endpoint) {
+        return undefined;
+      }
       parsed.endpoint = arg;
       continue;
     }
     const value = args[++index];
-    if (value === undefined || !applyFlag(parsed, arg, value)) return undefined;
+    if (value === undefined || !applyFlag(parsed, arg, value)) {
+      return undefined;
+    }
   }
   return parsed;
 }
@@ -87,7 +141,9 @@ function parseArguments(args: readonly string[]): ApiArguments | undefined {
 function requestBody(parsed: ApiArguments, url: URL, method: string, stdin?: string): string | undefined {
   const { fields, input } = parsed;
   if (method === "GET" || input) {
-    for (const [name, value] of Object.entries(fields)) url.searchParams.append(name, String(value));
+    for (const [name, value] of Object.entries(fields)) {
+      url.searchParams.append(name, String(value));
+    }
     return input ? stdin : undefined;
   }
   if (parsed.endpoint === "graphql") {
@@ -98,12 +154,19 @@ function requestBody(parsed: ApiArguments, url: URL, method: string, stdin?: str
 }
 
 function apiUrl(host: string, endpoint?: string): URL | undefined {
-  if (!endpoint || !/^[a-zA-Z0-9.-]+$/.test(host)) return undefined;
+  if (!endpoint || !/^[a-zA-Z0-9.-]+$/.test(host)) {
+    return undefined;
+  }
   // Absolute URLs and placeholder expansion retain gh's own semantics.
-  if (/[:{}]/.test(endpoint) || endpoint.startsWith("//")) return undefined;
-  const graphql = endpoint === "graphql";
+  if (/[:{}]/.test(endpoint) || endpoint.startsWith("//")) {
+    return undefined;
+  }
   const prefix = host === "github.com" ? "https://api.github.com" : `https://${host}/api`;
-  return new URL(graphql ? `${prefix}/graphql` : `${prefix}${host === "github.com" ? "" : "/v3"}/${endpoint.replace(/^\//, "")}`);
+  if (endpoint === "graphql") {
+    return new URL(`${prefix}/graphql`);
+  }
+  const restPrefix = host === "github.com" ? prefix : `${prefix}/v3`;
+  return new URL(`${restPrefix}/${endpoint.replace(/^\//, "")}`);
 }
 
 function defaultMethod(parsed: ApiArguments): string {
@@ -111,17 +174,35 @@ function defaultMethod(parsed: ApiArguments): string {
 }
 
 function parseApi(args: readonly string[], stdin?: string): ApiRequest | undefined {
-  if (args[0] !== "api") return undefined;
+  if (args[0] !== "api") {
+    return undefined;
+  }
   const parsed = parseArguments(args);
-  if (!parsed) return undefined;
-  if (parsed.input && stdin === undefined) return undefined;
+  if (!parsed) {
+    return undefined;
+  }
+  if (parsed.input && stdin === undefined) {
+    return undefined;
+  }
   const { host, headers, include } = parsed;
   const url = apiUrl(host, parsed.endpoint);
-  if (!url) return undefined;
+  if (!url) {
+    return undefined;
+  }
   const method = parsed.method ?? defaultMethod(parsed);
   const body = requestBody(parsed, url, method, stdin);
-  if (body !== undefined) headers.set("Content-Type", "application/json; charset=utf-8");
-  return { host, url: url.href, method, headers, body, include, cacheable: parsed.endpoint !== "graphql" && method === "GET" };
+  if (body !== undefined) {
+    headers.set("Content-Type", "application/json; charset=utf-8");
+  }
+  return {
+    host,
+    url: url.href,
+    method,
+    headers,
+    body,
+    include,
+    cacheable: parsed.endpoint !== "graphql" && method === "GET",
+  };
 }
 
 function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -138,13 +219,17 @@ function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 async function readBody(response: Response, maxBuffer: number): Promise<string> {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) {
+    return "";
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     while (true) {
       const next = await reader.read();
-      if (next.done) break;
+      if (next.done) {
+        break;
+      }
       size += next.value.byteLength;
       if (size > maxBuffer) {
         throw Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
@@ -158,16 +243,33 @@ async function readBody(response: Response, maxBuffer: number): Promise<string> 
 }
 
 function formatResponse(response: CachedResponse, include: boolean): string {
-  if (!include) return response.body;
-  const statuses: Record<number, string> = { 200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 422: "Unprocessable Entity", 429: "Too Many Requests", 500: "Internal Server Error" };
+  if (!include) {
+    return response.body;
+  }
+  const statuses: Record<number, string> = {
+    200: "OK",
+    201: "Created",
+    202: "Accepted",
+    204: "No Content",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    422: "Unprocessable Entity",
+    429: "Too Many Requests",
+    500: "Internal Server Error",
+  };
   const headers = [...response.headers].map(([key, value]) => `${key}: ${value}`).join("\r\n");
   return `HTTP/2.0 ${response.status} ${statuses[response.status] ?? ""}\r\n${headers ? `${headers}\r\n` : ""}\r\n${response.body}`;
 }
 
-/** Reuse HTTPS connections and in-memory credentials for supported gh api calls. */
+/**
+ * Serves supported gh API calls over reused HTTPS connections with memory-only
+ * credentials and a bounded conditional-response cache. Other calls retain gh semantics.
+ */
 export class GithubDirectRunner implements GithubPullRequestCommandRunner {
   private readonly tokens = new Map<string, TokenState>();
   private readonly cache = new Map<string, CachedResponse>();
+  private cacheBytes = 0;
   private active = 0;
   private readonly queue: Array<() => void> = [];
 
@@ -175,7 +277,9 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
 
   async run(args: readonly string[], options: RunOptions): Promise<GithubPullRequestCommandResult> {
     const request = parseApi(args, options.stdin);
-    if (!request) return this.fallback.run(args, options);
+    if (!request) {
+      return this.fallback.run(args, options);
+    }
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
     return waitFor(this.runApi(request, args, { ...options, signal }), signal);
   }
@@ -186,24 +290,38 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
       state = { expiresAt: 0, retryAt: 0 };
       this.tokens.set(host, state);
     }
-    if (state.pending) return state.pending;
-    if (state.token && state.expiresAt > Date.now()) return state.token;
-    if (state.retryAt > Date.now()) return undefined;
-    const current = state;
-    current.pending = this.fallback.run(["auth", "token", "--hostname", host], {
-      signal: AbortSignal.timeout(10_000), timeoutMs: 10_000, maxBuffer: 64 * 1024,
-    }).then((result) => {
+    if (state.pending) {
+      return state.pending;
+    }
+    if (state.token && state.expiresAt > Date.now()) {
+      return state.token;
+    }
+    if (state.retryAt > Date.now()) {
+      return undefined;
+    }
+    state.pending = this.lookupToken(host, state);
+    return state.pending;
+  }
+
+  private async lookupToken(host: string, current: TokenState): Promise<string | undefined> {
+    try {
+      const result = await this.fallback.run(["auth", "token", "--hostname", host], {
+        signal: AbortSignal.timeout(10_000),
+        timeoutMs: 10_000,
+        maxBuffer: 64 * 1024,
+      });
       const token = result.stdout.trim();
       current.token = token || undefined;
       current.expiresAt = Date.now() + 5 * 60_000;
       current.retryAt = token ? 0 : Date.now() + 60_000;
       return current.token;
-    }, () => {
+    } catch {
       current.token = undefined;
       current.retryAt = Date.now() + 60_000;
       return undefined;
-    }).finally(() => { current.pending = undefined; });
-    return current.pending;
+    } finally {
+      current.pending = undefined;
+    }
   }
 
   private invalidate(host: string, token: string): void {
@@ -216,8 +334,9 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
   }
 
   private async acquire(signal: AbortSignal): Promise<() => void> {
-    if (this.active < 8) this.active++;
-    else {
+    if (this.active < 8) {
+      this.active++;
+    } else {
       let wake: () => void = () => undefined;
       const ready = new Promise<void>((resolve) => {
         wake = resolve;
@@ -227,8 +346,11 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
         await waitFor(ready, signal);
       } catch (error) {
         const index = this.queue.indexOf(wake);
-        if (index >= 0) this.queue.splice(index, 1);
-        else this.release();
+        if (index >= 0) {
+          this.queue.splice(index, 1);
+        } else {
+          this.release();
+        }
         throw error;
       }
     }
@@ -237,20 +359,29 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
 
   private release(): void {
     const next = this.queue.shift();
-    if (next) next();
-    else this.active--;
+    if (next) {
+      next();
+    } else {
+      this.active--;
+    }
   }
 
   private async runApi(request: ApiRequest, args: readonly string[], options: RunOptions): Promise<GithubPullRequestCommandResult> {
     const token = await waitFor(this.token(request.host), options.signal);
-    if (!token) return this.fallback.run(args, options);
+    if (!token) {
+      return this.fallback.run(args, options);
+    }
     let response = await this.send(request, token, options);
     let refreshed: string | undefined;
     if (response.status === 401) {
       this.invalidate(request.host, token);
       refreshed = await waitFor(this.token(request.host), options.signal);
-      if (refreshed && refreshed !== token) response = await this.send(request, refreshed, options);
-      if (response.status === 401 && refreshed) this.invalidate(request.host, refreshed);
+      if (refreshed && refreshed !== token) {
+        response = await this.send(request, refreshed, options);
+      }
+      if (response.status === 401 && refreshed) {
+        this.invalidate(request.host, refreshed);
+      }
     }
     const redact = (value: string) => {
       const safe = value.replaceAll(token, "[redacted]");
@@ -272,8 +403,12 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
     try {
       return await this.fetchResponse(request, token, options);
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw error;
-      if (options.signal.aborted) throw Object.assign(new Error("GitHub request cancelled"), { name: "AbortError" });
+      if (error instanceof Error && "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        throw error;
+      }
+      if (options.signal.aborted) {
+        throw Object.assign(new Error("GitHub request cancelled"), { name: "AbortError" });
+      }
       // Never propagate fetch diagnostics: a transport may include request credentials.
       throw new Error("GitHub request failed");
     } finally {
@@ -288,35 +423,72 @@ export class GithubDirectRunner implements GithubPullRequestCommandRunner {
     const headers = new Headers(request.headers);
     headers.set("Authorization", `Bearer ${token}`);
     headers.set("User-Agent", "mcode");
-    if (cached?.headers.has("etag")) headers.set("If-None-Match", cached.headers.get("etag") ?? "");
-    const response = await this.fetcher(request.url, { method: request.method, headers, body: request.body, signal: options.signal, redirect: "error" });
+    if (cached?.headers.has("etag")) {
+      headers.set("If-None-Match", cached.headers.get("etag") ?? "");
+    }
+    // Refuse redirects so credentials cannot be forwarded to a different endpoint.
+    const response = await this.fetcher(request.url, {
+      method: request.method,
+      headers,
+      body: request.body,
+      signal: options.signal,
+      redirect: "error",
+    });
     let result: CachedResponse;
     if (response.status === 304 && cached) {
+      // Callers expect a complete response; 304 only confirms our stored body is current.
       const merged = new Headers(cached.headers);
       response.headers.forEach((value, name) => merged.set(name, value));
       result = { ...cached, status: 200, headers: merged };
     } else {
-      result = { status: response.status, headers: response.headers, body: await waitFor(readBody(response, options.maxBuffer), options.signal), savedAt: Date.now() };
+      result = {
+        status: response.status,
+        headers: response.headers,
+        body: await waitFor(readBody(response, options.maxBuffer), options.signal),
+        savedAt: Date.now(),
+      };
     }
-    if (request.cacheable && result.status === 200) this.saveResponse(key, result);
+    if (request.cacheable && result.status === 200) {
+      this.saveResponse(key, result);
+    }
     return result;
   }
 
   private cachedResponse(key: string): CachedResponse | undefined {
     const cached = this.cache.get(key);
     if (cached && Date.now() - cached.savedAt >= 60 * 60_000) {
-      this.cache.delete(key);
+      this.deleteResponse(key);
       return undefined;
+    }
+    if (cached) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
     }
     return cached;
   }
 
   private saveResponse(key: string, response: CachedResponse): void {
-    this.cache.delete(key);
+    this.deleteResponse(key);
+    const bytes = Buffer.byteLength(response.body);
+    if (bytes > 8 * 1024 * 1024) {
+      return;
+    }
     this.cache.set(key, response);
-    if (this.cache.size > 512) {
+    this.cacheBytes += bytes;
+    while (this.cache.size > 512 || this.cacheBytes > 64 * 1024 * 1024) {
       const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined) this.cache.delete(oldest);
+      if (oldest === undefined) {
+        break;
+      }
+      this.deleteResponse(oldest);
+    }
+  }
+
+  private deleteResponse(key: string): void {
+    const cached = this.cache.get(key);
+    if (cached) {
+      this.cacheBytes -= Buffer.byteLength(cached.body);
+      this.cache.delete(key);
     }
   }
 }

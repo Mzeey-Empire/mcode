@@ -12,6 +12,41 @@ function harness() {
 }
 
 describe("GitHub direct runner", () => {
+  it("sends Code-tab files GET pagination directly to fetch", async () => {
+    const { runner, fallback, fetcher } = harness();
+    fetcher.mockResolvedValueOnce(reply('[{"filename":"src/code.ts","patch":"+code"}]'));
+    const result = await runner.run([
+      "api", "--method", "GET", "repos/o/r/pulls/42/files",
+      "-F", "per_page=100", "-F", "page=2",
+    ], options());
+    expect(result.stdout).toBe('[{"filename":"src/code.ts","patch":"+code"}]');
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://api.github.com/repos/o/r/pulls/42/files?per_page=100&page=2");
+    expect(fetcher.mock.calls[0]?.[1].method).toBe("GET");
+    expect(fetcher.mock.calls[0]?.[1].body).toBeUndefined();
+    expect(fallback.run.mock.calls.map(([args]) => args)).toEqual([["auth", "token", "--hostname", "github.com"]]);
+  });
+
+  it("evicts by stored body bytes and skips bodies over eight MiB", async () => {
+    const { runner, fetcher } = harness();
+    const body = "é".repeat(4 * 1024 * 1024);
+    const largeOptions = { ...options(), maxBuffer: 10 * 1024 * 1024 };
+    fetcher.mockImplementation(async () => reply(body, 200, { etag: '"v1"' }));
+    for (let index = 0; index < 8; index++) {
+      await runner.run(["api", `users/u${index}`], largeOptions);
+    }
+    await runner.run(["api", "users/u0"], largeOptions);
+    await runner.run(["api", "users/new"], largeOptions);
+    await runner.run(["api", "users/u0"], largeOptions);
+    await runner.run(["api", "users/u1"], largeOptions);
+    expect(new Headers(fetcher.mock.calls[10]?.[1].headers).get("If-None-Match")).toBe('"v1"');
+    expect(new Headers(fetcher.mock.calls[11]?.[1].headers).get("If-None-Match")).toBeNull();
+    fetcher.mockResolvedValueOnce(reply(body + "x", 200, { etag: '"large"' }));
+    await runner.run(["api", "users/large"], largeOptions);
+    fetcher.mockResolvedValueOnce(reply("{}"));
+    await runner.run(["api", "users/large"], largeOptions);
+    expect(new Headers(fetcher.mock.calls[13]?.[1].headers).get("If-None-Match")).toBeNull();
+  });
+
   it.each([
     { args: ["api", "user"], method: "GET", path: "https://api.github.com/user", body: undefined },
     { args: ["api", "orgs/acme"], method: "GET", path: "https://api.github.com/orgs/acme", body: undefined },
