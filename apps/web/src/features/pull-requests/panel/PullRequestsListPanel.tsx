@@ -1,10 +1,11 @@
 import { ArrowRight, CircleDashed, GitPullRequest, Unlink } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { PanelHeaderSlot, PanelTitle } from "@/components/panels/shell/PanelHeader";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
+import { createTooltipHandle, Tooltip, TooltipContent, type TooltipHandle } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { cn } from "@/lib/utils";
@@ -12,6 +13,8 @@ import { useDiffStore } from "@/stores/diffStore";
 import { paintedChecksFor } from "../checks/link-checks";
 import { PullRequestCheckSummary, summaryFromChecks } from "../checks/PullRequestCheckSummary";
 import { PullRequestStaleStrip } from "../surfaces/PullRequestStaleStrip";
+import { isWatchEyeVisible } from "../watch/pull-request-watch";
+import { WatchingMark } from "../watch/PullRequestWatchStatus";
 import { orderPullRequestList, rowBaseBranch, type PullRequestListEntry } from "./pull-request-list-model";
 import { PullRequestLinkRow } from "./PullRequestLinkRow";
 import { linkTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
@@ -24,11 +27,13 @@ export interface PullRequestsListPanelProps {
   readonly threadId: string;
 }
 
-function RowMeta({ link, threadBaseBranch }: { link: ThreadPullRequest; threadBaseBranch: string | null }) {
+function RowMeta({ link, threadBaseBranch, watchTooltip }: { link: ThreadPullRequest; threadBaseBranch: string | null; watchTooltip: TooltipHandle<string> }) {
   const base = rowBaseBranch(link, threadBaseBranch);
-  if (!link.headBranch && !base) return null;
+  const watched = isWatchEyeVisible(link.watch);
+  if (!watched && !link.headBranch && !base) return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-caption text-muted">
+      {watched ? <WatchingMark tooltip={watchTooltip} /> : null}
       {link.headBranch ? <span className="text-fade min-w-0 font-mono">{link.headBranch}</span> : null}
       {base ? (
         <span className="flex shrink-0 items-center gap-1" aria-label={`Base branch ${base}`}>
@@ -43,11 +48,13 @@ function RowMeta({ link, threadBaseBranch }: { link: ThreadPullRequest; threadBa
 function PullRequestRow({
   entry,
   threadBaseBranch,
+  watchTooltip,
   onOpen,
   onUnlink,
 }: {
   entry: PullRequestListEntry;
   threadBaseBranch: string | null;
+  watchTooltip: TooltipHandle<string>;
   onOpen: (entryId: string) => void;
   onUnlink: (number: number) => void;
 }) {
@@ -72,7 +79,7 @@ function PullRequestRow({
             <span className="shrink-0 font-mono text-caption font-normal text-muted">#{link.number}</span>
             <span className="text-fade min-w-0">{link.title ?? "Untitled pull request"}</span>
           </span>
-          <RowMeta link={link} threadBaseBranch={threadBaseBranch} />
+          <RowMeta link={link} threadBaseBranch={threadBaseBranch} watchTooltip={watchTooltip} />
         </span>
         {checks ? <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={link.state} /> : null}
       </Button>
@@ -168,6 +175,7 @@ function useListEntries(threadId: string) {
  */
 export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsListPanelProps) {
   const { links, entries } = useListEntries(threadId);
+  const [watchTooltip] = useState(() => createTooltipHandle<string>());
   const ownRepository = threadOwnRepository(links);
   const threadBaseBranch = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.base_branch ?? null);
   const load = usePullRequestPanelStore((state) => state.lists[threadId]);
@@ -200,12 +208,16 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
                 key={entry.link.number}
                 entry={entry}
                 threadBaseBranch={threadBaseBranch}
+                watchTooltip={watchTooltip}
                 onOpen={open}
                 onUnlink={(number) => void unlinkPullRequestFromThread(threadId, number)}
               />
             ))}
             <PullRequestLinkRow workspaceId={workspaceId} threadId={threadId} links={links} ownRepository={ownRepository} />
           </ul>
+          <Tooltip handle={watchTooltip}>
+            {({ payload }) => (payload ? <TooltipContent>{payload}</TooltipContent> : null)}
+          </Tooltip>
         </ScrollArea>
       ) : null}
     </section>

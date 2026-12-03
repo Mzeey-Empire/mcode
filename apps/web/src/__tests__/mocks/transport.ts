@@ -62,6 +62,8 @@ const transportDefaults: Partial<McodeTransport> = {
   listPullRequestTargets: vi.fn().mockResolvedValue({ ok: true, items: [], total: 0, nextCursor: null }),
   linkThreadPullRequest: vi.fn().mockResolvedValue({ outcome: "unreadable", reason: "GitHub could not read this pull request." }),
   unlinkThreadPullRequest: vi.fn().mockResolvedValue({ outcome: "notLinked" }),
+  watchThreadPullRequest: vi.fn().mockResolvedValue({ outcome: "watching" }),
+  unwatchThreadPullRequest: vi.fn().mockResolvedValue({ outcome: "wasWatching" }),
   getCurrentBranch: vi.fn().mockResolvedValue("main"),
   checkoutBranch: vi.fn().mockResolvedValue(undefined),
   createBranch: vi.fn().mockResolvedValue({ branch: "feat/test" }),

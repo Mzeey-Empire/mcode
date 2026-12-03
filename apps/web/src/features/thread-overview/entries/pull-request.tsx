@@ -7,6 +7,7 @@ import {
   summaryFromChecks,
 } from "@/features/pull-requests/checks/PullRequestCheckSummary";
 import { paintedChecks, threadLinkChecks } from "@/features/pull-requests/checks/link-checks";
+import { OverviewWatchStatus } from "@/features/pull-requests/watch/PullRequestWatchStatus";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import type { OverviewSubject } from "@/features/thread-overview/overview-subject";
 import { useOverviewContext } from "@/features/thread-overview/overview-state";
@@ -38,6 +39,38 @@ interface OverviewPrLink {
   state: ThreadPullRequestState;
   title: string | null;
   link: ThreadPullRequest | undefined;
+}
+
+function LineChecksButton({
+  checks,
+  lifecycle,
+  open,
+  onOpenChange,
+}: {
+  checks: ChecksStatus;
+  lifecycle: ThreadPullRequestState;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <ChecksPopover checks={checks} open={open} onOpenChange={onOpenChange} className="w-auto shrink-0">
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        data-testid="thread-overview-pr-status"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenChange(!open);
+        }}
+        className="shrink-0 px-2"
+      >
+        <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={lifecycle} />
+      </Button>
+    </ChecksPopover>
+  );
 }
 
 function PullRequestLine({
@@ -109,24 +142,9 @@ function PullRequestLine({
           {label}
         </Button>
       )}
+      <OverviewWatchStatus watch={entry.link?.watch} beforeChecks={showChecks} />
       {showChecks && (
-        <ChecksPopover checks={checks} open={checksOpen} onOpenChange={onChecksOpenChange} className="w-auto shrink-0">
-          <Button
-            type="button"
-            variant="ghost"
-            size="compact"
-            data-testid="thread-overview-pr-status"
-            aria-haspopup="dialog"
-            aria-expanded={checksOpen}
-            onClick={(event) => {
-              event.stopPropagation();
-              onChecksOpenChange(!checksOpen);
-            }}
-            className="shrink-0 px-2"
-          >
-            <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={entry.state} />
-          </Button>
-        </ChecksPopover>
+        <LineChecksButton checks={checks} lifecycle={entry.state} open={checksOpen} onOpenChange={onChecksOpenChange} />
       )}
       {menu}
     </div>
