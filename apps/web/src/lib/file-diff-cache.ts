@@ -23,4 +23,11 @@ export class FileDiffCache {
     this.entries.set(path, { scope, patch, fileDiff });
     return fileDiff;
   }
+
+  /** Drops every parsed diff whose path is not in `paths`, so a long list holds only the files still shown. */
+  retain(paths: ReadonlySet<string>): void {
+    for (const path of this.entries.keys()) {
+      if (!paths.has(path)) this.entries.delete(path);
+    }
+  }
 }
