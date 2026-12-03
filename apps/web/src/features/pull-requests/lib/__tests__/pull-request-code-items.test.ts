@@ -140,10 +140,12 @@ describe("buildPullRequestCodeItem", () => {
     expect(slots(buildPullRequestCodeItem(input({ threads: [removed] }), parse(file())))).toEqual(["deletions:2"]);
   });
 
-  it("falls back to the original line when the current line is no longer in the diff", () => {
+  it("shows a thread whose current line is outside the diff at the top of its file, not under its original line", () => {
+    // Line 3 is inside a current hunk, but as an original line it counts lines of an older file, so matching it
+    // by number would hang the thread under code it never touched.
     const moved = thread({ line: 40, originalLine: 3, isOutdated: true });
 
-    expect(slots(buildPullRequestCodeItem(input({ threads: [moved] }), parse(file())))).toEqual(["additions:3"]);
+    expect(slots(buildPullRequestCodeItem(input({ threads: [moved] }), parse(file())))).toEqual(["additions:0"]);
   });
 
   it("shows an outdated thread with no line left at the top of its file", () => {

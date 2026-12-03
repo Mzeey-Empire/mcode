@@ -151,32 +151,25 @@ function lineInDiff(fileDiff: FileDiffMetadata, side: LibrarySide, line: number)
   );
 }
 
-/**
- * The line a conversation sits under, or null when it has none in this diff. The current line wins, then the
- * original one. The library draws an annotation only on a line its hunks hold, so a line that is not there,
- * as for an outdated conversation, has to fall back to the file's own slot. A conversation with no current
- * line at all never reads its original one: that number counts lines of an older file, so it can match an
- * unrelated line of this diff.
- */
 type LineCoordinate = PullRequestDiffCoordinate & { line: number };
 
 function hasCurrentLine(coordinate: PullRequestDiffCoordinate | null): coordinate is LineCoordinate {
   return coordinate !== null && coordinate.subjectType !== "file" && coordinate.line !== null;
 }
 
+/**
+ * The line a conversation sits under, or null when it has none in this diff. The library draws an annotation
+ * only on a line its hunks hold, so a conversation whose current line is outside them, or that has none, goes
+ * to the file's own slot. Its original line is never used: that number counts lines of the older file it was
+ * written on, so it can match an unrelated line of this diff.
+ */
 function conversationLine(
   coordinate: PullRequestDiffCoordinate | null,
   fileDiff: FileDiffMetadata | null,
 ): { side: LibrarySide; line: number } | null {
   if (!fileDiff || !hasCurrentLine(coordinate)) return null;
   const current = { side: librarySide(coordinate.side ?? "right"), line: coordinate.line };
-  if (lineInDiff(fileDiff, current.side, current.line)) return current;
-  if (coordinate.originalLine === null) return null;
-  const original = {
-    side: librarySide(coordinate.originalSide ?? coordinate.side ?? "left"),
-    line: coordinate.originalLine,
-  };
-  return lineInDiff(fileDiff, original.side, original.line) ? original : null;
+  return lineInDiff(fileDiff, current.side, current.line) ? current : null;
 }
 
 interface ConversationGroup {
