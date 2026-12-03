@@ -55,6 +55,11 @@ export interface PullRequestStoreState {
   error: PullRequestError | null;
   capabilities: PullRequestCapabilities | null;
   viewer: PullRequestViewerState;
+  /**
+   * The GitHub host the viewer signed in to, from this session's capabilities lookup. Null until that answers, and
+   * with a server that does not report one; saved pull request copies need it to tell accounts on different hosts apart.
+   */
+  host: string | null;
   limitations: PullRequestCapabilityLimitation[];
   activeCapabilitiesOperationId: string | null;
   activeListOperationId: string | null;
@@ -116,6 +121,7 @@ const dataInitialState = {
   error: null as PullRequestError | null,
   capabilities: null as PullRequestCapabilities | null,
   viewer: { status: "loading" } as PullRequestViewerState,
+  host: null as string | null,
   limitations: [] as PullRequestCapabilityLimitation[],
   activeCapabilitiesOperationId: null as string | null,
   activeListOperationId: null as string | null,
@@ -434,6 +440,7 @@ export const usePullRequestStore = create<PullRequestStoreState>(
           set({
             capabilities: result.capabilities,
             viewer: { status: "ready", viewer: result.viewer },
+            host: result.host ?? null,
             activeCapabilitiesOperationId: null,
           });
           return true;

@@ -1,0 +1,361 @@
+import type { PullRequestGetResult } from "@mcode/contracts/pull-requests";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAttachmentTransportWsUrlCache, setAttachmentTransportWsUrl } from "@/lib/attachment-url";
+import type { PullRequestTransport } from "@/transport/pull-requests";
+import {
+  FIXTURE_IDENTITY,
+  createDetailGetResult,
+  createPullRequestDetail,
+  pullRequestFreshness,
+} from "../../__tests__/fixtures";
+import { usePullRequestCodeStore } from "../pullRequestCodeStore";
+import { getPullRequestDetailKey, usePullRequestDetailStore } from "../pullRequestDetailStore";
+import { createSavedCopyStore, savedCopyKey, setSavedCopyStoreForTests } from "../pullRequestSavedCopies";
+import {
+  hydrateFromSavedCopy,
+  installPullRequestSavedCopySync,
+  resetPullRequestSavedCopySyncForTests,
+} from "../pullRequestSavedCopySync";
+import { usePullRequestStore } from "../pullRequestStore";
+import { createMemorySavedCopyBackend, type MemorySavedCopyBackend } from "./memorySavedCopyBackend";
+import {
+  BASE,
+  GITHUB_HOST,
+  NEW_HEAD,
+  OLD_HEAD,
+  TEST_WS_URL,
+  changedFile,
+  check,
+  keyPartsFor,
+  makeSavedCopy,
+  patchOf,
+  viewerActor,
+} from "./savedCopyFixtures";
+
+// The detail store reaches the ambient transport when a viewer change reopens a pane and a test passes none.
+const ambient = vi.hoisted(() => ({ transport: null as PullRequestTransport | null }));
+vi.mock("@/transport/pull-requests", () => ({
+  getPullRequestTransport: () => {
+    if (!ambient.transport) throw new Error("This test set no transport");
+    return ambient.transport;
+  },
+}));
+
+const IDENTITY_KEY = getPullRequestDetailKey(FIXTURE_IDENTITY);
+const COPY_KEY = savedCopyKey(keyPartsFor("viewer-a"));
+
+const unavailable = { ok: false, error: { code: "remote_unavailable", message: "GitHub is unreachable." } } as const;
+const forbidden = { ok: false, error: { code: "forbidden", message: "You cannot see this pull request." } } as const;
+
+function detailAt(title: string, headOid = OLD_HEAD): PullRequestGetResult {
+  const base = createPullRequestDetail();
+  return createDetailGetResult(
+    createPullRequestDetail({ title, head: { ...base.head, oid: headOid }, base: { ...base.base, oid: BASE } }),
+  );
+}
+
+function checksNamed(...names: string[]): PullRequestGetResult {
+  return { ok: true, resource: "checks", items: names.map(check), nextCursor: null, ...pullRequestFreshness() };
+}
+
+/**
+ * A fake GitHub: each test decides how the detail read answers; checks and comments answer at once. `silentChecksReads`
+ * makes the first reads of Checks never answer, so a test can look at the saved checks before GitHub replaces them.
+ */
+function githubAnswering(
+  detail: () => PullRequestGetResult | Promise<PullRequestGetResult>,
+  silentChecksReads = 0,
+  checkName = "live-build",
+): PullRequestTransport {
+  let checksReads = 0;
+  const transport: PullRequestTransport = {
+    getCapabilities: vi.fn().mockResolvedValue({ ok: false }),
+    list: vi.fn().mockResolvedValue({ ok: false }),
+    get: vi.fn().mockImplementation(async (request) => {
+      if (request.resource === "detail") return detail();
+      if (request.resource === "checks") {
+        checksReads += 1;
+        return checksReads <= silentChecksReads ? new Promise<PullRequestGetResult>(() => {}) : checksNamed(checkName);
+      }
+      if (request.resource === "comments") {
+        return { ok: true, resource: "comments", items: [], nextCursor: null, ...pullRequestFreshness() };
+      }
+      return unavailable;
+    }),
+    timeline: vi.fn().mockResolvedValue(unavailable),
+    files: vi.fn().mockResolvedValue({ ok: false }),
+    patch: vi.fn().mockResolvedValue({ ok: false }),
+    cancel: vi.fn().mockResolvedValue({ ok: true, cancelled: false }),
+  };
+  ambient.transport = transport;
+  return transport;
+}
+
+/** A detail read that answers only when the test says so. */
+function heldDetailRead() {
+  let answer!: (result: PullRequestGetResult) => void;
+  const pending = new Promise<PullRequestGetResult>((resolve) => {
+    answer = resolve;
+  });
+  return { pending, answer };
+}
+
+function confirmViewer(nodeId: string): void {
+  usePullRequestStore.setState({ viewer: { status: "ready", viewer: viewerActor(nodeId) }, host: GITHUB_HOST });
+}
+
+/** The page is closed and opened again: nothing in memory survives, the browser's storage does. */
+function restartPage(): void {
+  resetPullRequestSavedCopySyncForTests();
+  usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
+  usePullRequestCodeStore.setState({ entries: {}, patches: {}, activeSnapshotKey: null });
+  usePullRequestStore.getState().reset();
+}
+
+function openPullRequest(transport: PullRequestTransport): void {
+  usePullRequestDetailStore.getState().open("screen", FIXTURE_IDENTITY, transport);
+}
+
+function entry() {
+  const found = usePullRequestDetailStore.getState().entries[IDENTITY_KEY];
+  if (!found) throw new Error("The pull request is not open");
+  return found;
+}
+
+function checkNames(): string[] {
+  return entry().checks.map((item) => item.name);
+}
+
+describe("pull request saved copies across a restart", () => {
+  let backend: MemorySavedCopyBackend;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    backend = createMemorySavedCopyBackend();
+    setSavedCopyStoreForTests(createSavedCopyStore(backend));
+    setAttachmentTransportWsUrl(TEST_WS_URL);
+    restartPage();
+    confirmViewer("viewer-a");
+  });
+
+  afterEach(() => {
+    resetPullRequestSavedCopySyncForTests();
+    setSavedCopyStoreForTests(undefined);
+    clearAttachmentTransportWsUrlCache();
+    ambient.transport = null;
+    vi.useRealTimers();
+  });
+
+  async function saveCopyAsFirstSession(): Promise<void> {
+    const first = githubAnswering(() => detailAt("Saved title"), 0, "saved-build");
+    installPullRequestSavedCopySync();
+    openPullRequest(first);
+    const key = IDENTITY_KEY;
+    await usePullRequestDetailStore.getState().loadDetail(key, first);
+    await usePullRequestDetailStore.getState().loadChecks(key, { transport: first });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(backend.records.has(COPY_KEY)).toBe(true));
+    restartPage();
+    confirmViewer("viewer-a");
+  }
+
+  it("paints the saved Summary before GitHub answers, then GitHub's answer replaces it", async () => {
+    await saveCopyAsFirstSession();
+    const live = heldDetailRead();
+    const github = githubAnswering(() => live.pending, 1);
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    expect(entry().detail?.title).toBe("Saved title");
+    expect(entry().lanes.detail.status).toBe("saved-refreshing");
+    expect(checkNames()).toEqual(["saved-build"]);
+    await vi.waitFor(() => expect(github.get).toHaveBeenCalledWith(expect.objectContaining({ resource: "detail" })));
+
+    live.answer(detailAt("Live title"));
+    await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("ready"));
+    expect(entry().detail?.title).toBe("Live title");
+  });
+
+  it("does not overwrite a lane GitHub already answered when the saved copy arrives late", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    // Only the first detail read answers, so a saved copy that overwrote it could not be put right by a second read.
+    let detailReads = 0;
+    const github = githubAnswering(() => {
+      detailReads += 1;
+      return detailReads === 1 ? detailAt("Live title") : new Promise<PullRequestGetResult>(() => {});
+    });
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+    const releaseDiskRead = backend.holdNextGet();
+    const hydrating = hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    await usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+    await usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+    releaseDiskRead();
+    await hydrating;
+
+    expect(entry().detail?.title).toBe("Live title");
+    expect(entry().lanes.detail.status).toBe("ready");
+    expect(checkNames()).toEqual(["live-build"]);
+    expect(entry().lanes.checks.status).toBe("ready");
+  });
+
+  it("ignores a saved record that is not a pull request, and deletes it", async () => {
+    backend.records.set(COPY_KEY, { key: COPY_KEY, savedAt: "yesterday", detail: "not a pull request" });
+    const github = githubAnswering(() => detailAt("Live title"));
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    expect(entry().detail).toBeNull();
+    expect(entry().lanes.detail.status).toBe("idle");
+    expect(backend.records.has(COPY_KEY)).toBe(false);
+  });
+
+  it("never shows one viewer's saved copy to another viewer", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    restartPage();
+    confirmViewer("viewer-b");
+    const github = githubAnswering(() => detailAt("Live title"));
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    expect(entry().detail).toBeNull();
+    expect(checkNames()).toEqual([]);
+  });
+
+  it("deletes the former viewer's copies once another viewer is confirmed", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    restartPage();
+    confirmViewer("viewer-b");
+
+    installPullRequestSavedCopySync();
+
+    await vi.waitFor(() => expect(backend.records.size).toBe(0));
+  });
+
+  it("drops a saved copy that was still loading when the viewer changed", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    const github = githubAnswering(() => detailAt("Live title for b"));
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+    const releaseDiskRead = backend.holdNextGet();
+    const hydrating = hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    confirmViewer("viewer-b");
+    releaseDiskRead();
+    await hydrating;
+    await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("ready"));
+
+    expect(entry().detail?.title).toBe("Live title for b");
+    expect(checkNames()).toEqual([]);
+    await vi.waitFor(() => expect(backend.records.size).toBe(0));
+  });
+
+  it("removes the saved content and the stored copy when GitHub says the viewer may not see the pull request", async () => {
+    await saveCopy(
+      makeSavedCopy("viewer-a", {
+        codeSnapshots: [{ baseOid: BASE, headOid: OLD_HEAD, files: [changedFile(1)], patches: [patchOf(changedFile(1), OLD_HEAD)] }],
+      }),
+    );
+    const github = githubAnswering(() => forbidden as unknown as PullRequestGetResult);
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+    await vi.waitFor(() => expect(entry().lanes.detail.error?.code).toBe("forbidden"));
+    expect(entry().detail).toBeNull();
+    expect(checkNames()).toEqual([]);
+    expect(Object.keys(usePullRequestCodeStore.getState().patches)).toEqual([]);
+    await vi.waitFor(() => expect(backend.records.has(COPY_KEY)).toBe(false));
+  });
+
+  it("keeps the saved copy on screen and on disk when the refresh fails, and Retry brings the live pull request", async () => {
+    await saveCopy(makeSavedCopy("viewer-a"));
+    let reads = 0;
+    const github = githubAnswering(() => {
+      reads += 1;
+      return reads === 1 ? (unavailable as unknown as PullRequestGetResult) : detailAt("Live title");
+    });
+    installPullRequestSavedCopySync();
+    openPullRequest(github);
+
+    await hydrateFromSavedCopy(IDENTITY_KEY, github);
+    await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("saved-error"));
+
+    expect(entry().detail?.title).toBe("Saved title");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const stored = backend.records.get(COPY_KEY) as { detail: { title: string } } | undefined;
+    expect(stored?.detail.title).toBe("Saved title");
+
+    await usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+
+    expect(entry().lanes.detail.status).toBe("ready");
+    expect(entry().detail?.title).toBe("Live title");
+  });
+
+  describe("when the pull request has a new head since the copy was saved", () => {
+    const savedPatchFile = changedFile(1);
+    const oldHeadCode = {
+      baseOid: BASE,
+      headOid: OLD_HEAD,
+      files: [savedPatchFile],
+      patches: [patchOf(savedPatchFile, OLD_HEAD)],
+    };
+
+    it("does not carry the old head's patches or checks onto the new head", async () => {
+      await saveCopy(makeSavedCopy("viewer-a", { codeSnapshots: [oldHeadCode] }));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending, 1);
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      expect(checkNames()).toEqual(["saved-build"]);
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().lanes.detail.status).toBe("ready"));
+      await vi.waitFor(() => expect(checkNames()).toEqual(["live-build"]));
+      const newSnapshotKey = usePullRequestCodeStore.getState().activateSnapshot(
+        {
+          viewerNodeId: "viewer-a",
+          identity: { ...FIXTURE_IDENTITY },
+          baseOid: BASE,
+          headOid: NEW_HEAD,
+          commitOid: null,
+          sinceReview: false,
+        },
+        github,
+      );
+
+      const code = usePullRequestCodeStore.getState();
+      expect(Object.keys(code.entries)).toEqual([newSnapshotKey]);
+      expect(code.entries[newSnapshotKey]?.files).toEqual([]);
+      expect(Object.keys(code.patches)).toEqual([]);
+    });
+
+    it("restores nothing for a pull request GitHub already answered with the new head", async () => {
+      await saveCopy(makeSavedCopy("viewer-a", { codeSnapshots: [oldHeadCode] }));
+      const github = githubAnswering(() => detailAt("Live title", NEW_HEAD));
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+
+      expect(entry().detail?.head.oid).toBe(NEW_HEAD);
+      expect(checkNames()).toEqual([]);
+      expect(Object.keys(usePullRequestCodeStore.getState().entries)).toEqual([]);
+      expect(Object.keys(usePullRequestCodeStore.getState().patches)).toEqual([]);
+    });
+  });
+
+  async function saveCopy(copy: ReturnType<typeof makeSavedCopy>): Promise<void> {
+    const store = createSavedCopyStore(backend);
+    await store.save(copy);
+  }
+});
