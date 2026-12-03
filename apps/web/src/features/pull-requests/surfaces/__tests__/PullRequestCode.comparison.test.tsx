@@ -7,9 +7,9 @@ import type {
   PullRequestReviewThread,
   PullRequestViewedFilesResult,
 } from "@mcode/contracts/pull-requests";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { usePullRequestCodeStore } from "@/features/pull-requests/state/pullRequestCodeStore";
 import { getPullRequestDetailKey, usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
@@ -25,6 +25,10 @@ import {
 import { usePullRequestCodeRevealStore } from "../../state/pullRequestCodeRevealStore";
 import { pullRequestCommitsScopeKey, usePullRequestCommitsStore } from "../../state/pullRequestCommitsStore";
 import { usePullRequestFileTreeStore } from "../../state/pullRequestFileTreeStore";
+import {
+  PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS,
+  usePullRequestFileTreeWidthStore,
+} from "../../state/pullRequestFileTreeWidthStore";
 import { usePullRequestViewedStore } from "../../state/pullRequestViewedStore";
 import type { PullRequestDetailPlacement } from "../PullRequestDetailToolbar";
 import type { PullRequestDiffTarget } from "../PullRequestDiffViewport";
@@ -244,6 +248,7 @@ describe("PullRequestCode comparison, tree and reveal", () => {
     usePullRequestCommitsStore.getState().reset();
     usePullRequestViewedStore.getState().reset();
     usePullRequestFileTreeStore.getState().reset();
+    usePullRequestFileTreeWidthStore.setState({ widths: { ...PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS } });
     usePullRequestCodeRevealStore.getState().reset();
     usePullRequestStore.setState({
       viewer: {
@@ -817,6 +822,105 @@ describe("PullRequestCode comparison, tree and reveal", () => {
       await act(async () => {});
 
       expect(openPaths()).toContain("docs/guide.md");
+    });
+  });
+
+  describe("file tree width", () => {
+    const treeSeam = () => screen.getByRole("separator", { name: "Resize file tree" });
+    const treeWidth = () => Number(treeSeam().getAttribute("aria-valuenow"));
+
+    beforeEach(() => {
+      // jsdom has no pointer capture; the seam only needs the call to succeed.
+      HTMLElement.prototype.setPointerCapture = () => {};
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("opens at today's width on each surface", async () => {
+      const { transport } = serve();
+      renderCode(transport, "screen");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(240);
+      cleanup();
+
+      usePullRequestFileTreeStore.getState().toggle("panel");
+      renderCode(transport, "panel");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(200);
+    });
+
+    it("follows the arrow keys and a drag, and stops at the minimum", async () => {
+      renderCode(serve().transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+
+      fireEvent.keyDown(treeSeam(), { key: "ArrowRight" });
+      expect(treeWidth()).toBe(248);
+
+      fireEvent.pointerDown(treeSeam(), { button: 0, pointerId: 1, clientX: 248 });
+      fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 308 });
+      expect(treeWidth()).toBe(308);
+      fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 20 });
+      expect(treeWidth()).toBe(160);
+      fireEvent.pointerUp(treeSeam(), { pointerId: 1, clientX: 20 });
+
+      fireEvent.keyDown(treeSeam(), { key: "ArrowLeft" });
+      expect(treeWidth()).toBe(160);
+    });
+
+    it("leaves the diff at least 240px when the pane is measured", async () => {
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 800 } as DOMRect);
+      renderCode(serve().transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeSeam()).toHaveAttribute("aria-valuemax", "560");
+
+      fireEvent.pointerDown(treeSeam(), { button: 0, pointerId: 1, clientX: 240 });
+      fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 700 });
+
+      expect(treeWidth()).toBe(560);
+    });
+
+    it("never draws the tree narrower than its old fixed width in a narrow pane, and still lets it widen", async () => {
+      // The Pull requests screen's detail pane measured about 520px wide in the running app.
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 520 } as DOMRect);
+      renderCode(serve().transport, "screen");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(240);
+      expect(treeSeam()).toHaveAttribute("aria-valuemax", "280");
+
+      fireEvent.pointerDown(treeSeam(), { button: 0, pointerId: 1, clientX: 240 });
+      fireEvent.pointerMove(treeSeam(), { pointerId: 1, clientX: 400 });
+
+      expect(treeWidth()).toBe(280);
+    });
+
+    it("keeps the width after Code is left and opened again, apart for the panel and the screen", async () => {
+      const { transport } = serve();
+      const view = renderCode(transport, "screen");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      fireEvent.keyDown(treeSeam(), { key: "ArrowRight" });
+      fireEvent.keyDown(treeSeam(), { key: "ArrowRight" });
+      expect(treeWidth()).toBe(256);
+      view.unmount();
+
+      renderCode(transport, "screen");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(256);
+      cleanup();
+
+      usePullRequestFileTreeStore.getState().toggle("panel");
+      renderCode(transport, "panel");
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(treeWidth()).toBe(200);
+    });
+
+    it("returns to the default width on a double-click", async () => {
+      renderCode(serve().transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      fireEvent.keyDown(treeSeam(), { key: "ArrowRight" });
+
+      fireEvent.doubleClick(treeSeam());
+
+      expect(treeWidth()).toBe(240);
     });
   });
 });

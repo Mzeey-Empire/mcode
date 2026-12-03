@@ -21,7 +21,9 @@ import {
 import { ExternalLink, PanelLeft } from "lucide-react";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ResizeSeam } from "@/components/ui/resize-seam";
 import { Spinner } from "@/components/ui/spinner";
+import { useElementWidth } from "@/hooks/useElementWidth";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   selectPullRequestCodeCore,
@@ -46,6 +48,12 @@ import {
 } from "@/features/pull-requests/lib/pull-request-comparison";
 import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestFileTreeStore } from "@/features/pull-requests/state/pullRequestFileTreeStore";
+import {
+  clampPullRequestFileTreeWidth,
+  PULL_REQUEST_FILE_TREE_MIN_WIDTH,
+  pullRequestFileTreeMaxWidth,
+  usePullRequestFileTreeWidthStore,
+} from "@/features/pull-requests/state/pullRequestFileTreeWidthStore";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
 import { usePullRequestStore, type PullRequestViewerState } from "@/features/pull-requests/state/pullRequestStore";
 import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
@@ -980,6 +988,40 @@ interface CodeLayoutProps {
   diffBody: PullRequestCodeDiffBodyProps;
 }
 
+interface CodeTreePaneProps {
+  placement: PullRequestDetailPlacement;
+  /** Width in px of the area the tree and the diff share; 0 until it is measured. */
+  containerWidth: number;
+  children: ReactNode;
+}
+
+/** The changed-file tree's column, with a right edge the viewer can drag or arrow-key to resize. */
+function PullRequestCodeTreePane({ placement, containerWidth, children }: CodeTreePaneProps) {
+  const preferred = usePullRequestFileTreeWidthStore((state) => state.widths[placement]);
+  const setWidth = usePullRequestFileTreeWidthStore((state) => state.setWidth);
+  const resetWidth = usePullRequestFileTreeWidthStore((state) => state.resetWidth);
+  const max = pullRequestFileTreeMaxWidth(containerWidth, placement);
+  const width = clampPullRequestFileTreeWidth(preferred, containerWidth, placement);
+  return (
+    <aside
+      data-testid="pull-request-code-tree"
+      style={{ width }}
+      className="relative flex min-h-0 shrink-0 flex-col border-r border-border/35 bg-background"
+    >
+      {children}
+      <ResizeSeam
+        label="Resize file tree"
+        width={width}
+        min={PULL_REQUEST_FILE_TREE_MIN_WIDTH}
+        max={max}
+        onWidthChange={(next) => setWidth(placement, clampPullRequestFileTreeWidth(next, containerWidth, placement))}
+        onReset={() => resetWidth(placement)}
+        testId="pull-request-code-tree-seam"
+      />
+    </aside>
+  );
+}
+
 function PullRequestCodeLayout({
   placement,
   treeVisible,
@@ -993,16 +1035,12 @@ function PullRequestCodeLayout({
   diffBody,
 }: CodeLayoutProps) {
   const filesLane = code.filesLane;
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const containerWidth = useElementWidth(layoutRef);
   return (
-    <div className="flex min-h-0 flex-1">
+    <div ref={layoutRef} className="flex min-h-0 flex-1">
       {treeVisible ? (
-        <aside
-          data-testid="pull-request-code-tree"
-          className={cn(
-            "flex min-h-0 shrink-0 flex-col border-r border-border/35 bg-background",
-            placement === "panel" ? "w-[200px]" : "w-[240px]",
-          )}
-        >
+        <PullRequestCodeTreePane placement={placement} containerWidth={containerWidth}>
           <PullRequestCodeFileTree
             files={code.files}
             activePath={activePath}
@@ -1012,7 +1050,7 @@ function PullRequestCodeLayout({
             onFilterActive={onLoadRemainingFiles}
             onSelect={onSelectFile}
           />
-        </aside>
+        </PullRequestCodeTreePane>
       ) : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-page">
         <PullRequestCodeDiffBody {...diffBody} />
