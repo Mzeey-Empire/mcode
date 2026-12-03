@@ -74,6 +74,7 @@ export function LaunchCard({ state, controls, leaving = false, ref }: LaunchCard
       className={cn(
         "flex w-[48rem] max-w-full flex-col rounded-lg border border-border bg-panel p-5 text-ink shadow-dialog [-webkit-app-region:drag]",
         "max-[520px]:w-full max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:shadow-none",
+        "data-[scrolling]:max-h-screen",
         "transition-opacity duration-(--duration-fast) ease-(--ease-standard)",
         leaving
           ? "opacity-0"

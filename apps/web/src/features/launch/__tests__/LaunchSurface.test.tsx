@@ -50,6 +50,12 @@ afterEach(() => {
   delete window.desktopBridge;
 });
 
+function stubBox(element: Element, box: { readonly height?: number; readonly scrollHeight?: number; readonly clientHeight?: number }): void {
+  if (box.height !== undefined) element.getBoundingClientRect = () => ({ height: box.height }) as DOMRect;
+  if (box.scrollHeight !== undefined) Object.defineProperty(element, "scrollHeight", { configurable: true, value: box.scrollHeight });
+  if (box.clientHeight !== undefined) Object.defineProperty(element, "clientHeight", { configurable: true, value: box.clientHeight });
+}
+
 function installBridge(bridge: LaunchBridge): void {
   window.desktopBridge = { launch: bridge } as unknown as typeof window.desktopBridge;
 }
@@ -99,9 +105,55 @@ describe("LaunchSurface", () => {
     render(<LaunchSurface />);
     await screen.findByText("Starting");
 
-    act(() => resizeCallbacks.forEach((callback) => callback([{ borderBoxSize: [{ blockSize: 114.4 }] } as unknown as ResizeObserverEntry])));
+    stubBox(screen.getByLabelText("Mcode launch window"), { height: 114.4 });
+    act(() => resizeCallbacks.forEach((callback) => callback([])));
 
     expect(fake.reportContentSize).toHaveBeenCalledExactlyOnceWith(115);
+  });
+
+  it("reports a failure card's whole height while its Details scroll inside a window too short for it", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    const message = Array.from({ length: 40 }, (_, line) => "line " + line).join("\n");
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message } });
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    const card = screen.getByRole("alert");
+    const errorBox = card.querySelector<HTMLElement>("[data-launch-scroll]")!;
+    const measure = () => act(() => resizeCallbacks.forEach((callback) => callback([])));
+
+    // The window is 768 px tall: the card fills it, and 700 px of the error is scrolled out of sight.
+    stubBox(card, { height: window.innerHeight });
+    stubBox(errorBox, { clientHeight: 200, scrollHeight: 900 });
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(1468);
+    expect(card).toHaveAttribute("data-scrolling");
+
+    // Once the window has grown to fit, nothing scrolls and the card is its own height.
+    vi.stubGlobal("innerHeight", 1468);
+    stubBox(card, { height: 1468 });
+    stubBox(errorBox, { clientHeight: 900, scrollHeight: 900 });
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(1468);
+    expect(card).not.toHaveAttribute("data-scrolling");
+  });
+
+  it("leaves out what a closed Details panel holds when it reports the card's height", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    stubBox(card, { height: 200 });
+    stubBox(card.querySelector<HTMLElement>("[data-launch-scroll]")!, { clientHeight: 0, scrollHeight: 400 });
+
+    act(() => resizeCallbacks.forEach((callback) => callback([])));
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(200);
   });
 
   it("draws the failure the desktop pushes, and Quit reaches the desktop", async () => {

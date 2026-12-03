@@ -68,14 +68,19 @@ export function FailureView({ failure, controls }: FailureViewProps) {
         open={open}
         // Where the window resizes in one step, animating the panel's height would resize it every frame; the card fades its contents instead.
         className={cn(
+          // While the window is shorter than the card, the panel gives up height and its error box scrolls (see LaunchSurface).
+          "in-data-[scrolling]:min-h-0 in-data-[scrolling]:[&>div]:flex in-data-[scrolling]:[&>div]:flex-col",
           animatesResize
             ? "[&>div]:transition-opacity [&>div]:duration-(--duration-standard) [&>div]:ease-(--ease-standard) motion-reduce:[&>div]:duration-(--duration-fast)"
             : "transition-none",
           animatesResize && !open && "[&>div]:opacity-0",
         )}
       >
-        <div id={panelId} className="flex flex-col gap-3 pt-4">
-          <div className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text", NO_DRAG)}>
+        <div id={panelId} className="flex flex-col gap-3 pt-4 in-data-[scrolling]:min-h-0">
+          <div
+            data-launch-scroll
+            className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text in-data-[scrolling]:scroll-fade-y", NO_DRAG)}
+          >
             <p className="flex flex-col gap-0.5">
               <span className="font-mono text-code wrap-anywhere [font-variant-ligatures:none]">{error}</span>
             </p>

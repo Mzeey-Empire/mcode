@@ -24,6 +24,25 @@ function replayFade(card: HTMLElement): void {
   }
 }
 
+/**
+ * What the card's scrolling regions hide from view: the height the card would have with nothing scrolled, minus the
+ * height it has. A collapsed panel squeezes its region to nothing, but what it holds is not part of the card.
+ */
+function scrolledAwayHeight(card: HTMLElement): number {
+  let hidden = 0;
+  for (const region of card.querySelectorAll<HTMLElement>("[data-launch-scroll]")) {
+    if (!region.closest("[inert]")) hidden += Math.max(0, region.scrollHeight - region.clientHeight);
+  }
+  return hidden;
+}
+
+/** Watches what a scrolling region holds: the region keeps its height while its content grows, so it cannot report that. */
+function observeScrollContent(observer: ResizeObserver, card: HTMLElement): void {
+  for (const region of card.querySelectorAll("[data-launch-scroll]")) {
+    for (const content of region.children) observer.observe(content);
+  }
+}
+
 function show(previous: Shown, next: LaunchState): Shown {
   return next.kind === "ready" ? { card: previous.card, leaving: true } : { card: next, leaving: false };
 }
@@ -69,9 +88,14 @@ export function LaunchSurface() {
     const box = card.current;
     if (!bridge || !box) return;
     let lastHeight: number | undefined;
-    const observer = new ResizeObserver((entries) => {
-      const height = entries[0]?.borderBoxSize[0]?.blockSize;
-      if (!height) return;
+    const observer = new ResizeObserver(() => {
+      const shownHeight = box.getBoundingClientRect().height;
+      if (!shownHeight) return;
+      // The desktop sizes the window to the card's whole height, up to the work area; only a card taller than its
+      // window scrolls its Details, so the window grows first and nothing scrolls until it cannot.
+      const height = shownHeight + scrolledAwayHeight(box);
+      box.toggleAttribute("data-scrolling", height > window.innerHeight);
+      observeScrollContent(observer, box);
       // The window resizes in one step here, so the card fades its contents in to hide the jump.
       if (!bridge.animatesResize && lastHeight !== undefined && height !== lastHeight) replayFade(box);
       lastHeight = height;
