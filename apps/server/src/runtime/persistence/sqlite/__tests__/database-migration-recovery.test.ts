@@ -43,6 +43,31 @@ describe("database migration recovery", () => {
     for (const entry of entries) NodeFS.writeFileSync(NodePath.join(migrationsDirectory, `${entry.tag}.sql`), entry.sql);
   }
 
+  it("preserves the disk-full refusal when removing the rolled-back backup fails", () => {
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = migrationsDirectory;
+    const earlier = { tag: "0000_records", when: 1, sql: "CREATE TABLE records (body TEXT);\n--> statement-breakpoint\nINSERT INTO records VALUES ('preserved');" };
+    writeMigrations([earlier]);
+    openDatabase({ dbPath: databasePath }).close(true);
+    writeMigrations([earlier, { tag: "0001_growth", when: 2, sql: "CREATE TABLE added (body BLOB);\n--> statement-breakpoint\nINSERT INTO added VALUES (zeroblob(1048576));" }]);
+
+    expect(() => openDatabase({ dbPath: databasePath, maxPageCount: 20, onWork: (work) => {
+      if (work.kind !== "working" || work.stage !== "applying" || work.done !== 0) return;
+      const backup = NodeFS.readdirSync(directory).find((name) => name.startsWith("mcode.db.bak-"));
+      if (!backup) throw new Error("Expected a migration backup");
+      const backupPath = NodePath.join(directory, backup);
+      NodeFS.rmSync(backupPath);
+      NodeFS.mkdirSync(backupPath);
+      NodeFS.writeFileSync(NodePath.join(backupPath, "locked"), "cannot remove as a file");
+    } })).toThrow(
+      expect.objectContaining({ refusal: expect.objectContaining({ kind: "disk-full", databasePath }) }),
+    );
+    vi.restoreAllMocks();
+    const survivor = new Database(databasePath, { readonly: true });
+    expect(survivor.query("SELECT body FROM records").all()).toEqual([{ body: "preserved" }]);
+    expect(survivor.query("SELECT name FROM sqlite_master WHERE name = 'added'").get()).toBeNull();
+    survivor.close(true);
+  });
+
   it.each(["preflight", "copy", "migration", "dev-file"])("refuses %s exhaustion without changing data, then succeeds with space", (stage) => {
     const earlier = { tag: "0000_records", when: 1, sql: "CREATE TABLE records (body TEXT);\n--> statement-breakpoint\nINSERT INTO records VALUES ('preserved');" };
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = migrationsDirectory;

@@ -290,7 +290,13 @@ function writeTransactionFailure(error: unknown, progress: WriteTransactionProgr
   if (!progress.began) return busyRefusalFor(error, databasePath) ?? error;
   const diskFull = diskFullRefusalFor(error, databasePath);
   if (diskFull && rolledBack) {
-    if (progress.backupPath) NodeFS.rmSync(progress.backupPath);
+    if (progress.backupPath) {
+      try {
+        NodeFS.rmSync(progress.backupPath, { force: true });
+      } catch (cleanupError) {
+        logger.warn("Could not remove rolled-back migration backup", { backupPath: progress.backupPath, error: rootCauseMessage(cleanupError) });
+      }
+    }
     return diskFull;
   }
   if (!progress.migrating) return error;
