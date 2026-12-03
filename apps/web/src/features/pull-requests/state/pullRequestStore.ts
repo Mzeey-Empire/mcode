@@ -23,6 +23,15 @@ interface PullRequestPageCacheEntry {
   staleAt: string;
 }
 
+/**
+ * Who the GitHub token belongs to. `loading` is only the time before the first answer, so a failed lookup
+ * is `error` with its reason instead of looking like a lookup that never finishes.
+ */
+export type PullRequestViewerState =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly viewer: PullRequestActor }
+  | { readonly status: "error"; readonly error: PullRequestError };
+
 /** Public state and actions for the normalized pull request inbox. */
 export interface PullRequestStoreState {
   entities: Record<string, PullRequestSummary>;
@@ -45,7 +54,7 @@ export interface PullRequestStoreState {
   status: PullRequestInboxStatus;
   error: PullRequestError | null;
   capabilities: PullRequestCapabilities | null;
-  viewer: PullRequestActor | null;
+  viewer: PullRequestViewerState;
   limitations: PullRequestCapabilityLimitation[];
   activeCapabilitiesOperationId: string | null;
   activeListOperationId: string | null;
@@ -106,7 +115,7 @@ const dataInitialState = {
   status: "idle" as PullRequestInboxStatus,
   error: null as PullRequestError | null,
   capabilities: null as PullRequestCapabilities | null,
-  viewer: null as PullRequestActor | null,
+  viewer: { status: "loading" } as PullRequestViewerState,
   limitations: [] as PullRequestCapabilityLimitation[],
   activeCapabilitiesOperationId: null as string | null,
   activeListOperationId: null as string | null,
@@ -138,6 +147,16 @@ export function isPullRequestSnapshotStale(
 function createOperationId(kind: "cap" | "list"): string {
   operationSequence += 1;
   return `pr-${kind}-${Date.now().toString(36)}-${operationSequence.toString(36)}`;
+}
+
+const LOADING_VIEWER: PullRequestViewerState = { status: "loading" };
+
+/** A failed refresh keeps the viewer already known: only a viewer never learned becomes an error. */
+function viewerAfterFailure(
+  current: PullRequestViewerState,
+  error: PullRequestError,
+): PullRequestViewerState {
+  return current.status === "ready" ? current : { status: "error", error };
 }
 
 function deniedCapabilitiesForError(
@@ -398,7 +417,11 @@ export const usePullRequestStore = create<PullRequestStoreState>(
       const transport = transportOverride ?? getPullRequestTransport();
       const previousOperationId = get().activeCapabilitiesOperationId;
       const operationId = createOperationId("cap");
-      set({ activeCapabilitiesOperationId: operationId });
+      // A retry after a failed lookup shows loading again; a known viewer stays through a refresh.
+      set((state) => ({
+        activeCapabilitiesOperationId: operationId,
+        viewer: state.viewer.status === "ready" ? state.viewer : LOADING_VIEWER,
+      }));
       await cancelOperation(previousOperationId, transport);
       if (get().activeCapabilitiesOperationId !== operationId) return false;
       try {
@@ -410,17 +433,18 @@ export const usePullRequestStore = create<PullRequestStoreState>(
         if (result.ok) {
           set({
             capabilities: result.capabilities,
-            viewer: result.viewer,
+            viewer: { status: "ready", viewer: result.viewer },
             activeCapabilitiesOperationId: null,
           });
           return true;
         } else {
-          set({
+          set((state) => ({
             activeCapabilitiesOperationId: null,
             capabilities: deniedCapabilitiesForError(result.error),
+            viewer: viewerAfterFailure(state.viewer, result.error),
             error: result.error,
             status: "error",
-          });
+          }));
           return false;
         }
       } catch (error) {
@@ -432,12 +456,13 @@ export const usePullRequestStore = create<PullRequestStoreState>(
               ? error.message.slice(0, 512)
               : "Capability read failed",
         };
-        set({
+        set((state) => ({
           activeCapabilitiesOperationId: null,
           capabilities: deniedCapabilitiesForError(pullRequestError),
+          viewer: viewerAfterFailure(state.viewer, pullRequestError),
           status: "error",
           error: pullRequestError,
-        });
+        }));
         return false;
       }
     },

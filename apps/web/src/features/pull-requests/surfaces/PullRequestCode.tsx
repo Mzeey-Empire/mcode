@@ -2,6 +2,7 @@ import type {
   PullRequestBoundedDataMarker,
   PullRequestCommit,
   PullRequestDetail,
+  PullRequestError,
   PullRequestFile,
   PullRequestIdentity,
   PullRequestReviewThread,
@@ -14,6 +15,7 @@ import {
   useRef,
   useState,
   type Dispatch,
+  type ReactNode,
   type SetStateAction,
 } from "react";
 import { ExternalLink, PanelLeft } from "lucide-react";
@@ -30,13 +32,22 @@ import {
 } from "@/features/pull-requests/state/pullRequestCodeStore";
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import {
+  PULL_REQUEST_COMMITS_MAX_LOADED,
+  pullRequestCommitsScopeKey,
   usePullRequestCommitsStore,
+  type PullRequestComparisonChoice,
   type PullRequestSinceReviewBaseline,
+  type PullRequestSinceReviewState,
 } from "@/features/pull-requests/state/pullRequestCommitsStore";
+import {
+  resolvePullRequestComparison,
+  type CommitListView,
+  type PullRequestComparisonResolution,
+} from "@/features/pull-requests/lib/pull-request-comparison";
 import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestFileTreeStore } from "@/features/pull-requests/state/pullRequestFileTreeStore";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { usePullRequestStore, type PullRequestViewerState } from "@/features/pull-requests/state/pullRequestStore";
 import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
@@ -249,6 +260,8 @@ interface PullRequestCodeBarProps {
   selectedCommit: PullRequestCommit | null;
   /** The reviewed baseline while Since your last review is on screen. */
   sinceReview: PullRequestSinceReviewBaseline | null;
+  /** Since your last review is the picked comparison, whether or not its baseline has arrived. */
+  sinceReviewPicked: boolean;
   headOid: string;
   viewedCount: number;
   totalFiles: number;
@@ -290,6 +303,7 @@ function PullRequestCodeBar({
   selectedOid,
   selectedCommit,
   sinceReview,
+  sinceReviewPicked,
   headOid,
   viewedCount,
   totalFiles,
@@ -315,7 +329,7 @@ function PullRequestCodeBar({
       </Button>
       <PullRequestCommitPicker
         selectedOid={selectedOid}
-        sinceReviewSelected={sinceReview !== null}
+        sinceReviewSelected={sinceReviewPicked}
         onSelect={onSelectCommit}
         onSelectSinceReview={onSelectSinceReview}
       />
@@ -362,6 +376,97 @@ function PullRequestFilesErrorNotice({
       >
         Retry
       </Button>
+    </div>
+  );
+}
+
+/** A read the Code tab cannot go on without failed. The reason and a way to run it again take the diff's place. */
+function PullRequestCodeFailure({
+  title,
+  error,
+  onRetry,
+}: {
+  title: string;
+  error: PullRequestError;
+  onRetry: () => void;
+}) {
+  return (
+    <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-page px-6 text-center text-xs text-muted">
+      <ErrorIcon size={14} aria-hidden className="text-destructive/75" />
+      <p className="font-medium text-ink">{title}</p>
+      <p className="max-w-prose">{error.message}</p>
+      <Button type="button" variant="ghost" size="compact" className="h-7 text-xs" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+/** The picked comparison's base is unknown or its read failed; says which instead of leaving the diff blank. */
+function PullRequestComparisonFailure({
+  resolution,
+}: {
+  resolution: Extract<PullRequestComparisonResolution, { status: "error" }>;
+}) {
+  const commit = resolution.choice.kind === "commit";
+  return (
+    <PullRequestCodeFailure
+      title={commit ? "Could not load the picked commit" : "Could not load the changes since your last review"}
+      error={resolution.error}
+      onRetry={() => {
+        const commits = usePullRequestCommitsStore.getState();
+        void (commit ? commits.loadMore() : commits.loadSinceReview());
+      }}
+    />
+  );
+}
+
+/** The picked commit cannot be shown, so All commits is on screen under this notice, with the way back to it. */
+function PullRequestCommitNotice({
+  message,
+  actionLabel,
+  identityKey,
+}: {
+  message: string;
+  actionLabel: string;
+  identityKey: string;
+}) {
+  return (
+    <div role="status" className="flex min-h-8 shrink-0 items-center gap-2 bg-primary/6 px-3 text-xs text-muted">
+      <ErrorIcon size={13} aria-hidden className="text-primary/75" />
+      <span className="min-w-0 flex-1 text-fade">{message}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        className="h-7 rounded-none text-xs"
+        onClick={() => usePullRequestCommitsStore.getState().select(identityKey, null)}
+      >
+        {actionLabel}
+      </Button>
+    </div>
+  );
+}
+
+/** What takes the diff's place while the picked comparison is not ready, or the diff itself once it is. */
+function comparisonBody(resolution: PullRequestComparisonResolution, layout: ReactNode): ReactNode {
+  if (resolution.status === "error") return <PullRequestComparisonFailure resolution={resolution} />;
+  if (resolution.status === "resolving") return <PullRequestComparisonResolving resolution={resolution} />;
+  return layout;
+}
+
+/** The picked comparison's base is not known yet; nothing of another comparison's diff stays on screen meanwhile. */
+function PullRequestComparisonResolving({
+  resolution,
+}: {
+  resolution: Extract<PullRequestComparisonResolution, { status: "resolving" }>;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center gap-2 bg-page text-xs text-muted">
+      <Spinner size={12} aria-hidden />
+      <span role="status">
+        {resolution.choice.kind === "commit" ? "Loading the picked commit" : "Loading the changes since your last review"}
+      </span>
     </div>
   );
 }
@@ -588,41 +693,74 @@ function usePullRequestCodeReviewContext(
   };
 }
 
-function useSelectedComparison(identityKey: string): {
-  selectedOid: string | null;
-  commit: PullRequestCommit | null;
-  /** The reviewed baseline while Since your last review is picked and GitHub still offers it. */
-  sinceReview: PullRequestSinceReviewBaseline | null;
-  /** A comparison was picked and the read that names its base has not arrived. */
-  resolving: boolean;
+const UNLOADED_COMMIT_LIST: CommitListView = { commits: [], complete: false, truncated: false, error: null };
+const UNREAD_SINCE_REVIEW: PullRequestSinceReviewState = { status: "idle" };
+
+/**
+ * The picked comparison, resolved against the commit list and review baseline of this viewer, pull request, and head.
+ * The commits store holds one pull request's lists at a time, so before this view activates its own scope the store
+ * can still hold another pull request's answers. Those are treated as not loaded: reading them would end a saved
+ * comparison here with a stranger's result.
+ *
+ * A picked commit that is not on the pages loaded so far pulls the next page in until it is found, the list is
+ * exhausted, or a page fails, so a commit from page two resolves without the picker being opened.
+ */
+function useSelectedComparison(
+  identityKey: string,
+  scope: { viewerNodeId: string; identity: PullRequestIdentity; headOid: string } | null,
+): {
+  choice: PullRequestComparisonChoice | null;
+  resolution: PullRequestComparisonResolution;
 } {
   const choice = usePullRequestCommitsStore((state) => state.selected[identityKey] ?? null);
+  const scopeKey = scope ? pullRequestCommitsScopeKey(scope) : null;
+  const scoped = usePullRequestCommitsStore((state) => scopeKey !== null && state.scope?.key === scopeKey);
   const commits = usePullRequestCommitsStore((state) => state.commits);
   const complete = usePullRequestCommitsStore((state) => state.complete);
-  const sinceReviewState = usePullRequestCommitsStore((state) => state.sinceReview);
-  const selectedOid = choice?.kind === "commit" ? choice.oid : null;
-  const wantsSinceReview = choice?.kind === "since_review";
-  const commit = useMemo(
-    () => (selectedOid ? (commits.find((item) => item.oid === selectedOid) ?? null) : null),
-    [commits, selectedOid],
-  );
-  const sinceReview = wantsSinceReview && sinceReviewState.status === "ready" ? sinceReviewState.baseline : null;
-  const sinceReviewSettled = sinceReviewState.status === "ready" || sinceReviewState.status === "error";
+  const truncated = usePullRequestCommitsStore((state) => state.truncated);
+  const commitsError = usePullRequestCommitsStore((state) => state.error);
+  const reading = usePullRequestCommitsStore((state) => state.operationId !== null);
+  const hasNextPage = usePullRequestCommitsStore((state) => state.nextCursor !== null);
+  const storedSinceReview = usePullRequestCommitsStore((state) => state.sinceReview);
+  const sinceReview = scoped ? storedSinceReview : UNREAD_SINCE_REVIEW;
+  const resolution = useMemo(() => {
+    const list: CommitListView = scoped
+      ? { commits, complete, truncated, error: commitsError }
+      : UNLOADED_COMMIT_LIST;
+    return resolvePullRequestComparison(choice, list, sinceReview);
+  }, [choice, commits, commitsError, complete, scoped, sinceReview, truncated]);
+  const optionRetired = choice?.kind === "since_review" && sinceReview.status === "none";
   useEffect(() => {
-    // The commit left the pull request (a force-push): fall back to All commits instead of waiting for it forever.
-    if (selectedOid && !commit && complete) usePullRequestCommitsStore.getState().select(identityKey, null);
-  }, [commit, complete, identityKey, selectedOid]);
+    // GitHub answered that nothing is left to review since (a force-push removed the reviewed commit, or the new
+    // head adds nothing): the option is gone. An unanswered read is not that, so it keeps the choice.
+    if (optionRetired) usePullRequestCommitsStore.getState().select(identityKey, null);
+  }, [identityKey, optionRetired]);
+  const needsNextPage = scoped && resolution.status === "resolving" && choice?.kind === "commit" && !reading && hasNextPage;
   useEffect(() => {
-    // A force-push removed the reviewed commit, or a new head has nothing to review since: the option is gone.
-    if (wantsSinceReview && sinceReviewSettled && !sinceReview) {
-      usePullRequestCommitsStore.getState().select(identityKey, null);
-    }
-  }, [identityKey, sinceReview, sinceReviewSettled, wantsSinceReview]);
+    if (needsNextPage) void usePullRequestCommitsStore.getState().loadMore();
+  }, [needsNextPage]);
+  return { choice, resolution };
+}
+
+interface ComparisonView {
+  commit: PullRequestCommit | null;
+  sinceReview: PullRequestSinceReviewBaseline | null;
+  /** The commit the picker names, even while the commit's own read has not settled. */
+  selectedOid: string | null;
+  /** The comparison's base is not known yet, so its snapshot is not asked for. */
+  waiting: boolean;
+}
+
+function comparisonView(
+  choice: PullRequestComparisonChoice | null,
+  resolution: PullRequestComparisonResolution,
+): ComparisonView {
+  const target = resolution.status === "ready" ? resolution.target : null;
   return {
-    selectedOid,
-    commit,
-    sinceReview,
-    resolving: (selectedOid !== null && commit === null) || (wantsSinceReview && sinceReview === null),
+    commit: target?.kind === "commit" ? target.commit : null,
+    sinceReview: target?.kind === "since_review" ? target.baseline : null,
+    selectedOid: choice?.kind === "commit" ? choice.oid : null,
+    waiting: resolution.status === "resolving" || resolution.status === "error",
   };
 }
 
@@ -638,7 +776,8 @@ function usePullRequestCodeReads(
   useEffect(() => {
     if (!viewerNodeId) return;
     usePullRequestCommitsStore.getState().activate({ viewerNodeId, identity, headOid });
-    void usePullRequestCommitsStore.getState().loadMore();
+    // The first page only: a visit with commits already loaded must not fetch one more page of a long list each time.
+    if (usePullRequestCommitsStore.getState().commits.length === 0) void usePullRequestCommitsStore.getState().loadMore();
     void usePullRequestCommitsStore.getState().loadSinceReview();
     usePullRequestViewedStore.getState().activate({ viewerNodeId, identity, headOid });
     void usePullRequestViewedStore.getState().load();
@@ -882,6 +1021,33 @@ function PullRequestCodeLayout({
   );
 }
 
+/** Waits for the GitHub viewer the Code tab's reads are keyed to, or says why it could not be learned. */
+function PullRequestViewerGate({
+  viewer,
+  transport,
+}: {
+  viewer: Exclude<PullRequestViewerState, { status: "ready" }>;
+  transport: PullRequestTransport | undefined;
+}) {
+  switch (viewer.status) {
+    case "loading":
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 bg-page text-xs text-muted">
+          <Spinner size={12} aria-hidden />
+          <span role="status">Loading GitHub viewer context</span>
+        </div>
+      );
+    case "error":
+      return (
+        <PullRequestCodeFailure
+          title="Could not load your GitHub account"
+          error={viewer.error}
+          onRetry={() => void usePullRequestStore.getState().loadCapabilities(transport)}
+        />
+      );
+  }
+}
+
 /** Read-only Code shell for one pull request: All commits, or a single commit's own diff. */
 export function PullRequestCode({
   identity,
@@ -896,9 +1062,8 @@ export function PullRequestCode({
   onRefresh,
   onSendToAgent,
 }: PullRequestCodeProps) {
-  const viewerNodeId = usePullRequestStore(
-    (state) => state.viewer?.providerNodeId ?? null,
-  );
+  const viewer = usePullRequestStore((state) => state.viewer);
+  const viewerNodeId = viewer.status === "ready" ? viewer.viewer.providerNodeId : null;
   const snapshotIdentity = useMemo<PullRequestIdentity>(
     () => ({ ...identity }),
     [identity],
@@ -910,7 +1075,12 @@ export function PullRequestCode({
   );
   const treeVisible = usePullRequestFileTreeStore((state) => state.visible[placement]);
   const viewed = usePullRequestViewedStore((state) => state.viewed);
-  const { selectedOid, commit, sinceReview, resolving } = useSelectedComparison(identityKey);
+  const comparisonScope = useMemo(
+    () => (viewerNodeId ? { viewerNodeId, identity: snapshotIdentity, headOid } : null),
+    [headOid, snapshotIdentity, viewerNodeId],
+  );
+  const { choice, resolution } = useSelectedComparison(identityKey, comparisonScope);
+  const { commit, sinceReview, selectedOid, waiting } = comparisonView(choice, resolution);
   const commentsPaginationStalled = useReviewThreadPagination(
     identityKey,
     baseOid,
@@ -949,7 +1119,7 @@ export function PullRequestCode({
     headOid: comparisonHeadOid,
     commitOid,
     sinceReview: sinceReview !== null,
-    waiting: resolving,
+    waiting,
     code,
     transport,
   });
@@ -971,14 +1141,7 @@ export function PullRequestCode({
     [narrowedComparison, reviewThreads],
   );
 
-  if (!viewerNodeId) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 bg-page text-xs text-muted">
-        <Spinner size={12} aria-hidden />
-        <span role="status">Loading GitHub viewer context</span>
-      </div>
-    );
-  }
+  if (viewer.status !== "ready") return <PullRequestViewerGate viewer={viewer} transport={transport} />;
 
   const filesLane = code.filesLane;
   const { totalFiles, viewedCount } = viewedProgress(
@@ -987,6 +1150,39 @@ export function PullRequestCode({
     detail.changedFiles,
     code.files,
     viewed,
+  );
+
+  const layout = (
+    <PullRequestCodeLayout
+      placement={placement}
+      treeVisible={treeVisible}
+      code={code}
+      activePath={view.activePath}
+      viewed={viewed}
+      threadCounts={threadCounts}
+      onSelectFile={selectFile}
+      onLoadRemainingFiles={loadRemainingFiles}
+      transport={transport}
+      diffBody={{
+        code,
+        activePath: view.activePath,
+        snapshotIdentity,
+        identityKey,
+        baseOid: comparisonBaseOid,
+        headOid: comparisonHeadOid,
+        commitOid,
+        sinceReview: sinceReview !== null,
+        reviewThreads,
+        commentsComplete,
+        commentsBounded: comments.boundedData,
+        isNarrow,
+        transport,
+        // A commit's or a range's own diff has no threads or drafts, so nothing is left orphaned.
+        hasOrphanContext: hasOrphanContext && !narrowedComparison,
+        target,
+        onTargetSettled,
+      }}
+    />
   );
 
   return (
@@ -1002,6 +1198,7 @@ export function PullRequestCode({
           selectedOid={selectedOid}
           selectedCommit={commit}
           sinceReview={sinceReview}
+          sinceReviewPicked={choice?.kind === "since_review"}
           headOid={headOid}
           viewedCount={viewedCount}
           totalFiles={totalFiles}
@@ -1011,37 +1208,22 @@ export function PullRequestCode({
         <PullRequestFilesErrorNotice error={filesLane?.error ?? null} transport={transport} />
         <PullRequestCommentsPaginationNotice stalled={commentsPaginationStalled} />
         <SinceReviewLimitNotice baseline={sinceReview} headOid={headOid} pullRequestUrl={detail.url} />
+        {resolution.status === "missing" ? (
+          <PullRequestCommitNotice
+            message={`Commit ${shortOid(resolution.oid)} is no longer in this pull request. Showing all commits.`}
+            actionLabel="Dismiss"
+            identityKey={identityKey}
+          />
+        ) : null}
+        {resolution.status === "unlisted" ? (
+          <PullRequestCommitNotice
+            message={`Commit ${shortOid(resolution.oid)} was not found among the ${PULL_REQUEST_COMMITS_MAX_LOADED} loaded commits, so it cannot be opened. Showing all commits.`}
+            actionLabel="Show all commits"
+            identityKey={identityKey}
+          />
+        ) : null}
 
-        <PullRequestCodeLayout
-          placement={placement}
-          treeVisible={treeVisible}
-          code={code}
-          activePath={view.activePath}
-          viewed={viewed}
-          threadCounts={threadCounts}
-          onSelectFile={selectFile}
-          onLoadRemainingFiles={loadRemainingFiles}
-          transport={transport}
-          diffBody={{
-            code,
-            activePath: view.activePath,
-            snapshotIdentity,
-            identityKey,
-            baseOid: comparisonBaseOid,
-            headOid: comparisonHeadOid,
-            commitOid,
-            sinceReview: sinceReview !== null,
-            reviewThreads,
-            commentsComplete,
-            commentsBounded: comments.boundedData,
-            isNarrow,
-            transport,
-            // A commit's or a range's own diff has no threads or drafts, so nothing is left orphaned.
-            hasOrphanContext: hasOrphanContext && !narrowedComparison,
-            target,
-            onTargetSettled,
-          }}
-        />
+        {comparisonBody(resolution, layout)}
       </section>
     </PullRequestCodeThreadProvider>
   );

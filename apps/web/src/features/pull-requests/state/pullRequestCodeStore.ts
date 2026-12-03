@@ -82,21 +82,37 @@ export interface PullRequestCodeEntry {
 /** Successful immutable patch result retained by the web LRU. */
 export type PullRequestPatchSuccess = Extract<PullRequestPatchResult, { ok: true }>;
 
-/** Independent read and memory-accounting lane for one immutable file patch. */
-export interface PullRequestPatchLaneState {
+/** What every patch lane records about its file, whatever state the read is in. */
+interface PullRequestPatchLaneIdentity {
   patchKey: string;
   snapshotKey: string;
   locator: string;
   path: string;
   blobOid: string;
-  status: PullRequestCodeLaneStatus;
-  operationId: string | null;
   generation: number;
-  error: PullRequestError | null;
-  result: PullRequestPatchSuccess | null;
-  rawBytes: number;
   lastAccessedAt: number;
 }
+
+/**
+ * Independent read and memory-accounting lane for one immutable file patch. Each state carries only what is true
+ * in it. A file with no lane at all has never been asked for.
+ * - `idle`: a read was cancelled with the snapshot before it landed, so nothing is held.
+ * - `loading`: the read named by `operationId` is on its way.
+ * - `ready`: the patch is held, and `rawBytes` is what it counts against the memory limit.
+ * - `error`: the read failed, and the lane keeps why.
+ * - `evicted`: the memory limit dropped a patch that was held, so the file can load it again.
+ */
+export type PullRequestPatchLaneState = PullRequestPatchLaneIdentity &
+  (
+    | { status: "idle" }
+    | { status: "loading"; operationId: string }
+    | { status: "ready"; result: PullRequestPatchSuccess; rawBytes: number }
+    | { status: "error"; error: PullRequestError }
+    | { status: "evicted" }
+  );
+
+type LoadingPatchLane = Extract<PullRequestPatchLaneState, { status: "loading" }>;
+type ReadyPatchLane = Extract<PullRequestPatchLaneState, { status: "ready" }>;
 
 /** Input used to activate one immutable pull request Code snapshot. */
 export interface ActivatePullRequestCodeSnapshotInput {
@@ -329,7 +345,7 @@ function activeOperationIds(
   if (!entry) return [];
   const ids = entry.filesLane.operationId ? [entry.filesLane.operationId] : [];
   for (const patch of Object.values(patches)) {
-    if (patch.snapshotKey === entry.snapshotKey && patch.operationId) {
+    if (patch.snapshotKey === entry.snapshotKey && patch.status === "loading") {
       ids.push(patch.operationId);
     }
   }
@@ -360,13 +376,8 @@ function clearSnapshotOperations(
 } {
   const nextPatches = { ...patches };
   for (const [patchKey, patch] of Object.entries(nextPatches)) {
-    if (patch.snapshotKey !== entry.snapshotKey || !patch.operationId) continue;
-    nextPatches[patchKey] = {
-      ...patch,
-      status: patch.result ? "ready" : "idle",
-      operationId: null,
-      generation: patch.generation + 1,
-    };
+    if (patch.snapshotKey !== entry.snapshotKey || patch.status !== "loading") continue;
+    nextPatches[patchKey] = { ...patchIdentity(patch), status: "idle", generation: patch.generation + 1 };
   }
   return {
     entry: {
@@ -413,7 +424,7 @@ function patchCacheBytes(
   patches: Record<string, PullRequestPatchLaneState>,
 ): number {
   return Object.values(patches).reduce(
-    (total, patch) => total + patchRetainedBytes(patch.rawBytes),
+    (total, patch) => (patch.status === "ready" ? total + patchRetainedBytes(patch.rawBytes) : total),
     0,
   );
 }
@@ -425,13 +436,11 @@ function evictPatchLru(
   const next = { ...patches };
   while (patchCacheBytes(next) > PULL_REQUEST_CODE_CACHE_MAX_BYTES) {
     const oldest = Object.values(next)
-      .filter(
-        (patch) =>
-          patch.patchKey !== protectedKey && patch.operationId === null,
-      )
+      .filter((patch): patch is ReadyPatchLane => patch.status === "ready" && patch.patchKey !== protectedKey)
       .sort((left, right) => left.lastAccessedAt - right.lastAccessedAt)[0];
     if (!oldest) break;
-    delete next[oldest.patchKey];
+    // The lane stays, as evicted, so the file can say its patch was dropped and offer to load it again.
+    next[oldest.patchKey] = { ...patchIdentity(oldest), status: "evicted" };
   }
   return next;
 }
@@ -525,32 +534,18 @@ function patchLaneKey(entry: PullRequestCodeEntry, file: PullRequestFile): strin
   );
 }
 
-type RetainedPatchFields = Pick<PullRequestPatchLaneState, "result" | "rawBytes">;
-
-const EMPTY_RETAINED_PATCH_FIELDS: RetainedPatchFields = {
-  result: null,
-  rawBytes: 0,
-};
-
-function retainedPatchFields(
-  current: PullRequestPatchLaneState | undefined,
-): RetainedPatchFields {
-  if (!current) return EMPTY_RETAINED_PATCH_FIELDS;
-  return {
-    result: current.result,
-    rawBytes: current.rawBytes,
-  };
+function patchIdentity(lane: PullRequestPatchLaneIdentity): PullRequestPatchLaneIdentity {
+  const { patchKey, snapshotKey, locator, path, blobOid, generation, lastAccessedAt } = lane;
+  return { patchKey, snapshotKey, locator, path, blobOid, generation, lastAccessedAt };
 }
 
-function patchLaneState(
+function loadingPatchLane(
   patchKey: string,
   snapshotKey: string,
   file: PullRequestFile,
-  current: PullRequestPatchLaneState | undefined,
   operationId: string,
   generation: number,
-): PullRequestPatchLaneState {
-  const retained = retainedPatchFields(current);
+): LoadingPatchLane {
   return {
     patchKey,
     snapshotKey,
@@ -560,8 +555,6 @@ function patchLaneState(
     status: "loading",
     operationId,
     generation,
-    error: null,
-    ...retained,
     lastAccessedAt: nextAccess(),
   };
 }
@@ -573,10 +566,10 @@ function beginPatchLane(file: PullRequestFile): StartedPatchLane | null {
   const { snapshotKey, entry } = active;
   const patchKey = patchLaneKey(entry, file);
   const current = state.patches[patchKey];
-  if (current?.status === "ready" || current?.operationId) return null;
+  if (current?.status === "ready" || current?.status === "loading") return null;
   const operationId = nextOperationId("patch");
   const generation = (current?.generation ?? 0) + 1;
-  const lane = patchLaneState(patchKey, snapshotKey, file, current, operationId, generation);
+  const lane = loadingPatchLane(patchKey, snapshotKey, file, operationId, generation);
   usePullRequestCodeStore.setState({
     patches: { ...state.patches, [patchKey]: lane },
     patchPresentationRevision: state.patchPresentationRevision + 1,
@@ -590,10 +583,10 @@ function beginPatchLane(file: PullRequestFile): StartedPatchLane | null {
   };
 }
 
-function ownedPatchLane(started: StartedPatchLane): PullRequestPatchLaneState | null {
+function ownedPatchLane(started: StartedPatchLane): LoadingPatchLane | null {
   const lane = usePullRequestCodeStore.getState().patches[started.patchKey];
   if (
-    !lane ||
+    lane?.status !== "loading" ||
     lane.operationId !== started.operationId ||
     lane.generation !== started.generation
   ) {
@@ -609,12 +602,7 @@ function failPatchLane(started: StartedPatchLane, error: PullRequestError): void
   usePullRequestCodeStore.setState({
     patches: {
       ...state.patches,
-      [started.patchKey]: {
-        ...lane,
-        status: "error",
-        operationId: null,
-        error,
-      },
+      [started.patchKey]: { ...patchIdentity(lane), status: "error", error },
     },
     patchPresentationRevision: state.patchPresentationRevision + 1,
   });
@@ -889,7 +877,7 @@ function existingPatchPromise(file: PullRequestFile): Promise<void> | null {
     usePullRequestCodeStore.getState().touchPatch(patchKey);
     return Promise.resolve();
   }
-  return existing?.operationId ? (patchPromises.get(patchKey) ?? Promise.resolve()) : null;
+  return existing?.status === "loading" ? (patchPromises.get(patchKey) ?? Promise.resolve()) : null;
 }
 
 function requestPatch(
@@ -920,11 +908,9 @@ function completePatchLane(started: StartedPatchLane, result: PullRequestPatchSu
   const latest = usePullRequestCodeStore.getState();
   const lane = ownedPatchLane(started);
   if (!lane) return;
-  const completed: PullRequestPatchLaneState = {
-    ...lane,
+  const completed: ReadyPatchLane = {
+    ...patchIdentity(lane),
     status: "ready",
-    operationId: null,
-    error: null,
     result: boundedResult,
     rawBytes,
     lastAccessedAt: nextAccess(),

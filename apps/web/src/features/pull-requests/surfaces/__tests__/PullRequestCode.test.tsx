@@ -1,5 +1,6 @@
-import type { PullRequestFile, PullRequestDetail, PullRequestFilesResult, PullRequestGetResult, PullRequestIdentity,PullRequestReviewThread } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesResult, PullRequestFile, PullRequestDetail, PullRequestFilesResult, PullRequestGetResult, PullRequestIdentity,PullRequestReviewThread } from "@mcode/contracts/pull-requests";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getPullRequestDetailKey,
@@ -201,10 +202,13 @@ describe("PullRequestCode", () => {
     usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestStore.setState({
       viewer: {
-        providerNodeId: "VIEWER_1",
-        login: "reviewer",
-        avatarUrl: null,
-        profileUrl: null,
+        status: "ready",
+        viewer: {
+          providerNodeId: "VIEWER_1",
+          login: "reviewer",
+          avatarUrl: null,
+          profileUrl: null,
+        },
       },
     });
   });
@@ -355,5 +359,43 @@ describe("PullRequestCode", () => {
     expect(screen.getAllByRole("status").map((region) => region.textContent)).toContain(
       "No changed files match this view.",
     );
+  });
+  describe("when the GitHub viewer lookup fails", () => {
+    const allowed = { allowed: true } as const;
+    const viewerFound: PullRequestCapabilitiesResult = {
+      ok: true,
+      viewer: { providerNodeId: "VIEWER_2", login: "reviewer", avatarUrl: null, profileUrl: null },
+      capabilities: {
+        read: allowed,
+        teamRequests: allowed,
+        comment: allowed,
+        review: allowed,
+        readiness: allowed,
+        close: allowed,
+        merge: allowed,
+        reviewWorktree: allowed,
+      },
+      fetchedAt: FRESHNESS.fetchedAt,
+      staleAt: "2099-07-11T12:00:30.000Z",
+    };
+
+    it("says why instead of loading forever, and loads Code once Retry finds the viewer", async () => {
+      usePullRequestStore.getState().reset();
+      const getCapabilities = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: { code: "unauthenticated", message: "GitHub token expired" } })
+        .mockResolvedValueOnce(viewerFound);
+      renderCode(fakeTransport({ getCapabilities }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("GitHub token expired");
+      expect(screen.queryByText("Loading GitHub viewer context")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("code-viewport-seam")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByTestId("code-viewport-seam")).toBeVisible();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(getCapabilities).toHaveBeenCalledTimes(2);
+    });
   });
 });
