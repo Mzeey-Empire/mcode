@@ -436,12 +436,14 @@ describe("Updated to pill", () => {
     expect(await pill()).toBeInTheDocument();
   });
 
-  it("stays through a background check", async () => {
+  it("keeps the pill and its open card through a background check", async () => {
     launchedAfter("0.13.0");
     render(<UpdateButton />);
-    await pill();
+    await userEvent.hover(await pill());
+    await screen.findByTestId("release-notes-card");
     showStatus({ state: "checking" });
     expect(screen.getByRole("button", { name: "Updated to v0.14.0" })).toBeInTheDocument();
+    expect(screen.getByTestId("release-notes-card")).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Checking for updates" })).toBeNull();
   });
 });
