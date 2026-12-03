@@ -15,7 +15,7 @@ import {
 import "./pull-request-detail.css";
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { Button } from "@/components/ui/button";
 import { MessageSquare } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -57,9 +57,8 @@ import { githubPullRequestUrl, PullRequestUnavailable } from "./PullRequestUnava
 import { PullRequestStaleStrip } from "./PullRequestStaleStrip";
 import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
 import { usePullRequestSendToAgent, type SendCommentToAgent } from "./usePullRequestSendToAgent";
-import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
+import { PullRequestSummary, useStartReply, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
-import { useStartReply } from "./PullRequestSummary";
 import {
   PullRequestForkDialog,
   type PullRequestForkMode,
@@ -279,6 +278,8 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
 
 PullRequestSummaryPanel.displayName = "PullRequestSummaryPanel";
 
+type TimelineIssueComment = Extract<PullRequestTimelineItem, { kind: "issue_comment" }>;
+
 interface PullRequestTimelinePanelProps {
   identityKey: string;
   detail: PullRequestDetail;
@@ -296,7 +297,10 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
   scrollToEnd,
 }: PullRequestTimelinePanelProps) {
   const startReply = useStartReply(identityKey, detail.identity);
-  const replyToTimelineComment = useCallback((item: Extract<import("@mcode/contracts/pull-requests").PullRequestTimelineItem, { kind: "issue_comment" }>) => startReply({ author: item.actor }), [startReply]);
+  const replyToTimelineComment = useCallback(
+    (item: TimelineIssueComment) => startReply({ author: item.actor }),
+    [startReply],
+  );
   const canReply = usePullRequestStore((state) => state.capabilities?.comment?.allowed === true);
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestTimelineResources(identityKey)),
