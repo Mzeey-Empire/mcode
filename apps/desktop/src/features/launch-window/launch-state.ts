@@ -1,9 +1,9 @@
-import type { DatabaseUpdateStage, LaunchState, StartupWork } from "@mcode/contracts/launch";
+import type { DatabaseUpdateStage, LaunchFailure, LaunchState, StartupWork } from "@mcode/contracts/launch";
 
 /** The desktop's current launch and its renderer state. */
 export type LaunchMachine = { startupId: string | null; state: LaunchState };
 /** Inputs from the server process and its authenticated connection. */
-export type LaunchEvent = { type: "spawned"; startupId: string } | { type: "work"; startupId: string; work: StartupWork } | { type: "ready" };
+export type LaunchEvent = { type: "spawned"; startupId: string } | { type: "work"; startupId: string; work: StartupWork } | { type: "ready" } | { type: "failed"; failure: LaunchFailure };
 const stageOrder: Record<DatabaseUpdateStage, number> = { saving: 0, applying: 1, checking: 2 };
 
 function wouldRegress(previous: LaunchState, work: Extract<StartupWork, { kind: "working" }>): boolean {
@@ -13,6 +13,8 @@ function wouldRegress(previous: LaunchState, work: Extract<StartupWork, { kind: 
 /** Ignore stale reports and keep progress monotonic until a new process starts. The total follows the server, which lowers it when a repair records migrations as applied. */
 export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): LaunchMachine {
   if (event.type === "spawned") return { startupId: event.startupId, state: { kind: "starting" } };
+  if (machine.state.kind === "failed") return machine;
+  if (event.type === "failed") return { ...machine, state: { kind: "failed", failure: event.failure } };
   if (event.type === "work" && event.startupId !== machine.startupId) return machine;
   if (machine.state.kind === "ready") return machine;
   if (event.type === "ready" || event.work.kind !== "working") return { ...machine, state: { kind: "ready" } };

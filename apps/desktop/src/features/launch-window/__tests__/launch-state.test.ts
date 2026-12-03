@@ -3,6 +3,14 @@ import { reduceLaunch, type LaunchMachine } from "../launch-state.js";
 
 describe("launch progress", () => {
   const start: LaunchMachine = { startupId: "a", state: { kind: "starting" } };
+  it("keeps failure through late progress and ready, until another spawn", () => {
+    const failed = reduceLaunch(start, { type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(failed.state).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(reduceLaunch(failed, { type: "ready" })).toEqual(failed);
+    for (const kind of ["no-work", "done"] as const) expect(reduceLaunch(failed, { type: "work", startupId: "a", work: { kind } })).toEqual(failed);
+    expect(reduceLaunch(failed, { type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 1, total: 3 } })).toEqual(failed);
+    expect(reduceLaunch(failed, { type: "spawned", startupId: "b" })).toEqual({ startupId: "b", state: { kind: "starting" } });
+  });
   it("drops stale IDs and backward stages and counts", () => {
     let machine = reduceLaunch(start, { type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 2, total: 5 } });
     const expected = { startupId: "a", state: { kind: "updating", stage: "applying", done: 2, total: 5 } };

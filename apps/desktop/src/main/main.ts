@@ -19,6 +19,7 @@ import {
   shell,
 } from "electron";
 import { autoUpdater } from "electron-updater";
+import type { LaunchFailure } from "@mcode/contracts/launch";
 import { LaunchController } from "../features/launch-window/launch-controller.js";
 import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
 import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
@@ -36,7 +37,6 @@ import {
 } from "../features/open-in/index.js";
 import { ServerRuntime } from "../features/server-runtime/index.js";
 import { ServerStartupRefusedError } from "../features/server-runtime/process/startup-failure.js";
-import { showStartupRefusalDialog } from "../features/server-runtime/startup-refusal-dialog.js";
 import { createLaunchRecord } from "../features/launch-record/launch-record.js";
 import { classifyLaunchBoot } from "../features/launch-record/boot-history.js";
 import {
@@ -604,9 +604,16 @@ app.setAboutPanelOptions({ applicationName: displayName });
 // Windows the Task Manager name comes from the exe VERSIONINFO, not this.
 process.title = displayName.replace(/^Mcode/, "Mcode Desktop");
 
+function startupFailure(error: unknown): LaunchFailure {
+  if (error instanceof ServerStartupRefusedError) return { kind: "refused", refusal: error.refusal };
+  return { kind: "unexpected", message: error instanceof Error ? error.message : String(error) };
+}
+
 app.whenReady().then(async () => {
   launchRecord.mark("whenReady");
   let recreateWindowOnActivate: (() => void) | undefined;
+  let launchController: LaunchController | undefined;
+  let serverReady = false;
   try {
     console.log(
       `[perf] V8 snapshot: ${globalThis.__v8Snapshot ? "loaded" : "not available"}`,
@@ -655,6 +662,7 @@ app.whenReady().then(async () => {
       classification: launchClassification,
       createMain: (show) => { windows.createWindow({ show }); launchRecord.mark("windowCreated"); },
       revealMain: () => windows.getMainWindow()?.show(),
+      hideMain: () => windows.getMainWindow()?.hide(),
       writeVersion: () => writeLaunchVersion(userData, app.getVersion()),
       showCard: () => {
         card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.getState().kind === "ready" });
@@ -662,16 +670,19 @@ app.whenReady().then(async () => {
       closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
       publish: (state) => { if (card && !card.isDestroyed()) card.webContents.send("launch:state", state); },
     });
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height); }, quit: () => app.quit() });
+    launchController = controller;
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
     const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked
     recreateWindowOnActivate = () => {
-      if (launchClassification !== "updated" || controller.getState().kind === "ready") windows.recreateWindowIfNeeded();
+      const state = controller.getState();
+      if (state.kind !== "failed" && (launchClassification !== "updated" || state.kind === "ready")) windows.recreateWindowIfNeeded();
     };
     app.on("activate", recreateWindowOnActivate);
 
     const port = await serverRuntime.connectWindow();
+    serverReady = true;
     controller.dispatch({ type: "ready" });
     stopObservingStartup();
     console.log(`Server started on port ${port}`);
@@ -698,19 +709,16 @@ app.whenReady().then(async () => {
 
   } catch (error) {
     launchRecord.failed();
-    // A window opened from the Dock behind the failure dialog would wait for a server that never connects.
-    if (recreateWindowOnActivate) app.off("activate", recreateWindowOnActivate);
-    if (error instanceof ServerStartupRefusedError) {
-      console.error("Server refused to start", error.refusal);
-      await showStartupRefusalDialog(error.refusal, { dialog, shell, clipboard, dataDir: getMcodeDir() });
-      app.quit();
+    console.error("Failed to start desktop app", error);
+    if (!serverReady && launchController) {
+      launchController.dispatch({ type: "failed", failure: startupFailure(error) });
       return;
     }
+    if (recreateWindowOnActivate) app.off("activate", recreateWindowOnActivate);
     const detail =
       error instanceof Error
         ? `${error.message}\n\n${error.stack ?? ""}`
         : String(error);
-    console.error("Failed to start desktop app", error);
     dialog.showErrorBox("Mcode failed to start", detail);
     app.quit();
   }
