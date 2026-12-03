@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { formatRelative } from "@/lib/format-relative";
+import { formatRelativeCompact } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import {
   getPullRequestMutationIdentityKey,
@@ -340,7 +340,7 @@ function IssueCommentRow({
       <header className="flex min-h-8 items-center gap-2 pb-3 text-xs text-muted">
         <ConversationAuthor author={item.author} />
         <time dateTime={item.createdAt} className="font-mono tabular-nums">
-          {formatRelative(item.createdAt)}
+          {formatRelativeCompact(item.createdAt)}
         </time>
       </header>
       <div>
