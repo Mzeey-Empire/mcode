@@ -445,7 +445,7 @@ describe("pull request saved copies across a restart", () => {
       live.answer(detailAt("Live title", NEW_HEAD));
       await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
       expect(entry().lanes.checks.status).toBe("refreshing");
-      return { answerSecondChecksRead };
+      return { answerSecondChecksRead, github };
     }
 
     function storedCopy() {
@@ -473,6 +473,47 @@ describe("pull request saved copies across a restart", () => {
       answerSecondChecksRead(unavailable as unknown as PullRequestGetResult);
       await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("error"));
       expect(checkNames()).toEqual(["build-for-old-head"]);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedCopy()?.detail.title).toBe("Live title"));
+      expect(storedCopy()?.checks).toBeNull();
+    });
+
+    it("leaves the old head's checks out of the copy when the last surface closes before the new head's checks read lands", async () => {
+      const { github } = await landNewHeadWithCheckedOldHead();
+
+      // Closing the only surface cancels the running re-read, which settles the lane as "ready" with the old head's data.
+      usePullRequestDetailStore.getState().close("screen", github);
+      expect(entry().lanes.checks.status).toBe("ready");
+      expect(checkNames()).toEqual(["build-for-old-head"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedCopy()?.detail.title).toBe("Live title"));
+      expect(storedCopy()?.checks).toBeNull();
+    });
+
+    it("saves checks read for the head the detail names", async () => {
+      const github = githubAnswering(() => detailAt("Live title", NEW_HEAD));
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+      await usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedCopy()?.checks?.items.map((item) => item.name)).toEqual(["live-build"]));
+    });
+
+    it("leaves out checks whose read started before any detail named a head", async () => {
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      const detailRead = usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+      await usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await detailRead;
 
       await vi.advanceTimersByTimeAsync(1_000);
 
