@@ -141,7 +141,7 @@ export function parseGithubCommitsPage(
   const items: PullRequestCommit[] = [];
   for (const node of parsed.data.commits.nodes) {
     const parent = node.commit.parents.nodes.at(0);
-    // A pull request commit always has a parent; a parentless one cannot be compared, so it is left out.
+// A root commit has no parent to compare against, so it is left out.
     if (!parent) continue;
     items.push({
       oid: node.commit.oid,

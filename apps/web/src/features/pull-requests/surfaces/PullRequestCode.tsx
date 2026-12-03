@@ -584,7 +584,6 @@ function countViewedFiles(
   return files.filter((file) => viewed[file.path]).length;
 }
 
-/** "N of M viewed": M is the comparison's own file count, N the marks that fall inside it. */
 function viewedProgress(
   commit: PullRequestCommit | null,
   pullRequestFiles: number,
@@ -682,7 +681,6 @@ interface CodeSnapshotInput {
   transport: PullRequestTransport | undefined;
 }
 
-/** Point the code store at the comparison on screen and load its first page of files. */
 function usePullRequestCodeSnapshot({
   viewerNodeId,
   identity,
@@ -728,7 +726,6 @@ interface CodeLayoutProps {
   diffBody: PullRequestCodeDiffBodyProps;
 }
 
-/** The tree beside the diff, with the notices that belong under the diff. */
 function PullRequestCodeLayout({
   placement,
   treeVisible,

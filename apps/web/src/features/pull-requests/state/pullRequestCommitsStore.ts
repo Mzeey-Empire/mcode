@@ -210,7 +210,6 @@ export const usePullRequestCommitsStore = create<PullRequestCommitsState>((set, 
       }
       const before = get().scope?.key;
       await get().loadMore(transportOverride);
-      // A failed page or a head change ends the sweep; the picker offers a retry through loadMore.
       if (get().status === "error" || get().scope?.key !== before) return;
     }
   },
