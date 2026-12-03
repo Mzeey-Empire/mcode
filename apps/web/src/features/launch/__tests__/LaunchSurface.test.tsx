@@ -177,7 +177,7 @@ describe("LaunchSurface", () => {
     measure();
     expect(fake.reportContentSize).toHaveBeenLastCalledWith(114);
 
-    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    await fake.push(failedState({ kind: "unexpected", message: "boom" }));
     const card = screen.getByRole("alert");
     layOutCard(card, 161);
     // The window shrinks to the progress card before the observer runs; held to 114 px, the card looks unchanged to it.
