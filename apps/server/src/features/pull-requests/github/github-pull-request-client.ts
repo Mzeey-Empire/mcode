@@ -2532,22 +2532,26 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       },
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
-      canAttachFiles: !isEnterpriseResponse(parsedResponse.headers) && (await this.ghSupportsAttach(signal)),
+      canAttachFiles: !isEnterpriseResponse(parsedResponse.headers) && (await this.ghSupportsAttach()),
     };
   }
 
   /** Whether the installed CLI has `gh pr comment --attach`. An unreadable version reads as unsupported. */
-  private ghSupportsAttach(signal: AbortSignal): Promise<boolean> {
-    this.attachSupport ??= this.readAttachSupport(signal);
+  private ghSupportsAttach(): Promise<boolean> {
+    this.attachSupport ??= this.readAttachSupport().then((supported) => {
+      if (supported === null) this.attachSupport = null;
+      return supported ?? false;
+    });
     return this.attachSupport;
   }
 
-  private async readAttachSupport(signal: AbortSignal): Promise<boolean> {
+  private async readAttachSupport(): Promise<boolean | null> {
     try {
-      const result = await this.runner.run(["--version"], { signal, timeoutMs: GITHUB_REQUEST_TIMEOUT_MS, maxBuffer: 16 * 1024 });
+      const result = await this.runner.run(["--version"], { signal: AbortSignal.timeout(10_000), timeoutMs: 10_000, maxBuffer: 16 * 1024 });
+      if (!/gh version \d+\.\d+\.\d+/.test(result.stdout)) return null;
       return ghVersionAtLeast(result.stdout, GH_ATTACH_MIN_VERSION);
     } catch {
-      return false;
+      return null;
     }
   }
 
