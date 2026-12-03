@@ -1,4 +1,9 @@
-import type { PullRequestGetResult } from "@mcode/contracts/pull-requests";
+import type {
+  PullRequestFile,
+  PullRequestFilesResult,
+  PullRequestGetResult,
+  PullRequestPatchResult,
+} from "@mcode/contracts/pull-requests";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAttachmentTransportWsUrlCache, setAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import type { PullRequestTransport } from "@/transport/pull-requests";
@@ -391,6 +396,77 @@ describe("pull request saved copies across a restart", () => {
       expect(checkNames()).toEqual([]);
       expect(Object.keys(usePullRequestCodeStore.getState().entries)).toEqual([]);
       expect(Object.keys(usePullRequestCodeStore.getState().patches)).toEqual([]);
+    });
+  });
+
+  describe("Code reads that finish after the first save of a copy", () => {
+    function filesPage(...items: PullRequestFile[]): PullRequestFilesResult {
+      return { ok: true, items, nextCursor: null, baseOid: BASE, headOid: OLD_HEAD, ...pullRequestFreshness() };
+    }
+
+    function held<T>() {
+      let answer!: (result: T) => void;
+      const pending = new Promise<T>((resolve) => {
+        answer = resolve;
+      });
+      return { pending, answer };
+    }
+
+    async function openWithLiveDetail(github: PullRequestTransport): Promise<void> {
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await usePullRequestDetailStore.getState().loadDetail(IDENTITY_KEY, github);
+    }
+
+    function activateAllCommits(github: PullRequestTransport): void {
+      usePullRequestCodeStore.getState().activateSnapshot(
+        { viewerNodeId: "viewer-a", identity: { ...FIXTURE_IDENTITY }, baseOid: BASE, headOid: OLD_HEAD },
+        github,
+      );
+    }
+
+    function storedSnapshots(): { files: unknown[]; patches: unknown[] }[] | undefined {
+      const stored = backend.records.get(COPY_KEY) as { codeSnapshots: { files: unknown[]; patches: unknown[] }[] } | undefined;
+      return stored?.codeSnapshots;
+    }
+
+    it("saves the file list when it finishes after a save that had none", async () => {
+      const github = githubAnswering(() => detailAt("Live title"));
+      const files = held<PullRequestFilesResult>();
+      vi.mocked(github.files).mockReturnValue(files.pending);
+      await openWithLiveDetail(github);
+      activateAllCommits(github);
+      const loading = usePullRequestCodeStore.getState().loadFiles({ transport: github });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(storedSnapshots()).toEqual([]));
+
+      // A file with no text patch, so finishing the list starts no patch read that would change anything else.
+      files.answer(filesPage({ ...changedFile(1), patchStatus: "binary" }));
+      await loading;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedSnapshots()).toHaveLength(1));
+    });
+
+    it("saves a patch that becomes ready after a save that held the file list without it", async () => {
+      const github = githubAnswering(() => detailAt("Live title"));
+      const patch = held<PullRequestPatchResult>();
+      vi.mocked(github.files).mockResolvedValue(filesPage(changedFile(1)));
+      vi.mocked(github.patch).mockReturnValue(patch.pending);
+      await openWithLiveDetail(github);
+      activateAllCommits(github);
+      await usePullRequestCodeStore.getState().loadFiles({ transport: github });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(storedSnapshots()).toHaveLength(1));
+      expect(storedSnapshots()?.[0]?.patches).toEqual([]);
+
+      patch.answer(patchOf(changedFile(1), OLD_HEAD));
+      await vi.waitFor(() =>
+        expect(Object.values(usePullRequestCodeStore.getState().patches).map((lane) => lane.status)).toEqual(["ready"]),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await vi.waitFor(() => expect(storedSnapshots()?.[0]?.patches).toHaveLength(1));
     });
   });
 

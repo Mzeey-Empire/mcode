@@ -285,11 +285,17 @@ function buildSavedCopy(session: SavedCopySession, entry: PullRequestDetailEntry
   };
 }
 
-// What decides whether a write would change the record: when each lane was read and how many patches are held. It is
-// cheap so that a patch touched while scrolling does not serialize a whole copy.
-function writeSignature(entry: PullRequestDetailEntry, patchCount: number): string {
+// What decides whether a write would change the record: when each Summary lane was read, and for each saved Code
+// snapshot how long its file list is and which patches it carries. A file list that finishes or a patch that becomes
+// ready changes it, while a patch touched when scrolling does not. It holds no patch text, so a store change never
+// serializes a whole copy.
+function writeSignature(entry: PullRequestDetailEntry, codeSnapshots: PullRequestSavedCopy["codeSnapshots"]): string {
   const reads = SUMMARY_AND_TIMELINE_LANES.map((lane) => `${entry.lanes[lane].status}:${entry.lanes[lane].fetchedAt}`);
-  return JSON.stringify([...reads, entry.detail?.head.oid ?? null, patchCount, Object.keys(usePullRequestCodeStore.getState().entries).length]);
+  const code = codeSnapshots.map((snapshot) => [
+    snapshot.files.length,
+    snapshot.patches.map((patch) => patch.locator).join(","),
+  ]);
+  return JSON.stringify([...reads, entry.detail?.head.oid ?? null, code]);
 }
 
 function scheduleWrite(identityKey: string): void {
@@ -309,7 +315,7 @@ async function writeSavedCopy(identityKey: string): Promise<void> {
   if (!session || !entry) return;
   const copy = buildSavedCopy(session, entry);
   if (!copy) return;
-  const signature = writeSignature(entry, Object.keys(usePullRequestCodeStore.getState().patches).length);
+  const signature = writeSignature(entry, copy.codeSnapshots);
   if (writtenSignatures.get(copy.key) === signature) return;
   const store = await getSavedCopyStore();
   // The viewer may have changed while the storage opened; a copy built for the former viewer is dropped.
