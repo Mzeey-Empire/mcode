@@ -155,13 +155,14 @@ function renderPane(
   transport: PullRequestTransport,
   reviewTaskTransport?: PullRequestReviewTaskTransport,
   mutationTransport?: PullRequestMutationTransport,
+  isNarrow = false,
 ) {
   usePullRequestDetailStore.getState().open("screen", identity, transport);
   return render(
     <PullRequestDetailPane
       identityKey={getPullRequestDetailKey(identity)}
       known={summary()}
-      isNarrow={false}
+      isNarrow={isNarrow}
       onClose={vi.fn()}
       transport={transport}
       reviewTaskTransport={reviewTaskTransport}
@@ -413,9 +414,9 @@ describe("PullRequestDetailPane", () => {
     expect(screen.queryByRole("heading", { name: "Persistent summary header" })).not.toBeInTheDocument();
   });
 
-  it("lazy-loads Code with the immutable base and head snapshot", async () => {
+  it.each([false, true])("keeps checks alongside the Code review action, narrow=%s", async (isNarrow) => {
     const transport = fakeTransport();
-    renderPane(transport);
+    renderPane(transport, undefined, undefined, isNarrow);
     const codeTab = await screen.findByRole("tab", { name: "code" });
 
     await userEvent.click(codeTab);
@@ -429,7 +430,8 @@ describe("PullRequestDetailPane", () => {
     });
     const tabs = screen.getByRole("tablist", { name: "Pull request detail views" });
     expect(tabs.parentElement).toContainElement(submitReview);
-    expect(submitReview.querySelector("svg")).not.toBeInTheDocument();
+    expect(tabs.parentElement).toHaveTextContent("1 of 2 running");
+    expect(submitReview).toHaveTextContent(isNarrow ? /^$/ : /Submit review/);
   });
 
   it("reloads an active Timeline after a detail refresh advances the head", async () => {

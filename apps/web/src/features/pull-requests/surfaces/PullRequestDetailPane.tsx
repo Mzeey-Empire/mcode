@@ -17,6 +17,8 @@ import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pu
 import { ErrorIcon } from "@/components/ui/icon-map";
 import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import { Button } from "@/components/ui/button";
+import { MessageSquare } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -419,11 +421,13 @@ function PullRequestReviewAction({
   onOpen,
 }: {
   activeTab: PullRequestDetailTab;
+  compact,
   unavailableReason: string | null;
   draftCount: number;
   onOpen: () => void;
 }): ReactNode {
   if (activeTab !== "code") return null;
+  compact: boolean;
 
   return (
     <>
@@ -432,7 +436,8 @@ function PullRequestReviewAction({
           {unavailableReason}
         </span>
       ) : null}
-      <Button
+      <Tooltip>
+      <TooltipTrigger render={<Button
         type="button"
         variant="outline"
         size="compact"
@@ -441,11 +446,14 @@ function PullRequestReviewAction({
           unavailableReason ? "pull-request-review-unavailable" : undefined
         }
         disabled={Boolean(unavailableReason)}
+        aria-label="Submit review"
         onClick={onOpen}
       >
-        Submit review
+        {compact ? <MessageSquare aria-hidden className="size-3.5" /> : "Submit review"}
         {draftCount > 0 ? ` (${draftCount})` : null}
-      </Button>
+      </Button>} />
+      <TooltipContent>Submit review</TooltipContent>
+      </Tooltip>
     </>
   );
 }
@@ -1236,6 +1244,7 @@ function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
             onOpen={() => setSubmitReviewOpen(true)}
           />
         }
+            compact={props.isNarrow}
         placement={props.placement ?? "screen"}
         ownRepository={props.ownRepository ?? null}
         threadId={props.threadId ?? null}

@@ -181,8 +181,8 @@ function FileHeader({
     <div
       data-file-header={row.file.path}
       className={cn(
-        "flex items-center gap-2.5 border-y border-border/35 bg-background pr-3 text-xs hover:bg-hover/30",
-        active && "bg-hover/50",
+        "relative z-(--layer-sticky) flex items-center gap-2.5 border-y border-border/35 bg-background pr-3 text-xs",
+        active && "inset-ring-1 inset-ring-border",
       )}
       style={{ height: FILE_HEADER_PX }}
     >
@@ -208,8 +208,8 @@ function FileHeader({
           <ChevronRight size={14} aria-hidden className="shrink-0 text-muted" />
         )}
         <FileTypeIcon filePath={row.file.path} size={14} className="shrink-0" />
-        <span className="min-w-0 shrink-0 font-mono font-medium text-ink">{name}</span>
-        <span className="min-w-0 flex-1 text-fade font-mono text-caption text-muted">
+        <span className="min-w-0 text-fade font-mono font-medium text-ink">{name}</span>
+        <span className="min-w-0 flex-1 shrink-[1000] text-fade font-mono text-caption text-muted">
           {folder}
           {row.file.previousPath ? ` (from ${row.file.previousPath})` : ""}
         </span>
