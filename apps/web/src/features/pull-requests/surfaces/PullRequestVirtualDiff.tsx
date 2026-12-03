@@ -119,7 +119,6 @@ function splitPath(path: string): { name: string; folder: string } {
   return slash < 0 ? { name: path, folder: "" } : { name: path.slice(slash + 1), folder: path.slice(0, slash + 1) };
 }
 
-/** A file's Viewed checkbox. It waits while its write is in flight, and says so when the write did not save. */
 function ViewedControl({
   path,
   viewed,
@@ -342,7 +341,6 @@ function DiffCellContent({
   );
 }
 
-/** A bar at the gutter edge marks which side of the change a color band belongs to. */
 function cellEdge(cell: PullRequestDiffCell): string {
   if (cell.type === "add") return "shadow-[inset_3px_0_var(--diff-add-gutter)]";
   if (cell.type === "remove") return "shadow-[inset_3px_0_var(--diff-remove-gutter)]";
@@ -519,7 +517,6 @@ function rightSideLines(rows: readonly PullRequestDiffRow[]): Map<string, string
   return lines;
 }
 
-/** The lines a thread's suggested change replaces, or null when the diff does not hold every one of them. */
 function removedLinesOf(
   thread: PullRequestReviewThread,
   lines: ReadonlyMap<string, string>,

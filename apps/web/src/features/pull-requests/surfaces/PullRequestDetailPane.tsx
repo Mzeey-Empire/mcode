@@ -70,7 +70,6 @@ import { PullRequestMergeBar } from "./PullRequestMergeBar";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
 const DETAIL_POLL_INTERVAL_MS = 30_000;
-/** What a thread hands over to be shown in the Code tab. */
 type PullRequestShowInCode = (thread: { path: string; providerNodeId: string }) => void;
 
 const PullRequestCode = lazy(() =>

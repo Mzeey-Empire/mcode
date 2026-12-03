@@ -36,7 +36,6 @@ function filterFiles(files: readonly PullRequestFile[], filter: string): readonl
   return files.filter((file) => file.path.toLowerCase().includes(needle));
 }
 
-/** The row's accessible name carries what the icons show: the path, a Viewed mark and the thread count. */
 function fileRowLabel(path: string, viewed: boolean, threads: number): string {
   const parts = [path];
   if (viewed) parts.push("viewed");

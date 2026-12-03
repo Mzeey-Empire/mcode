@@ -230,7 +230,6 @@ function PullRequestDiffNotices({
   );
 }
 
-/** The Viewed marks for the head, with write failures as the messages the file header shows. */
 function useViewedMarks(): {
   viewedPaths: Readonly<Record<string, true>>;
   viewedPending: Readonly<Record<string, true>>;
@@ -246,7 +245,6 @@ function useViewedMarks(): {
   return { viewedPaths, viewedPending, viewedErrors };
 }
 
-/** What the viewport reads of the active code snapshot. */
 function useActiveSnapshotView() {
   const activeSnapshotKey = usePullRequestCodeStore((state) => state.activeSnapshotKey);
   const activeEntry = usePullRequestCodeStore((state) =>
@@ -263,7 +261,6 @@ function useActiveSnapshotView() {
   return { activeSnapshotKey, activeEntry, viewMode, expandedPaths };
 }
 
-/** The active snapshot is the comparison this viewport was asked to show. */
 function entryMatchesComparison(
   entry: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null } | null,
   want: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null },
