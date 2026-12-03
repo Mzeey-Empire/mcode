@@ -427,18 +427,23 @@ const HEAD_DEPENDENT_LANES: readonly PullRequestDetailLane[] = [
 const TIMELINE_LANES: readonly PullRequestDetailLane[] = ["timelineInitial", "timelineOlder", "timelineNewer"];
 
 /**
- * Empty the lanes that were read for the head the detail is leaving. When that detail was itself a saved copy, a lane
- * that already landed live was read against GitHub's current head, so only the lanes still showing saved data go.
+ * Retire what was read for the head the detail is leaving. When that detail was itself a saved copy, a lane that
+ * already landed live stays on screen, because a live read may answer for either head: the saved-copy sync starts the
+ * detail, checks and comments reads together, so checks may have answered before a push that the detail then reports.
+ * Those lanes are read again by the caller. The three timeline lanes share one list, so they go together.
  */
 function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
   entry: PullRequestDetailEntry;
   operationIds: string[];
-  /** Saved lanes the Summary showed, which nobody would read again once emptied, so the caller reads them. */
+  /** Lanes with data that may belong to the old head, which the caller reads again once the new head is committed. */
   reloadLanes: ("checks" | "comments")[];
 } {
   const detailWasSaved = isSavedLaneStatus(entry.lanes.detail.status);
-  const dropped = HEAD_DEPENDENT_LANES.filter(
-    (name) => !detailWasSaved || isSavedLaneStatus(entry.lanes[name].status),
+  const staleLane = (name: PullRequestDetailLane): boolean =>
+    !detailWasSaved || isSavedLaneStatus(entry.lanes[name].status);
+  const dropsTimeline = TIMELINE_LANES.some(staleLane);
+  const dropped = HEAD_DEPENDENT_LANES.filter((name) =>
+    TIMELINE_LANES.includes(name) ? dropsTimeline : staleLane(name),
   );
   const drops = (name: PullRequestDetailLane): boolean => dropped.includes(name);
   const operationIds = dropped.flatMap((name) => {
@@ -446,7 +451,7 @@ function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
     return id ? [id] : [];
   });
   const reloadLanes = (["checks", "comments"] as const).filter(
-    (name) => isSavedLaneStatus(entry.lanes[name].status) && entry.lanes[name].fetchedAt !== null,
+    (name) => entry.lanes[name].fetchedAt !== null && (detailWasSaved || isSavedLaneStatus(entry.lanes[name].status)),
   );
   const lanes = { ...entry.lanes };
   for (const name of dropped) {
@@ -455,7 +460,6 @@ function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
       generation: entry.lanes[name].generation + 1,
     };
   }
-  const dropsTimeline = TIMELINE_LANES.some(drops);
   const invalidated: PullRequestDetailEntry = {
     ...entry,
     ...(drops("checks") ? { checks: [], checksNextCursor: null } : {}),
@@ -768,7 +772,7 @@ type PullRequestResourceResponse = Awaited<ReturnType<PullRequestTransport["get"
 interface ResourceCandidate {
   entry: PullRequestDetailEntry;
   invalidatedOperationIds: string[];
-  /** Saved lanes the head change emptied, to read again once the new head is committed. */
+  /** Lanes whose data may belong to the old head, to read again once the new head is committed. */
   reloadLanes: ("checks" | "comments")[];
 }
 
