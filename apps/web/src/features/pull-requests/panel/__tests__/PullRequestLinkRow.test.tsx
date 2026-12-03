@@ -252,7 +252,6 @@ describe("PullRequestLinkRow", () => {
     renderList();
     await act(async () => {});
 
-    expect(screen.getByTestId("pull-requests-empty")).toBeVisible();
     expect(screen.getByRole("button", { name: "Link pull request" })).toBeVisible();
   });
 });

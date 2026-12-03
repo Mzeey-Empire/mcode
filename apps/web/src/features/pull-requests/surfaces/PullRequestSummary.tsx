@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { formatRelative } from "@/lib/format-relative";
+import { formatRelativeCompact } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import {
   getPullRequestMutationIdentityKey,
@@ -340,7 +340,7 @@ function IssueCommentRow({
       <header className="flex min-h-8 items-center gap-2 pb-3 text-xs text-muted">
         <ConversationAuthor author={item.author} />
         <time dateTime={item.createdAt} className="font-mono tabular-nums">
-          {formatRelative(item.createdAt)}
+          {formatRelativeCompact(item.createdAt)}
         </time>
       </header>
       <div>
@@ -427,32 +427,35 @@ ConversationList.displayName = "ConversationList";
 function ConversationTools({
   view,
   onChange,
+  isNarrow,
 }: {
   view: ConversationView;
   onChange: (view: ConversationView) => void;
+  isNarrow: boolean;
 }) {
   return (
-    <div className="flex items-center justify-end gap-1 pb-2">
+    <div className="flex items-center gap-1">
       <Button
         type="button"
         variant="ghost"
         size="compact"
-        className="text-xs text-muted aria-pressed:text-ink"
         aria-pressed={view.unresolvedOnly}
         onClick={() => onChange({ ...view, unresolvedOnly: !view.unresolvedOnly })}
       >
-        <ListFilter size={12} aria-hidden />
+        <ListFilter size={16} aria-hidden />
         Unresolved
       </Button>
       <Button
         type="button"
         variant="ghost"
         size="compact"
-        className="text-xs text-muted"
         onClick={() => onChange({ ...view, order: view.order === "newest" ? "oldest" : "newest" })}
       >
-        <ArrowDownUp size={12} aria-hidden />
-        {view.order === "newest" ? "Newest first" : "Oldest first"}
+        <ArrowDownUp size={16} aria-hidden />
+        <span>
+          {view.order === "newest" ? "Newest " : "Oldest "}
+          <span className={isNarrow ? "sr-only" : undefined}>first</span>
+        </span>
       </Button>
     </div>
   );
@@ -471,6 +474,7 @@ function CommentsResourceContent({
   onTogglePrompt,
   onPromptFix,
   thread,
+  view,
 }: {
   comments: readonly PullRequestConversationItem[];
   loading: boolean;
@@ -484,12 +488,11 @@ function CommentsResourceContent({
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
   thread: ThreadContext;
+  view: ConversationView;
 }) {
-  const [view, setView] = useState<ConversationView>(DEFAULT_CONVERSATION_VIEW);
   const shown = useMemo(() => arrangeConversation(comments, view), [comments, view]);
   return (
     <>
-      {comments.length > 0 ? <ConversationTools view={view} onChange={setView} /> : null}
       <ResourceListState
         loading={loading}
         loaded={loaded}
@@ -609,6 +612,7 @@ function PullRequestSummaryContent({
   isNarrow,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
+  const [conversationView, setConversationView] = useState<ConversationView>(DEFAULT_CONVERSATION_VIEW);
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
   const { providerNodeId, state, readiness } = detail;
   const baseOid = detail.base.oid;
@@ -687,11 +691,17 @@ function PullRequestSummaryContent({
         ariaLabel={`Comments, ${comments.length} loaded of ${conversationCount}`}
         count={conversationCount > 0 ? conversationCount : null}
         summary={conversationSummary(comments, conversationCount)}
+        action={
+          comments.length > 0 ? (
+            <ConversationTools view={conversationView} onChange={setConversationView} isNarrow={isNarrow} />
+          ) : null
+        }
         defaultOpen={defaultCommentsOpen}
         onOpenChange={handleCommentsOpenChange}
         jump={commentsJump}
       >
         <CommentsResourceContent
+          view={conversationView}
           comments={comments}
           loading={commentsLoading}
           loaded={commentsLoaded}
