@@ -1,5 +1,5 @@
 import { launchFailureFacts, type LaunchBridge, type LaunchFailure } from "@mcode/contracts/launch";
-import { Check, ChevronRight, FolderOpen } from "lucide-react";
+import { Check, ChevronRight, Copy, FolderOpen } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import { Button } from "@/components/ui/button";
@@ -31,14 +31,33 @@ function PathWrappedAtSeparators({ path }: { readonly path: string }) {
   );
 }
 
+interface CopyToolProps {
+  readonly copied: boolean;
+  readonly onCopy: () => void;
+}
+
+function CopyTool({ copied, onCopy }: CopyToolProps) {
+  return (
+    <Button
+      variant="ghost"
+      className={cn("h-7 min-w-0 gap-1.5 px-2 text-muted hover:text-ink", copied && "text-ink", NO_DRAG)}
+      onClick={onCopy}
+    >
+      {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+      <span>{copied ? "Copied" : "Copy details"}</span>
+    </Button>
+  );
+}
+
 interface FailureViewProps {
   readonly failure: LaunchFailure;
   readonly controls: FailureControls;
 }
 
 /**
- * The failure card's content: what happened and what to do, a Details panel with the error and the backup, and the
- * button row. The caller supplies the card around it.
+ * The failure card's content: what happened and what to do, a Details panel with the error, the backup and the tools
+ * (Copy details, Open data folder), and the button row. Quit is the primary button, because nothing else on the card
+ * is a way forward. The caller supplies the card around it.
  */
 export function FailureView({ failure, controls }: FailureViewProps) {
   const { title, sentence } = failureCopy(failure);
@@ -94,6 +113,7 @@ export function FailureView({ failure, controls }: FailureViewProps) {
             ) : null}
           </div>
           <div className="-ml-2 flex flex-wrap gap-1">
+            <CopyTool copied={copied} onCopy={() => void copyDetails()} />
             <Button
               variant="ghost"
               className={cn("h-7 gap-1.5 px-2 text-muted hover:text-ink", NO_DRAG)}
@@ -121,13 +141,8 @@ export function FailureView({ failure, controls }: FailureViewProps) {
           />
           <span>Details</span>
         </Button>
-        <Button variant="ghost" className={NO_DRAG} onClick={() => void controls.quit()}>
+        <Button variant="ink" className={NO_DRAG} onClick={() => void controls.quit()}>
           Quit
-        </Button>
-        {/* One minimum width fits "Copy details" and "Copied", so the label change shifts nothing. */}
-        <Button variant="ink" className={cn("min-w-[10.6rem]", NO_DRAG)} onClick={() => void copyDetails()}>
-          {copied ? <Check /> : null}
-          <span>{copied ? "Copied" : "Copy details"}</span>
         </Button>
       </div>
     </>

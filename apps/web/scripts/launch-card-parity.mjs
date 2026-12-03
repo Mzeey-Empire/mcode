@@ -15,6 +15,10 @@
  * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
  * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
  * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
+ * A fourth is kept on purpose: the prototype makes Copy details the primary button and the built card makes Quit
+ * primary and keeps Copy details in the Details panel (#2779, #2781). In failed, failed-details and failed-copied only, the
+ * prototype's primary Copy details button and the built Copy details tool are dropped, Quit is compared with the prototype's
+ * primary button, and Open data folder with the position the dropped tool gives it; every other property still counts.
  * A closed Details panel is compared without its opacity: the prototype fades it only in play mode, which the
  * motion checks cover.
  *
@@ -58,10 +62,14 @@ const STATES = {
   saving: { launch: { kind: "updating", stage: "saving", done: 0, total: 20 }, ready: PROGRESS_READY, press: [] },
   failed: { launch: FAILED, ready: FAILED_READY, press: [] },
   "failed-details": { launch: FAILED, ready: FAILED_READY, press: ["Details"] },
-  "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Copy details"] },
+  // Copy details lives in the Details panel, so the card opens it, copies, and closes it again to match the prototype's closed card.
+  "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Details", "Copy details", "Details"] },
 };
 const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
 const BACKUP_FILE_NAME = FAILED.failure.refusal.backupPath.split("\\").pop();
+const KNOWN_PRIMARY_STATES = new Set(["failed", "failed-details", "failed-copied"]);
+const KNOWN_PRIMARY_REASON =
+  "the prototype makes Copy details the primary button; the built card makes Quit primary, since only Install and Try again are ways forward (#2779, #2781), and keeps Copy details in the Details panel";
 const KNOWN_FILE_NAME_WRAP = { display: "inline-block", "max-width": "100%", "white-space": "normal", "text-wrap-mode": "wrap", "overflow-wrap": "anywhere" };
 const VIEWPORTS = [
   { width: 1280, height: 560 },
@@ -460,6 +468,39 @@ function takeKnownSentenceDifference(node) {
   return [...taken, ...node.children.flatMap(takeKnownSentenceDifference)];
 }
 
+const isCopyButton = (node) => node.tag === "button" && [node, ...node.children].some((part) => part.text === "Copy details" || part.text === "Copied");
+const roundedPx = (value) => Math.round(Number.parseFloat(value)) + "px";
+
+/**
+ * Rewrites the prototype's failed card into what the built card draws instead of its primary Copy details button, and
+ * drops the built card's Copy details tool, so the two trees pair up. Every other property of the button row and the
+ * Details panel's tool row is still compared: Quit must look like the prototype's primary button and sit at the row's end,
+ * and Open data folder must sit where the tool before it pushes it. Returns what does not hold.
+ */
+function takeKnownPrimaryButton(protoCard, builtCard) {
+  const rows = (root) => {
+    const card = root.children[0];
+    const toolRow = card.children[1].children[0].children[0].children.at(-1);
+    return { buttons: card.children.at(-1), tools: toolRow };
+  };
+  const proto = rows(protoCard);
+  const built = rows(builtCard);
+  const primary = proto.buttons.children.findIndex(isCopyButton);
+  const copyTool = built.tools.children.findIndex(isCopyButton);
+  if (primary < 0 || copyTool < 0) return ["could not find the prototype's primary Copy details button or the built Copy details tool"];
+  const [protoPrimary] = proto.buttons.children.splice(primary, 1);
+  const [builtCopy] = built.tools.children.splice(copyTool, 1);
+  const [protoDetails, protoQuit] = proto.buttons.children;
+  const [builtDetails] = built.buttons.children;
+  for (const prop of ["color", "background-color"]) protoQuit.style[prop] = protoPrimary.style[prop];
+  protoQuit.rect.x = protoPrimary.rect.x + protoPrimary.rect.w - protoQuit.rect.w;
+  // Details pushes Quit and the primary button to the right with an automatic margin, so it absorbs the missing button's width.
+  for (const details of [protoDetails, builtDetails]) details.style["margin-right"] = roundedPx(details.style["margin-right"]);
+  protoDetails.style["margin-right"] = roundedPx(Number.parseFloat(protoDetails.style["margin-right"]) + protoPrimary.rect.w + Number.parseFloat(proto.buttons.style["column-gap"]));
+  proto.tools.children[0].rect.x += builtCopy.rect.w + Number.parseFloat(built.tools.style["column-gap"]);
+  return [];
+}
+
 function takeKnownFileNameWrap(node) {
   if (node.text === BACKUP_FILE_NAME) {
     Object.assign(node.style, KNOWN_FILE_NAME_WRAP);
@@ -481,6 +522,8 @@ async function compareStateCard(browser, state, viewport, theme) {
   const known = takeKnownSentenceDifference(protoCard.tree);
   const wrapped = takeKnownFileNameWrap(protoCard.tree);
   const found = [];
+  const primaryKnown = KNOWN_PRIMARY_STATES.has(state);
+  if (primaryKnown) found.push(...takeKnownPrimaryButton(protoCard.tree, builtCard.tree));
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
   }
@@ -489,6 +532,7 @@ async function compareStateCard(browser, state, viewport, theme) {
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
   for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
+  if (primaryKnown) console.log("       known button difference (" + KNOWN_PRIMARY_REASON + ")");
   for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
   await stack(browser, await proto.screenshot({ fullPage: true }), await built.screenshot({ fullPage: true }), file, label);

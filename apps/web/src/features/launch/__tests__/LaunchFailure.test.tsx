@@ -93,6 +93,7 @@ describe("failure card", () => {
 
   it("copies the details once per press, says Copied for 2 seconds, then goes back", async () => {
     const { controls } = drawFailure(refused("migration-failed"));
+    await press("Details");
 
     await press("Copy details");
 
@@ -108,6 +109,7 @@ describe("failure card", () => {
 
   it("counts the 2 seconds from the latest press", async () => {
     drawFailure(refused("migration-failed"));
+    await press("Details");
     await press("Copy details");
     await elapse(1500);
 
@@ -122,10 +124,24 @@ describe("failure card", () => {
   it("says Copied only once the desktop has finished copying", async () => {
     const controls = createControls({ copyDetails: () => new Promise<void>(() => {}) });
     drawFailure(refused("migration-failed"), controls);
+    await press("Details");
 
     await press("Copy details");
 
     expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+  });
+
+  it("offers Quit as the primary button and Copy details only inside Details, so Quit is on the card once", async () => {
+    drawFailure(refused("migration-failed"));
+
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ink");
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+
+    await press("Details");
+
+    expect(screen.getByRole("button", { name: "Copy details" })).toHaveAttribute("data-variant", "ghost");
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ink");
   });
 
   it("quits from Quit and opens the data folder from the Details panel", async () => {
