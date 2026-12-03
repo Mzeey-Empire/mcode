@@ -500,13 +500,20 @@ export function PullRequestInbox({
     [entities, relationship, visibleKeys],
   );
   const stackRows = useMemo(() => {
-    const byRepository = new Map<string, typeof candidates>();
     const candidates = visibleKeys.flatMap((key) => {
       const pr = entities[key];
       if (!pr) return [];
-      return [{ key, number: pr.identity.number, repository: `${pr.identity.owner}/${pr.identity.repository}`,
-        headRepository: `${pr.head.owner}/${pr.head.repository}`, headBranch: pr.head.name, baseBranch: pr.base.name, state: pr.state }];
+      return [{
+        key,
+        number: pr.identity.number,
+        repository: `${pr.identity.owner}/${pr.identity.repository}`,
+        headRepository: `${pr.head.owner}/${pr.head.repository}`,
+        headBranch: pr.head.name,
+        baseBranch: pr.base.name,
+        state: pr.state,
+      }];
     });
+    const byRepository = new Map<string, typeof candidates>();
     for (const candidate of candidates) {
       const group = byRepository.get(candidate.repository) ?? [];
       group.push(candidate);
@@ -514,6 +521,17 @@ export function PullRequestInbox({
     }
     return new Map([...byRepository.values()].flatMap((group) => arrangeByStack(group).map((row) => [row.item.key, row] as const)));
   }, [entities, visibleKeys]);
+  const nestedDepths = useMemo(() => {
+    const depths = new Map<string, number>();
+    let aboveStack: object | null = null;
+    for (const item of listItems) {
+      const row = item.type === "row" ? stackRows.get(item.key) : undefined;
+      // Sections can split a stack, so indent a row only under a row of its own stack directly above it.
+      if (item.type === "row" && row && row.depth > 0 && row.stack !== null && row.stack === aboveStack) depths.set(item.key, row.depth);
+      aboveStack = row?.stack ?? null;
+    }
+    return depths;
+  }, [listItems, stackRows]);
   const rowKeys = useMemo(
     () => listItems.flatMap((item) => (item.type === "row" ? [item.key] : [])),
     [listItems],
@@ -732,11 +750,10 @@ export function PullRequestInbox({
 
   const renderListItem = (item: PullRequestInboxListItem) => {
     if (item.type === "row") {
-      const stackRow = stackRows.get(item.key);
       return (
         <PullRequestRow
-          depth={stackRow?.depth ?? 0}
-          parent={stackRow?.parent ?? null}
+          depth={nestedDepths.get(item.key) ?? 0}
+          parent={stackRows.get(item.key)?.parent ?? null}
           identityKey={item.key}
           onSelect={onActivate}
           describedBy={item.describedBy}
