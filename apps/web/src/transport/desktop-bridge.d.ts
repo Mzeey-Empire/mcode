@@ -1,3 +1,4 @@
+import type { LaunchBridge } from "@mcode/contracts/launch";
 import type { RendererLaunchMark } from "@mcode/contracts/launch-telemetry";
 import type { AttachmentMeta, OpenInApp } from "./types";
 import type { BrowserAutomationControllerState, BrowserAutomationHostDispatch, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
@@ -478,6 +479,8 @@ interface DesktopBridge {
   getServerUrl(): Promise<{ url: string; ipcPath: string }>;
   /** Report a renderer launch milestone to the desktop host. */
   reportLaunchMark(name: RendererLaunchMark, at: number): void;
+  /** The launch card's link to the desktop. Only the launch card window's preload exposes it. */
+  launch?: LaunchBridge;
   /**
    * Report the theme preference so the window background matches.
    * Optional: older desktop builds do not expose it.

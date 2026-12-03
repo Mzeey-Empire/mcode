@@ -1,0 +1,119 @@
+import type { LaunchBridge, LaunchState } from "@mcode/contracts/launch";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LaunchSurface } from "../LaunchSurface";
+
+type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
+
+/** A launch bridge the test drives: `push` plays the desktop sending a state. */
+function createFakeBridge(initial: Promise<LaunchState>) {
+  const listeners = new Set<(state: LaunchState) => void>();
+  const reportContentSize = vi.fn<(height: number) => void>();
+  const bridge: LaunchBridge = {
+    getState: () => initial,
+    onState: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reportContentSize,
+    quit: () => Promise.resolve(),
+  };
+  const push = (state: LaunchState) => act(() => listeners.forEach((listener) => listener(state)));
+  return { bridge, push, reportContentSize, listeners };
+}
+
+let resizeCallbacks: ResizeCallback[] = [];
+
+beforeEach(() => {
+  resizeCallbacks = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  delete window.desktopBridge;
+});
+
+function installBridge(bridge: LaunchBridge): void {
+  window.desktopBridge = { launch: bridge } as unknown as typeof window.desktopBridge;
+}
+
+describe("LaunchSurface", () => {
+  it("draws the state the desktop pushes, and each newer count replaces the last", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    expect(await screen.findByText("Starting")).toBeInTheDocument();
+
+    await fake.push({ kind: "updating", stage: "applying", done: 3, total: 20 });
+    expect(screen.getByText("3 of 20")).toBeInTheDocument();
+
+    await fake.push({ kind: "updating", stage: "checking", done: 20, total: 20 });
+    expect(screen.getByText("Checking")).toBeInTheDocument();
+    expect(screen.getByText("20 of 20")).toBeInTheDocument();
+  });
+
+  it("keeps the last content on screen when the desktop reports ready, so the card fades out without flashing another state", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await fake.push({ kind: "updating", stage: "applying", done: 19, total: 20 });
+
+    await fake.push({ kind: "ready" });
+
+    expect(screen.getByText("19 of 20")).toBeInTheDocument();
+    expect(screen.queryByText("Starting")).not.toBeInTheDocument();
+  });
+
+  it("does not let the first state answer overwrite a push that arrived before it", async () => {
+    let answer: (state: LaunchState) => void = () => {};
+    const fake = createFakeBridge(new Promise<LaunchState>((resolve) => { answer = resolve; }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+
+    await fake.push({ kind: "updating", stage: "applying", done: 5, total: 20 });
+    await act(async () => answer({ kind: "starting" }));
+
+    expect(screen.getByText("5 of 20")).toBeInTheDocument();
+  });
+
+  it("reports the card's height, rounded up, whenever it changes", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+
+    act(() => resizeCallbacks.forEach((callback) => callback([{ borderBoxSize: [{ blockSize: 114.4 }] } as unknown as ResizeObserverEntry])));
+
+    expect(fake.reportContentSize).toHaveBeenCalledExactlyOnceWith(115);
+  });
+
+  it("stops listening to the desktop once it is gone", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    const view = render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    expect(fake.listeners.size).toBe(1);
+
+    view.unmount();
+
+    expect(fake.listeners.size).toBe(0);
+  });
+
+  it("shows the starting card when no desktop bridge exists, as in a browser tab", () => {
+    render(<LaunchSurface />);
+
+    expect(screen.getByText("Starting")).toBeInTheDocument();
+  });
+});
