@@ -9,7 +9,6 @@ export interface FailureCopy {
   readonly working: string | null;
 }
 
-/** The sentence a fix state puts in place of the cause's own. `{version}` is filled from the fix. */
 interface FixLine {
   readonly sentence: string;
   readonly working?: string;
@@ -58,7 +57,6 @@ const FAILURE_COPY = {
   },
 } as const satisfies Record<StartupRefusal["kind"] | "unexpected", Omit<FailureCopy, "working">>;
 
-/** What each fix state says, for the two causes a newer version can fix. A fix state not listed here leaves the cause's own sentence. */
 const FIX_LINES = {
   "migration-failed": {
     checking: { sentence: "Your data is unchanged. Looking for a newer version that fixes this…", working: "Checking for a newer version" },

@@ -83,7 +83,7 @@ export function describeRefusal(refusal: StartupRefusal): string {
   }
 }
 
-/** Why this version will not open data from a newer one, without the advice on what to do: the launch card has its own, an Install button. */
+/** Explains why newer data is unreadable, without recovery advice. */
 export function describeNewerData(refusal: Extract<StartupRefusal, { kind: "database-newer" }>): string {
   const cause = refusal.raisedBy
     ? `a newer version of Mcode changed it in a way this version cannot read (change ${refusal.raisedBy})`

@@ -46,11 +46,7 @@ export const LaunchFailureSchema = lazySchema(() =>
 /** Why this launch's server did not start. */
 export type LaunchFailure = z.infer<ReturnType<typeof LaunchFailureSchema>>;
 
-/**
- * Whether a newer Mcode can get past a failure, and how far installing it has gone. A failed migration looks for a
- * newer version first; data from a newer version proves one exists, so it offers the latest at once. An `installing`
- * version is null while the latest version is still being looked up.
- */
+/** Update discovery and installation state for a failed launch. An `installing` version is null until a version is known. */
 export const LaunchFixSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("checking") }),
@@ -62,7 +58,7 @@ export const LaunchFixSchema = lazySchema(() =>
     z.object({ kind: z.literal("install-failed") }),
   ]),
 );
-/** Whether a newer Mcode can get past a failure, and how far installing it has gone. */
+/** Update discovery and installation state for a failed launch. */
 export type LaunchFix = z.infer<ReturnType<typeof LaunchFixSchema>>;
 
 /** What the launch card draws. The desktop owns this state; the card only renders it. */
@@ -85,10 +81,7 @@ export interface LaunchFailureFacts {
   readonly backupPath: string | null;
 }
 
-/**
- * The facts of a failure. A failed migration shows SQLite's own message, a full disk shows what ran out, and newer data shows why
- * it is unreadable, because the card's sentence already says what to do; every other refusal shows its explanation.
- */
+/** Error details and backup location for a failed launch, without the recovery advice the card's sentence already gives. */
 export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
   if (failure.kind === "unexpected") return { error: failure.message, backupPath: null };
   const { refusal } = failure;

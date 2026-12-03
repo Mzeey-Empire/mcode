@@ -225,8 +225,9 @@ const PRIMARY_BUTTONS = () =>
 
 const WHY_CHECKED = "Your data is unchanged. Looking for a newer version that fixes this…";
 
-/** Cause, fix, the sentence it shows, the primary button (null for none), and the spinner's name (null for none). */
-const FIX_STATES: readonly (readonly [string, StartupRefusal["kind"], LaunchFix, string, string | null, string | null])[] = [
+type FixCase = readonly [label: string, cause: StartupRefusal["kind"], fix: LaunchFix, sentence: string, primary: string | null, spinner: string | null];
+
+const FIX_STATES: readonly FixCase[] = [
   ["checking", "migration-failed", { kind: "checking" }, WHY_CHECKED, null, "Checking for a newer version"],
   ["found", "migration-failed", { kind: "found", version: "0.14.1" }, "Your data is unchanged. Mcode 0.14.1 is out and may fix this.", "Install 0.14.1", null],
   ["none", "migration-failed", { kind: "none" }, "Your data is unchanged. No fix is out yet. Copy the details and report the problem.", "Quit", null],

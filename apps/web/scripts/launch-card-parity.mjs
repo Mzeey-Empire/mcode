@@ -88,7 +88,6 @@ const STATES = {
   "failed-checking": { launch: FAILED_CHECKING, ready: SPINNER_READY, press: [] },
   "failed-fix": { launch: FAILED_FIX, ready: FAILED_READY, press: [] },
   refused: { launch: REFUSED, ready: FAILED_READY, press: [] },
-  // Pressing Install is answered by the desktop with its installing state, which the prototype draws only in ?state=play.
   "install-fix": {
     launch: FAILED_FIX,
     ready: FAILED_READY,
@@ -148,7 +147,6 @@ const STYLE_PROPS = [
 const FILL_SKIPPED_PROPS = new Set(["transform"]);
 /** A spinner turns, so its transform is whatever frame the screenshot caught; what must match is the animation that turns it. */
 const SPINNER_PROPS = ["animation-name", "animation-duration", "animation-timing-function", "animation-iteration-count"];
-/** Wrappers the prototype's ?state=play adds around the card's content (.pc) and around its footer buttons (.rt). */
 const PLAY_WRAPPERS = ".pc, .rt";
 const RECT_TOLERANCE_PX = 0.5;
 
@@ -367,7 +365,6 @@ async function openBuilt(context, state, theme, { animatesResize = true } = {}) 
   return page;
 }
 
-/** Opens a prototype screen: a still one by name, or one of ?state=play's paths after a number of steps (play builds the installing screens at run time). */
 async function openPrototype(context, { state, path, step }, theme) {
   const page = await context.newPage();
   await page.goto(prototypeUrl(state, theme));
@@ -408,7 +405,6 @@ async function readFillTransition(page, selector) {
   }, selector);
 }
 
-/** What turns a spinner: its animation, and the properties that animation changes (only transform keeps it on the compositor). */
 async function readSpinnerMotion(page, selector) {
   return page.evaluate((sel) => {
     const spinner = document.querySelector(sel);
@@ -616,7 +612,6 @@ async function callDifferences(built, expected) {
     : ["desktop calls: expected " + JSON.stringify(expected) + ", got " + JSON.stringify(calls)];
 }
 
-/** Where each page keeps the card, and what to read through: the prototype's ?state=play window is a bare .pwin wrapped in .pc and .rt. */
 function cardReads(state) {
   const play = STATES[state].prototype?.state === "play";
   const common = [STYLE_PROPS, [...FILL_SKIPPED_PROPS], SPINNER_PROPS];

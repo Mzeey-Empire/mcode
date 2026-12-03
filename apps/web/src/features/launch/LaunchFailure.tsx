@@ -42,12 +42,11 @@ function PathWrappedAtSeparators({ path }: { readonly path: string }) {
 
 interface FailureViewProps {
   readonly failure: LaunchFailure;
-  /** Whether a newer version can get past the failure, and how far installing it has gone; null when none can. */
+  /** The update remedy offered for this failure, or null when none is offered. */
   readonly fix: LaunchFix | null;
   readonly controls: FailureControls;
 }
 
-/** The button the card leads with; null while Mcode is checking for or installing a fix, so only Quit is left, quietly. */
 type Primary = "install" | "retry" | "quit" | null;
 
 function primaryFor(failure: LaunchFailure, fix: LaunchFix | null): Primary {

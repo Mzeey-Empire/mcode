@@ -42,11 +42,10 @@ export class LaunchFixDriver {
 
   private async check(failure: LaunchFailure): Promise<void> {
     try {
-      const status = await this.bounded(this.updates.checkForUpdatesNow());
+      const status = await this.withTimeout(this.updates.checkForUpdatesNow());
       if (this.failure !== failure) return;
       this.observeStatus(status);
     } catch (error) {
-      // A rejected check shows as check-failed, like a quiet network failure.
       console.error("Launch fix: checking for a newer version failed", error);
     } finally {
       const state = this.launch.getState();
@@ -72,7 +71,7 @@ export class LaunchFixDriver {
   private async installDownloadedUpdate(): Promise<boolean> {
     let status = this.updates.getUpdateStatus();
     if (!["downloaded", "available", "downloading"].includes(status.state)) {
-      status = await this.bounded(this.updates.checkForUpdatesNow());
+      status = await this.withTimeout(this.updates.checkForUpdatesNow());
     }
     if (status.state === "available" || status.state === "downloaded") {
       this.setFix({ kind: "installing", version: status.version });
@@ -82,7 +81,7 @@ export class LaunchFixDriver {
     }
     if (status.state !== "downloaded") return false;
     this.setFix({ kind: "installing", version: status.version });
-    const result = await this.bounded(this.updates.installUpdate({ confirmed: true }));
+    const result = await this.withTimeout(this.updates.installUpdate({ confirmed: true }));
     return result.kind === "started";
   }
 
@@ -97,14 +96,13 @@ export class LaunchFixDriver {
       if (current.state === "downloaded" || current.state === "error") resolve(current);
     });
     try {
-      return await this.bounded(completed, 15 * 60_000);
+      return await this.withTimeout(completed, 15 * 60_000);
     } finally {
       unsubscribe();
     }
   }
 
-  // A broken updater or lost download event must leave Quit available with an explained failure.
-  private async bounded<T>(operation: Promise<T>, milliseconds = 120_000): Promise<T> {
+  private async withTimeout<T>(operation: Promise<T>, milliseconds = 120_000): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([operation, new Promise<never>((_, reject) => {

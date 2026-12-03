@@ -124,8 +124,8 @@ export function createUpdaterLifecycle(
     applyReleaseLine(updaterSettings.releaseLine);
   };
 
-  // electron-updater keeps its download cache per app name, which a dev build shares with the
-  // installed Mcode, so a dev build installing on quit could run whatever that cache holds.
+  // A dev build shares electron-updater's download cache with the installed Mcode, and an
+  // installer it ran on quit would replace that installed app.
   const installsOnQuit = (updaterSettings: UpdaterSettings): boolean =>
     application.isPackaged && updaterSettings.autoInstallOnQuit;
 
