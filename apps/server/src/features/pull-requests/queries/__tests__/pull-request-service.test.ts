@@ -425,6 +425,17 @@ describe("PullRequestService", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("reports the viewer's GitHub host with the capabilities, and omits it when the server has none", async () => {
+    const withHost = new PullRequestService(fakeClient({ viewer: { ...viewer(), host: "github.com" } }).client);
+    const withoutHost = new PullRequestService(fakeClient().client);
+
+    const known = await withHost.capabilities({ operationId: "capabilities-host", provider: "github" });
+    const unknown = await withoutHost.capabilities({ operationId: "capabilities-no-host", provider: "github" });
+
+    expect(known.ok && known.host).toBe("github.com");
+    expect(unknown.ok && "host" in unknown).toBe(false);
+  });
+
   it("offers comment attachments only when the viewer's CLI can attach files", () => {
     expect(resolvePullRequestCapabilities({ ...viewer("U_cli", ["repo"]), canAttachFiles: true }).attachments)
       .toEqual({ allowed: true });

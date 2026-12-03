@@ -1392,7 +1392,28 @@ describe("GithubPullRequestClient", () => {
 
     expect(result.actor).toEqual(viewer().actor);
     expect(result.scopes).toEqual(["repo", "read:org"]);
+    expect(result.host).toBe("github.com");
     expect(result).not.toHaveProperty("token");
+  });
+
+  it("names the GitHub host a signed-in viewer's profile lives on", async () => {
+    const run = vi.fn(async (_args: readonly string[]) => ({
+      stdout: [
+        "HTTP/2.0 200 OK",
+        "",
+        JSON.stringify({
+          node_id: "U_enterprise",
+          login: "viewer",
+          avatar_url: null,
+          html_url: "https://Git.Example.com/viewer",
+        }),
+      ].join("\r\n"),
+      stderr: "",
+    }));
+
+    const result = await new GithubPullRequestClient({ run }).getViewer(new AbortController().signal);
+
+    expect(result.host).toBe("git.example.com");
   });
 
   it("loads all relationship buckets through one GraphQL command", async () => {

@@ -1,5 +1,6 @@
 import type { PullRequestActor, PullRequestCapabilities, PullRequestCapabilityReason, PullRequestCapabilityLimitation, PullRequestError, PullRequestRelationship, PullRequestState, PullRequestSummary } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
+import { getSavedCopyStore } from "./pullRequestSavedCopies";
 import {
   getPullRequestTransport,
   type PullRequestTransport,
@@ -55,6 +56,11 @@ export interface PullRequestStoreState {
   error: PullRequestError | null;
   capabilities: PullRequestCapabilities | null;
   viewer: PullRequestViewerState;
+  /**
+   * The GitHub host the viewer signed in to, from this session's capabilities lookup. Null until that answers, and
+   * with a server that does not report one; saved pull request copies need it to tell accounts on different hosts apart.
+   */
+  host: string | null;
   limitations: PullRequestCapabilityLimitation[];
   activeCapabilitiesOperationId: string | null;
   activeListOperationId: string | null;
@@ -116,6 +122,7 @@ const dataInitialState = {
   error: null as PullRequestError | null,
   capabilities: null as PullRequestCapabilities | null,
   viewer: { status: "loading" } as PullRequestViewerState,
+  host: null as string | null,
   limitations: [] as PullRequestCapabilityLimitation[],
   activeCapabilitiesOperationId: null as string | null,
   activeListOperationId: null as string | null,
@@ -417,6 +424,9 @@ export const usePullRequestStore = create<PullRequestStoreState>(
       const transport = transportOverride ?? getPullRequestTransport();
       const previousOperationId = get().activeCapabilitiesOperationId;
       const operationId = createOperationId("cap");
+      // Opening the browser's database took about a third of a second after a restart, and a saved copy can only
+      // paint once the lookup answers. Opening it now, beside the lookup, reads nothing and takes it off that path.
+      void getSavedCopyStore();
       // A retry after a failed lookup shows loading again; a known viewer stays through a refresh.
       set((state) => ({
         activeCapabilitiesOperationId: operationId,
@@ -434,6 +444,7 @@ export const usePullRequestStore = create<PullRequestStoreState>(
           set({
             capabilities: result.capabilities,
             viewer: { status: "ready", viewer: result.viewer },
+            host: result.host ?? null,
             activeCapabilitiesOperationId: null,
           });
           return true;

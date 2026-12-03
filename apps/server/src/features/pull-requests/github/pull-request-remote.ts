@@ -10,6 +10,8 @@ export interface PullRequestViewerContext {
   actor: PullRequestActor;
   scopes: readonly string[];
   fetchedAt: Date;
+  /** The GitHub host the viewer signed in to, read from the viewer's own profile URL; absent when GitHub gave none. */
+  host?: string;
   /** True when the installed GitHub CLI is 2.99.0 or later and talks to github.com, so `--attach` works. */
   canAttachFiles?: boolean;
 }

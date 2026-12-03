@@ -27,7 +27,16 @@ export type PullRequestDetailLaneStatus =
   | "loading"
   | "ready"
   | "refreshing"
-  | "error";
+  | "error"
+  /** The lane shows a copy saved in the browser, and the live read that replaces it has not landed. No spinner. */
+  | "saved-refreshing"
+  /** The live read failed, so the saved copy stays on screen under the stale strip. */
+  | "saved-error";
+
+/** Whether a lane's data came from the browser's saved copy rather than a read in this session. */
+export function isSavedLaneStatus(status: PullRequestDetailLaneStatus): boolean {
+  return status === "saved-refreshing" || status === "saved-error";
+}
 
 /** Freshness, cancellation, and bounded-data state owned by one read lane. */
 export interface PullRequestDetailLaneState {
@@ -139,10 +148,47 @@ export interface PullRequestDetailStoreState {
     identity: PullRequestIdentity,
     update: (detail: PullRequestDetail) => PullRequestDetail,
   ) => void;
+  /**
+   * Show a copy saved in the browser in each lane that holds nothing from this session, so a restart paints at
+   * once. A lane whose live read already answered is never touched, and a copy from another base or head fills
+   * only the lane it names, never the lanes that depend on the head.
+   */
+  hydrateSaved: (key: string, saved: PullRequestSavedLanes) => PullRequestHydrationOutcome;
+  /**
+   * Remove what a saved copy put on screen, after GitHub said the viewer may no longer see this pull request.
+   * The detail lane shows `error` the way a pull request that never loaded does.
+   */
+  discardSaved: (key: string, error: PullRequestError, transport?: PullRequestTransport) => void;
   /** Cancel every active lane owned by one cached identity, for every surface that shows it. */
   cancelEntry: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Clear the bounded detail cache and cancel its active operations. */
   reset: (transport?: PullRequestTransport) => void;
+}
+
+/** What a saved copy can put on screen for one pull request: contract results and their cursors only. */
+export interface PullRequestSavedLanes {
+  /** When the copy was written, in epoch milliseconds; the age the stale strip shows. */
+  savedAt: number;
+  detail: PullRequestDetail;
+  checks: { items: PullRequestCheck[]; nextCursor: string | null } | null;
+  comments: { items: PullRequestConversationItem[]; nextCursor: string | null } | null;
+  timeline: {
+    items: PullRequestTimelineItem[];
+    olderCursor: string | null;
+    newerCursor: string | null;
+    hasMoreOlder: boolean;
+    hasMoreNewer: boolean;
+  } | null;
+}
+
+/** Which lanes {@link PullRequestDetailStoreState.hydrateSaved} filled, and whether GitHub already refused the viewer. */
+export interface PullRequestHydrationOutcome {
+  detail: boolean;
+  checks: boolean;
+  comments: boolean;
+  timeline: boolean;
+  /** The live detail read said forbidden or not found, so the copy must not be shown and should be deleted. */
+  denied: boolean;
 }
 
 /** Options for a checks or comments page load. */
@@ -357,55 +403,94 @@ function clearOperations(entry: PullRequestDetailEntry): PullRequestDetailEntry 
         ...lane,
         operationId: null,
         generation: lane.generation + (lane.operationId ? 1 : 0),
-        status: laneHasData(entry, name as PullRequestDetailLane) ? "ready" : "idle",
+        status: settledStatus(entry, name as PullRequestDetailLane),
       },
     ]),
   ) as Record<PullRequestDetailLane, PullRequestDetailLaneState>;
   return { ...entry, lanes };
 }
 
+/** The status of a lane with no read running: saved data stays saved until a live read replaces it. */
+function settledStatus(entry: PullRequestDetailEntry, laneName: PullRequestDetailLane): PullRequestDetailLaneStatus {
+  if (!laneHasData(entry, laneName)) return "idle";
+  return isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-refreshing" : "ready";
+}
+
+const HEAD_DEPENDENT_LANES: readonly PullRequestDetailLane[] = [
+  "checks",
+  "comments",
+  "timelineInitial",
+  "timelineOlder",
+  "timelineNewer",
+];
+
+const TIMELINE_LANES: readonly PullRequestDetailLane[] = ["timelineInitial", "timelineOlder", "timelineNewer"];
+
+/**
+ * Retire what was read for the head the detail is leaving. When that detail was itself a saved copy, a lane that
+ * already landed live stays on screen, because a live read may answer for either head: the saved-copy sync starts the
+ * detail, checks and comments reads together, so checks may have answered before a push that the detail then reports.
+ * Those lanes are read again by the caller, and a kept lane whose read is still running has that read cancelled and its
+ * generation bumped so a late answer is dropped. The three timeline lanes share one list, so they go together.
+ */
 function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
   entry: PullRequestDetailEntry;
   operationIds: string[];
+  /** Lanes with data that may belong to the old head, which the caller reads again once the new head is committed. */
+  reloadLanes: ("checks" | "comments")[];
 } {
-  const dependentLanes: PullRequestDetailLane[] = [
-    "checks",
-    "comments",
-    "timelineInitial",
-    "timelineOlder",
-    "timelineNewer",
-  ];
-  const operationIds = dependentLanes.flatMap((name) => {
+  const detailWasSaved = isSavedLaneStatus(entry.lanes.detail.status);
+  const staleLane = (name: PullRequestDetailLane): boolean =>
+    !detailWasSaved || isSavedLaneStatus(entry.lanes[name].status);
+  const dropsTimeline = TIMELINE_LANES.some(staleLane);
+  const dropped = HEAD_DEPENDENT_LANES.filter((name) =>
+    TIMELINE_LANES.includes(name) ? dropsTimeline : staleLane(name),
+  );
+  const drops = (name: PullRequestDetailLane): boolean => dropped.includes(name);
+  // A kept live read still running may answer for the old head, and beginLane refuses a lane with a read in flight.
+  const keptInFlight = detailWasSaved
+    ? (["checks", "comments"] as const).filter((name) => !drops(name) && entry.lanes[name].operationId !== null)
+    : [];
+  const operationIds = [...dropped, ...keptInFlight].flatMap((name) => {
     const id = entry.lanes[name].operationId;
     return id ? [id] : [];
   });
+  const reloadLanes = (["checks", "comments"] as const).filter((name) =>
+    detailWasSaved
+      ? entry.lanes[name].fetchedAt !== null || entry.lanes[name].operationId !== null
+      : entry.lanes[name].fetchedAt !== null && isSavedLaneStatus(entry.lanes[name].status),
+  );
   const lanes = { ...entry.lanes };
-  for (const name of dependentLanes) {
+  for (const name of dropped) {
     lanes[name] = {
       ...emptyLane(),
       generation: entry.lanes[name].generation + 1,
     };
   }
+  for (const name of keptInFlight) {
+    lanes[name] = {
+      ...entry.lanes[name],
+      operationId: null,
+      generation: entry.lanes[name].generation + 1,
+      status: settledStatus(entry, name),
+    };
+  }
   const invalidated: PullRequestDetailEntry = {
     ...entry,
-    checks: [],
-    checksNextCursor: null,
-    comments: [],
-    commentsNextCursor: null,
-    timeline: [],
-    olderCursor: null,
-    newerCursor: null,
-    hasMoreOlder: false,
-    hasMoreNewer: false,
+    ...(drops("checks") ? { checks: [], checksNextCursor: null } : {}),
+    ...(drops("comments") ? { comments: [], commentsNextCursor: null } : {}),
+    ...(dropsTimeline
+      ? { timeline: [], olderCursor: null, newerCursor: null, hasMoreOlder: false, hasMoreNewer: false }
+      : {}),
     lanes,
     byteSizes: {
       ...entry.byteSizes,
-      checks: 2,
-      comments: 2,
-      timeline: 2,
+      ...(drops("checks") ? { checks: 2 } : {}),
+      ...(drops("comments") ? { comments: 2 } : {}),
+      ...(dropsTimeline ? { timeline: 2 } : {}),
     },
   };
-  return { entry: withByteSizes(invalidated), operationIds };
+  return { entry: withByteSizes(invalidated), operationIds, reloadLanes };
 }
 
 async function cancelOperations(
@@ -474,6 +559,11 @@ function laneStillOwns(
   );
 }
 
+function startedStatus(entry: PullRequestDetailEntry, laneName: PullRequestDetailLane): PullRequestDetailLaneStatus {
+  if (!laneHasData(entry, laneName)) return "loading";
+  return isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-refreshing" : "refreshing";
+}
+
 function beginLane(key: string, laneName: PullRequestDetailLane): StartedLane | null {
   const state = usePullRequestDetailStore.getState();
   const entry = state.entries[key];
@@ -493,7 +583,7 @@ function beginLane(key: string, laneName: PullRequestDetailLane): StartedLane | 
           ...entry.lanes,
           [laneName]: {
             ...entry.lanes[laneName],
-            status: laneHasData(entry, laneName) ? "refreshing" : "loading",
+            status: startedStatus(entry, laneName),
             operationId: id,
             generation,
             error: null,
@@ -620,7 +710,7 @@ function failLane(
           ...entry.lanes,
           [laneName]: {
             ...entry.lanes[laneName],
-            status: "error",
+            status: isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-error" : "error",
             operationId: null,
             error,
             stale: laneHasData(entry, laneName),
@@ -672,6 +762,10 @@ function compareTimeline(left: PullRequestTimelineItem, right: PullRequestTimeli
   );
 }
 
+function compareChecks(left: PullRequestCheck, right: PullRequestCheck): number {
+  return left.name.localeCompare(right.name) || left.providerNodeId.localeCompare(right.providerNodeId);
+}
+
 function compareConversation(
   left: PullRequestConversationItem,
   right: PullRequestConversationItem,
@@ -693,6 +787,8 @@ type PullRequestResourceResponse = Awaited<ReturnType<PullRequestTransport["get"
 interface ResourceCandidate {
   entry: PullRequestDetailEntry;
   invalidatedOperationIds: string[];
+  /** Lanes whose data may belong to the old head, to read again once the new head is committed. */
+  reloadLanes: ("checks" | "comments")[];
 }
 
 function resourceCursor(
@@ -727,13 +823,14 @@ function detailResourceCandidate(
 ): ResourceCandidate {
   const invalidated = entry.detail && entry.detail.head.oid !== result.item.head.oid
     ? invalidateHeadDependentLanes(entry)
-    : { entry, operationIds: [] };
+    : { entry, operationIds: [], reloadLanes: [] };
   return {
     entry: withByteSizes(
       { ...invalidated.entry, detail: result.item },
       { detail: estimateValueBytes(result.item) },
     ),
     invalidatedOperationIds: invalidated.operationIds,
+    reloadLanes: invalidated.reloadLanes,
   };
 }
 
@@ -748,7 +845,7 @@ function checksResourceCandidate(
     entry.byteSizes.checks,
     !append,
     (item) => item.providerNodeId,
-    (left, right) => left.name.localeCompare(right.name) || left.providerNodeId.localeCompare(right.providerNodeId),
+    compareChecks,
   );
   return {
     entry: withByteSizes(
@@ -756,6 +853,7 @@ function checksResourceCandidate(
       { checks: merged.bytes },
     ),
     invalidatedOperationIds: [],
+    reloadLanes: [],
   };
 }
 
@@ -778,6 +876,7 @@ function commentsResourceCandidate(
       { comments: merged.bytes },
     ),
     invalidatedOperationIds: [],
+    reloadLanes: [],
   };
 }
 
@@ -821,6 +920,9 @@ function processResourceResponse(
   });
   if (committed && candidate.invalidatedOperationIds.length > 0) {
     void cancelOperations(candidate.invalidatedOperationIds, transport);
+  }
+  if (committed) {
+    for (const lane of candidate.reloadLanes) void loadResource(lane, false, started.key, transport);
   }
 }
 
@@ -1141,9 +1243,167 @@ function refreshTimelineTask(
   // read seconds ago.
   const newerNeverRun = timelineNewer.staleAt === null && !timelineNewer.stale;
   const timelineStale = laneIsStale(timelineInitial, now) || (!newerNeverRun && laneIsStale(timelineNewer, now));
-  return entry.lanes.timelineInitial.fetchedAt !== null && (force || timelineStale)
-    ? [catchUpTimeline(key, transport)]
-    : [];
+  if (entry.lanes.timelineInitial.fetchedAt === null || !(force || timelineStale)) return [];
+  // Catching up from a saved page's cursor would graft live items onto a copy that may be days old, so a saved
+  // Timeline is read again from the most recent page.
+  return isSavedLaneStatus(timelineInitial.status)
+    ? [loadTimelineInitial(key, transport)]
+    : [catchUpTimeline(key, transport)];
+}
+
+/** Whether a read failed because GitHub no longer lets this viewer see the pull request. */
+export function isPullRequestDeniedError(error: PullRequestError | null): boolean {
+  return error?.code === "forbidden" || error?.code === "not_found";
+}
+
+const NOT_HYDRATED: PullRequestHydrationOutcome = {
+  detail: false,
+  checks: false,
+  comments: false,
+  timeline: false,
+  denied: false,
+};
+
+// A lane with an operation in flight keeps it: the live read it is running replaces the saved content when it lands.
+function savedLaneState(savedAt: number, lane: PullRequestDetailLaneState): PullRequestDetailLaneState {
+  const failed = lane.status === "error";
+  return {
+    ...lane,
+    status: failed ? "saved-error" : "saved-refreshing",
+    stale: failed,
+    fetchedAt: savedAt,
+    staleAt: savedAt,
+    boundedData: null,
+  };
+}
+
+function withSavedLane(
+  entry: PullRequestDetailEntry,
+  laneName: PullRequestDetailLane,
+  savedAt: number,
+  fields: Partial<PullRequestDetailEntry>,
+  byteSizes: Partial<Omit<PullRequestDetailByteSizes, "base">>,
+): PullRequestDetailEntry {
+  return withByteSizes(
+    {
+      ...entry,
+      ...fields,
+      lanes: { ...entry.lanes, [laneName]: savedLaneState(savedAt, entry.lanes[laneName]) },
+    },
+    byteSizes,
+  );
+}
+
+interface SavedLaneFiller {
+  lane: keyof Omit<PullRequestHydrationOutcome, "denied">;
+  laneName: PullRequestDetailLane;
+  fill: (entry: PullRequestDetailEntry) => PullRequestDetailEntry;
+}
+
+function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
+  const { savedAt } = saved;
+  const fillers: SavedLaneFiller[] = [];
+  if (saved.checks) {
+    const { items, nextCursor } = saved.checks;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareChecks);
+    fillers.push({
+      lane: "checks",
+      laneName: "checks",
+      fill: (entry) =>
+        withSavedLane(entry, "checks", savedAt, { checks: merged.items, checksNextCursor: nextCursor }, { checks: merged.bytes }),
+    });
+  }
+  if (saved.comments) {
+    const { items, nextCursor } = saved.comments;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareConversation);
+    fillers.push({
+      lane: "comments",
+      laneName: "comments",
+      fill: (entry) =>
+        withSavedLane(entry, "comments", savedAt, { comments: merged.items, commentsNextCursor: nextCursor }, { comments: merged.bytes }),
+    });
+  }
+  if (saved.timeline) {
+    const { items, olderCursor, newerCursor, hasMoreOlder, hasMoreNewer } = saved.timeline;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareTimeline);
+    fillers.push({
+      lane: "timeline",
+      laneName: "timelineInitial",
+      fill: (entry) =>
+        withSavedLane(
+          entry,
+          "timelineInitial",
+          savedAt,
+          { timeline: merged.items, olderCursor, newerCursor, hasMoreOlder, hasMoreNewer },
+          { timeline: merged.bytes },
+        ),
+    });
+  }
+  return fillers;
+}
+
+/**
+ * Put a saved copy into every lane of `entry` that holds nothing from this session. The head-dependent lanes are
+ * filled only when the live detail, if it has already landed, is on the same head the copy was saved at.
+ */
+function hydrateSavedEntry(
+  entry: PullRequestDetailEntry,
+  saved: PullRequestSavedLanes,
+): { entry: PullRequestDetailEntry; outcome: PullRequestHydrationOutcome } {
+  if (isPullRequestDeniedError(entry.lanes.detail.error)) return { entry, outcome: { ...NOT_HYDRATED, denied: true } };
+  let next = entry;
+  const outcome = { ...NOT_HYDRATED };
+  if (entry.detail === null && entry.lanes.detail.fetchedAt === null) {
+    next = withSavedLane(next, "detail", saved.savedAt, { detail: saved.detail }, { detail: estimateValueBytes(saved.detail) });
+    outcome.detail = true;
+  }
+  const sameHead = next.detail !== null && next.detail.head.oid === saved.detail.head.oid;
+  if (!sameHead) return { entry: next, outcome };
+  for (const filler of savedLaneFillers(saved)) {
+    if (next.lanes[filler.laneName].fetchedAt !== null) continue;
+    const filled = filler.fill(next);
+    // A copy never pushes an entry over the limits a live read is held to; that lane just waits for its live read.
+    if (entryLimitReason(filled) !== null) continue;
+    next = filled;
+    outcome[filler.lane] = true;
+  }
+  return { entry: next, outcome };
+}
+
+// Takes saved lanes off the entry: their data goes, their in-flight reads are fenced out and returned to cancel.
+function discardSavedEntry(
+  entry: PullRequestDetailEntry,
+  error: PullRequestError,
+): { entry: PullRequestDetailEntry; operationIds: string[] } {
+  const operationIds: string[] = [];
+  const lanes = { ...entry.lanes };
+  const cleared: Partial<PullRequestDetailEntry> = {};
+  for (const name of Object.keys(lanes) as PullRequestDetailLane[]) {
+    if (!isSavedLaneStatus(lanes[name].status)) continue;
+    const lane = lanes[name];
+    if (lane.operationId) operationIds.push(lane.operationId);
+    lanes[name] = { ...emptyLane(), generation: lane.generation + 1, ...(name === "detail" ? { status: "error", error } : {}) };
+    Object.assign(cleared, SAVED_LANE_EMPTY_FIELDS[name]);
+  }
+  return { entry: withByteSizes({ ...entry, ...cleared, lanes }, discardedByteSizes(cleared)), operationIds };
+}
+
+const SAVED_LANE_EMPTY_FIELDS: Record<PullRequestDetailLane, Partial<PullRequestDetailEntry>> = {
+  detail: { detail: null },
+  checks: { checks: [], checksNextCursor: null },
+  comments: { comments: [], commentsNextCursor: null },
+  timelineInitial: { timeline: [], olderCursor: null, newerCursor: null, hasMoreOlder: false, hasMoreNewer: false },
+  timelineOlder: {},
+  timelineNewer: {},
+};
+
+function discardedByteSizes(cleared: Partial<PullRequestDetailEntry>): Partial<Omit<PullRequestDetailByteSizes, "base">> {
+  return {
+    ...("detail" in cleared ? { detail: 0 } : {}),
+    ...("checks" in cleared ? { checks: 2 } : {}),
+    ...("comments" in cleared ? { comments: 2 } : {}),
+    ...("timeline" in cleared ? { timeline: 2 } : {}),
+  };
 }
 
 /** Normalized byte-bounded cache for pull request Summary and Timeline reads. */
@@ -1262,6 +1522,24 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
         [key]: withByteSizes({ ...entry, detail }, { detail: estimateValueBytes(detail) }),
       },
     }));
+  },
+  hydrateSaved: (key, saved) => {
+    const state = get();
+    const entry = state.entries[key];
+    if (!entry || !isPullRequestKeyShown(state.surfaces, key)) return NOT_HYDRATED;
+    const hydrated = hydrateSavedEntry(entry, saved);
+    if (hydrated.entry !== entry) set({ entries: { ...state.entries, [key]: hydrated.entry } });
+    return hydrated.outcome;
+  },
+  discardSaved: (key, error, transportOverride) => {
+    const state = get();
+    const entry = state.entries[key];
+    if (!entry) return;
+    const discarded = discardSavedEntry(entry, error);
+    set({ entries: { ...state.entries, [key]: discarded.entry } });
+    if (discarded.operationIds.length > 0) {
+      void cancelOperations(discarded.operationIds, transportOverride ?? getPullRequestTransport());
+    }
   },
   cancelEntry: async (key, transportOverride) => {
     const state = get();

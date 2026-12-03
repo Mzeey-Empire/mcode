@@ -217,6 +217,16 @@ function attachCommandError(error: unknown, signal: AbortSignal): GithubPullRequ
   );
 }
 
+/**
+ * The GitHub host a profile URL belongs to. `gh api user` runs against whichever host the CLI is signed in to, and
+ * the profile URL is the one place that response names it.
+ */
+function hostOfProfileUrl(profileUrl: string | null): { host?: string } {
+  if (!profileUrl) return {};
+  const host = new URL(profileUrl).hostname.toLowerCase();
+  return host ? { host } : {};
+}
+
 function planTier(name: string | undefined): "free" | "paid" {
   return name && name.toLowerCase() !== "free" ? "paid" : "free";
 }
@@ -2598,6 +2608,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         avatarUrl: viewer.data.avatar_url,
         profileUrl: viewer.data.html_url,
       },
+      ...hostOfProfileUrl(viewer.data.html_url),
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
       canAttachFiles: !isEnterpriseResponse(parsedResponse.headers) && (await this.ghSupportsAttach()),
