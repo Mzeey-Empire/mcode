@@ -14,7 +14,6 @@ import { githubPullRequestUrl, PullRequestUnavailable } from "../surfaces/PullRe
 import { linkTabEntryId, parsePullRequestTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
 
-/** Below this width the panel's detail drops to its narrow layout. */
 const NARROW_PANEL_WIDTH = 480;
 
 /** Props for {@link PullRequestTabPanel}. */
@@ -64,7 +63,6 @@ function withLinkedSpelling<T extends { owner: string; repository: string }>(tar
   return owner && repository && sameName ? { ...target, owner, repository } : target;
 }
 
-/** The identity row and a placeholder, or the reason the lookup failed, while the full identity is not known. */
 function LookupShell({
   entryId,
   linkedRepository,

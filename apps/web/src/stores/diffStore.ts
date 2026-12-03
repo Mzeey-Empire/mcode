@@ -369,7 +369,6 @@ function moveTabInstance(
   return arrangeTabInstances([...lane, ...instances.filter((instance) => !inLane(instance))]);
 }
 
-/** Drops the earliest-opened tabs of each group until it fits its limit, sparing `keepIds`. */
 function withinGroupTabLimit(
   instances: readonly RightPanelTabInstance[],
   keepIds: ReadonlySet<string>,

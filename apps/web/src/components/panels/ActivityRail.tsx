@@ -164,7 +164,6 @@ function ReorderableRailItem({
 
   const closesWithBackspace = lane === "pull-request";
   const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    // Middle click closes an item tab, as in a browser; a tool only hides from its own exit.
     if (event.button !== 1 || !closesWithBackspace) return;
     event.preventDefault();
     onClose(instanceId);
@@ -771,7 +770,6 @@ function RailTabInstances({
   | "onClose"
   | "onReorder"
 >) {
-  // Each group opens behind its own divider.
   const firstOfGroup = new Set<string>();
   for (const type of ["subagent", "pull-request"] as const) {
     const first = tabInstances.find((instance) => instance.type === type);

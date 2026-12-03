@@ -94,7 +94,6 @@ function MergeCommit({ commit }: { commit: NonNullable<PullRequestDetail["mergeC
   );
 }
 
-/** The right-hand slot of the first line: the merge commit for a merged pull request, the checkout command otherwise. */
 function trailingSlot(detail: PullRequestDetail, ownRepository: string | null): ReactNode {
   if (detail.state === "merged") return detail.mergeCommit ? <MergeCommit commit={detail.mergeCommit} /> : null;
   // A head in a deleted fork cannot be checked out, so no command is offered.
