@@ -24,6 +24,7 @@ export interface UpdaterClient {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   forceDevUpdateConfig: boolean;
+  setFeedURL?(options: { provider: "generic"; url: string }): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeAllListeners(): void;
   checkForUpdates(): Promise<unknown>;
@@ -230,7 +231,11 @@ export function createUpdaterLifecycle(
     status.initialize();
     installation.register();
 
-    if (!application.isPackaged) updater.forceDevUpdateConfig = true;
+    if (!application.isPackaged) {
+      updater.forceDevUpdateConfig = true;
+      const feedUrl = process.env.MCODE_DEV_UPDATE_FEED_URL;
+      if (feedUrl) updater.setFeedURL?.({ provider: "generic", url: feedUrl });
+    }
     updater.allowDowngrade = false;
 
     const updaterSettings = settings();

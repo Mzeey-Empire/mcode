@@ -3,6 +3,30 @@ import type { LaunchState } from "@mcode/contracts/launch";
 import * as NodePath from "node:path";
 import { registerLaunchIpc } from "../launch-ipc.js";
 
+it("installs only from an installable failure card", () => {
+  const handlers = new Map<string, (event: { sender: unknown }, value?: unknown) => unknown>();
+  const contents = {};
+  let state: LaunchState = { kind: "starting" };
+  let installs = 0;
+  registerLaunchIpc({
+    ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, on: () => {} },
+    getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {}, retry: () => {},
+    installUpdate: () => { installs++; }, dataDir: "data", writeClipboard: () => {}, openPath: async () => "",
+  });
+  const press = () => handlers.get("launch:install-update")!({ sender: contents });
+  press();
+  for (const fix of [null, { kind: "checking" }, { kind: "none" }, { kind: "check-failed" }, { kind: "installing", version: null }, { kind: "install-failed" }] satisfies (import("@mcode/contracts/launch").LaunchFix | null)[]) {
+    state = { kind: "failed", failure: { kind: "unexpected", message: "exited" }, fix };
+    press();
+  }
+  expect(installs).toBe(0);
+  for (const fix of [{ kind: "found", version: "9.0.0" }, { kind: "latest" }] satisfies import("@mcode/contracts/launch").LaunchFix[]) {
+    state = { kind: "failed", failure: { kind: "unexpected", message: "exited" }, fix };
+    press();
+  }
+  expect(installs).toBe(2);
+});
+
 it("retries only a retryable failure", () => {
   const handlers = new Map<string, (event: { sender: unknown }, value?: unknown) => unknown>();
   const contents = {};
@@ -10,18 +34,18 @@ it("retries only a retryable failure", () => {
   const retry = vi.fn();
   registerLaunchIpc({
     ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, on: () => {} },
-    getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {}, retry,
+    getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {}, retry, installUpdate: vi.fn(),
     dataDir: "data", writeClipboard: () => {}, openPath: async () => "",
   });
   const press = () => handlers.get("launch:retry")!({ sender: contents });
   press();
   state = { kind: "ready" }; press();
   state = { kind: "updating", stage: "saving", done: 0, total: 1 }; press();
-  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "database-newer", databasePath: "/data/db", raisedBy: "future" } } }; press();
+  state = { kind: "failed", fix: null, failure: { kind: "refused", refusal: { kind: "database-newer", databasePath: "/data/db", raisedBy: "future" } } }; press();
   expect(retry).not.toHaveBeenCalled();
-  state = { kind: "failed", failure: { kind: "unexpected", message: "exited" } }; press();
-  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/db" } } }; press();
-  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "disk-full", databasePath: "/data/db", detail: "SQLITE_FULL: database or disk is full" } } }; press();
+  state = { kind: "failed", fix: null, failure: { kind: "unexpected", message: "exited" } }; press();
+  state = { kind: "failed", fix: null, failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/db" } } }; press();
+  state = { kind: "failed", fix: null, failure: { kind: "refused", refusal: { kind: "disk-full", databasePath: "/data/db", detail: "SQLITE_FULL: database or disk is full" } } }; press();
   expect(retry).toHaveBeenCalledTimes(3);
 });
 it("rejects other senders on every launch channel and validates card height", async () => {
@@ -36,7 +60,7 @@ it("rejects other senders on every launch channel and validates card height", as
     },
     getContents: () => contents, getState: () => ({ kind: "starting" }), resize: (height) => heights.push(height), quit: () => { quits++; },
     dataDir: "data", writeClipboard: vi.fn(), openPath: vi.fn(async () => ""),
-    retry: vi.fn(),
+    retry: vi.fn(), installUpdate: vi.fn(),
   });
   for (const [channel, handler] of handlers) {
     if (channel === "launch:open-data-folder") await expect(handler({ sender: {} })).rejects.toThrow();
@@ -64,7 +88,7 @@ it("copies only the current failure and opens its database folder, falling back 
     ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, on: () => {} },
     getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {},
     dataDir: "default-data", writeClipboard, openPath,
-    retry: vi.fn(),
+    retry: vi.fn(), installUpdate: vi.fn(),
   });
   const copy = () => handlers.get("launch:copy-details")!({ sender: contents });
   const open = () => handlers.get("launch:open-data-folder")!({ sender: contents });
@@ -74,11 +98,11 @@ it("copies only the current failure and opens its database folder, falling back 
   }
   expect(writeClipboard).not.toHaveBeenCalled();
   expect(openPath).not.toHaveBeenCalled();
-  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "migration-failed", databasePath: NodePath.join("custom-data", "mcode.db"), sqliteMessage: "SQLITE_FULL", backupPath: NodePath.join("custom-data", "backup.db") } } };
+  state = { kind: "failed", fix: null, failure: { kind: "refused", refusal: { kind: "migration-failed", databasePath: NodePath.join("custom-data", "mcode.db"), sqliteMessage: "SQLITE_FULL", backupPath: NodePath.join("custom-data", "backup.db") } } };
   await copy(); await open();
   expect(writeClipboard).toHaveBeenLastCalledWith(`SQLITE_FULL\nBackup: ${NodePath.join("custom-data", "backup.db")}`);
   expect(openPath).toHaveBeenLastCalledWith("custom-data");
-  state = { kind: "failed", failure: { kind: "unexpected", message: "Server exited" } };
+  state = { kind: "failed", fix: null, failure: { kind: "unexpected", message: "Server exited" } };
   await copy(); await open();
   expect(writeClipboard).toHaveBeenLastCalledWith("Server exited");
   expect(openPath).toHaveBeenLastCalledWith("default-data");

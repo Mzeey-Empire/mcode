@@ -46,6 +46,8 @@ export interface ApplicationUpdates {
   cleanup(): void;
   getVersion(): string;
   getUpdateStatus(): UpdateStatus;
+  /** Observe updater results, including automatic downloads. */
+  subscribe(listener: (status: UpdateStatus) => void): () => void;
   checkForUpdatesNow(): Promise<UpdateStatus>;
   downloadUpdate(): Promise<void>;
   /** Install the downloaded update; answers agents-running unless the request is confirmed. */
@@ -107,6 +109,7 @@ export function createApplicationUpdates(
     },
     getVersion: () => dependencies.application.getVersion(),
     getUpdateStatus: () => status.get(),
+    subscribe: (listener) => status.subscribe(listener),
     checkForUpdatesNow: () => updater.checkForUpdatesNow(),
     downloadUpdate: () => updater.downloadUpdate(),
     installUpdate: (request) => installation.installUpdate(request),

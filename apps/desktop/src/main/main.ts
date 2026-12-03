@@ -22,6 +22,7 @@ import { autoUpdater } from "electron-updater";
 import type { LaunchFailure } from "@mcode/contracts/launch";
 import { LaunchController } from "../features/launch-window/launch-controller.js";
 import { LaunchConnection } from "../features/launch-window/launch-connection.js";
+import { LaunchFixDriver } from "../features/launch-window/launch-fix.js";
 import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
 import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
 import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
@@ -41,8 +42,7 @@ import { ServerStartupRefusedError } from "../features/server-runtime/process/st
 import { createLaunchRecord } from "../features/launch-record/launch-record.js";
 import { classifyLaunchBoot } from "../features/launch-record/boot-history.js";
 import {
-  initializeApplicationUpdates,
-  cleanupApplicationUpdates,
+  createApplicationUpdates,
   type ApplicationLifecycle,
   type UpdateTimer,
   type ApplicationUpdateIpc,
@@ -659,6 +659,24 @@ app.whenReady().then(async () => {
     const userData = app.getPath("userData");
     const launchClassification = classifyLaunch({ recordedVersion: previousLaunchVersion, currentVersion: app.getVersion(), databaseExists: launchDatabaseExists });
     let card: BrowserWindow | null = null;
+    const updates = createApplicationUpdates({
+      updater: autoUpdater,
+      application: app as unknown as ApplicationLifecycle,
+      windows: BrowserWindow as unknown as ApplicationWindowProvider,
+      timer: {
+        setTimeout: (callback, delay) => setTimeout(callback, delay),
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setInterval: (callback, delay) => setInterval(callback, delay),
+        clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
+        setImmediate: (callback) => setImmediate(callback),
+      } satisfies UpdateTimer,
+      settings: () => loadUpdaterSettings(app.getVersion()),
+      ipc: ipcMain as unknown as ApplicationUpdateIpc,
+      forceReplace: () => serverRuntime.forceReplace(),
+      getActiveAgentCount: () => serverRuntime.getActiveAgentCount(),
+    });
+    app.once("will-quit", () => updates.cleanup());
+    let fixDriver: LaunchFixDriver | undefined;
     const controller = new LaunchController({
       classification: launchClassification,
       createMain: (show) => { windows.createWindow({ show }); launchRecord.mark("windowCreated"); },
@@ -669,9 +687,13 @@ app.whenReady().then(async () => {
         card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.getState().kind === "ready" });
       },
       closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
-      publish: (state) => { if (card && !card.isDestroyed()) card.webContents.send("launch:state", state); },
+      publish: (state) => {
+        if (card && !card.isDestroyed()) card.webContents.send("launch:state", state);
+        fixDriver?.observe(state);
+      },
     });
     launchController = controller;
+    fixDriver = new LaunchFixDriver(controller, updates);
     const connection = new LaunchConnection({
       connect: () => serverRuntime.connectWindow(),
       retryStart: () => {
@@ -680,7 +702,7 @@ app.whenReady().then(async () => {
       },
       failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
     });
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), retry: () => connection.retry(), dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), retry: () => connection.retry(), installUpdate: () => { void fixDriver?.installUpdate(); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
     const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked
@@ -698,23 +720,6 @@ app.whenReady().then(async () => {
 
     serverRuntime.registerLifecycle();
 
-    // Initialize updates after the server and main window dependencies exist.
-    initializeApplicationUpdates({
-      updater: autoUpdater,
-      application: app as unknown as ApplicationLifecycle,
-      windows: BrowserWindow as unknown as ApplicationWindowProvider,
-      timer: {
-        setTimeout: (callback, delay) => setTimeout(callback, delay),
-        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-        setInterval: (callback, delay) => setInterval(callback, delay),
-        clearInterval: (handle) => clearInterval(handle as NodeJS.Timeout),
-        setImmediate: (callback) => setImmediate(callback),
-      } satisfies UpdateTimer,
-      settings: () => loadUpdaterSettings(app.getVersion()),
-      ipc: ipcMain as unknown as ApplicationUpdateIpc,
-      forceReplace: () => serverRuntime.forceReplace(),
-      getActiveAgentCount: () => serverRuntime.getActiveAgentCount(),
-    });
 
   } catch (error) {
     launchRecord.failed();
@@ -759,6 +764,3 @@ app.on("before-quit", (event) => {
     });
 });
 
-app.on("will-quit", () => {
-  cleanupApplicationUpdates();
-});

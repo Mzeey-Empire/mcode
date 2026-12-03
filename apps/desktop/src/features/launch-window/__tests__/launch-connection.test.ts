@@ -22,13 +22,13 @@ it.each(["same", "fresh", "updated"] as const)("retries %s failures repeatedly a
   const connected = connection.connect().then(() => controller.dispatch({ type: "ready" }));
   const refusal = { kind: "disk-full", databasePath: "/data/db", detail: "SQLITE_FULL: database or disk is full" } as const;
   fail(new ServerStartupRefusedError(refusal));
-  await vi.waitFor(() => expect(controller.getState()).toEqual({ kind: "failed", failure: { kind: "refused", refusal } }));
+  await vi.waitFor(() => expect(controller.getState()).toEqual({ kind: "failed", fix: null, failure: { kind: "refused", refusal } }));
   connection.retry(); connection.retry();
   await vi.waitFor(() => expect(starts).toBe(2));
   expect(controller.getState()).toEqual({ kind: "starting" });
   expect(calls).toEqual(["card"]);
   fail(new Error("second"));
-  await vi.waitFor(() => expect(controller.getState()).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Error: second" } }));
+  await vi.waitFor(() => expect(controller.getState()).toEqual({ kind: "failed", fix: null, failure: { kind: "unexpected", message: "Error: second" } }));
   connection.retry();
   await vi.waitFor(() => expect(starts).toBe(3));
   succeed(12345);
