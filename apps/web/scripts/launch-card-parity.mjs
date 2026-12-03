@@ -561,7 +561,6 @@ async function writeBuiltDiskTextsIntoPrototype(proto, built) {
   }, builtTexts);
 }
 
-/** What the built card asked of the desktop, against what the state's presses should have caused. */
 async function callDifferences(built, expected) {
   if (!expected) return [];
   const calls = await built.evaluate(() => window.__calls);

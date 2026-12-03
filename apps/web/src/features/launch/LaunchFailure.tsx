@@ -47,7 +47,7 @@ interface CopyProps {
   readonly onCopy: () => void;
 }
 
-/** The error and the backup, in the inset the Details panel opens on. It scrolls when the window is shorter than the card. */
+/** Scrolls inside the card when the window is shorter than the card (see LaunchSurface). */
 function Facts({ error, backupPath }: LaunchFailureFacts) {
   return (
     <div
@@ -68,7 +68,6 @@ function Facts({ error, backupPath }: LaunchFailureFacts) {
   );
 }
 
-/** Copy details as a quiet tool in the Details panel. */
 function CopyTool({ copied, onCopy }: CopyProps) {
   return (
     <Button
