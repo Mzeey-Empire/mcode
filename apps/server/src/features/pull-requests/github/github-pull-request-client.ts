@@ -2810,7 +2810,6 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
     if (request.page < 1 || request.page > GITHUB_FILES_MAX_PAGES) {
       throw new GithubPullRequestClientError("invalid_input", "The changed-files page is invalid.");
     }
-    const snapshot = await this.readCodeSnapshot(request);
     const input = await this.runJsonApi(
       githubFilesArgs(
         request.identity,
@@ -2828,16 +2827,10 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         "GitHub returned invalid changed-file metadata.",
       );
     }
+    // The caller already has the expected comparison, so the only read of GitHub's snapshot comes after REST. It is
+    // handed back as read, never compared here: the service records it, which drops what it cached for the old head,
+    // and then raises the conflict itself. A conflict thrown here would hide the push from the service.
     const currentSnapshot = await this.readCodeSnapshot(request);
-    if (
-      currentSnapshot.baseOid !== snapshot.baseOid
-      || currentSnapshot.headOid !== snapshot.headOid
-    ) {
-      throw new GithubPullRequestClientError(
-        "conflict",
-        "The pull request comparison changed while changed files were loading.",
-      );
-    }
     const startPosition = (request.page - 1) * GITHUB_FILES_PER_PAGE;
     const items = page.data.flatMap((raw, index) => {
       const normalized = normalizeGithubPullRequestFile(raw, startPosition + index);
@@ -2850,8 +2843,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         && request.page < GITHUB_FILES_MAX_PAGES,
       providerLimitReached: page.data.length === GITHUB_FILES_PER_PAGE
         && request.page === GITHUB_FILES_MAX_PAGES,
-      baseOid: snapshot.baseOid,
-      headOid: snapshot.headOid,
+      baseOid: currentSnapshot.baseOid,
+      headOid: currentSnapshot.headOid,
     };
   }
 
