@@ -18,15 +18,14 @@ function applyHalfWidthIfUntouched(workspaceId: string, threadId?: string | null
   );
 }
 
-/** Whether the panel's row is too narrow to show the conversation beside it, docked or floating. */
+/** Whether the panel's row is too narrow to dock the panel beside the conversation. */
 function panelNeedsFullSurface(): boolean {
   return rightPanelPosture(getContentRowWidth()) === "full-surface";
 }
 
 /**
  * After opening the right panel, maximize it when the content row is too narrow
- * to show the conversation beside it. A panel that only cannot dock floats over
- * the conversation instead (see {@link rightPanelPosture}).
+ * to dock it beside the conversation (see {@link rightPanelPosture}).
  */
 function applyMaximizeIfCramped(): void {
   if (!panelNeedsFullSurface()) return;
