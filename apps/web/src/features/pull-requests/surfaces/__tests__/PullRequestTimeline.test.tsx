@@ -24,7 +24,7 @@ const formatProbe = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/format-relative", () => ({
-  formatRelative: (value: string) => {
+  formatRelativeCompact: (value: string) => {
     formatProbe.calls.set(value, (formatProbe.calls.get(value) ?? 0) + 1);
     return value;
   },

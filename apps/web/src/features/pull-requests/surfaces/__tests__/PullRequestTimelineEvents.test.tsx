@@ -267,9 +267,9 @@ describe("PullRequestTimeline events", () => {
         { ...base("FAIL", hoursAgo(24)), kind: "checks", commitOid: OID_OLD, outcome: "failed", count: 1, name: "build" },
       ]);
 
-      expect(rowText("REVIEW")).toMatch(/1d ago$/);
-      expect(rowText("IC")).toContain("1d ago");
-      expect(rowText("FAIL")).toMatch(/1d ago$/);
+      expect(rowText("REVIEW")).toMatch(/1d$/);
+      expect(rowText("IC")).toContain("1d");
+      expect(rowText("FAIL")).toMatch(/1d$/);
       expect(document.body.textContent).not.toMatch(/24h/);
     });
   });
@@ -281,8 +281,8 @@ describe("PullRequestTimeline events", () => {
         { ...base("RUN", hoursAgo(2)), kind: "checks", commitOid: OID_NEW, outcome: "started", count: 3, name: null },
       ]);
 
-      expect(rowText("FAIL")).toBe("build failed10h ago");
-      expect(rowText("RUN")).toBe("3 checks started2h ago");
+      expect(rowText("FAIL")).toBe("build failed10h");
+      expect(rowText("RUN")).toBe("3 checks started2h");
     });
 
     it("keeps an older commit's checks row beside the newer commit's row", () => {
@@ -302,10 +302,10 @@ describe("PullRequestTimeline events", () => {
       { ...base("UNSAFE", hoursAgo(2)), kind: "closed", url: "javascript:alert(1)" },
     ]);
 
-    expect(within(screen.getByText("3h ago").closest("li") as HTMLElement).getByRole("link")).toHaveAttribute(
+    expect(within(screen.getByText("3h").closest("li") as HTMLElement).getByRole("link")).toHaveAttribute(
       "href",
       "https://github.com/acme/app/pull/1",
     );
-    expect(within(screen.getByText("2h ago").closest("li") as HTMLElement).queryByRole("link")).toBeNull();
+    expect(within(screen.getByText("2h").closest("li") as HTMLElement).queryByRole("link")).toBeNull();
   });
 });
