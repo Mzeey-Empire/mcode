@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import {
   getPullRequestPatchKey,
+  patchRetainedBytes,
+  PULL_REQUEST_CODE_CACHE_MAX_BYTES,
   usePullRequestCodeStore,
 } from "../pullRequestCodeStore";
 import {
@@ -316,6 +318,31 @@ describe("pullRequestCodeStore", () => {
     expect(total).toBeLessThanOrEqual(16 * 1024 * 1024);
     expect(patches[keyOf(1)]).toBeUndefined();
     expect(patches[keyOf(12)]?.status).toBe("ready");
+  });
+
+  it("counts the parsed diff a loaded patch brings, so a large pull request keeps fewer patches than its text alone would allow", async () => {
+    // 40 patches of about 150 KB are 6 MiB of text, well inside 16 MiB. Counting the parsed diff each one brings
+    // with it, they are about 36 MiB, so the cache has to drop most of them.
+    const patchText = `@@ -1,150 +1,150 @@\n${Array.from({ length: 150 }, () => `+${"x".repeat(1_000)}`).join("\n")}`;
+    const patch = vi.fn().mockImplementation(async (request) => {
+      const index = Number(request.locator.split("_")[1]);
+      return patchResult(file(index), patchText);
+    });
+    const transport = fakeTransport({ patch });
+    activate(transport);
+    const fileCount = 40;
+
+    for (let index = 1; index <= fileCount; index += 1) {
+      await usePullRequestCodeStore.getState().ensurePatch(file(index), transport);
+    }
+
+    const lanes = Object.values(usePullRequestCodeStore.getState().patches);
+    const rawBytes = lanes.reduce((bytes, lane) => bytes + lane.rawBytes, 0);
+    const retainedBytes = lanes.reduce((bytes, lane) => bytes + patchRetainedBytes(lane.rawBytes), 0);
+    expect(rawBytes).toBeLessThan(PULL_REQUEST_CODE_CACHE_MAX_BYTES);
+    expect(retainedBytes).toBeLessThanOrEqual(PULL_REQUEST_CODE_CACHE_MAX_BYTES);
+    expect(lanes.length).toBeLessThan(fileCount / 2);
+    expect(lanes.some((lane) => lane.path === file(fileCount).path && lane.status === "ready")).toBe(true);
   });
 
   it("invalidates the same pull request on either OID change and marks drafts outdated", async () => {
