@@ -15,7 +15,7 @@ function show(previous: Shown, next: LaunchState): Shown {
 }
 
 /**
- * The launch card's whole page, rendered instead of the app when the URL has `?surface=launch`. It draws the
+ * The launch card's whole page, the page of launch.html, which the desktop opens in its own small window. It draws the
  * state the desktop pushes and reports its height so the window can fit the card. It never opens the transport:
  * the server is still starting while this window is up.
  */

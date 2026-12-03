@@ -3,7 +3,7 @@
  * Compares the built launch card with its prototype, element by element, and exits non-zero on any difference.
  *
  * It opens docs/prototypes/database-upgrade-screen/launch-window.html (?state=<s>&theme=<t>) and the web dev server's
- * ?surface=launch page (with a fake window.desktopBridge.launch that returns the matching LaunchState) in the
+ * /launch.html page (with a fake window.desktopBridge.launch that returns the matching LaunchState) in the
  * states running and saving, at 1280 and 480 wide, in light and dark. For each pair it reads the computed style of
  * every visible element in the card, plus the page background, pairs the elements by structure, and prints every
  * difference. It then checks the motion tokens, the bar's transition and the card's fade durations, and writes
@@ -72,7 +72,7 @@ const scratchRequire = NodeModule.createRequire(NodePath.join(NodePath.dirname(s
 const { chromium } = scratchRequire("playwright");
 
 const prototypeUrl = (state, theme) => NodeURL.pathToFileURL(PROTOTYPE).href + "?state=" + state + "&theme=" + theme;
-const builtUrl = () => new URL("/?surface=launch", options.url).href;
+const builtUrl = () => new URL("/launch.html", options.url).href;
 
 /** Runs in the page: reads the card's visible element tree and the page background it sits on. */
 function readCard([rootSelector, props, fillSkipped]) {

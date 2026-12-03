@@ -15,6 +15,7 @@ import { useWorkspaceStore } from "./features/projects/state/workspaceStore";
 import "./index.css";
 
 startMotionGate();
+reportLaunchMark("scriptsEvaluated");
 
 /** Render an error fallback when transport initialization fails. */
 function renderTransportError(root: HTMLElement, error: unknown): void {
@@ -50,44 +51,32 @@ function renderTransportError(root: HTMLElement, error: unknown): void {
   root.appendChild(container);
 }
 
-/** Starts the app: the transport first, then the shell once it is connected. */
-function startApp(root: HTMLElement): void {
-  reportLaunchMark("scriptsEvaluated");
-  initRendererErrorReporting();
-
-  const transportReady = initTransport();
-  observeUsableLaunch(useWorkspaceStore, transportReady);
-  transportReady
-    .then(async () => {
-      if (
-        import.meta.env.VITE_MCODE_PERFORMANCE_MODE === "profiling" ||
-        import.meta.env.VITE_MCODE_PERFORMANCE_MODE === "production"
-      ) {
-        const fixtureBridge = await import("./performance/frontend-renderer-fixture-bridge");
-        fixtureBridge.installFrontendRendererFixtureBridge();
-      }
-      // Desktop only: report running turns / open terminals to the main
-      // process so it can hold a power save blocker while the server is busy.
-      initDesktopPowerReporting();
-      // The preloader from index.html stays until React's first commit replaces #root's children.
-      createRoot(root).render(
-        <StrictMode>
-          <AppErrorBoundary>
-            <App />
-          </AppErrorBoundary>
-        </StrictMode>
-      );
-    })
-    .catch((error: unknown) => {
-      renderTransportError(root, error);
-    });
-}
-
 const root = document.getElementById("root")!;
-// The desktop opens a small card window on this surface while the database updates. The server is not
-// listening yet, so the card must neither connect nor load launch telemetry of its own.
-if (new URLSearchParams(window.location.search).get("surface") === "launch") {
-  void import("./features/launch/render-launch-surface").then(({ renderLaunchSurface }) => renderLaunchSurface(root));
-} else {
-  startApp(root);
-}
+initRendererErrorReporting();
+
+const transportReady = initTransport();
+observeUsableLaunch(useWorkspaceStore, transportReady);
+transportReady
+  .then(async () => {
+    if (
+      import.meta.env.VITE_MCODE_PERFORMANCE_MODE === "profiling" ||
+      import.meta.env.VITE_MCODE_PERFORMANCE_MODE === "production"
+    ) {
+      const fixtureBridge = await import("./performance/frontend-renderer-fixture-bridge");
+      fixtureBridge.installFrontendRendererFixtureBridge();
+    }
+    // Desktop only: report running turns / open terminals to the main
+    // process so it can hold a power save blocker while the server is busy.
+    initDesktopPowerReporting();
+    // The preloader from index.html stays until React's first commit replaces #root's children.
+    createRoot(root).render(
+      <StrictMode>
+        <AppErrorBoundary>
+          <App />
+        </AppErrorBoundary>
+      </StrictMode>
+    );
+  })
+  .catch((error: unknown) => {
+    renderTransportError(root, error);
+  });
