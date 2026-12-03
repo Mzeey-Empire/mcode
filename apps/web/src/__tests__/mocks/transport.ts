@@ -119,6 +119,8 @@ const transportDefaults: Partial<McodeTransport> = {
   updateThreadTitle: vi.fn().mockResolvedValue(true),
   moveThreadToProject: vi.fn().mockResolvedValue({ status: "destination-missing" }),
   readThreadMovePreflight: vi.fn().mockResolvedValue(null),
+  createProjectFromFolder: vi.fn().mockResolvedValue({ status: "failed", error: "The thread has no managed No project folder" }),
+  readWorkspaceMoveStatus: vi.fn().mockResolvedValue(null),
   updateThreadSettings: vi.fn().mockResolvedValue(true),
   listAttention: vi.fn().mockResolvedValue([]),
   acknowledgeSeen: vi.fn().mockResolvedValue({ previous: { sequence: null, at: null }, current: { sequence: null, at: null } }),

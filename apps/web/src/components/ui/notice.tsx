@@ -28,9 +28,25 @@ export interface NoticeAction {
   onClick: () => void;
   /**
    * `neutral` when another control on screen is already the amber next step,
-   * for example the composer's Send. Defaults to `primary`.
+   * for example the composer's Send. `outline` is the quietest: a small bordered button for a retry
+   * beside a dialog's own primary. Defaults to `primary`.
    */
-  emphasis?: "primary" | "neutral";
+  emphasis?: "primary" | "neutral" | "outline";
+  /** Leads the label, such as a retry arrow. */
+  icon?: ReactNode;
+  /** Shows a spinner and blocks presses while the action runs. */
+  loading?: boolean;
+}
+
+const ACTION_VARIANT = { primary: "default", neutral: "secondary", outline: "outline" } as const;
+
+function NoticeActionButton({ action }: { action: NoticeAction }) {
+  return (
+    <Button type="button" size="compact" variant={ACTION_VARIANT[action.emphasis ?? "primary"]} loading={action.loading} onClick={action.onClick}>
+      {action.icon}
+      {action.label}
+    </Button>
+  );
 }
 
 /**
@@ -92,7 +108,7 @@ function NoticeDisclosure({ open, onToggle }: { open: boolean; onToggle: () => v
 function NoticeAction({ action }: { action: NoticeAction }) {
   return (
     <div className="pl-8 pt-1">
-      <Button type="button" size="compact" variant={action.emphasis === "neutral" ? "secondary" : "default"} onClick={action.onClick}>{action.label}</Button>
+      <NoticeActionButton action={action} />
     </div>
   );
 }
@@ -177,9 +193,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
       {showDetail ? <div className="pl-6 text-body-small text-pretty text-muted">{detail}</div> : null}
       {action || disclosure ? (
         <div className="flex items-center gap-3 pl-6">
-          {action ? (
-            <Button type="button" size="compact" variant={action.emphasis === "neutral" ? "secondary" : "default"} onClick={action.onClick}>{action.label}</Button>
-          ) : null}
+          {action ? <NoticeActionButton action={action} /> : null}
           {disclosure ? <DetailsToggle open={disclosure.open} onToggle={disclosure.onToggle} /> : null}
         </div>
       ) : null}

@@ -87,6 +87,18 @@ describe("Notice", () => {
 
       expect(onRetry).toHaveBeenCalledOnce();
     });
+
+    it("ignores presses on an action that is still running", async () => {
+      const user = userEvent.setup();
+      const onRetry = vi.fn();
+      render(<Notice appearance="inline" tone="error" title="Couldn't start" action={{ label: "Retry", onClick: onRetry, emphasis: "outline", loading: true }} />);
+
+      const retry = screen.getByRole("button", { name: "Retry" });
+      await user.click(retry);
+
+      expect(retry).toHaveAttribute("aria-busy", "true");
+      expect(onRetry).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
