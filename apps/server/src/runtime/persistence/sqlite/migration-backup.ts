@@ -21,7 +21,10 @@ function readableBytes(bytes: bigint): string {
   const units = ["bytes", "KB", "MB", "GB", "TB"];
   let value = Number(bytes);
   let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit++;
+  }
   return `${Number(value.toFixed(1))} ${units[unit]}`;
 }
 
@@ -76,8 +79,11 @@ export function assertMigrationBackupSpace(
     throw new Error("availableBytes must not be negative");
   }
   if (availableBytes < requiredBytes) {
-    throw new DatabaseStartupRefusal({ kind: "disk-full", databasePath: dbPath,
-      detail: `Saving a copy of your data needs ${readableBytes(requiredBytes)} free, and the disk has ${readableBytes(availableBytes)}.` });
+    throw new DatabaseStartupRefusal({
+      kind: "disk-full",
+      databasePath: dbPath,
+      detail: `Saving a copy of your data needs ${readableBytes(requiredBytes)} free, and the disk has ${readableBytes(availableBytes)}.`,
+    });
   }
 }
 
