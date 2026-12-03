@@ -62,6 +62,7 @@ export class PullRequestAttachmentStaging {
   private readonly now: () => number;
   private purgePromise: Promise<void> | null = null;
   private readonly reservations = new Set<string>();
+  private readonly expired = new Map<string, { directory: string; cleanup: Promise<void> | null }>();
   private readonly frames = new Map<string, Promise<void>>();
 
   constructor(private readonly options: PullRequestAttachmentStagingOptions) {
@@ -127,6 +128,11 @@ export class PullRequestAttachmentStaging {
     request: PullRequestStageAttachmentRequest,
     signal: AbortSignal,
   ): Promise<StagingSession | string> {
+    this.reclaimExpired();
+    if (this.expired.has(request.uploadId)) {
+      await this.sweepExpired();
+      return "This attachment upload already exists. Add the file again.";
+    }
     if (this.sessions.has(request.uploadId) || this.reservations.has(request.uploadId)) return "This attachment upload already exists. Add the file again.";
     if (this.sessions.size + this.reservations.size >= MAX_STAGED_UPLOADS) return "Too many attachments are waiting to be sent.";
     this.reservations.add(request.uploadId);
@@ -213,9 +219,26 @@ export class PullRequestAttachmentStaging {
     }
   }
 
+  private reclaimExpired(): void {
+    for (const [id, session] of this.sessions) {
+      if (this.now() - session.createdAt <= STAGED_TTL_MS) continue;
+      this.sessions.delete(id);
+      this.expired.set(id, { directory: session.directory, cleanup: null });
+    }
+  }
+
   private async sweepExpired(): Promise<void> {
-    const expired = [...this.sessions].filter(([, session]) => this.now() - session.createdAt > STAGED_TTL_MS);
-    await this.release(expired.map(([id]) => id));
+    await Promise.all([...this.expired].map(([id, entry]) => {
+      // Share deletion so a second sweeper cannot remove a replacement upload's folder. A folder that cannot be
+      // deleted yet, such as one Windows still holds open, keeps only its own id refused and is retried by the next
+      // upload, so it never refuses other uploads.
+      entry.cleanup ??= NodeFSPromises.rm(entry.directory, { recursive: true, force: true }).then(() => {
+        this.expired.delete(id);
+      }, () => {
+        entry.cleanup = null;
+      });
+      return entry.cleanup;
+    }));
   }
 }
 

@@ -36,6 +36,25 @@ function cliRunner(options: { version?: string | Error; headers?: string[] }): G
 
 describe("GithubPullRequestClient attachments", () => {
   describe("viewer attach support", () => {
+    it.each([new Error("process failed"), "unreadable version"])("retries a failed version probe: %s", async (failure) => {
+      let probes = 0;
+      const run: GithubPullRequestCommandRunner["run"] = async (args, options) => {
+        if (args[0] !== "--version") return { stdout: viewerResponse(), stderr: "" };
+        expect(options.signal).not.toBe(signal);
+        expect(options.timeoutMs).toBe(10_000);
+        probes++;
+        if (probes === 1) {
+          if (failure instanceof Error) throw failure;
+          return { stdout: failure, stderr: "" };
+        }
+        return { stdout: "gh version 2.99.0", stderr: "" };
+      };
+      const client = new GithubPullRequestClient({ run });
+      expect((await client.getViewer(signal)).canAttachFiles).toBe(false);
+      expect((await client.getViewer(signal)).canAttachFiles).toBe(true);
+      expect((await client.getViewer(signal)).canAttachFiles).toBe(true);
+      expect(probes).toBe(2);
+    });
     it("reads CLI capability once even for concurrent viewer requests", async () => {
       const run = cliRunner({ version: "gh version 2.99.0" });
       const client = new GithubPullRequestClient({ run });

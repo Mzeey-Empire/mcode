@@ -52,6 +52,42 @@ describe("PullRequestAttachmentStaging", () => {
     expect((await NodeFSPromises.readdir(root)).length).toBe(64);
   });
 
+  it("reclaims 64 expired uploads before admitting another upload", async () => {
+    await Promise.all(Array.from({ length: 64 }, (_, i) => upload("image.png", PNG_HEAD, { uploadId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` })));
+    clock += 2 * 60 * 60_000 + 1;
+    expect(await upload("new.png", PNG_HEAD)).toMatchObject([{ ok: true, attachment: { sizeBytes: 8 } }]);
+    expect(await NodeFSPromises.readdir(root)).toEqual([UPLOAD_ID]);
+  });
+
+  it("admits new uploads while an expired upload's folder cannot be deleted yet", async () => {
+    await upload("old.png", PNG_HEAD);
+    clock += 2 * 60 * 60_000 + 1;
+    vi.mocked(NodeFSPromises.rm).mockRejectedValueOnce(new Error("EBUSY"));
+    const freshId = "33333333-3333-4333-8333-333333333333";
+    expect(await upload("new.png", PNG_HEAD, { uploadId: freshId })).toMatchObject([{ ok: true }]);
+    expect(await upload("again.png", PNG_HEAD, { uploadId: "44444444-4444-4444-8444-444444444444" })).toMatchObject([{ ok: true }]);
+    expect((await NodeFSPromises.readdir(root)).sort()).toEqual([freshId, "44444444-4444-4444-8444-444444444444"]);
+  });
+
+  it("appends exactly one of two concurrent duplicate non-first frames", async () => {
+    const sizeBytes = PULL_REQUEST_ATTACHMENT_CHUNK_BYTES + 10;
+    const request = { uploadId: UPLOAD_ID, owner: "acme", fileName: "image.png", sizeBytes, count: 2 };
+    await staging.accept({ ...request, index: 0 }, fileOf(PNG_HEAD, PULL_REQUEST_ATTACHMENT_CHUNK_BYTES));
+    const appendFile = NodeFSPromises.appendFile;
+    const sizes: number[] = [];
+    vi.spyOn(NodeFSPromises, "appendFile").mockImplementation(async (...args) => {
+      await appendFile(...args);
+      sizes.push((await NodeFSPromises.stat(NodePath.join(root, UPLOAD_ID, "image.png"))).size);
+    });
+    const results = await Promise.all([
+      staging.accept({ ...request, index: 1 }, Buffer.alloc(10)),
+      staging.accept({ ...request, index: 1 }, Buffer.alloc(10)),
+    ]);
+    expect(results.map((result) => result.ok)).toEqual([true, false]);
+    expect(sizes).toEqual([sizeBytes]);
+    expect(await NodeFSPromises.readdir(root)).toEqual([]);
+  });
+
   it("refuses a duplicate first frame without changing the declared file size", async () => {
     const results = await Promise.all([upload("image.png", PNG_HEAD), upload("image.png", PNG_HEAD)]);
     expect(results.map(([result]) => result?.ok)).toEqual([true, false]);
