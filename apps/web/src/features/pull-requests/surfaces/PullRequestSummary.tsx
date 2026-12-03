@@ -432,7 +432,6 @@ type IssueComment = Extract<
   { kind: "issue_comment" }
 >;
 
-/** What a review thread needs beyond its own data to resolve, reply, and hand itself to the agent. */
 interface ThreadContext {
   identity: PullRequestDetail["identity"];
   expected: PullRequestMutationExpected | null;
@@ -1152,7 +1151,6 @@ function PullRequestSummaryContent({
     () => ({ identity: detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent }),
     [detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent],
   );
-  // Beside a thread, Send to agent replaces the Review task; the Pull requests screen has only the Review task.
   const reviewTask = onSendToAgent ? undefined : onPromptFix;
   const { activeReply, activeReplyId, startReply: startActiveReply, clearActiveReply } =
     useActiveReply(identityKey, detail.identity);

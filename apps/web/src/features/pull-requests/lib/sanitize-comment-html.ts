@@ -78,7 +78,6 @@ interface Budget {
 
 type Attrs = Record<string, string | true>;
 
-/** Reads the attributes one tag may keep, or null when the element cannot stand without a valid one. */
 type AttributeReader = (element: Element) => Attrs | null;
 
 function numberAttr(element: Element, name: string, into: Attrs): void {
@@ -151,7 +150,6 @@ const readDetails: AttributeReader = (element) => {
   return attrs;
 };
 
-// Only GitHub's task-list checkbox survives, and it is always inert.
 const readCheckbox: AttributeReader = (element) => {
   if (element.getAttribute("type")?.toLowerCase() !== "checkbox") return null;
   const attrs: Attrs = { type: "checkbox" };
@@ -195,7 +193,6 @@ function removedImageText(tag: CommentHtmlTag, element: Element): CommentHtmlNod
   return alt ? [{ kind: "text", text: alt }] : [];
 }
 
-/** A picture wrapped in a link to its own file shows once, as the picture that opens the lightbox. */
 function loneLinkedImage(tag: CommentHtmlTag, attrs: Attrs, children: readonly CommentHtmlNode[]): CommentHtmlNode | null {
   if (tag !== "a" || typeof attrs.href !== "string" || !isAllowedMediaUrl(attrs.href)) return null;
   const only = significant(children);

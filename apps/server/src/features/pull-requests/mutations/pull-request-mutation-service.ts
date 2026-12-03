@@ -62,7 +62,6 @@ function requestFingerprint(request: PullRequestMutationRequest): string {
   return NodeCrypto.createHash("sha256").update(JSON.stringify(payload)).digest("base64url");
 }
 
-/** The review threads a request acts on, so the preflight reads their current state and permissions. */
 function mutationThreadIds(request: PullRequestMutationRequest): string[] {
   if ("drafts" in request) {
     return request.drafts.flatMap((draft) => draft.kind === "reply" ? [draft.threadProviderNodeId] : []);

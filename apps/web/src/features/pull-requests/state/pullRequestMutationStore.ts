@@ -259,7 +259,7 @@ function clearSubmittedReviewDrafts(
   drafts.clearSummaryDraft(draftSnapshotKey, summaryBody);
 }
 
-/** Settle the local state an accepted write made stale; the result's own effect says which write it was. */
+
 function applyAcceptedResult(
   identity: PullRequestIdentity,
   request: PullRequestMutationRequest,
