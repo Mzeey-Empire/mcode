@@ -45,6 +45,7 @@ function summary(
       name: "main",
       oid: null,
     },
+    baseIsDefault: true,
     relationships,
     checks: { state: "passing" },
     commentCount: 0,

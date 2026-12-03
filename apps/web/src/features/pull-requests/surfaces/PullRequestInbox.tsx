@@ -24,7 +24,7 @@ import {
 import { PullRequestFilters } from "./PullRequestFilters";
 import { getPullRequestRowDomId, PullRequestRow } from "./PullRequestRow";
 
-const ROW_ESTIMATE_PX = 72;
+const ROW_ESTIMATE_PX = 52;
 const GROUP_HEADER_ESTIMATE_PX = 40;
 const VIRTUALIZE_THRESHOLD = 30;
 const OVERSCAN = 4;
@@ -721,6 +721,10 @@ export function PullRequestInbox({
           identityKey={item.key}
           onSelect={onActivate}
           describedBy={item.describedBy}
+          hideAuthor={
+            relationship === "authored" ||
+            item.describedBy === "pull-request-group-authored"
+          }
           positionInSet={rowPositionByKey.get(item.key)}
           setSize={rowKeys.length}
         />

@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +87,7 @@ function summary(
       name: "main",
       oid: null,
     },
+    baseIsDefault: true,
     relationships,
     checks: { state: "passing" },
     commentCount: 0,
@@ -718,6 +720,75 @@ describe("PullRequestInbox", () => {
         .querySelector("[data-pull-request-state]")
         ?.getAttribute("data-pull-request-state");
     expect([1, 2, 3, 4].map(stateOf)).toEqual(["open", "draft", "closed", "merged"]);
+  });
+
+  it("omits the author under Authored and names it in every other section", () => {
+    seedItems([
+      summary(1, ["direct_review_requested"]),
+      summary(2, ["authored"]),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("reviewer")).toBeInTheDocument();
+    expect(within(rowOf(2)).queryByText("reviewer")).toBeNull();
+  });
+
+  it("omits the author on the Authored tab", () => {
+    seedItems([summary(2, ["authored"])]);
+    usePullRequestStore.setState({ relationship: "authored" });
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    expect(
+      within(screen.getByRole("option", { name: /pull request #2,/ })).queryByText("reviewer"),
+    ).toBeNull();
+  });
+
+  it("hides the base only when the server marks it the repository default", () => {
+    const onBase = (
+      number: number,
+      name: string,
+      baseIsDefault: boolean,
+    ): PullRequestSummary => ({
+      ...summary(number),
+      base: { ...summary(number).base, name },
+      baseIsDefault,
+    });
+    seedItems([
+      onBase(1, "develop", true),
+      onBase(2, "main", false),
+      onBase(3, "release/2.0", false),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).queryByText("develop")).toBeNull();
+    expect(within(rowOf(2)).getByText("main")).toBeInTheDocument();
+    expect(within(rowOf(3)).getByText("release/2.0")).toBeInTheDocument();
+    expect(within(rowOf(1)).getByText("feature-1")).toBeInTheDocument();
+  });
+
+  it("shows each pull request's repository on its row, including under Authored", () => {
+    const inRepository = (number: number, repository: string, relationship: PullRequestRelationship) => {
+      const item = summary(number, [relationship]);
+      return { ...item, identity: { ...item.identity, repository } };
+    };
+    seedItems([
+      inRepository(1, "mcode", "direct_review_requested"),
+      inRepository(2, "docs-site", "authored"),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("Mzeey-Empire/mcode")).toBeVisible();
+    expect(within(rowOf(2)).getByText("Mzeey-Empire/docs-site")).toBeVisible();
   });
 
   it("keeps unrelated row renders isolated", () => {
