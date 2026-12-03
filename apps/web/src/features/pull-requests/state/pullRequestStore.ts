@@ -1,5 +1,6 @@
 import type { PullRequestActor, PullRequestCapabilities, PullRequestCapabilityReason, PullRequestCapabilityLimitation, PullRequestError, PullRequestRelationship, PullRequestState, PullRequestSummary } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
+import { getSavedCopyStore } from "./pullRequestSavedCopies";
 import {
   getPullRequestTransport,
   type PullRequestTransport,
@@ -423,6 +424,9 @@ export const usePullRequestStore = create<PullRequestStoreState>(
       const transport = transportOverride ?? getPullRequestTransport();
       const previousOperationId = get().activeCapabilitiesOperationId;
       const operationId = createOperationId("cap");
+      // Opening the browser's database took about a third of a second after a restart, and a saved copy can only
+      // paint once the lookup answers. Opening it now, beside the lookup, reads nothing and takes it off that path.
+      void getSavedCopyStore();
       // A retry after a failed lookup shows loading again; a known viewer stays through a refresh.
       set((state) => ({
         activeCapabilitiesOperationId: operationId,
