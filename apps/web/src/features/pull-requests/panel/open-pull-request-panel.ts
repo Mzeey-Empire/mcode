@@ -1,11 +1,12 @@
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { openRightPanelTab, showRightPanelAdaptive } from "@/lib/right-panel-layout";
 import { useDiffStore } from "@/stores/diffStore";
+import { useUiStore } from "@/stores/uiStore";
 import { pullRequestTabEntryId } from "./pull-request-tab-id";
 
 /**
- * Selects the thread when another one is showing, so the panel that opens is the one the person sees. A
- * sidebar chip belongs to its own thread, which is not always the open one.
+ * Shows the thread, so the panel that opens is the one the person sees. A sidebar chip belongs to its own
+ * thread, which is not always the open one, and can be clicked while the Pull requests page hides every thread.
  * @returns the thread's workspace id, or null when the thread is unknown.
  */
 export function activateThread(threadId: string): string | null {
@@ -16,6 +17,7 @@ export function activateThread(threadId: string): string | null {
     workspace.setActiveWorkspace(thread.workspace_id);
     workspace.setActiveThread(threadId);
   }
+  useUiStore.getState().setPrimarySurface("chat");
   return thread.workspace_id;
 }
 
