@@ -155,6 +155,28 @@ describe("buildPullRequestCodeItem", () => {
     expect(findThreadAnnotation(item, "thread-1")).toEqual({ side: "additions", lineNumber: 0 });
   });
 
+  it("keeps a thread with no current line at the top of its file even when its original line is inside a current hunk", () => {
+    // Line 3 of the new file is an added line in PATCH. The thread was written on line 3 of an older file, so
+    // matching it by number would hang it under code it never touched.
+    const lost = thread({ line: null, originalLine: 3, isOutdated: true });
+
+    const item = buildPullRequestCodeItem(input({ threads: [lost] }), parse(file()));
+
+    expect(slots(item)).toEqual(["additions:0"]);
+  });
+
+  it("puts a deleted file's own conversations on the side the library draws for it", () => {
+    const gone = file({ changeType: "deleted" });
+    const lost = thread({ line: null, originalLine: 1, isOutdated: true });
+
+    const item = buildPullRequestCodeItem(input({ file: gone, threads: [lost] }), parse(gone));
+    const waiting = buildPullRequestCodeItem(input({ file: gone, patchState: "loading", patchResult: null }), null);
+
+    expect(slots(item)).toEqual(["deletions:0"]);
+    expect(slots(waiting)).toEqual(["deletions:0"]);
+    expect(findThreadAnnotation(item, "thread-1")).toEqual({ side: "deletions", lineNumber: 0 });
+  });
+
   it("shares one slot between a thread and a draft on the same line", () => {
     const draft: PullRequestDiffDraftLike = {
       localId: "draft-1",
