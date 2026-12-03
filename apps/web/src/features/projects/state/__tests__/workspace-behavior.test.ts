@@ -2291,7 +2291,7 @@ describe("Workspace Behavior", () => {
         activeWorkspaceId: ws.id,
         newThreadMode: "worktree",
       });
-      useWorkspaceStore.getState().setNewThreadBranchFromPr("contributor/pr-branch", 42);
+      useWorkspaceStore.getState().setNewThreadBranchFromPr("contributor/pr-branch", { number: 42, repository: "acme/app" });
       (mockTransport.createAndSendMessage as ReturnType<typeof vi.fn>).mockReturnValue(rpcPromise);
 
       const done = useWorkspaceStore.getState().createAndSendMessage("Review this", "gpt-5.5");
@@ -2313,7 +2313,7 @@ describe("Workspace Behavior", () => {
         permissionMode: undefined,
         mode: "worktree",
         branch: "contributor/pr-branch",
-        pullRequestNumber: 42,
+        pullRequest: { repository: "acme/app", number: 42 },
         worktreeBranchMode: "named",
         existingWorktreePath: undefined,
         existingWorktreeBaseBranch: undefined,

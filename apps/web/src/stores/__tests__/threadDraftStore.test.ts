@@ -149,6 +149,34 @@ describe("threadDraftStore", () => {
     });
   });
 
+  describe("picked pull request", () => {
+    async function reloadWithTarget(savedTarget: Record<string, unknown>) {
+      const savedDraft = { id: "saved-pick", workspaceId: "ws-1", createdAt: 100, updatedAt: 200, draft: composerDraft, selection, target: savedTarget };
+      localStorage.setItem("mcode-thread-drafts", JSON.stringify({ version: 1, state: { drafts: { [savedDraft.id]: savedDraft } } }));
+      await useThreadDraftStore.persist.rehydrate();
+      return useThreadDraftStore.getState().drafts[savedDraft.id]?.target;
+    }
+    const savedPick = { mode: "worktree", branch: "fix/login", branchSource: "pr", pullRequestNumber: 42, selectedWorktree: null };
+
+    it("keeps the repository and the refusal flag a draft was saved with", async () => {
+      const restored = await reloadWithTarget({ ...savedPick, pullRequestRepository: "acme/app", pullRequestRejected: true });
+      expect(restored).toMatchObject({ pullRequestNumber: 42, pullRequestRepository: "acme/app", pullRequestRejected: true });
+    });
+
+    it("loads a draft saved with only a number without inventing a repository", async () => {
+      const restored = await reloadWithTarget(savedPick);
+      expect(restored).toMatchObject({ branchSource: "pr", pullRequestNumber: 42 });
+      expect(restored).not.toHaveProperty("pullRequestRepository");
+      expect(restored).not.toHaveProperty("pullRequestRejected");
+    });
+
+    it("drops a repository that is not a string", async () => {
+      const restored = await reloadWithTarget({ ...savedPick, pullRequestRepository: 7, pullRequestRejected: "yes" });
+      expect(restored).not.toHaveProperty("pullRequestRepository");
+      expect(restored).not.toHaveProperty("pullRequestRejected");
+    });
+  });
+
   it("removes the entity when the draft empties and ignores fresh empty saves", () => {
     const id = useThreadDraftStore.getState().saveDraft(payload())!;
     const result = useThreadDraftStore.getState().saveDraft(

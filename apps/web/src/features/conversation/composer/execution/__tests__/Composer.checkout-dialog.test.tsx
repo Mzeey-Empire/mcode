@@ -24,6 +24,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import { useThreadDraftStore } from "@/stores/threadDraftStore";
 import { mockTransport } from "@/__tests__/mocks/transport";
+import { RpcError } from "@/transport/ws-transport";
 import { INTERACTION_MODES, PERMISSION_MODES } from "@/transport";
 import type { GitRef } from "@mcode/contracts/git";
 import type { BranchTarget } from "../targets/branch-target";
@@ -181,7 +182,7 @@ vi.mock("../BranchTargetPicker", () => ({
     <div>
       <button
         type="button"
-        onClick={() => onSelect({ kind: "pull-request", number: 42, title: "Contributor fix", headRefName: "contributor/pr-branch" })}
+        onClick={() => onSelect({ kind: "pull-request", number: 42, title: "Contributor fix", headRefName: "contributor/pr-branch", repository: "acme/app" })}
       >
         Select PR branch
       </button>
@@ -434,8 +435,14 @@ describe("Composer checkout confirmation", () => {
       activeThreadId: null,
       newThreadMode: "direct",
       newThreadBranch: "main",
+      newThreadBranchSource: "branch",
+      newThreadPullRequestNumber: undefined,
+      newThreadPullRequestRepository: undefined,
+      newThreadPullRequestRejected: false,
       selectedWorktree: null,
     });
+    useThreadDraftStore.setState({ drafts: {} });
+    (mockTransport.getRemoteUrl as ReturnType<typeof vi.fn>).mockResolvedValue({ webUrl: null, label: "test-project" });
     vi.spyOn(window, "confirm").mockImplementation(() => {
       throw new Error("native confirm should not be used");
     });
@@ -672,8 +679,114 @@ describe("Composer checkout confirmation", () => {
     expect(createCommand).toMatchObject({
       mode: "worktree",
       branch: "contributor/pr-branch",
-      pullRequestNumber: 42,
+      pullRequest: { repository: "acme/app", number: 42 },
       worktreeBranchMode: "named",
+    });
+  });
+
+  describe("picked pull request", () => {
+    function seedPickedPullRequest(overrides: Partial<ReturnType<typeof useWorkspaceStore.getState>> = {}) {
+      seedComposerState("worktree");
+      useWorkspaceStore.setState({
+        newThreadBranch: "contributor/pr-branch",
+        newThreadBranchSource: "pr",
+        newThreadPullRequestNumber: 42,
+        newThreadPullRequestRepository: "acme/app",
+        newThreadPullRequestRejected: false,
+        ...overrides,
+      });
+    }
+
+    function mockOriginRepository(webUrl: string | null) {
+      (mockTransport.getRemoteUrl as ReturnType<typeof vi.fn>).mockResolvedValue({ webUrl, label: "app" });
+    }
+
+    const stalePill = (name: RegExp) => screen.findByRole("button", { name });
+    const typeMessage = (text: string) => userEvent.setup().type(screen.getByLabelText("Message Mcode"), text);
+    const lastCreateCommand = () =>
+      (mockTransport.createAndSendMessage as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
+
+    it("shows a red pill for a draft saved with only a number and holds Send until it is picked again", async () => {
+      mockOriginRepository("https://github.com/acme/app");
+      seedPickedPullRequest({ newThreadPullRequestRepository: undefined });
+      render(<Composer isNewThread workspaceId="ws-1" />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Message Mcode"), "Review this PR");
+
+      const pill = await stalePill(/Pull request #42 was saved without its repository/);
+      expect(pill).toHaveTextContent("#42");
+      expect(screen.getByLabelText("Send message")).toBeDisabled();
+
+      await user.click(pill);
+      await user.click(await screen.findByRole("button", { name: "Select PR branch" }));
+
+      expect(screen.getByTestId("composer-branch-trigger")).toHaveTextContent("From #42");
+      expect(screen.queryByRole("button", { name: /Pick it again/ })).not.toBeInTheDocument();
+      await user.click(screen.getByLabelText("Send message"));
+      await waitFor(() => expect(mockTransport.createAndSendMessage).toHaveBeenCalled());
+      expect(lastCreateCommand()).toMatchObject({ pullRequest: { repository: "acme/app", number: 42 } });
+    });
+
+    it("shows the red pill when the project's repository is not the pick's, whatever the letter case", async () => {
+      mockOriginRepository("https://github.com/acme/other");
+      seedPickedPullRequest();
+      const { unmount } = render(<Composer isNewThread workspaceId="ws-1" />);
+      await typeMessage("Review this PR");
+
+      await stalePill(/Pull request #42 is in another repository/);
+      expect(screen.getByLabelText("Send message")).toBeDisabled();
+      unmount();
+
+      mockOriginRepository("https://github.com/ACME/App");
+      render(<Composer isNewThread workspaceId="ws-1" />);
+      await typeMessage("Review this PR");
+
+      expect(await screen.findByTestId("composer-branch-trigger")).toHaveTextContent("From #42");
+      expect(screen.queryByRole("button", { name: /Pick it again/ })).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByLabelText("Send message")).toBeEnabled());
+    });
+
+    it("removes the pick in one click, keeps the prompt, and sends from a new branch with no link", async () => {
+      mockOriginRepository("https://github.com/acme/app");
+      seedPickedPullRequest();
+      (mockTransport.listRefs as ReturnType<typeof vi.fn>).mockResolvedValue(
+        refsPage([gitRef("main", { isDefault: true })]),
+      );
+      render(<Composer isNewThread workspaceId="ws-1" />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Message Mcode"), "Keep this prompt");
+      expect(screen.getByTestId("composer-branch-trigger")).toHaveTextContent("From #42");
+
+      await user.click(screen.getByRole("button", { name: "Remove pull request #42" }));
+
+      expect(await screen.findByText("From main")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Select PR branch" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Remove pull request/ })).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByLabelText("Send message")).toBeEnabled());
+      await user.click(screen.getByLabelText("Send message"));
+      await waitFor(() => expect(mockTransport.createAndSendMessage).toHaveBeenCalled());
+      expect(lastCreateCommand()).toMatchObject({ content: "Keep this prompt", branch: "main" });
+      expect(lastCreateCommand().pullRequest).toBeUndefined();
+    });
+
+    it("shows the red pill with the draft intact when the server refuses the pick at Send", async () => {
+      mockOriginRepository(null);
+      seedPickedPullRequest();
+      (mockTransport.createAndSendMessage as ReturnType<typeof vi.fn>).mockRejectedValue(
+        new RpcError("Pull request #42 is not in acme/app", "pull_request_repository_mismatch"),
+      );
+      render(<Composer isNewThread workspaceId="ws-1" />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Message Mcode"), "Review this PR");
+      await user.click(screen.getByLabelText("Send message"));
+
+      await stalePill(/Pull request #42 is in another repository/);
+      expect(screen.getByLabelText("Send message")).toBeDisabled();
+      const [draft] = Object.values(useThreadDraftStore.getState().drafts);
+      expect(draft?.draft.input).toBe("Review this PR");
+      expect(draft?.target).toMatchObject({ pullRequestNumber: 42, pullRequestRepository: "acme/app", pullRequestRejected: true });
+      expect(useWorkspaceStore.getState().threads).toEqual([]);
     });
   });
 

@@ -68,11 +68,11 @@ describe("Start from origin", () => {
 
   it("never starts a pull request from origin", async () => {
     useWorkspaceStore.getState().setNewThreadStartFromOrigin(true);
-    useWorkspaceStore.getState().setNewThreadBranchFromPr("fix/login", 42);
+    useWorkspaceStore.getState().setNewThreadBranchFromPr("fix/login", { number: 42, repository: "acme/app" });
 
     const input = await sendNewWorktree();
 
-    expect(input).toMatchObject({ branch: "fix/login", pullRequestNumber: 42 });
+    expect(input).toMatchObject({ branch: "fix/login", pullRequest: { repository: "acme/app", number: 42 } });
     expect(input.startFromOrigin).toBeUndefined();
   });
 
