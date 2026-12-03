@@ -11,12 +11,19 @@ export function createLaunchWindow(options: { themeHintPath: string; quit(): voi
     backgroundColor: windowBackgroundColor(readWindowThemeHint(options.themeHintPath), nativeTheme.shouldUseDarkColors),
     webPreferences: { preload: NodePath.join(__dirname, "../preload/preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  window.once("ready-to-show", () => window.show());
   window.on("close", () => { if (!options.isReady()) options.quit(); });
   if (process.env.ELECTRON_RENDERER_URL) {
-    const url = new URL(process.env.ELECTRON_RENDERER_URL);
-    url.searchParams.set("surface", "launch");
+    const url = new URL("launch.html", process.env.ELECTRON_RENDERER_URL);
     void window.loadURL(url.toString());
-  } else void window.loadFile(NodePath.join(__dirname, "../renderer/index.html"), { search: "surface=launch" });
+  } else void window.loadFile(NodePath.join(__dirname, "../renderer/launch.html"));
   return window;
+}
+
+/** Reveal the card only once its renderer has supplied a valid content size. */
+export function resizeLaunchWindow(window: BrowserWindow, height: number): void {
+  window.setContentSize(480, height);
+  const area = screen.getPrimaryDisplay().workArea;
+  const [width, windowHeight] = window.getSize();
+  window.setPosition(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + (area.height - windowHeight) / 2));
+  if (!window.isVisible()) window.show();
 }

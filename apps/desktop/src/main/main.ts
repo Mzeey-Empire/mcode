@@ -20,7 +20,7 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import { LaunchController } from "../features/launch-window/launch-controller.js";
-import { createLaunchWindow } from "../features/launch-window/launch-window.js";
+import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
 import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
 import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
 import * as NodeOS from "node:os";
@@ -654,7 +654,8 @@ app.whenReady().then(async () => {
     let card: BrowserWindow | null = null;
     const controller = new LaunchController({
       classification: launchClassification,
-      openMain: () => { windows.createWindow(); launchRecord.mark("windowCreated"); },
+      createMain: (show) => { windows.createWindow({ show }); launchRecord.mark("windowCreated"); },
+      revealMain: () => windows.getMainWindow()?.show(),
       writeVersion: () => writeLaunchVersion(userData, app.getVersion()),
       showCard: () => {
         card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.getState().kind === "ready" });
@@ -662,7 +663,7 @@ app.whenReady().then(async () => {
       closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
       publish: (state) => { if (card && !card.isDestroyed()) card.webContents.send("launch:state", state); },
     });
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => card?.setContentSize(480, height, hostRuntime.platform === "darwin"), quit: () => app.quit() });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height); }, quit: () => app.quit() });
     const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked

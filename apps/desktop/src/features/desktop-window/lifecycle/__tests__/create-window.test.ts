@@ -173,6 +173,14 @@ describe("Desktop Window creation", () => {
     expect(createWindowTest.window.show).not.toHaveBeenCalled();
   });
 
+  it("loads a hidden main window without revealing it at first paint", () => {
+    createWindow({ platform: "win32", displayName: "Mcode", isDesktopDev: () => false, backgroundColor: "#0a0a0f", hooks: createHooks(), show: false });
+    expect(createWindowTest.BrowserWindow.mock.calls[0][0]).toMatchObject({ show: false });
+    expect(createWindowTest.window.loadFile).toHaveBeenCalledWith(expect.stringContaining("index.html"));
+    createWindowTest.emit("ready-to-show");
+    expect(createWindowTest.window.show).not.toHaveBeenCalled();
+  });
+
   it("loads the development URL and opens restricted DevTools in development", () => {
     process.env.ELECTRON_RENDERER_URL = "http://localhost:5173";
     createWindow({ platform: "linux", displayName: "Mcode", isDesktopDev: () => true, backgroundColor: "#0a0a0f", hooks: createHooks() });

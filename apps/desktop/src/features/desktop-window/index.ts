@@ -44,7 +44,7 @@ export interface DesktopWindowFeature {
   /** Return the live main window, or null once it has closed. */
   readonly getMainWindow: () => BrowserWindowType | null;
   /** Create and install one main window. */
-  readonly createWindow: () => BrowserWindowType;
+  readonly createWindow: (options?: { show?: boolean }) => BrowserWindowType;
   /** Recreate the main window only when no window exists. */
   readonly recreateWindowIfNeeded: () => BrowserWindowType | null;
 }
@@ -97,12 +97,13 @@ export function createDesktopWindowFeature(
     if (currentTheme() === "system") mainWindow?.setBackgroundColor(currentBackground());
   });
 
-  const create = (): BrowserWindowType => {
+  const create = (options?: { show?: boolean }): BrowserWindowType => {
     const window = createWindow({
       platform: dependencies.platform,
       displayName: dependencies.displayName,
       isDesktopDev: dependencies.isDesktopDev,
       backgroundColor: currentBackground(),
+      show: options?.show,
       hooks: dependencies.lifecycleHooks,
     });
     installMainWindowNavigationPolicy(window);

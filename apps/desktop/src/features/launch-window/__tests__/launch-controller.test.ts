@@ -5,7 +5,7 @@ afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
-    const controller = new LaunchController({ classification, openMain: () => calls.push("main"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
+    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
     controller.dispatch({ type: "spawned", startupId: "a" });
     return { controller, calls };
   }
@@ -14,25 +14,27 @@ describe("launch controller", () => {
     const { controller, calls } = setup();
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 1 } });
     vi.advanceTimersByTime(399);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["hidden main"]);
     controller.dispatch({ type: "ready" });
     vi.advanceTimersByTime(1000);
     controller.dispatch({ type: "ready" });
-    expect(calls).toEqual(["version", "main", "close"]);
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
-  it("shows after 400ms of work then opens main on completion", () => {
+  it("loads main hidden before work and reveals it only on completion", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();
     vi.advanceTimersByTime(1000);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["hidden main"]);
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 2 } });
     vi.advanceTimersByTime(400);
-    expect(calls).toEqual(["card"]);
+    expect(calls).toEqual(["hidden main", "card"]);
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
-    expect(calls).toEqual(["card", "version", "main", "close"]);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
   });
   it.each(["same", "fresh"] as const)("opens %s immediately without recording success", (classification) => {
-    const { calls } = setup(classification);
-    expect(calls).toEqual(["main"]);
+    const { calls, controller } = setup(classification);
+    expect(calls).toEqual(["visible main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["visible main", "version", "close"]);
   });
 });
