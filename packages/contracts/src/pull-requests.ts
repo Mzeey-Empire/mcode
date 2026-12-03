@@ -22,6 +22,12 @@ export const PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT = 30;
 /** Maximum number of records accepted in one pull request detail page. */
 export const PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT = 50;
 
+/**
+ * Maximum number of events in one Timeline page. A page reads at most the requested number of GitHub
+ * Timeline items, and a pushed commit can add a checks row of its own, so a page can hold twice the limit.
+ */
+export const PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS = PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT * 2;
+
 /** Maximum UTF-16 length of remote pull request prose exposed to the web app. */
 export const PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH = 64 * 1_024;
 
@@ -946,6 +952,16 @@ export const PullRequestCheckSchema = lazySchema(() =>
 /** Bounded individual check shown in the expandable Summary section. */
 export type PullRequestCheck = z.infer<ReturnType<typeof PullRequestCheckSchema>>;
 
+/**
+ * Whether GitHub hid a comment, and the reason it gave. Both are absent from older servers, which the view
+ * treats as not hidden. The body still travels so an expanded row can show it; views fold it by default.
+ */
+const minimizationFields = {
+  isMinimized: z.boolean().optional(),
+  /** GitHub's reason in its own words, such as "spam", "outdated", or "resolved". */
+  minimizedReason: z.string().min(1).max(64).nullable().optional(),
+};
+
 /** Bounded top-level issue comment shown in Summary and Timeline. */
 export const PullRequestIssueCommentSchema = lazySchema(() =>
   z.object({
@@ -955,6 +971,7 @@ export const PullRequestIssueCommentSchema = lazySchema(() =>
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
     /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
     bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+    ...minimizationFields,
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -974,6 +991,7 @@ export const PullRequestReviewCommentSchema = lazySchema(() =>
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
     /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
     bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+    ...minimizationFields,
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -1185,6 +1203,10 @@ export const PullRequestTimelineKindSchema = lazySchema(() =>
     "readiness",
     "review_requested",
     "review_request_removed",
+    "force_push",
+    "labeled",
+    "unlabeled",
+    "renamed",
     "checks",
     "merged",
     "closed",
@@ -1224,6 +1246,9 @@ export const PullRequestTimelineItemSchema = lazySchema(() => {
       ...base,
       kind: z.literal("issue_comment"),
       body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+      /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+      bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+      ...minimizationFields,
       updatedAt: z.string().datetime({ offset: true }),
     }),
     z.object({
@@ -1257,11 +1282,30 @@ export const PullRequestTimelineItemSchema = lazySchema(() => {
     }),
     z.object({
       ...base,
+      kind: z.literal("force_push"),
+      /** The head before and after the push. GitHub leaves either out when it can no longer name the commit. */
+      beforeOid: pullRequestOidSchema.nullable(),
+      afterOid: pullRequestOidSchema.nullable(),
+    }),
+    z.object({ ...base, kind: z.literal("labeled"), label: z.string().min(1).max(256) }),
+    z.object({ ...base, kind: z.literal("unlabeled"), label: z.string().min(1).max(256) }),
+    z.object({
+      ...base,
+      kind: z.literal("renamed"),
+      previousTitle: z.string().max(512),
+      currentTitle: z.string().max(512),
+    }),
+    z.object({
+      ...base,
       kind: z.literal("checks"),
-      synthetic: z.literal(true),
-      checks: PullRequestChecksSummarySchema(),
-      totalCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-      headOid: z.string().regex(/^[0-9a-f]{40,64}$/i),
+      /** The commit these checks ran on. One row per commit, so a later push leaves this row in place. */
+      commitOid: pullRequestOidSchema,
+      /** Failed, at the latest failure's completion; or started, at the latest start of a check still running. */
+      outcome: z.enum(["failed", "started"]),
+      /** How many checks failed, or are running. */
+      count: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      /** The check's name when exactly one check is counted. */
+      name: z.string().min(1).max(512).nullable(),
     }),
     z.object({
       ...base,
@@ -1323,7 +1367,7 @@ export const PullRequestTimelineResultSchema = lazySchema(() => {
       lane: PullRequestTimelineLaneSchema(),
       items: z
         .array(PullRequestTimelineItemSchema())
-        .max(PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT),
+        .max(PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS),
       olderCursor: cursor,
       newerCursor: cursor,
       hasMoreOlder: z.boolean(),
