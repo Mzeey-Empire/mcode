@@ -41,7 +41,6 @@ interface OverviewPrLink {
   link: ThreadPullRequest | undefined;
 }
 
-/** The line's checks summary; it opens the checks popover and never the pull request. */
 function LineChecksButton({
   checks,
   lifecycle,
