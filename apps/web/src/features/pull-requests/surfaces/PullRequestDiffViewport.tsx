@@ -19,6 +19,7 @@ import {
 } from "@/features/pull-requests/hooks/usePullRequestDiffReveal";
 import {
   originalLineOf,
+  pullRequestPatchLoadingNotice,
   suggestionTargetLines,
   type PullRequestCodeAnnotation,
   type PullRequestCodeItem,
@@ -148,15 +149,23 @@ function PatchNotice({
 /** The most files the placeholder lists; the library draws them all once its workers are up. */
 const PENDING_FILE_LIMIT = 50;
 
-function fileNotice(item: PullRequestCodeItem): PullRequestCodeNotice | null {
+/**
+ * The note under an open file while the library cannot draw it. A patch that is idle, loading or already read
+ * has no code to show yet, because the workers that draw it are not up, so each says it is loading. Any other
+ * note is a settled answer the library draws the same way later.
+ */
+function pendingFileNotice(item: PullRequestCodeItem): PullRequestCodeNotice | null {
   if (item.type !== "diff" || item.collapsed) return null;
-  return item.annotations?.find((annotation) => annotation.lineNumber === 0)?.metadata?.notice ?? null;
+  const notice = item.annotations?.find((annotation) => annotation.lineNumber === 0)?.metadata?.notice ?? null;
+  if (notice && notice.state !== "idle" && notice.state !== "loading") return notice;
+  return pullRequestPatchLoadingNotice(item.id);
 }
 
 /**
  * What the pane draws while the library cannot: each file's header, and under an open file the note that says
  * where its patch stands. The library draws nothing until its workers are up, which on a large pull request is
- * seconds of blank pane under a header that already counts the files.
+ * seconds of blank pane under a header that already counts the files. The open file's patch can be read before
+ * then, so a file with no note is not a file with nothing to wait for.
  */
 function PullRequestDiffPending({
   items,
@@ -170,7 +179,7 @@ function PullRequestDiffPending({
   return (
     <div className="absolute inset-0 overflow-hidden bg-background">
       {items.slice(0, PENDING_FILE_LIMIT).map((item) => {
-        const notice = fileNotice(item);
+        const notice = pendingFileNotice(item);
         return (
           <div key={item.id}>
             {renderHeader(item.id, item.type === "diff" && !item.collapsed)}

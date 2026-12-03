@@ -122,6 +122,11 @@ const NOTICE_MESSAGES: Record<PullRequestCodeNoticeState, string> = {
   unreadable: "Patch could not be read.",
 };
 
+/** The note that says an open file's patch is on its way, in the words the ready view uses while a read runs. */
+export function pullRequestPatchLoadingNotice(path: string): PullRequestCodeNotice {
+  return { state: "loading", message: NOTICE_MESSAGES.loading, path };
+}
+
 function noticeMessage(state: PullRequestCodeNoticeState, errorMessage?: string | null): string {
   return state === "error" && errorMessage ? errorMessage : NOTICE_MESSAGES[state];
 }

@@ -91,7 +91,56 @@ function startingPool() {
   };
 }
 
-function seed(laneStatus: "none" | "loading") {
+const PATCH = "@@ -1,3 +1,4 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;\n export {};";
+
+type FirstFileLane = "none" | "loading" | "ready" | "binary";
+
+/** The lane the first file holds, in the state a read leaves it in. */
+function firstFileLane(laneStatus: FirstFileLane, identityOf: { patchKey: string; snapshotKey: string }) {
+  const [first] = FILES;
+  const lane = {
+    ...identityOf,
+    locator: first!.locator,
+    path: first!.path,
+    blobOid: first!.blobOid,
+    generation: 1,
+    lastAccessedAt: 1,
+  };
+  const result = {
+    ok: true as const,
+    locator: first!.locator,
+    path: first!.path,
+    previousPath: null,
+    changeType: "modified" as const,
+    blobOid: first!.blobOid,
+    baseOid,
+    headOid,
+    fetchedAt: "2026-07-11T10:00:00.000Z",
+    staleAt: "2026-07-11T10:10:00.000Z",
+  };
+  switch (laneStatus) {
+    case "none":
+      return null;
+    case "loading":
+      return { ...lane, status: "loading" as const, operationId: "patch-1" };
+    case "ready":
+      return {
+        ...lane,
+        status: "ready" as const,
+        result: { ...result, status: "available" as const, patch: PATCH, parsedLineCount: 5 },
+        rawBytes: PATCH.length,
+      };
+    case "binary":
+      return {
+        ...lane,
+        status: "ready" as const,
+        result: { ...result, status: "binary" as const, patch: null, parsedLineCount: null },
+        rawBytes: 0,
+      };
+  }
+}
+
+function seed(laneStatus: FirstFileLane) {
   const snapshotKey = usePullRequestCodeStore.getState().activateSnapshot({
     viewerNodeId: "viewer-node",
     identity,
@@ -100,6 +149,7 @@ function seed(laneStatus: "none" | "loading") {
   });
   const [first] = FILES;
   const patchKey = getPullRequestPatchKey("viewer-node", identity, baseOid, headOid, first!.locator, null, false);
+  const lane = firstFileLane(laneStatus, { patchKey, snapshotKey });
   usePullRequestCodeStore.setState((state) => ({
     entries: {
       ...state.entries,
@@ -110,22 +160,7 @@ function seed(laneStatus: "none" | "loading") {
         activePath: "src/a.ts",
       },
     },
-    patches:
-      laneStatus === "loading"
-        ? {
-            [patchKey]: {
-              patchKey,
-              snapshotKey,
-              locator: first!.locator,
-              path: first!.path,
-              blobOid: first!.blobOid,
-              status: "loading",
-              operationId: "patch-1",
-              generation: 1,
-              lastAccessedAt: 1,
-            },
-          }
-        : {},
+    patches: lane ? { [patchKey]: lane } : {},
     patchPresentationRevision: state.patchPresentationRevision + 1,
   }));
 }
@@ -160,21 +195,45 @@ describe("PullRequestDiffViewport while the diff workers start", () => {
     usePullRequestViewedStore.getState().reset();
   });
 
-  it("shows every file's header and says an open file's patch is not loaded, instead of a blank pane", async () => {
+  it("shows every file's header and says an open file is loading, instead of a blank pane", async () => {
     seed("none");
     renderBehindPool(startingPool());
 
     expect(await screen.findByRole("button", { name: "Collapse src/a.ts" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Expand src/b.ts" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Expand src/c.ts" })).toBeVisible();
-    expect(screen.getByText("Patch not loaded")).toBeVisible();
+    expect(screen.getByText("Loading patch")).toBeVisible();
   });
 
-  it("says an open file's patch is loading while its read is on its way", async () => {
+  it("says an open file is loading while its read is on its way", async () => {
     seed("loading");
     renderBehindPool(startingPool());
 
     expect(await screen.findByText("Loading patch")).toBeVisible();
+  });
+
+  it("says an open file is loading when its patch is already read but the workers that draw it are not up", async () => {
+    seed("ready");
+    renderBehindPool(startingPool());
+
+    expect(await screen.findByText("Loading patch")).toBeVisible();
+    expect(screen.getAllByText("Loading patch")).toHaveLength(1);
+  });
+
+  it("keeps a settled note on an open file instead of calling it loading", async () => {
+    seed("binary");
+    renderBehindPool(startingPool());
+
+    expect(await screen.findByText("Binary file. Text diff unavailable.")).toBeVisible();
+    expect(screen.queryByText("Loading patch")).toBeNull();
+  });
+
+  it("puts the loading note under the open file only, not under the closed ones", async () => {
+    seed("none");
+    renderBehindPool(startingPool());
+
+    await screen.findByRole("button", { name: "Expand src/b.ts" });
+    expect(screen.getAllByText("Loading patch")).toHaveLength(1);
   });
 
   it("hands over to the library once the workers are up, without drawing a header twice", async () => {
