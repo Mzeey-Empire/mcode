@@ -8,7 +8,6 @@ import { GithubPullRequestClientError } from "../github/github-pull-request-clie
 import type { PullRequestRemoteCandidateClient } from "../github/pull-request-remote.js";
 import { resolvePullRequestCapabilities } from "./pull-request-service.js";
 
-/** How long one repository's candidates stay fresh for one viewer. */
 const CANDIDATE_TTL_MS = 5 * 60_000;
 const CANDIDATE_CACHE_MAX_ENTRIES = 64;
 

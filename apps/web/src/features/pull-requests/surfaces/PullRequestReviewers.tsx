@@ -45,7 +45,6 @@ const REVIEW_STATE: Record<PullRequestReviewer["state"], ReviewStateDisplay> = {
   dismissed: { word: "Dismissed", icon: CircleMinus, tone: "text-muted" },
 };
 
-/** The circle a reviewer is drawn with: their avatar, or the first letter of their name. */
 function ReviewerAvatar({ target }: { target: PullRequestReviewerTarget }) {
   const url = avatarUrl(target);
   if (url) return <img src={url} alt="" className="size-4 shrink-0 rounded-full object-cover" />;
