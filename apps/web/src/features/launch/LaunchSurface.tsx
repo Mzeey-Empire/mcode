@@ -25,24 +25,16 @@ function replayFade(card: HTMLElement): void {
 }
 
 /**
- * What the card hides while it is held to the window's height: the height it would have with nothing scrolled, minus
- * the height it has. That is what overflows the card itself, such as the button row of a failure card with nothing to
- * scroll, plus what its scrolling regions hide. A collapsed panel squeezes its region to nothing, but what it holds is
- * not part of the card.
+ * The card's own height and whether it must be held to the window: the card is measured with the hold lifted, because
+ * a held card squeezes its Details panel and hides what overflows, so its held height says nothing about what it needs.
  */
-function scrolledAwayHeight(card: HTMLElement): number {
-  let hidden = Math.max(0, card.scrollHeight - card.clientHeight);
-  for (const region of card.querySelectorAll<HTMLElement>("[data-launch-scroll]")) {
-    if (!region.closest("[inert]")) hidden += Math.max(0, region.scrollHeight - region.clientHeight);
-  }
-  return hidden;
-}
-
-/** Watches what a scrolling region holds: the region keeps its height while its content grows, so it cannot report that. */
-function observeScrollContent(observer: ResizeObserver, card: HTMLElement): void {
-  for (const region of card.querySelectorAll("[data-launch-scroll]")) {
-    for (const content of region.children) observer.observe(content);
-  }
+function measureCard(card: HTMLElement): number {
+  card.removeAttribute("data-scrolling");
+  const height = card.getBoundingClientRect().height;
+  // The desktop sizes the window to this height, up to the work area; the card is held to the window, and its Details
+  // scroll, only while the window is shorter than the card: until the window grows, or for good when it cannot.
+  card.toggleAttribute("data-scrolling", height > window.innerHeight);
+  return height;
 }
 
 function show(previous: Shown, next: LaunchState): Shown {
@@ -91,20 +83,22 @@ export function LaunchSurface() {
     if (!bridge || !box) return;
     let lastHeight: number | undefined;
     const observer = new ResizeObserver(() => {
-      const shownHeight = box.getBoundingClientRect().height;
-      if (!shownHeight) return;
-      // The desktop sizes the window to the card's whole height, up to the work area; only a card taller than its
-      // window scrolls its Details, so the window grows first and nothing scrolls until it cannot.
-      const height = shownHeight + scrolledAwayHeight(box);
-      box.toggleAttribute("data-scrolling", height > window.innerHeight);
-      observeScrollContent(observer, box);
+      const height = measureCard(box);
+      if (!height) return;
       // The window resizes in one step here, so the card fades its contents in to hide the jump.
       if (!bridge.animatesResize && lastHeight !== undefined && height !== lastHeight) replayFade(box);
       lastHeight = height;
       bridge.reportContentSize(Math.ceil(height));
     });
     observer.observe(box);
-    return () => observer.disconnect();
+    // Whether the card is held depends on the window's height too. A held card can return to the size it last reported
+    // when the window grows, and then the observer stays silent, so the window's resize releases the hold.
+    const onWindowResize = () => void measureCard(box);
+    window.addEventListener("resize", onWindowResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onWindowResize);
+    };
   }, [bridge]);
 
   return (

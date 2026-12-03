@@ -97,7 +97,6 @@ export function FailureView({ failure, controls }: FailureViewProps) {
       >
         <div id={panelId} className="flex flex-col gap-3 pt-4 in-data-[scrolling]:min-h-0">
           <div
-            data-launch-scroll
             className={cn("flex flex-col gap-3 rounded-control bg-hover p-3 select-text in-data-[scrolling]:scroll-fade-y", NO_DRAG)}
           >
             <p className="flex flex-col gap-0.5">
