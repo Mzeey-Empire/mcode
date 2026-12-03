@@ -119,9 +119,11 @@ const MAX_GIT_ATTRIBUTE_FILES = 32;
 const MAX_GIT_ATTRIBUTE_BYTES = 64 * 1_024;
 const MAX_GITHUB_MUTATION_INPUT_BYTES = 2 * 1_024 * 1_024;
 
-// Raw comparisons contain up to 300 patches. Allow 1 MiB per file plus JSON overhead;
-// larger responses still use the existing oversized-response error handling.
-const MAX_GITHUB_FILES_RESPONSE_BYTES = 320 * 1024 * 1024;
+// The jq projection used to trim these replies inside gh, under the 8 MiB JSON limit; Mcode now trims them after
+// reading the whole reply, and a raw range comparison carries up to 300 files' patches rather than one page's.
+// Four times the old limit keeps real pull requests readable while eight requests in flight stay bounded in memory;
+// a larger reply still takes the existing oversized-response error.
+const MAX_GITHUB_FILES_RESPONSE_BYTES = 32 * 1024 * 1024;
 const githubRawFilesSchema = z.array(z.record(z.string(), z.unknown()));
 const githubRawComparisonSchema = z.object({ files: githubRawFilesSchema.nullish() });
 const githubRawComparisonSummarySchema = z.object({
