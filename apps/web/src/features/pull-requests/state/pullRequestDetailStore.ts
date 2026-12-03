@@ -430,7 +430,8 @@ const TIMELINE_LANES: readonly PullRequestDetailLane[] = ["timelineInitial", "ti
  * Retire what was read for the head the detail is leaving. When that detail was itself a saved copy, a lane that
  * already landed live stays on screen, because a live read may answer for either head: the saved-copy sync starts the
  * detail, checks and comments reads together, so checks may have answered before a push that the detail then reports.
- * Those lanes are read again by the caller. The three timeline lanes share one list, so they go together.
+ * Those lanes are read again by the caller, and a kept lane whose read is still running has that read cancelled and its
+ * generation bumped so a late answer is dropped. The three timeline lanes share one list, so they go together.
  */
 function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
   entry: PullRequestDetailEntry;
@@ -446,18 +447,32 @@ function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
     TIMELINE_LANES.includes(name) ? dropsTimeline : staleLane(name),
   );
   const drops = (name: PullRequestDetailLane): boolean => dropped.includes(name);
-  const operationIds = dropped.flatMap((name) => {
+  // A kept live read still running may answer for the old head, and beginLane refuses a lane with a read in flight.
+  const keptInFlight = detailWasSaved
+    ? (["checks", "comments"] as const).filter((name) => !drops(name) && entry.lanes[name].operationId !== null)
+    : [];
+  const operationIds = [...dropped, ...keptInFlight].flatMap((name) => {
     const id = entry.lanes[name].operationId;
     return id ? [id] : [];
   });
-  const reloadLanes = (["checks", "comments"] as const).filter(
-    (name) => entry.lanes[name].fetchedAt !== null && (detailWasSaved || isSavedLaneStatus(entry.lanes[name].status)),
+  const reloadLanes = (["checks", "comments"] as const).filter((name) =>
+    detailWasSaved
+      ? entry.lanes[name].fetchedAt !== null || entry.lanes[name].operationId !== null
+      : entry.lanes[name].fetchedAt !== null && isSavedLaneStatus(entry.lanes[name].status),
   );
   const lanes = { ...entry.lanes };
   for (const name of dropped) {
     lanes[name] = {
       ...emptyLane(),
       generation: entry.lanes[name].generation + 1,
+    };
+  }
+  for (const name of keptInFlight) {
+    lanes[name] = {
+      ...entry.lanes[name],
+      operationId: null,
+      generation: entry.lanes[name].generation + 1,
+      status: settledStatus(entry, name),
     };
   }
   const invalidated: PullRequestDetailEntry = {
