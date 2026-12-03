@@ -674,7 +674,10 @@ app.whenReady().then(async () => {
     launchController = controller;
     const connection = new LaunchConnection({
       connect: () => serverRuntime.connectWindow(),
-      retryStart: () => serverRuntime.retryStart(),
+      retryStart: () => {
+        controller.dispatch({ type: "retry" });
+        return serverRuntime.retryStart();
+      },
       failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
     });
     registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), retry: () => connection.retry(), dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });

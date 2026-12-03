@@ -110,4 +110,16 @@ describe("launch controller", () => {
     controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Connection failed" } });
     expect(calls).toEqual(["hidden main", "hide", "card"]);
   });
+  it("reveals main after retry reuses a server, ignoring work from the failed start", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Connection failed" } });
+    controller.dispatch({ type: "retry" });
+    expect(controller.getState()).toEqual({ kind: "starting" });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 4 } });
+    expect(controller.getState()).toEqual({ kind: "starting" });
+    expect(calls).toEqual(["hidden main", "hide", "card"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "hide", "card", "version", "reveal", "close"]);
+  });
 });
