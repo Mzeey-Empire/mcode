@@ -99,7 +99,6 @@ function DockField({ dock, label }: { dock: CommentDock; label: string }) {
       placeholder={label}
       className={cn(
         "min-h-0 resize-none border-0 bg-transparent px-2.5 py-1 text-sm shadow-none [grid-area:E] focus-visible:border-transparent focus-visible:outline-0 focus-visible:ring-0 dark:bg-transparent",
-        // One line until the draft has text; about ten lines (13rem) once it does.
         "max-h-7 overflow-hidden group-data-[expanded=true]/dock:max-h-52 group-data-[expanded=true]/dock:overflow-y-auto",
       )}
       onChange={(event) => dock.setDraft(event.target.value)}

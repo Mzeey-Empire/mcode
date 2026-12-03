@@ -380,7 +380,6 @@ function uploadFailure(message: string): PullRequestSendCommentResult {
   return { ok: false, uploadFailed: true, error: { code: "remote_unavailable", message } };
 }
 
-/** Upload each chosen file the server does not hold yet, in order; returns the first failure, or null. */
 async function stageChosenFiles(
   identity: PullRequestIdentity,
   chosen: readonly PullRequestCommentFile[],

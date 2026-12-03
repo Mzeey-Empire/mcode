@@ -814,7 +814,6 @@ describe("pullRequestMutationStore comment files", () => {
     };
   }
 
-  /** An upload transport that stages every file under the next id in `stagedIds`. */
   function stagingTransport(): PullRequestAttachmentTransport & { stage: ReturnType<typeof vi.fn> } {
     let next = 0;
     return {
