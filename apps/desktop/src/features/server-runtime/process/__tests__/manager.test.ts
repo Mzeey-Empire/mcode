@@ -1801,6 +1801,36 @@ describe("ServerManager", () => {
       expect(error).toMatchObject({ refusal, message: describeRefusal(refusal) });
     });
 
+    it("retries with a new environment ID and rejects a late refusal from the old spawn", async () => {
+      await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal }));
+      const oldId = vi.mocked(NodeChildProcess.spawn).mock.calls.at(-1)?.[2]?.env?.MCODE_STARTUP_ID;
+      const oldExit = refs.getExitCallback()!;
+      vi.useFakeTimers();
+      try {
+        let settled = false;
+        const retry = manager.retryFailedStart().catch((error: unknown) => error).finally(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(0);
+        const newId = vi.mocked(NodeChildProcess.spawn).mock.calls.at(-1)?.[2]?.env?.MCODE_STARTUP_ID;
+        expect(typeof newId).toBe("string");
+        expect(newId).not.toBe(oldId);
+        oldExit(78);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(settled).toBe(false);
+        const late = JSON.stringify({ version: 1, startupId: oldId, refusal });
+        refs.statSyncSpy.mockImplementation((path) => String(path).endsWith("startup-failure.json") ? { size: Buffer.byteLength(late) } : refs.missingFile());
+        vi.mocked(NodeFS.readFileSync).mockReset().mockImplementation((path) => String(path).endsWith("startup-failure.json") ? late : refs.missingFile());
+        refs.getExitCallback()!(78);
+        await vi.advanceTimersByTimeAsync(400);
+        const error = await retry;
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(ServerStartupRefusedError);
+        expect(vi.mocked(NodeChildProcess.spawn).mock.calls).toHaveLength(2);
+      } finally {
+        refs.statSyncSpy.mockImplementation(refs.missingFile);
+        vi.useRealTimers();
+      }
+    });
+
     it.each([
       {
         name: "names a different startup",

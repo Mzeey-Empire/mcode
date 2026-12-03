@@ -21,6 +21,7 @@ import {
 import { autoUpdater } from "electron-updater";
 import type { LaunchFailure } from "@mcode/contracts/launch";
 import { LaunchController } from "../features/launch-window/launch-controller.js";
+import { LaunchConnection } from "../features/launch-window/launch-connection.js";
 import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
 import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
 import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
@@ -671,7 +672,12 @@ app.whenReady().then(async () => {
       publish: (state) => { if (card && !card.isDestroyed()) card.webContents.send("launch:state", state); },
     });
     launchController = controller;
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
+    const connection = new LaunchConnection({
+      connect: () => serverRuntime.connectWindow(),
+      retryStart: () => serverRuntime.retryStart(),
+      failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
+    });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), retry: () => connection.retry(), dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
     const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked
@@ -681,7 +687,7 @@ app.whenReady().then(async () => {
     };
     app.on("activate", recreateWindowOnActivate);
 
-    const port = await serverRuntime.connectWindow();
+    const port = await connection.connect();
     serverReady = true;
     controller.dispatch({ type: "ready" });
     stopObservingStartup();

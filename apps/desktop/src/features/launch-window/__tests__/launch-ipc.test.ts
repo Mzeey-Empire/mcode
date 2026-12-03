@@ -2,6 +2,27 @@ import { expect, it, vi } from "vitest";
 import type { LaunchState } from "@mcode/contracts/launch";
 import * as NodePath from "node:path";
 import { registerLaunchIpc } from "../launch-ipc.js";
+
+it("retries only a retryable failure", () => {
+  const handlers = new Map<string, (event: { sender: unknown }, value?: unknown) => unknown>();
+  const contents = {};
+  let state: LaunchState = { kind: "starting" };
+  const retry = vi.fn();
+  registerLaunchIpc({
+    ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, on: () => {} },
+    getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {}, retry,
+    dataDir: "data", writeClipboard: () => {}, openPath: async () => "",
+  });
+  const press = () => handlers.get("launch:retry")!({ sender: contents });
+  press();
+  state = { kind: "ready" }; press();
+  state = { kind: "updating", stage: "saving", done: 0, total: 1 }; press();
+  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "database-newer", databasePath: "/data/db", raisedBy: "future" } } }; press();
+  expect(retry).not.toHaveBeenCalled();
+  state = { kind: "failed", failure: { kind: "unexpected", message: "exited" } }; press();
+  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/db" } } }; press();
+  expect(retry).toHaveBeenCalledTimes(2);
+});
 it("rejects other senders on every launch channel and validates card height", async () => {
   const handlers = new Map<string, (event: { sender: unknown }, value?: unknown) => unknown>();
   const contents = {};
@@ -14,6 +35,7 @@ it("rejects other senders on every launch channel and validates card height", as
     },
     getContents: () => contents, getState: () => ({ kind: "starting" }), resize: (height) => heights.push(height), quit: () => { quits++; },
     dataDir: "data", writeClipboard: vi.fn(), openPath: vi.fn(async () => ""),
+    retry: vi.fn(),
   });
   for (const [channel, handler] of handlers) {
     if (channel === "launch:open-data-folder") await expect(handler({ sender: {} })).rejects.toThrow();
@@ -41,6 +63,7 @@ it("copies only the current failure and opens its database folder, falling back 
     ipc: { handle: (channel, listener) => { handlers.set(channel, listener); }, on: () => {} },
     getContents: () => contents, getState: () => state, resize: () => {}, quit: () => {},
     dataDir: "default-data", writeClipboard, openPath,
+    retry: vi.fn(),
   });
   const copy = () => handlers.get("launch:copy-details")!({ sender: contents });
   const open = () => handlers.get("launch:open-data-folder")!({ sender: contents });

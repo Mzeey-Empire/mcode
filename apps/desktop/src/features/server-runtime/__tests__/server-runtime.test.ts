@@ -21,6 +21,7 @@ function createManager(
     ipcPath: "test-ipc-path",
     onUnexpectedExit: null,
     start,
+    retryFailedStart: vi.fn(async () => ({ port, authToken: "test-token" })),
     isHealthy: vi.fn(async () => true),
     restart: vi.fn(async () => undefined),
     forceReplace: vi.fn(async () => undefined),
@@ -397,6 +398,20 @@ describe("ServerRuntime Desktop Window seam", () => {
 });
 
 describe("ServerRuntime startup replay", () => {
+  it("forgets a failed start and connects through the new startup", async () => {
+    const manager = createManager(43125, vi.fn(async () => { throw new Error("failed start"); }));
+    const runtime = createRuntime(43125, { manager });
+    await expect(runtime.connectWindow()).rejects.toThrow("failed start");
+    manager.onStartupEvent?.({ type: "spawned", startupId: "old" });
+    runtime.retryStart();
+    await expect(runtime.connectWindow()).resolves.toBe(43125);
+    expect(manager.retryFailedStart).toHaveBeenCalledOnce();
+    manager.onStartupEvent?.({ type: "spawned", startupId: "new" });
+    manager.onStartupEvent?.({ type: "work", startupId: "old", work: { kind: "working", stage: "saving", done: 0, total: 9 } });
+    const seen: unknown[] = [];
+    runtime.observeStartup((event) => seen.push(event));
+    expect(seen).toEqual([{ type: "spawned", startupId: "new" }]);
+  });
   it("replays finished database work as work, never as a server that answered", () => {
     const manager = createManager(43125);
     const runtime = createRuntime(43125, { manager });

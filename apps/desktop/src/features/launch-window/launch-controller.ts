@@ -38,7 +38,7 @@ export class LaunchController {
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
-    if (event.type === "work" && event.work.kind !== "working") {
+    if (event.type === "work" && event.startupId === this.machine.startupId && event.work.kind !== "working") {
       this.cancelPendingCard();
       clearTimeout(this.unansweredTimer);
     }
@@ -47,21 +47,25 @@ export class LaunchController {
     this.machine = next;
     this.options.publish(this.machine.state);
     if (this.machine.state.kind === "ready") {
-      this.completed = true;
-      clearTimeout(this.timer);
-      clearTimeout(this.unansweredTimer);
-      this.options.writeVersion();
-      if (this.options.classification === "updated") this.options.revealMain();
-      this.options.closeCard();
+      this.complete();
     } else if (this.machine.state.kind === "failed") {
-      clearTimeout(this.timer);
+      this.cancelPendingCard();
       clearTimeout(this.unansweredTimer);
       this.options.hideMain();
       this.showCardOnce();
     } else if (this.machine.state.kind === "updating") this.scheduleCard();
   }
+  private complete(): void {
+    this.completed = true;
+    this.cancelPendingCard();
+    clearTimeout(this.unansweredTimer);
+    this.options.writeVersion();
+    if (this.options.classification === "updated" || this.cardShown) this.options.revealMain();
+    this.options.closeCard();
+  }
   private cancelPendingCard(): void {
     clearTimeout(this.timer);
+    this.timer = undefined;
   }
   private scheduleCard(): void {
     if (this.timer !== undefined || this.options.classification !== "updated") return;

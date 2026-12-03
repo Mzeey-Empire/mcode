@@ -3,6 +3,17 @@ import { LaunchController, SHOW_UNANSWERED_CARD_MS } from "../launch-controller.
 
 afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
+  it("ignores old work after retry, including completion that would cancel the new timer", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "spawned", startupId: "new" });
+    controller.dispatch({ type: "work", startupId: "new", work: { kind: "working", stage: "saving", done: 0, total: 1 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "checking", done: 9, total: 9 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    vi.advanceTimersByTime(400);
+    expect(controller.getState()).toEqual({ kind: "updating", stage: "saving", done: 0, total: 1 });
+    expect(calls).toEqual(["hidden main", "card"]);
+  });
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
     const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
