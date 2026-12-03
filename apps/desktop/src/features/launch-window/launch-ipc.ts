@@ -20,6 +20,6 @@ export function registerLaunchIpc(options: {
     authorize(event);
     if (typeof value !== "object" || value === null || !("height" in value)) return;
     const height = value.height;
-    if (typeof height === "number" && Number.isFinite(height) && height >= 80 && height <= 900) options.resize(Math.ceil(height));
+    if (typeof height === "number" && Number.isFinite(height) && height >= 80) options.resize(Math.ceil(height));
   });
 }

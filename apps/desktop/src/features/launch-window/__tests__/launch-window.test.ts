@@ -49,7 +49,7 @@ it("waits for a valid size, centres after every resize, and shows after sizing",
   expect(native.BrowserWindow.mock.calls[0]?.[0]).toMatchObject({ show: false });
   native.listeners.get("ready-to-show")?.();
   expect(native.window.show).not.toHaveBeenCalled();
-  for (const height of [NaN, Infinity, 79, 901, "120", null]) fixture.report(height);
+  for (const height of [NaN, Infinity, 79, "120", null]) fixture.report(height);
   expect(native.window.setContentSize).not.toHaveBeenCalled();
   expect(native.window.show).not.toHaveBeenCalled();
   fixture.report(120.1);
@@ -59,6 +59,9 @@ it("waits for a valid size, centres after every resize, and shows after sizing",
   fixture.report(300);
   expect(native.window.setPosition).toHaveBeenLastCalledWith(580, 340);
   expect(native.window.show).toHaveBeenCalledTimes(1);
+  fixture.report(1200);
+  expect(native.window.getSize()).toEqual([480, 900]);
+  expect(native.window.setPosition).toHaveBeenLastCalledWith(580, 40);
 });
 
 it("quits when closed during an update even with a main window present", () => {

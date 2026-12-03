@@ -16,9 +16,10 @@ it("rejects other senders on every launch channel and validates card height", ()
   expect(quits).toBe(0);
   expect(heights).toEqual([]);
   const resize = handlers.get("launch:content-size")!;
-  for (const height of [NaN, Infinity, 79, 901, "120"]) resize({ sender: contents }, { height });
+  for (const height of [NaN, Infinity, 79, "120"]) resize({ sender: contents }, { height });
   resize({ sender: contents }, { height: 120 });
-  expect(heights).toEqual([120]);
+  resize({ sender: contents }, { height: 1200.1 });
+  expect(heights).toEqual([120, 1201]);
   expect(handlers.get("launch:get-state")!({ sender: contents })).toEqual({ kind: "starting" });
   handlers.get("launch:quit")!({ sender: contents });
   expect(quits).toBe(1);

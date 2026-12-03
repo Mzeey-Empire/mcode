@@ -21,8 +21,8 @@ export function createLaunchWindow(options: { themeHintPath: string; quit(): voi
 
 /** Reveal the card only once its renderer has supplied a valid content size. */
 export function resizeLaunchWindow(window: BrowserWindow, height: number): void {
-  window.setContentSize(480, height);
   const area = screen.getPrimaryDisplay().workArea;
+  window.setContentSize(480, Math.min(height, area.height));
   const [width, windowHeight] = window.getSize();
   window.setPosition(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + (area.height - windowHeight) / 2));
   if (!window.isVisible()) window.show();
