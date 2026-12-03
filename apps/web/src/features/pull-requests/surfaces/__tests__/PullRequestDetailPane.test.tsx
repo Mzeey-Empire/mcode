@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -306,10 +307,32 @@ describe("PullRequestDetailPane", () => {
     renderPane(transport);
 
     await waitFor(() => expect(getCapabilities).toHaveBeenCalledOnce());
-    expect(usePullRequestStore.getState().viewer?.login).toBe("mcode-reviewer");
+    expect(usePullRequestStore.getState().viewer).toMatchObject({
+      status: "ready",
+      viewer: { login: "mcode-reviewer" },
+    });
     expect(usePullRequestStore.getState().capabilities?.merge).toEqual({
       allowed: true,
     });
+  });
+
+  it("asks for the GitHub viewer again when another screen cancels the lookup under a mounted pane", async () => {
+    // The first lookup never answers, as one cancelled by the Inbox's cleanup never does.
+    const getCapabilities = vi
+      .fn()
+      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockResolvedValue(commentingCapabilities());
+    const transport = fakeTransport({ getCapabilities });
+    renderPane(transport);
+    await waitFor(() => expect(getCapabilities).toHaveBeenCalledOnce());
+    expect(usePullRequestStore.getState().viewer.status).toBe("loading");
+
+    await act(async () => {
+      await usePullRequestStore.getState().cancelActive(transport);
+    });
+
+    await waitFor(() => expect(usePullRequestStore.getState().viewer.status).toBe("ready"));
+    expect(getCapabilities).toHaveBeenCalledTimes(2);
   });
 
   it("surfaces a bounded description marker from the detail lane", async () => {
@@ -396,6 +419,46 @@ describe("PullRequestDetailPane", () => {
     expect(summaryTab).toHaveFocus();
     expect(summaryTab).toHaveAttribute("aria-selected", "true");
     await act(async () => {});
+  });
+
+  it("retries the older Timeline page that failed, and not a catch-up of newer activity", async () => {
+    const page = (lane: "initial" | "older", over: object = {}) => ({
+      ok: true as const,
+      lane,
+      items: [],
+      olderCursor: null,
+      newerCursor: "timeline-end",
+      hasMoreOlder: false,
+      hasMoreNewer: false,
+      ...freshness(),
+      ...over,
+    });
+    const timeline = vi
+      .fn()
+      .mockResolvedValueOnce(page("initial", { olderCursor: "older-1", hasMoreOlder: true }))
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: "remote_unavailable", message: "GitHub dropped the older page" },
+      })
+      .mockResolvedValue(page("older"));
+    const transport = fakeTransport({ timeline });
+    renderPane(transport);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "timeline" }));
+    await user.click(await screen.findByRole("button", { name: "Load older activity" }));
+    const message = await screen.findByText(/GitHub dropped the older page/);
+    const strip = message.closest<HTMLElement>('[role="status"]');
+    expect(strip).not.toBeNull();
+
+    await user.click(within(strip as HTMLElement).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(timeline).toHaveBeenCalledTimes(3));
+    expect(timeline.mock.calls.map(([request]) => [request.lane, request.cursor ?? null])).toEqual([
+      ["initial", null],
+      ["older", "older-1"],
+      ["older", "older-1"],
+    ]);
+    await waitFor(() => expect(screen.queryByText(/GitHub dropped the older page/)).not.toBeInTheDocument());
   });
 
   it("puts the identity row above the head and the tabs, and opens GitHub from the title", async () => {

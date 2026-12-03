@@ -23,7 +23,7 @@ import {
   fixtureOid,
 } from "../../__tests__/fixtures";
 import { usePullRequestCodeRevealStore } from "../../state/pullRequestCodeRevealStore";
-import { usePullRequestCommitsStore } from "../../state/pullRequestCommitsStore";
+import { pullRequestCommitsScopeKey, usePullRequestCommitsStore } from "../../state/pullRequestCommitsStore";
 import { usePullRequestFileTreeStore } from "../../state/pullRequestFileTreeStore";
 import { usePullRequestViewedStore } from "../../state/pullRequestViewedStore";
 import type { PullRequestDetailPlacement } from "../PullRequestDetailToolbar";
@@ -246,7 +246,10 @@ describe("PullRequestCode comparison, tree and reveal", () => {
     usePullRequestFileTreeStore.getState().reset();
     usePullRequestCodeRevealStore.getState().reset();
     usePullRequestStore.setState({
-      viewer: { providerNodeId: "VIEWER_1", login: "reviewer", avatarUrl: null, profileUrl: null },
+      viewer: {
+        status: "ready",
+        viewer: { providerNodeId: "VIEWER_1", login: "reviewer", avatarUrl: null, profileUrl: null },
+      },
     });
   });
 
@@ -324,6 +327,177 @@ describe("PullRequestCode comparison, tree and reveal", () => {
       await pickCommit("Add the store");
       expect(await screen.findByTestId("pull-request-code-commit-stat")).toHaveTextContent("2 files");
     });
+
+    describe("when the picked commit cannot be resolved", () => {
+      const PICKED = fixtureOid(1);
+      const pickBeforeOpening = () =>
+        usePullRequestCommitsStore.setState({ selected: { [IDENTITY_KEY]: { kind: "commit", oid: PICKED } } });
+
+      it("says the commit list failed and Retry finishes the comparison, instead of waiting forever", async () => {
+        const { transport } = serve();
+        vi.mocked(mockTransport.getPullRequestCommits)
+          .mockResolvedValueOnce({ ok: false, error: { code: "remote_unavailable", message: "GitHub is unreachable." } })
+          .mockResolvedValue(createCommitsResult(COMMITS, null, HEAD_OID) as PullRequestCommitsResult);
+        pickBeforeOpening();
+        renderCode(transport);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("GitHub is unreachable.");
+        expect(screen.queryByText("Loading changed files")).not.toBeInTheDocument();
+        expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toEqual({ kind: "commit", oid: PICKED });
+
+        await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+        await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-commit", PICKED));
+        await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/store.ts"]));
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      it("says the commit is no longer in the pull request, keeps showing All commits, and Dismiss clears the pick", async () => {
+        const { transport } = serve();
+        vi.mocked(mockTransport.getPullRequestCommits).mockResolvedValue(
+          createCommitsResult([createPullRequestCommit(2, { subject: "Document the view" })], null, HEAD_OID) as PullRequestCommitsResult,
+        );
+        pickBeforeOpening();
+        renderCode(transport);
+
+        expect(await screen.findByText(`Commit ${PICKED.slice(0, 7)} is no longer in this pull request. Showing all commits.`)).toBeVisible();
+        await waitFor(() => expect(seamPaths()).toEqual(ALL_FILES.map((item) => item.path)));
+        expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-commit", "all");
+
+        await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+        expect(screen.queryByText(/is no longer in this pull request/)).not.toBeInTheDocument();
+        expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toBeUndefined();
+      });
+    });
+  });
+
+  describe("a picked commit beyond the first commit page", () => {
+    const PICKED = fixtureOid(1);
+    const pickBeforeOpening = () =>
+      usePullRequestCommitsStore.setState({ selected: { [IDENTITY_KEY]: { kind: "commit", oid: PICKED } } });
+    const commitCalls = () => vi.mocked(mockTransport.getPullRequestCommits).mock.calls.length;
+
+    beforeEach(() => {
+      vi.mocked(mockTransport.getPullRequestCommits).mockClear();
+    });
+
+    it("reads further pages by itself, with no diff on screen meanwhile, until the commit resolves", async () => {
+      const { transport } = serve();
+      let releasePageTwo: (commits: PullRequestCommit[]) => void = () => undefined;
+      const pageTwo = new Promise<PullRequestCommit[]>((resolve) => (releasePageTwo = resolve));
+      vi.mocked(mockTransport.getPullRequestCommits).mockImplementation(async (request) =>
+        request.cursor
+          ? (createCommitsResult(await pageTwo, null, HEAD_OID) as PullRequestCommitsResult)
+          : (createCommitsResult([createPullRequestCommit(10), createPullRequestCommit(9)], "page-2", HEAD_OID) as PullRequestCommitsResult),
+      );
+      pickBeforeOpening();
+      renderCode(transport);
+
+      expect(await screen.findByText("Loading the picked commit")).toBeVisible();
+      await waitFor(() => expect(commitCalls()).toBe(2));
+      expect(screen.queryByTestId("diff-seam")).not.toBeInTheDocument();
+
+      await act(async () => releasePageTwo([createPullRequestCommit(1, { subject: "Add the store" })]));
+
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-commit", PICKED));
+      await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/store.ts"]));
+      expect(screen.queryByText("Loading the picked commit")).not.toBeInTheDocument();
+    });
+
+    it("says the commit was not found among the loaded commits, not that it is older or gone, when the bound is reached before it, and returns to All commits", async () => {
+      const { transport } = serve();
+      // Pages of 100 newest first, each with an older page behind it: the third page fills the bound of 300.
+      vi.mocked(mockTransport.getPullRequestCommits).mockImplementation(async (request) => {
+        const page = request.cursor ? Number(request.cursor) : 1;
+        const items = Array.from({ length: 100 }, (_, index) => createPullRequestCommit(1000 + page * 100 - index));
+        return createCommitsResult(items, String(page + 1), HEAD_OID) as PullRequestCommitsResult;
+      });
+      pickBeforeOpening();
+      renderCode(transport);
+
+      expect(
+        await screen.findByText(
+          `Commit ${PICKED.slice(0, 7)} was not found among the 300 loaded commits, so it cannot be opened. Showing all commits.`,
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText(/is no longer in this pull request/)).not.toBeInTheDocument();
+      expect(commitCalls()).toBe(3);
+      await waitFor(() => expect(seamPaths()).toEqual(ALL_FILES.map((item) => item.path)));
+
+      await userEvent.click(screen.getByRole("button", { name: "Show all commits" }));
+
+      expect(screen.queryByText(/not found among the 300 loaded commits/)).not.toBeInTheDocument();
+      expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toBeUndefined();
+    });
+
+    it("shows the commit list's error with Retry, not a missing commit, when GitHub repeats a cursor, and Retry finishes the pick", async () => {
+      const { transport } = serve();
+      let reads = 0;
+      vi.mocked(mockTransport.getPullRequestCommits).mockImplementation(async () => {
+        reads += 1;
+        if (reads === 1) return createCommitsResult([createPullRequestCommit(10)], "page-2", HEAD_OID) as PullRequestCommitsResult;
+        if (reads === 2) return createCommitsResult([createPullRequestCommit(9)], "page-2", HEAD_OID) as PullRequestCommitsResult;
+        return createCommitsResult([createPullRequestCommit(1, { subject: "Add the store" })], null, HEAD_OID) as PullRequestCommitsResult;
+      });
+      pickBeforeOpening();
+      renderCode(transport);
+
+      expect(await screen.findByText("Could not load the picked commit")).toBeVisible();
+      expect(screen.queryByText(/is no longer in this pull request/)).not.toBeInTheDocument();
+      expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toEqual({ kind: "commit", oid: PICKED });
+      expect(commitCalls()).toBe(2);
+
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-commit", PICKED));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("reads the first commit page once, and not another page on each visit to Code", async () => {
+      const { transport } = serve();
+      vi.mocked(mockTransport.getPullRequestCommits).mockClear();
+      vi.mocked(mockTransport.getPullRequestCommits).mockResolvedValue(
+        createCommitsResult(COMMITS, "page-2", HEAD_OID) as PullRequestCommitsResult,
+      );
+      const first = renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(commitCalls()).toBe(1);
+
+      first.unmount();
+      renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+
+      expect(commitCalls()).toBe(1);
+    });
+  });
+
+  describe("a comparison saved for this pull request while another pull request's answers are in the store", () => {
+    const OTHER_IDENTITY = { ...FIXTURE_IDENTITY, number: FIXTURE_IDENTITY.number + 1 };
+    const leaveAnswersOfAnotherPullRequest = (answers: Partial<ReturnType<typeof usePullRequestCommitsStore.getState>>) =>
+      usePullRequestCommitsStore.setState({
+        scope: {
+          key: pullRequestCommitsScopeKey({ viewerNodeId: "VIEWER_1", identity: OTHER_IDENTITY, headOid: HEAD_OID }),
+          identity: OTHER_IDENTITY,
+          headOid: HEAD_OID,
+        },
+        ...answers,
+      });
+
+    it("keeps Since your last review when the other pull request's answer was that there is nothing to review", async () => {
+      const baseline = { oid: "9".repeat(40), commitCount: 3, changedFiles: 1 };
+      const { transport } = serve({ baseline, rangeFilesFor: () => [file("apps/web/src/view.ts")] });
+      leaveAnswersOfAnotherPullRequest({
+        selected: { [IDENTITY_KEY]: { kind: "since_review" } },
+        sinceReview: { status: "none" },
+        complete: true,
+      });
+      renderCode(transport);
+
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "yes"));
+      expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toEqual({ kind: "since_review" });
+    });
+
   });
 
   describe("Since your last review", () => {
@@ -413,6 +587,31 @@ describe("PullRequestCode comparison, tree and reveal", () => {
       await userEvent.click(screen.getByRole("button", { name: /^Comparison:/ }));
       await screen.findAllByRole("option");
       expect(screen.queryByRole("option", { name: /Since your last review/ })).not.toBeInTheDocument();
+    });
+
+    describe("when GitHub's review baseline cannot be read", () => {
+      const pickBeforeOpening = () =>
+        usePullRequestCommitsStore.setState({ selected: { [IDENTITY_KEY]: { kind: "since_review" } } });
+
+      it("keeps the pick, says why, and Retry finishes it, instead of switching to All commits", async () => {
+        const { transport } = serve({ baseline: BASELINE, rangeFilesFor: () => NET_FILES });
+        vi.mocked(mockTransport.getPullRequestSinceReview)
+          .mockResolvedValueOnce({ ok: false, error: { code: "remote_unavailable", message: "Review lookup failed." } })
+          .mockImplementation(async (request) => ({ ok: true, headOid: request.headOid, baseline: BASELINE }));
+        pickBeforeOpening();
+        renderCode(transport);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("Review lookup failed.");
+        expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toEqual({ kind: "since_review" });
+        expect(screen.getByRole("button", { name: "Comparison: Since your last review" })).toBeVisible();
+        expect(screen.queryByTestId("diff-seam")).not.toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+        await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "yes"));
+        await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/view.ts"]));
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
     });
 
     it("is not offered when GitHub reports nothing to review since", async () => {

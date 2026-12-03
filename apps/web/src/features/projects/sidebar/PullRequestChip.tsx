@@ -35,7 +35,8 @@ function StateIcon({ pr }: { pr: ThreadPullRequest }) {
   return <Icon size={12} aria-hidden className={cn("shrink-0", color)} />;
 }
 
-const CHIP_CLASS = "flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2";
+const CHIP_BASE_CLASS = "flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none";
+const CHIP_CLASS = `${CHIP_BASE_CLASS} transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
 
 function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
@@ -53,15 +54,17 @@ function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.M
 const activatedChips = new WeakSet<Element>();
 
 function chipLabel(ranked: readonly ThreadPullRequest[], primary: ThreadPullRequest): string {
-  return ranked.length > 1 ? `${ranked.length} pull requests, open list` : `PR #${primary.number}, ${primary.state}`;
+  if (ranked.length > 1) return `${ranked.length} pull requests, open list`;
+  return primary.url ? `PR #${primary.number}, ${primary.state}` : `PR #${primary.number}, ${primary.state}, no link`;
 }
 
 /**
  * The row's PR chip: the top-ranked PR's state icon and number, then `+N` for the rest when
  * several are linked. Pointing at it opens the shared hover list of every PR, and Arrow Down on the
  * focused chip opens it from the keyboard. Activating it (click, Enter, Space) opens a lone PR
- * directly (or does nothing when that PR has no link), and with several PRs opens the thread's
- * pull request list in the right panel.
+ * directly, and with several PRs opens the thread's pull request list in the right panel. A lone PR
+ * with no link has nothing to open and no list worth showing, so it renders as the static chip and
+ * its label says it has no link, instead of a button that does nothing.
  */
 export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked: readonly ThreadPullRequest[] }) {
   const handle = useContext(PullRequestListHandleContext);
@@ -78,8 +81,10 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
   };
   // The top PR leads, then a count of the rest: "+2" beside a number reads as two more, not three.
   const label = <><StateIcon pr={primary} />{primary.number}{ranked.length > 1 ? <span>+{ranked.length - 1}</span> : null}</>;
-  if (!handle) return <span role="img" {...props}>{label}</span>;
   const isLone = ranked.length === 1;
+  if (!handle) return <span role="img" {...props}>{label}</span>;
+  // Nothing to open and no list worth showing, so it must not look or act like a button.
+  if (isLone && !primary.url) return <span role="img" {...props} className={CHIP_BASE_CLASS}>{label}</span>;
   const activate = (event: React.MouseEvent) => {
     if (isLone) openPullRequest(primary, threadId, event);
     else {

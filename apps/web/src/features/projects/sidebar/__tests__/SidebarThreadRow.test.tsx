@@ -376,7 +376,7 @@ describe("SidebarThreadRow", () => {
 
   it("shows an unresolved PR's number with no state colour", () => {
     renderThread({ pull_requests: [createMockThreadPullRequest({ number: 7, state: "unresolved", url: null })] });
-    const chip = screen.getByRole("button", { name: "PR #7, unresolved" });
+    const chip = screen.getByRole("img", { name: "PR #7, unresolved, no link" });
     expect(chip).toHaveTextContent(/^7$/);
     expect(chip.querySelector("svg")?.getAttribute("class")).not.toMatch(/text-(success|pr-merged|error|muted)/);
   });
@@ -623,16 +623,17 @@ describe("SidebarThreadRow", () => {
         expect(prList()).not.toBeNull();
       });
 
-      it("opens nothing on click when the PR has no link, and still lists it on hover", async () => {
+      it("is a static chip, not a button that does nothing, when the PR has no link", async () => {
         renderThread({ pull_requests: [createMockThreadPullRequest({ number: 7, state: "unresolved", url: null })] });
-        const chip = screen.getByRole("button", { name: "PR #7, unresolved" });
+        const chip = screen.getByRole("img", { name: "PR #7, unresolved, no link" });
+        expect(chip.closest("button")).toBeNull();
+        expect(chip).not.toHaveAttribute("aria-haspopup");
 
         await press(chip);
-        expect(prList()).toBeNull();
         expect(openExternalUrl).not.toHaveBeenCalled();
 
         await hover(chip);
-        expect(prList()).not.toBeNull();
+        expect(screen.queryByTestId("pull-request-list-scroller")).toBeNull();
       });
     });
 

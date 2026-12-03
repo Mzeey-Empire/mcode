@@ -28,7 +28,6 @@ export interface PullRequestDiffRevealInput {
   expandedPaths: Readonly<Record<string, true>>;
   items: readonly PullRequestCodeItem[];
   patchLanes: readonly (PullRequestPatchLaneState | null)[];
-  evictedPatchPaths: ReadonlySet<string>;
   handleRef: RefObject<Handle | null>;
   containerRef: RefObject<HTMLElement | null>;
   onTargetSettled: (nonce: number) => void;
@@ -52,7 +51,7 @@ function revealThread(input: PullRequestDiffRevealInput, file: PullRequestFile, 
   const { handleRef, containerRef } = input;
   const index = input.files.indexOf(file);
   if (!input.expandedPaths[file.path]) return false;
-  const state = pullRequestPatchState(file, input.patchLanes[index] ?? null, input.evictedPatchPaths.has(file.path));
+  const state = pullRequestPatchState(file, input.patchLanes[index] ?? null);
   // Until the patch is in, every thread of the file waits at its top, so its real line is not known yet.
   if (state === "idle" || state === "loading") return false;
   const placement = findThreadAnnotation(input.items[index], threadId);
@@ -73,7 +72,7 @@ function revealThread(input: PullRequestDiffRevealInput, file: PullRequestFile, 
 
 /** Scrolls to a requested file or review thread, and reports the request placed once it has. */
 export function usePullRequestDiffReveal(input: PullRequestDiffRevealInput): void {
-  const { target, filesByPath, files, expandedPaths, items, patchLanes, evictedPatchPaths } = input;
+  const { target, filesByPath, files, expandedPaths, items, patchLanes } = input;
   const { handleRef, containerRef, onTargetSettled } = input;
   useEffect(() => {
     if (!target) return;
@@ -81,11 +80,11 @@ export function usePullRequestDiffReveal(input: PullRequestDiffRevealInput): voi
     if (!file) return;
     const placed = target.threadId
       ? revealThread(
-          { target, files, filesByPath, expandedPaths, items, patchLanes, evictedPatchPaths, handleRef, containerRef, onTargetSettled },
+          { target, files, filesByPath, expandedPaths, items, patchLanes, handleRef, containerRef, onTargetSettled },
           file,
           target.threadId,
         )
       : (scrollToFile(handleRef.current, target.path), true);
     if (placed) onTargetSettled(target.nonce);
-  }, [containerRef, evictedPatchPaths, expandedPaths, files, filesByPath, handleRef, items, onTargetSettled, patchLanes, target]);
+  }, [containerRef, expandedPaths, files, filesByPath, handleRef, items, onTargetSettled, patchLanes, target]);
 }
