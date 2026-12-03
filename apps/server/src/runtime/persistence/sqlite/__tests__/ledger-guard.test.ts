@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { migrate } from "../testing/migrate-test-database.js";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   applyRepair,
@@ -81,6 +81,16 @@ const anchorReceipt: LedgerReceipt = {
 };
 
 describe("classifyLedger", () => {
+  it("requires the settled-rule marker when the cutover floor names it", () => {
+    const marker = entryAt(114);
+    const storage = entryAt(113);
+    const oldEntries = catalogue.entries.filter((entry) => entry.index <= 113);
+    const oldCatalogue: MigrationCatalogue = { ...catalogue, entries: oldEntries,
+      byWhen: new Map(oldEntries.map((entry) => [entry.when, entry])), newestWhen: storage.when };
+    const inspection = present(receiptsUpTo(114), { floor: { floorWhen: marker.when, raisedBy: "cutover" } });
+    expect(classifyLedger(inspection, oldCatalogue)).toMatchObject({ kind: "ahead", raisedBy: "cutover" });
+    expect(classifyLedger(inspection, catalogue)).toEqual({ kind: "current" });
+  });
   it("treats a missing file and an empty database as fresh", () => {
     expect(classifyLedger({ kind: "missing" }, catalogue)).toEqual({ kind: "fresh" });
     expect(classifyLedger(present([], { tables: [] }), catalogue)).toEqual({ kind: "fresh" });

@@ -159,7 +159,7 @@ type ExecutablePlan = Exclude<MigrationPlan, { kind: "refuse" }>;
  * BEGIN/COMMIT. That lets the caller put the repair, the migrations and the final checks in one
  * transaction, which the migrator cannot join.
  */
-function applyPendingMigrations(db: Database, migrationsDir: string): void {
+export function applyPendingMigrations(db: Database, migrationsDir: string): void {
   db.exec(
     "CREATE TABLE IF NOT EXISTS \"__drizzle_migrations\" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)",
   );
@@ -168,7 +168,10 @@ function applyPendingMigrations(db: Database, migrationsDir: string): void {
   const record = db.prepare("INSERT INTO \"__drizzle_migrations\" (\"hash\", \"created_at\") VALUES (?, ?)");
   for (const migration of readMigrationFiles({ migrationsFolder: migrationsFolderForDrizzle(migrationsDir) })) {
     if (last && Number(last.created_at) >= migration.folderMillis) continue;
-    for (const statement of migration.sql) db.prepare(statement).run();
+    for (const statement of migration.sql) {
+      const sql = statement.replace(/--[^\r\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      if (sql.length > 0) db.prepare(statement).run();
+    }
     record.run(migration.hash, migration.folderMillis);
   }
 }

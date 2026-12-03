@@ -129,6 +129,7 @@ import { invalidateAttentionOnSettledTurns, notifyTasksOnSettledTurns, ThreadAtt
 import { threadDescendantsSource } from "../../features/thread-control/attention/thread-descendants.js";
 import { ThreadControlApprovalRepo } from "../../features/thread-control/authority/persistence/thread-control-approval-repo.js";
 import { ThreadAutoCompleteService } from "../../features/thread-control/lifecycle/thread-auto-complete.js";
+import { GithubPullRequestClient } from "../../features/pull-requests/github/github-pull-request-client.js";
 import { subscribeCommittedCanonicalEvents } from "../../features/agents/canonical/committed-canonical-events.js";
 import { approvalWaitingSource } from "../../features/thread-control/attention/approval-waiting-source.js";
 import { planWaitingSource } from "../../features/thread-control/attention/plan-waiting-source.js";
@@ -687,6 +688,21 @@ const cleanupWorker = container.resolve(CleanupWorker);
 const threadCompletionService = container.resolve(ThreadCompletionService);
 const threadAutoCompleteService = new ThreadAutoCompleteService(
   threadRepo, threadAttentionService, threadCompletionService, pullRequestLinkFunnel, settingsService,
+  {
+    read: async (pr, threadId) => {
+      const [owner, name] = pr.repository?.split("/") ?? [];
+      if (!owner || !name) throw new Error("Closed pull request has no repository");
+      const target = await container.resolve(GithubPullRequestClient).getExactPullRequestTarget({
+        owner, name, query: String(pr.number), states: ["open", "closed", "merged"],
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!target) throw new Error("Closed pull request could not be read");
+      if (target.state !== pr.state) {
+        await pullRequestLinkFunnel.refresh(threadId, { ...pr, state: target.state }, pr.linkVersion ?? null);
+      }
+      return target.state;
+    },
+  },
 );
 const pullRequestCompletionEffect = new TurnPullRequestCompletionEffect(
   threadRepo,
