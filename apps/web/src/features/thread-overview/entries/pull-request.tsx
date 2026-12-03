@@ -26,13 +26,11 @@ import { OverviewRowIcon } from "@/features/thread-overview/overview-row";
 /** Shared ThreadOverviewPr used by the overview entries. */
 export type ThreadOverviewPr = { number: number; url: string; state: string } | null;
 
-/** Lifecycle of a PR known only by a polled state string such as `OPEN`. */
 function lifecycleOf(state: string): ThreadPullRequestState {
   const lower = state.toLowerCase();
   return lower === "merged" || lower === "closed" || lower === "draft" ? lower : "open";
 }
 
-/** One row's worth of a linked PR, whether it came from a thread link or only from the polled branch. */
 interface OverviewPrLink {
   number: number;
   url: string | null;
@@ -141,7 +139,6 @@ function PullRequestEntry({ thread }: { thread: Thread }) {
         number: link.number, url: link.url, state: link.state, title: link.title, link,
       }));
     }
-    // A thread with no stored link can still show the PR its branch resolves to.
     return effectivePr
       ? [{
         number: effectivePr.number, url: effectivePr.url, state: lifecycleOf(effectivePr.state),

@@ -11,7 +11,6 @@ vi.mock("@mcode/shared", () => ({
 
 import { CiWatcherService, type PullRequestStateChange } from "../ci-watcher.js";
 
-/** The repository and generation a link carries once the repair has run. */
 function link(number: number) {
   return { repository: "o/r", linkVersion: `g${number}` };
 }
@@ -27,7 +26,6 @@ function makeChecks(aggregate: ChecksStatus["aggregate"]): ChecksStatus {
 describe("CiWatcherService", () => {
   let watcher: CiWatcherService;
   let mockGithubService: {
-    /** Supplies the checks every mocked snapshot reports. */
     readChecks: ReturnType<typeof vi.fn<() => Promise<ChecksStatus>>>;
     getPullRequestWatchSnapshots: ReturnType<typeof vi.fn<(targets: Array<{ threadId: string; prNumber: number }>) => Promise<PullRequestWatchSnapshot[]>>>;
     cancelForRepoPath: ReturnType<typeof vi.fn<(repoPath: string) => Promise<void>>>;

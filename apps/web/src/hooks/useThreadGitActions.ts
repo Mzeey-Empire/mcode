@@ -46,7 +46,6 @@ function useThreadPrState(thread: Thread) {
   );
   const cachedPrUrl = useWorkspaceStore((state) => state.prUrlsByThreadId[thread.id]);
   const threadChecks = useWorkspaceStore((state) => threadLinkChecks(state.linkChecks, thread.id));
-  // The header and git row follow the ranked link; each link's own checks render on its overview line.
   const ranked = rankPullRequests(thread.pull_requests)[0];
   const checks = paintedChecks(ranked, ranked ? threadChecks[ranked.number] : undefined);
   const storePr = resolveStoredPr(thread, cachedPrUrl);
