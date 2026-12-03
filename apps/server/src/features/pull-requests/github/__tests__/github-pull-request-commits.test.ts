@@ -182,6 +182,8 @@ describe("GithubPullRequestClient single-commit comparison", () => {
       viewer: viewer(),
       identity: identity(),
       page: 1,
+      baseOid: parentOid,
+      headOid: commitOid,
       commit: { baseOid: parentOid, headOid: commitOid },
       signal,
     });

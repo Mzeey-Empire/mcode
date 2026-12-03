@@ -167,6 +167,9 @@ export interface PullRequestRemoteFile {
 /** Input for one authoritative GitHub changed-files page. */
 export interface PullRequestRemoteFilesRequest extends PullRequestRemoteIdentityRequest {
   page: number;
+  /** Comparison the caller is displaying; revalidated after reading the mutable file list. */
+  baseOid: string;
+  headOid: string;
   /**
    * Set for a single-commit comparison. baseOid and headOid are then that commit's parent and the commit
    * itself, which never move, so the adapter reads the commit's own file list and skips the pull request

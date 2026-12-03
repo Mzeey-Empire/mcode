@@ -53,6 +53,8 @@ describe("GithubPullRequestClient net range comparison", () => {
       viewer: viewer(),
       identity: identity(),
       page: 2,
+      baseOid: baselineOid,
+      headOid,
       range: { baseOid: baselineOid, headOid },
       signal,
     });
