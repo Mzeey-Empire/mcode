@@ -24,7 +24,6 @@ function threadWith(id: string, links: ReturnType<typeof link>[]) {
   return createMockThread({ id, workspace_id: "ws-1", pull_requests: links });
 }
 
-/** Answers `github.checkStatus` with one passing entry per link, read at the generation the link carries now. */
 function answerFromStore() {
   vi.mocked(mockTransport.checkStatus).mockImplementation(async (threadId): Promise<ThreadChecks> => {
     const thread = useWorkspaceStore.getState().threads.find((candidate) => candidate.id === threadId);
