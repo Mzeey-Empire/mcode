@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import "./pull-request-detail.css";
+import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
 import { Button } from "@/components/ui/button";
@@ -56,8 +57,6 @@ import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
 import { usePullRequestSendToAgent, type SendCommentToAgent } from "./usePullRequestSendToAgent";
 import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
-import type { ShowTimelineThreadInCode } from "./PullRequestTimelineRows";
-import type { PullRequestCodeReveal, PullRequestCodeRevealRequest } from "./usePullRequestCodeReveal";
 import {
   PullRequestForkDialog,
   type PullRequestForkMode,
@@ -71,6 +70,8 @@ import { PullRequestMergeBar } from "./PullRequestMergeBar";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
 const DETAIL_POLL_INTERVAL_MS = 30_000;
+type PullRequestShowInCode = (thread: { path: string; providerNodeId: string }) => void;
+
 const PullRequestCode = lazy(() =>
   import("./PullRequestCode").then((module) => ({
     default: module.PullRequestCode,
@@ -150,6 +151,8 @@ interface PullRequestSummaryPanelProps {
   checksJump: PullRequestChecksJump;
   /** Present only beside a thread: appends a comment to that thread's draft. */
   onSendToAgent?: SendCommentToAgent;
+  /** Jumps from a review thread to its line in the Code tab. */
+  onShowInCode?: PullRequestShowInCode;
 }
 
 const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
@@ -162,6 +165,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   onRefresh,
   onPromptFix,
   onSendToAgent,
+  onShowInCode,
   checksJump,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
@@ -231,6 +235,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
         onSendToAgent={onSendToAgent}
+        onShowInCode={onShowInCode}
         onChecksFirstOpen={() => {
           const current =
             usePullRequestDetailStore.getState().entries[identityKey];
@@ -273,7 +278,7 @@ interface PullRequestTimelinePanelProps {
   transport?: PullRequestTransport;
   mutationTransport?: PullRequestMutationTransport;
   onRefresh: () => Promise<boolean>;
-  onShowInCode: ShowTimelineThreadInCode;
+  onShowInCode?: PullRequestShowInCode;
 }
 
 const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
@@ -463,10 +468,8 @@ interface PullRequestDetailTabPanelProps {
   onSendToAgent?: SendCommentToAgent;
   isNarrow: boolean;
   checksJump: PullRequestChecksJump;
-  /** Opens a Timeline line comment's file in Code. */
-  onShowInCode: ShowTimelineThreadInCode;
-  /** The file Code should show on arrival, if a Timeline row asked for one. */
-  codeReveal: PullRequestCodeRevealRequest;
+  placement: PullRequestDetailPlacement;
+  onShowInCode: PullRequestShowInCode;
 }
 
 function PullRequestDetailTabPanel({
@@ -482,8 +485,8 @@ function PullRequestDetailTabPanel({
   onSendToAgent,
   isNarrow,
   checksJump,
+  placement,
   onShowInCode,
-  codeReveal,
 }: PullRequestDetailTabPanelProps) {
   if (activeTab === "summary") {
     return (
@@ -497,6 +500,7 @@ function PullRequestDetailTabPanel({
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
         onSendToAgent={onSendToAgent}
+        onShowInCode={onShowInCode}
         checksJump={checksJump}
       />
     );
@@ -531,7 +535,10 @@ function PullRequestDetailTabPanel({
           isNarrow={isNarrow}
           transport={transport}
           detail={detail}
-          reveal={codeReveal}
+          placement={placement}
+          mutationTransport={mutationTransport}
+          onRefresh={onRefresh}
+          onSendToAgent={onSendToAgent}
         />
       </Suspense>
     );
@@ -694,12 +701,21 @@ interface PullRequestDetailLoadedProps extends PullRequestDetailPaneContentProps
   headRef: RefObject<HTMLDivElement | null>;
   checksJump: PullRequestChecksJump;
   onJumpToChecks: () => void;
-  onShowInCode: ShowTimelineThreadInCode;
-  codeReveal: PullRequestCodeRevealRequest;
 }
 
 function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
-  const { activeTab, detail, isNarrow } = props;
+  const { activeTab, detail, isNarrow, identityKey, onTabChange } = props;
+  const showInCode = useCallback<PullRequestShowInCode>(
+    (thread) => {
+      usePullRequestCodeRevealStore.getState().show({
+        identityKey,
+        path: thread.path,
+        threadId: thread.providerNodeId,
+      });
+      onTabChange("code");
+    },
+    [identityKey, onTabChange],
+  );
   return (
     <>
       <div ref={props.headRef} hidden={activeTab === "code"} className="shrink-0 overflow-hidden">
@@ -736,8 +752,8 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           onSendToAgent={props.onSendToAgent}
           isNarrow={isNarrow}
           checksJump={props.checksJump}
-          onShowInCode={props.onShowInCode}
-          codeReveal={props.codeReveal}
+          placement={props.placement}
+          onShowInCode={showInCode}
         />
       </div>
       <PullRequestMergeBar
@@ -763,11 +779,6 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
     () => ({ requested: checksJumpRequested, onHandled: () => setChecksJumpRequested(false) }),
     [checksJumpRequested],
   );
-  const [pendingReveal, setPendingReveal] = useState<PullRequestCodeReveal | null>(null);
-  const codeReveal = useMemo(
-    () => ({ reveal: pendingReveal, onHandled: () => setPendingReveal(null) }),
-    [pendingReveal],
-  );
   const stale = isStaleLane(detailLane);
   usePullRequestHeadCollapse({
     rootRef,
@@ -780,15 +791,6 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
     props.onTabChange("summary");
     setChecksJumpRequested(true);
   };
-  // Code mounts only while its tab is shown, so the request waits here until Code arrives and carries it out.
-  const { onTabChange } = props;
-  const showThreadInCode = useCallback<ShowTimelineThreadInCode>(
-    (reveal) => {
-      setPendingReveal(reveal);
-      onTabChange("code");
-    },
-    [onTabChange],
-  );
 
   return (
     <section
@@ -808,8 +810,6 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
           headRef={headRef}
           checksJump={checksJump}
           onJumpToChecks={jumpToChecks}
-          onShowInCode={showThreadInCode}
-          codeReveal={codeReveal}
         />
       ) : (
         <PullRequestDetailBody {...props} />

@@ -302,6 +302,22 @@ describe("PullRequestSummary review threads", () => {
   });
 });
 
+describe("PullRequestSummary Show in Code", () => {
+  it("turns a thread's location into a jump to that thread in Code, only where Code can take it", async () => {
+    const user = userEvent.setup();
+    const onShowInCode = vi.fn();
+    const items = [thread("PRRT_1")];
+    const view = renderSummary(items, { onShowInCode });
+
+    await user.click(screen.getByRole("button", { name: "Show apps/web/src/App.tsx:42 in Code" }));
+    expect(onShowInCode).toHaveBeenCalledWith(expect.objectContaining({ path: "apps/web/src/App.tsx", providerNodeId: "PRRT_1" }));
+
+    view.unmount();
+    renderSummary(items);
+    expect(screen.queryByRole("button", { name: /in Code$/ })).not.toBeInTheDocument();
+  });
+});
+
 describe("PullRequestSummary Send to agent", () => {
   beforeEach(() => {
     usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });

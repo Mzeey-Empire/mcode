@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -23,6 +23,7 @@ type PullRequestMutationRequest =
   | PullRequestCloseRequest
   | PullRequestReopenRequest
   | PullRequestSetThreadResolvedRequest
+  | PullRequestSetFileViewedRequest
   | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest
   | PullRequestEnableAutoMergeRequest
@@ -34,6 +35,7 @@ type PullRequestMutationResult =
   | PullRequestCloseResult
   | PullRequestReopenResult
   | PullRequestSetThreadResolvedResult
+  | PullRequestSetFileViewedResult
   | PullRequestReplyToThreadResult
   | PullRequestMergeResult
   | PullRequestEnableAutoMergeResult
@@ -46,6 +48,7 @@ type PullRequestMutationEffect =
   | "reopen"
   | "threadResolution"
   | "threadReply"
+  | "fileViewed"
   | "merge"
   | "enableAutoMerge"
   | "disableAutoMerge";
@@ -429,6 +432,33 @@ export class PullRequestMutationService {
         return failure(mutationError(error, preflight.snapshot));
       }
     }) as Promise<PullRequestSetThreadResolvedResult>;
+  }
+
+  /**
+   * Mark one changed file Viewed or clear its mark. Viewed state is the viewer's own and never changes the
+   * pull request, so no read cache is invalidated and no write permission is required.
+   */
+  async setFileViewed(request: PullRequestSetFileViewedRequest): Promise<PullRequestSetFileViewedResult> {
+    return this.runIdempotent("fileViewed", request, async (_viewer, preflight, signal) => {
+      try {
+        await this.client.setFileViewed({
+          pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          path: request.path,
+          viewed: request.viewed,
+          clientMutationId: `${request.idempotencyKey}:viewed`,
+          signal,
+        });
+        return {
+          ok: true,
+          effect: "fileViewed",
+          idempotencyKey: request.idempotencyKey,
+          path: request.path,
+          viewed: request.viewed,
+        };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestSetFileViewedResult>;
   }
 
   /** Post one reply inside a review thread at once, outside any pending review. */

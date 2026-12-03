@@ -53,6 +53,15 @@ export const PULL_REQUEST_FILE_PAGE_MAX_LIMIT = 100;
 /** Maximum number of changed files GitHub exposes for one pull request. */
 export const PULL_REQUEST_FILE_MAX_COUNT = 3_000;
 
+/** Default number of commits requested for one commit picker page. */
+export const PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT = 30;
+
+/** Maximum number of commits accepted in one commit picker page. */
+export const PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT = 100;
+
+/** Maximum length of one commit subject line exposed to the web app. */
+export const PULL_REQUEST_COMMIT_SUBJECT_MAX_LENGTH = 512;
+
 /** Maximum length of a remote repository path exposed to the web app. */
 export const PULL_REQUEST_FILE_PATH_MAX_LENGTH = 1_024;
 
@@ -560,6 +569,11 @@ export const PullRequestFilesRequestSchema = lazySchema(() =>
       .max(PULL_REQUEST_FILE_PAGE_MAX_LIMIT)
       .default(PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT),
     cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+    /**
+     * Set when the comparison is one commit: baseOid is its first parent and headOid is this
+     * commit. The server rejects a value that differs from headOid.
+     */
+    commitOid: pullRequestOidSchema.optional(),
   }),
 );
 
@@ -598,6 +612,8 @@ export const PullRequestPatchRequestSchema = lazySchema(() =>
     baseOid: pullRequestOidSchema,
     headOid: pullRequestOidSchema,
     locator: pullRequestFileLocatorSchema,
+    /** Set when the comparison is one commit; see {@link PullRequestFilesRequestSchema}. */
+    commitOid: pullRequestOidSchema.optional(),
   }),
 );
 
@@ -714,6 +730,96 @@ export const PullRequestPatchResultSchema = lazySchema(() => {
 
 /** Result of loading one immutable, snapshot-qualified file patch. */
 export type PullRequestPatchResult = z.infer<ReturnType<typeof PullRequestPatchResultSchema>>;
+
+/** One commit of a pull request, as the Code tab's comparison picker lists it. */
+export const PullRequestCommitSchema = lazySchema(() =>
+  z.object({
+    oid: pullRequestOidSchema,
+    abbreviatedOid: z.string().min(4).max(40),
+    /** First parent: the base of the comparison that shows only this commit. */
+    parentOid: pullRequestOidSchema,
+    subject: z.string().max(PULL_REQUEST_COMMIT_SUBJECT_MAX_LENGTH),
+    committedAt: z.string().datetime({ offset: true }),
+    additions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    deletions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    /** Null when GitHub cannot count the commit's files. */
+    changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+  }),
+);
+
+/** One commit of a pull request, as the Code tab's comparison picker lists it. */
+export type PullRequestCommit = z.infer<ReturnType<typeof PullRequestCommitSchema>>;
+
+/** Request for one page of a pull request's commits, newest first. */
+export const PullRequestCommitsRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    /** The head the viewer is looking at; a page from another head is a conflict, never painted. */
+    headOid: pullRequestOidSchema,
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT)
+      .default(PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT),
+    cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+  }),
+);
+
+/** Request for one page of a pull request's commits, newest first. */
+export type PullRequestCommitsRequest = z.infer<ReturnType<typeof PullRequestCommitsRequestSchema>>;
+
+/** Result of loading one page of a pull request's commits. */
+export const PullRequestCommitsResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      items: z.array(PullRequestCommitSchema()).max(PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT),
+      nextCursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).nullable(),
+      headOid: pullRequestOidSchema,
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of loading one page of a pull request's commits. */
+export type PullRequestCommitsResult = z.infer<ReturnType<typeof PullRequestCommitsResultSchema>>;
+
+/** Request for one page of the files the viewer has marked Viewed on GitHub. */
+export const PullRequestViewedFilesRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    headOid: pullRequestOidSchema,
+    cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+  }),
+);
+
+/** Request for one page of the files the viewer has marked Viewed on GitHub. */
+export type PullRequestViewedFilesRequest = z.infer<
+  ReturnType<typeof PullRequestViewedFilesRequestSchema>
+>;
+
+/** Result of loading one page of the viewer's Viewed files. */
+export const PullRequestViewedFilesResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      /** Paths whose viewer state is exactly Viewed; a file changed since it was viewed is not listed. */
+      paths: z.array(pullRequestFilePathSchema).max(PULL_REQUEST_FILE_PAGE_MAX_LIMIT),
+      nextCursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).nullable(),
+      headOid: pullRequestOidSchema,
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of loading one page of the viewer's Viewed files. */
+export type PullRequestViewedFilesResult = z.infer<
+  ReturnType<typeof PullRequestViewedFilesResultSchema>
+>;
 
 /** Reasons a pull request read stopped before retaining every remote record. */
 export const PullRequestBoundedDataReasonSchema = lazySchema(() =>
@@ -1987,6 +2093,40 @@ export const PullRequestSetThreadResolvedResultSchema = lazySchema(() =>
 /** Result of resolving or unresolving one review thread. */
 export type PullRequestSetThreadResolvedResult = z.infer<
   ReturnType<typeof PullRequestSetThreadResolvedResultSchema>
+>;
+
+/** Request to mark one changed file Viewed or not Viewed for the signed-in GitHub viewer. */
+export const PullRequestSetFileViewedRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    path: pullRequestFilePathSchema,
+    /** The state the file should end in: true marks it Viewed, false clears it. */
+    viewed: z.boolean(),
+  }),
+);
+
+/** Request to mark one changed file Viewed or not Viewed for the signed-in GitHub viewer. */
+export type PullRequestSetFileViewedRequest = z.infer<
+  ReturnType<typeof PullRequestSetFileViewedRequestSchema>
+>;
+
+/** Result of marking one changed file Viewed or not Viewed. */
+export const PullRequestSetFileViewedResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("fileViewed"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      path: pullRequestFilePathSchema,
+      viewed: z.boolean(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of marking one changed file Viewed or not Viewed. */
+export type PullRequestSetFileViewedResult = z.infer<
+  ReturnType<typeof PullRequestSetFileViewedResultSchema>
 >;
 
 /** Request to post one reply inside an existing review thread, outside any pending review. */

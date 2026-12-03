@@ -26,3 +26,20 @@
 .pr-detail [data-pr-tabbody] [data-slot="scroll-area-viewport"] > :first-child {
   min-height: var(--pr-body-min, 0px);
 }
+
+/*
+ * One diff row's code area. The hunk scrolls sideways row by row (PullRequestHunkScroller keeps the rows together), so
+ * the scrollbar is hidden and the right edge fades while more of a long line lies beyond it. The hunk scroller sets
+ * data-at-end once it has measured the row, so a row that has not been measured shows no fade.
+ */
+.pr-hunk-scroller {
+  scrollbar-width: none;
+}
+
+.pr-hunk-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.pr-hunk-scroller[data-at-end="false"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}

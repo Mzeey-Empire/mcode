@@ -24,12 +24,14 @@ import {
 } from "@/features/pull-requests/state/pullRequestCodeStore";
 import {
   usePullRequestReviewDraftStore,
-  type PullRequestDraftCoordinate,
   type PullRequestReviewDraft,
 } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { PullRequestVirtualDiff } from "./PullRequestVirtualDiff";
+import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
+import { PullRequestVirtualDiff, type PullRequestDiffTarget } from "./PullRequestVirtualDiff";
+import { usePullRequestCodeThreadContext } from "./pullRequestCodeThreadContext";
 
 const EMPTY_EXPANDED_PATHS: Readonly<Record<string, true>> = {};
+const NO_REVIEW_THREADS: readonly PullRequestReviewThread[] = [];
 
 /** Props for the store-backed, immutable-snapshot pull request diff viewport. */
 export interface PullRequestDiffViewportProps {
@@ -37,6 +39,8 @@ export interface PullRequestDiffViewportProps {
   identityKey: string;
   baseOid: string;
   headOid: string;
+  /** The single commit being compared, or null for All commits. */
+  commitOid?: string | null;
   files: readonly PullRequestFile[];
   reviewThreads: readonly PullRequestReviewThread[];
   commentsComplete: boolean;
@@ -44,6 +48,9 @@ export interface PullRequestDiffViewportProps {
   activePath: string | null;
   isNarrow: boolean;
   transport?: PullRequestTransport;
+  /** Scroll request from the file tree or from Show in Code. */
+  target?: PullRequestDiffTarget | null;
+  onTargetSettled?: (nonce: number) => void;
   onActivePathChange(path: string): void;
 }
 
@@ -80,22 +87,6 @@ function rowCoordinateFromDraft(
     originalStartLine: draft.coordinate.originalStartLine,
     commitOid: draft.coordinate.commitOid,
     headOid: draft.headOid,
-  };
-}
-
-function draftCoordinateFromThread(
-  thread: PullRequestReviewThread,
-): PullRequestDraftCoordinate {
-  return {
-    subjectType: thread.subjectType,
-    path: thread.path,
-    side: thread.side,
-    startSide: thread.startSide,
-    line: thread.line,
-    startLine: thread.startLine,
-    originalLine: thread.originalLine,
-    originalStartLine: thread.originalStartLine,
-    commitOid: thread.commitOid,
   };
 }
 
@@ -194,47 +185,115 @@ function synchronizeParsedPatchRejections({
   return rejected;
 }
 
+function noop(): void {}
+
+function PullRequestDiffNotices({
+  commitMode,
+  commentsComplete,
+  commentsBounded,
+  memoryPaused,
+  draftError,
+}: {
+  commitMode: boolean;
+  commentsComplete: boolean;
+  commentsBounded: PullRequestBoundedDataMarker | null;
+  memoryPaused: boolean;
+  draftError: string | null;
+}) {
+  return (
+    <>
+      {commitMode && (
+        <p role="status" className="bg-page/70 px-3 py-1.5 text-xs text-muted">
+          Review threads show under All commits.
+        </p>
+      )}
+      {!commitMode && !commentsComplete && (
+        <p role="status" className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted">
+          <MessageSquare size={12} aria-hidden className="text-primary/75" />
+          {commentsBounded
+            ? "Review threads are bounded. Some inline conversations may be missing."
+            : "Review thread index is incomplete."}
+        </p>
+      )}
+      {memoryPaused && (
+        <p role="status" className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted">
+          <ErrorIcon size={12} aria-hidden className="text-primary/75" />
+          Syntax highlighting paused for memory. Plain-text diff remains available.
+        </p>
+      )}
+      {draftError && (
+        <p role="alert" className="bg-destructive/8 px-3 py-1.5 text-xs text-destructive">
+          {draftError}
+        </p>
+      )}
+    </>
+  );
+}
+
+function useViewedMarks(): {
+  viewedPaths: Readonly<Record<string, true>>;
+  viewedPending: Readonly<Record<string, true>>;
+  viewedErrors: Readonly<Record<string, string>>;
+} {
+  const viewedPaths = usePullRequestViewedStore((state) => state.viewed);
+  const viewedPending = usePullRequestViewedStore((state) => state.pending);
+  const writeErrors = usePullRequestViewedStore((state) => state.writeErrors);
+  const viewedErrors = useMemo(
+    () => Object.fromEntries(Object.entries(writeErrors).map(([path, error]) => [path, error.message])),
+    [writeErrors],
+  );
+  return { viewedPaths, viewedPending, viewedErrors };
+}
+
+function useActiveSnapshotView() {
+  const activeSnapshotKey = usePullRequestCodeStore((state) => state.activeSnapshotKey);
+  const activeEntry = usePullRequestCodeStore((state) =>
+    state.activeSnapshotKey ? (state.entries[state.activeSnapshotKey] ?? null) : null,
+  );
+  const viewMode = activeEntry?.viewMode ?? "unified";
+  const expandedPaths = usePullRequestCodeStore(
+    useShallow((state) =>
+      state.activeSnapshotKey
+        ? (state.entries[state.activeSnapshotKey]?.expandedPaths ?? EMPTY_EXPANDED_PATHS)
+        : EMPTY_EXPANDED_PATHS,
+    ),
+  );
+  return { activeSnapshotKey, activeEntry, viewMode, expandedPaths };
+}
+
+function entryMatchesComparison(
+  entry: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null } | null,
+  want: { identity: PullRequestIdentity; baseOid: string; headOid: string; commitOid: string | null },
+): boolean {
+  if (!entry || !sameIdentity(entry.identity, want.identity)) return false;
+  return entry.baseOid === want.baseOid && entry.headOid === want.headOid && entry.commitOid === want.commitOid;
+}
+
 /** Store-backed pull request patch viewport with bounded rows, tokens, and local drafts. */
 export function PullRequestDiffViewport({
   identity,
   identityKey,
   baseOid,
   headOid,
+  commitOid = null,
   files,
-  reviewThreads,
+  reviewThreads: allReviewThreads,
   commentsComplete,
   commentsBounded,
   activePath,
   isNarrow,
   transport,
+  target = null,
+  onTargetSettled = noop,
   onActivePathChange,
 }: PullRequestDiffViewportProps) {
-  const activeSnapshotKey = usePullRequestCodeStore(
-    (state) => state.activeSnapshotKey,
-  );
-  const activeEntry = usePullRequestCodeStore((state) =>
-    state.activeSnapshotKey
-      ? (state.entries[state.activeSnapshotKey] ?? null)
-      : null,
-  );
-  const viewMode = usePullRequestCodeStore((state) =>
-    state.activeSnapshotKey
-      ? (state.entries[state.activeSnapshotKey]?.viewMode ?? "unified")
-      : "unified",
-  );
-  const expandedPaths = usePullRequestCodeStore(
-    useShallow((state) =>
-      state.activeSnapshotKey
-        ? (state.entries[state.activeSnapshotKey]?.expandedPaths ??
-          EMPTY_EXPANDED_PATHS)
-        : EMPTY_EXPANDED_PATHS,
-    ),
-  );
-  const entryMatches =
-    activeEntry !== null &&
-    sameIdentity(activeEntry.identity, identity) &&
-    activeEntry.baseOid === baseOid &&
-    activeEntry.headOid === headOid;
+  // A thread sits on the head it was written against, so a single commit's diff holds none of them.
+  const commitMode = commitOid !== null;
+  const reviewThreads = commitMode ? NO_REVIEW_THREADS : allReviewThreads;
+  const threadContext = usePullRequestCodeThreadContext();
+  const { viewedPaths, viewedPending, viewedErrors } = useViewedMarks();
+  const { activeSnapshotKey, activeEntry, viewMode, expandedPaths } = useActiveSnapshotView();
+  const entryMatches = entryMatchesComparison(activeEntry, { identity, baseOid, headOid, commitOid });
   const patchKeys = useMemo(() => {
     if (!entryMatches || !activeEntry) return files.map(() => null);
     return files.map((file) =>
@@ -244,6 +303,7 @@ export function PullRequestDiffViewport({
         activeEntry.baseOid,
         activeEntry.headOid,
         file.locator,
+        activeEntry.commitOid,
       ),
     );
   }, [activeEntry, entryMatches, files]);
@@ -274,12 +334,13 @@ export function PullRequestDiffViewport({
     [draftPlacementRevision],
   );
   const drafts = useMemo(() => {
+    if (commitMode) return [];
     return draftPlacementSnapshot.order
       .map((localId) => draftPlacementSnapshot.drafts[localId])
       .filter((draft): draft is PullRequestReviewDraft =>
         Boolean(draft && draft.identityKey === draftIdentityKey),
       );
-  }, [draftIdentityKey, draftPlacementSnapshot]);
+  }, [commitMode, draftIdentityKey, draftPlacementSnapshot]);
   const [memoryPausedPaths, setMemoryPausedPaths] = useState<
     ReadonlySet<string>
   >(new Set());
@@ -548,18 +609,23 @@ export function PullRequestDiffViewport({
     [headOid, snapshot],
   );
 
-  const createReply = useCallback(
-    (thread: PullRequestReviewThread): void => {
-      const result = usePullRequestReviewDraftStore.getState().createDraft({
-        snapshot,
-        kind: "reply",
-        path: thread.path,
-        coordinate: draftCoordinateFromThread(thread),
-        threadProviderNodeId: thread.providerNodeId,
-      });
-      setDraftError(result.ok ? null : "Local review draft limit reached.");
+  const changeViewed = useCallback(
+    (path: string, viewed: boolean): void => {
+      const { expected } = threadContext;
+      if (!expected) return;
+      const code = usePullRequestCodeStore.getState();
+      const wasOpen = Boolean(expandedPaths[path]);
+      // Viewed folds the file at once, as on GitHub; if GitHub refuses, the file opens again with its mark undone.
+      if (viewed && wasOpen) code.collapsePaths([path]);
+      void usePullRequestViewedStore
+        .getState()
+        .setViewed({ path, viewed, expected })
+        .then((saved) => {
+          if (saved || !viewed || !wasOpen) return;
+          usePullRequestCodeStore.getState().revealPath(path);
+        });
     },
-    [snapshot],
+    [expandedPaths, threadContext],
   );
 
   const updateDraft = useCallback((localId: string, body: string): boolean => {
@@ -574,35 +640,13 @@ export function PullRequestDiffViewport({
       aria-label="Pull request Code diff"
       className="flex min-h-0 flex-1 flex-col bg-background"
     >
-      {!commentsComplete && (
-        <p
-          role="status"
-          className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted"
-        >
-          <MessageSquare size={12} aria-hidden className="text-primary/75" />
-          {commentsBounded
-            ? "Review threads are bounded. Some inline conversations may be missing."
-            : "Review thread index is incomplete."}
-        </p>
-      )}
-      {memoryPausedPaths.size > 0 && (
-        <p
-          role="status"
-          className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted"
-        >
-          <ErrorIcon size={12} aria-hidden className="text-primary/75" />
-          Syntax highlighting paused for memory. Plain-text diff remains
-          available.
-        </p>
-      )}
-      {draftError && (
-        <p
-          role="alert"
-          className="bg-destructive/8 px-3 py-1.5 text-xs text-destructive"
-        >
-          {draftError}
-        </p>
-      )}
+      <PullRequestDiffNotices
+        commitMode={commitMode}
+        commentsComplete={commentsComplete}
+        commentsBounded={commentsBounded}
+        memoryPaused={memoryPausedPaths.size > 0}
+        draftError={draftError}
+      />
       <PullRequestVirtualDiff
         rows={rowModel.rows}
         mode={viewMode}
@@ -610,8 +654,14 @@ export function PullRequestDiffViewport({
         activePath={activePath}
         onToggleFile={toggleFile}
         onActivePathChange={onActivePathChange}
-        onCreateDraft={createDraft}
-        onCreateReply={createReply}
+        onCreateDraft={commitMode ? undefined : createDraft}
+        viewedPaths={viewedPaths}
+        viewedPending={viewedPending}
+        viewedErrors={viewedErrors}
+        viewedLocked={threadContext.expected === null}
+        onViewedChange={changeViewed}
+        target={target}
+        onTargetSettled={onTargetSettled}
         onUpdateDraft={updateDraft}
         onRemoveDraft={(localId) =>
           usePullRequestReviewDraftStore.getState().removeDraft(localId)

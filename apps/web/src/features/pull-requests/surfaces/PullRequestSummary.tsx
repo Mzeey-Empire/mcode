@@ -100,6 +100,8 @@ export interface PullRequestSummaryProps {
    * replaces the Review task; the Pull requests screen leaves it unset and keeps the Review task.
    */
   onSendToAgent?: SendCommentToAgent;
+  /** Jumps from a review thread to its line in the Code tab. */
+  onShowInCode?: ThreadContext["onShowInCode"];
   defaultChecksOpen?: boolean;
   defaultCommentsOpen?: boolean;
   /** Asks the Checks section to open and scroll into view, as the tab row's check status does. */
@@ -439,6 +441,7 @@ interface ThreadContext {
   readTransport?: PullRequestTransport;
   onRefresh?: () => Promise<boolean> | boolean;
   onSendToAgent?: SendCommentToAgent;
+  onShowInCode?: (thread: { path: string; providerNodeId: string }) => void;
 }
 
 interface ConversationRowProps {
@@ -1134,6 +1137,7 @@ function PullRequestSummaryContent({
   onRefresh,
   onPromptFix,
   onSendToAgent,
+  onShowInCode,
   defaultChecksOpen,
   defaultCommentsOpen,
   checksJump,
@@ -1148,8 +1152,8 @@ function PullRequestSummaryContent({
     [providerNodeId, state, readiness, baseOid, headOid],
   );
   const thread = useMemo<ThreadContext>(
-    () => ({ identity: detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent }),
-    [detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent],
+    () => ({ identity: detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent, onShowInCode }),
+    [detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent, onShowInCode],
   );
   const reviewTask = onSendToAgent ? undefined : onPromptFix;
   const { activeReply, activeReplyId, startReply: startActiveReply, clearActiveReply } =

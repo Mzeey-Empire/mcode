@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -41,6 +41,9 @@ type PullRequestOperationMethod =
   | "pullRequest.timeline"
   | "pullRequest.files"
   | "pullRequest.patch"
+  | "pullRequest.commits"
+  | "pullRequest.viewedFiles"
+  | "pullRequest.setFileViewed"
   | "pullRequest.cancel"
   | "pullRequest.createReviewTask"
   | "pullRequest.reviewLink"
@@ -79,6 +82,9 @@ type PullRequestOperationParams = {
   "pullRequest.timeline": PullRequestTimelineRequest;
   "pullRequest.files": PullRequestFilesRequest;
   "pullRequest.patch": PullRequestPatchRequest;
+  "pullRequest.commits": PullRequestCommitsRequest;
+  "pullRequest.viewedFiles": PullRequestViewedFilesRequest;
+  "pullRequest.setFileViewed": PullRequestSetFileViewedRequest;
   "pullRequest.cancel": PullRequestCancelRequest;
   "pullRequest.createReviewTask": PullRequestCreateReviewTaskRequest;
   "pullRequest.reviewLink": PullRequestReviewLinkRequest;
@@ -132,6 +138,14 @@ const pullRequestOperationHandlers = {
     deps.pullRequestService.files(operationParams<"pullRequest.files">(params), connection),
   "pullRequest.patch": (deps, params, connection) =>
     deps.pullRequestService.patch(operationParams<"pullRequest.patch">(params), connection),
+  "pullRequest.commits": (deps, params, connection) =>
+    deps.pullRequestService.commits(operationParams<"pullRequest.commits">(params), connection),
+  "pullRequest.viewedFiles": (deps, params, connection) =>
+    deps.pullRequestService.viewedFiles(operationParams<"pullRequest.viewedFiles">(params), connection),
+  "pullRequest.setFileViewed": (deps, params) =>
+    deps.pullRequestMutationService.setFileViewed(
+      operationParams<"pullRequest.setFileViewed">(params),
+    ),
   "pullRequest.cancel": (deps, params, connection) =>
     deps.pullRequestService.cancel(connection, operationParams<"pullRequest.cancel">(params).operationId),
   "pullRequest.createReviewTask": (deps, params) =>

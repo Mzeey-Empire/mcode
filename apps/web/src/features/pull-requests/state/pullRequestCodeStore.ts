@@ -51,13 +51,14 @@ export interface PullRequestCodeEntry {
   snapshotKey: string;
   baseOid: string;
   headOid: string;
+  /** The picked commit when this snapshot compares one commit; null for All commits. */
+  commitOid: string | null;
   query: PullRequestFileQuery;
   files: PullRequestFile[];
   filesLane: PullRequestFilesLaneState;
   expandedPaths: Record<string, true>;
   activePath: string | null;
   viewMode: PullRequestCodeViewMode;
-  fileTreeVisible: boolean;
   lastAccessedAt: number;
 }
 
@@ -89,6 +90,8 @@ export interface ActivatePullRequestCodeSnapshotInput {
   identity: PullRequestIdentity;
   baseOid: string;
   headOid: string;
+  /** Set to compare one commit: baseOid is its first parent and headOid is the commit. */
+  commitOid?: string | null;
 }
 
 /** Options for loading one changed-file page. */
@@ -134,7 +137,10 @@ export interface PullRequestCodeStoreState {
   collapseAll: () => void;
   setActivePath: (path: string | null) => void;
   setViewMode: (mode: PullRequestCodeViewMode) => void;
-  setFileTreeVisible: (visible: boolean) => void;
+  /** Fold the given files without changing which file is active. */
+  collapsePaths: (paths: readonly string[]) => void;
+  /** Open one file and make it active, leaving the other files as they are. */
+  revealPath: (path: string) => void;
   /** Invalidate remote Code data for one identity while preserving its view choices. */
   invalidateAfterMutation: (
     identity: PullRequestIdentity,
@@ -191,7 +197,9 @@ export function getPullRequestCodeSnapshotKey(
   identity: PullRequestIdentity,
   baseOid: string,
   headOid: string,
+  commitOid: string | null = null,
 ): string {
+  // A one-commit PR compares the same oid pair as All commits, so the commit is part of the key.
   return JSON.stringify([
     viewerNodeId,
     identity.provider,
@@ -199,6 +207,7 @@ export function getPullRequestCodeSnapshotKey(
     identity.number,
     baseOid,
     headOid,
+    commitOid,
   ]);
 }
 
@@ -209,6 +218,7 @@ export function getPullRequestPatchKey(
   baseOid: string,
   headOid: string,
   locator: string,
+  commitOid: string | null = null,
 ): string {
   return JSON.stringify([
     viewerNodeId,
@@ -218,6 +228,7 @@ export function getPullRequestPatchKey(
     baseOid,
     headOid,
     locator,
+    commitOid,
   ]);
 }
 
@@ -269,6 +280,7 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     input.identity,
     input.baseOid,
     input.headOid,
+    input.commitOid ?? null,
   );
   return {
     viewerNodeId: input.viewerNodeId,
@@ -277,13 +289,13 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     snapshotKey: key,
     baseOid: input.baseOid,
     headOid: input.headOid,
+    commitOid: input.commitOid ?? null,
     query: { search: "", changeTypes: [] },
     files: [],
     filesLane: emptyFilesLane(),
     expandedPaths: {},
     activePath: null,
     viewMode: "unified",
-    fileTreeVisible: true,
     lastAccessedAt: nextAccess(),
   };
 }
@@ -496,6 +508,7 @@ function patchLaneKey(entry: PullRequestCodeEntry, file: PullRequestFile): strin
     entry.baseOid,
     entry.headOid,
     file.locator,
+    entry.commitOid,
   );
 }
 
@@ -684,14 +697,19 @@ function removeSupersededSnapshots(
   viewerNodeId: string,
   identity: PullRequestIdentity,
   snapshotKey: string,
+  commitOid: string | null,
 ): SnapshotMutation {
   const entries = { ...mutation.entries };
   const patches = { ...mutation.patches };
   const operationIds = [...mutation.operationIds];
   const nextIdentityKey = identityKey(identity);
   for (const [key, entry] of Object.entries(entries)) {
-    const sameViewerIdentity = entry.viewerNodeId === viewerNodeId && entry.identityKey === nextIdentityKey;
-    if (!sameViewerIdentity || key === snapshotKey) continue;
+    // Picking a commit must not drop the All commits snapshot: returning to it restores the full diff.
+    const sameScope =
+      entry.viewerNodeId === viewerNodeId &&
+      entry.identityKey === nextIdentityKey &&
+      entry.commitOid === commitOid;
+    if (!sameScope || key === snapshotKey) continue;
     operationIds.push(...activeOperationIds(entry, patches));
     delete entries[key];
     for (const [patchKey, patch] of Object.entries(patches)) {
@@ -716,6 +734,7 @@ function requestFiles(
     identity: entry.identity,
     baseOid: entry.baseOid,
     headOid: entry.headOid,
+    ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
     search: started.query.search || undefined,
     changeTypes: started.query.changeTypes,
     limit: FILE_PAGE_SIZE,
@@ -875,6 +894,7 @@ function requestPatch(
     identity: entry.identity,
     baseOid: entry.baseOid,
     headOid: entry.headOid,
+    ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
     locator: started.file.locator,
   });
 }
@@ -948,6 +968,7 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.identity,
         input.baseOid,
         input.headOid,
+        input.commitOid ?? null,
       );
       const state = get();
       const nextIdentityKey = identityKey(input.identity);
@@ -962,6 +983,7 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.viewerNodeId,
         input.identity,
         snapshotKey,
+        input.commitOid ?? null,
       );
       const entry = retained.entries[snapshotKey] ?? createEntry(input);
       retained.entries[snapshotKey] = { ...entry, lastAccessedAt: nextAccess() };
@@ -973,11 +995,14 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         activeSnapshotKey: snapshotKey,
         patchPresentationRevision: state.patchPresentationRevision + 1,
       });
-      usePullRequestReviewDraftStore.getState().reconcileActiveSnapshot({
-        identityKey: nextIdentityKey,
-        baseOid: input.baseOid,
-        headOid: input.headOid,
-      });
+      // Drafts anchor to the pull request's own snapshot; a one-commit view must not reconcile them.
+      if (!input.commitOid) {
+        usePullRequestReviewDraftStore.getState().reconcileActiveSnapshot({
+          identityKey: nextIdentityKey,
+          baseOid: input.baseOid,
+          headOid: input.headOid,
+        });
+      }
       if (operationIds.length > 0) {
         void cancelOperationIds(
           operationIds,
@@ -1205,17 +1230,35 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
       });
     },
 
-    setFileTreeVisible: (visible) => {
+    collapsePaths: (paths) => {
       const state = get();
       const key = state.activeSnapshotKey;
       const entry = key ? state.entries[key] : undefined;
-      if (!key || !entry || entry.fileTreeVisible === visible) return;
+      if (!key || !entry) return;
+      const open = paths.filter((path) => entry.expandedPaths[path]);
+      if (open.length === 0) return;
+      const expandedPaths = { ...entry.expandedPaths };
+      for (const path of open) delete expandedPaths[path];
+      set({
+        entries: {
+          ...state.entries,
+          [key]: { ...entry, expandedPaths, lastAccessedAt: nextAccess() },
+        },
+      });
+    },
+
+    revealPath: (path) => {
+      const state = get();
+      const key = state.activeSnapshotKey;
+      const entry = key ? state.entries[key] : undefined;
+      if (!key || !entry) return;
       set({
         entries: {
           ...state.entries,
           [key]: {
             ...entry,
-            fileTreeVisible: visible,
+            expandedPaths: { ...entry.expandedPaths, [path]: true },
+            activePath: path,
             lastAccessedAt: nextAccess(),
           },
         },

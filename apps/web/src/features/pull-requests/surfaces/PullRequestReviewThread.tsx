@@ -3,7 +3,7 @@ import type {
   PullRequestIdentity,
   PullRequestMutationExpected,
 } from "@mcode/contracts/pull-requests";
-import { Check, ChevronDown, ChevronRight, Send } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileCode, Send } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,8 +14,10 @@ import { usePullRequestMutationStore } from "@/features/pull-requests/state/pull
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { ConversationAuthor } from "./ConversationAuthor";
+import { splitCommentSuggestions } from "@/features/pull-requests/lib/pull-request-suggestions";
 import { PullRequestCommentBody } from "./PullRequestCommentBody";
 import { PullRequestMutationError } from "./PullRequestMutationError";
+import { PullRequestSuggestedChange } from "./PullRequestSuggestedChange";
 import { PullRequestThreadReplyCapsule } from "./PullRequestThreadReplyCapsule";
 import { CONVERSATION_MARKDOWN_CLASS } from "./remote-prose-class";
 import { useThreadMutationLane, type ThreadMutationLane } from "./useThreadMutationLane";
@@ -32,6 +34,15 @@ export interface PullRequestReviewThreadProps {
   onRefresh?: () => Promise<boolean> | boolean;
   /** Present only beside a thread: appends the quoted thread to that thread's draft. */
   onSendToAgent?: (item: ReviewThread) => void;
+  /** Present where the discussion has a place in the diff: the location becomes a jump to that line in Code. */
+  onShowInCode?: (thread: { path: string; providerNodeId: string }) => void;
+  /** Draws the thread in a bordered box, the way it sits under its line in the Code diff. */
+  boxed?: boolean;
+  /**
+   * Set where the diff is on screen. A comment with a suggested change then draws it as removed and added lines;
+   * `removedLines` are the lines the thread sits on, or null when the diff cannot supply them.
+   */
+  suggestions?: { removedLines: readonly string[] | null };
 }
 
 function threadLocation(item: ReviewThread): string {
@@ -50,7 +61,7 @@ export function PullRequestReviewThread(props: PullRequestReviewThreadProps) {
   const [expanded, setExpanded] = useState(false);
   const { item } = props;
   if (item.isResolved && !expanded) {
-    return <ResolvedThreadLine item={item} onExpand={() => setExpanded(true)} />;
+    return <ResolvedThreadLine item={item} boxed={props.boxed} onExpand={() => setExpanded(true)} />;
   }
   return (
     <ThreadCard
@@ -60,14 +71,26 @@ export function PullRequestReviewThread(props: PullRequestReviewThreadProps) {
   );
 }
 
-function ResolvedThreadLine({ item, onExpand }: { item: ReviewThread; onExpand: () => void }) {
+function ResolvedThreadLine({
+  item,
+  boxed,
+  onExpand,
+}: {
+  item: ReviewThread;
+  boxed?: boolean;
+  onExpand: () => void;
+}) {
   return (
     <button
       type="button"
       aria-expanded={false}
       aria-label={`Resolved thread on ${threadLocation(item)}, show`}
       onClick={onExpand}
-      className="flex min-h-10 w-full min-w-0 items-center gap-2 border-b border-border/40 px-1 text-left text-xs text-muted transition-colors hover:text-ink"
+      data-provider-node-id={item.providerNodeId}
+      className={cn(
+        "flex min-h-10 w-full min-w-0 items-center gap-2 px-1 text-left text-xs text-muted transition-colors hover:text-ink",
+        boxed ? "rounded-lg border border-border bg-background px-3" : "border-b border-border/40",
+      )}
     >
       <Check size={12} aria-hidden className="shrink-0" />
       <span>Resolved</span>
@@ -86,6 +109,9 @@ function ThreadCard({
   readTransport,
   onRefresh,
   onSendToAgent,
+  onShowInCode,
+  boxed,
+  suggestions,
   folded,
 }: PullRequestReviewThreadProps & { folded?: () => void }) {
   const [replying, setReplying] = useState(false);
@@ -106,10 +132,19 @@ function ThreadCard({
   return (
     <article
       aria-label={`Review thread on ${location}`}
-      className="min-w-0 overflow-hidden rounded-lg bg-panel/45 px-4 py-4"
+      data-provider-node-id={item.providerNodeId}
+      className={cn(
+        "min-w-0 overflow-hidden rounded-lg px-4 py-4",
+        boxed ? "border border-border bg-background" : "bg-panel/45",
+      )}
     >
-      <ThreadHeader item={item} location={location} onFold={folded} />
-      <ThreadComments item={item} />
+      <ThreadHeader
+        item={item}
+        location={location}
+        onFold={folded}
+        onShowInCode={onShowInCode ? () => onShowInCode(item) : undefined}
+      />
+      <ThreadComments item={item} suggestions={suggestions} />
       <ThreadActions
         resolved={item.isResolved}
         onSendToAgent={onSendToAgent ? () => onSendToAgent(item) : undefined}
@@ -117,16 +152,7 @@ function ThreadCard({
         onToggleResolved={canResolve ? toggleResolved : undefined}
         resolution={resolution}
       />
-      {resolution.error ? (
-        <div className="mt-3">
-          <PullRequestMutationError
-            error={resolution.error}
-            busy={resolution.submitting}
-            onRetry={() => void resolution.retry()}
-            onRefresh={() => void resolution.refresh()}
-          />
-        </div>
-      ) : null}
+      <ThreadResolutionError resolution={resolution} />
       {replying ? (
         <PullRequestThreadReplyCapsule {...shared} location={location} onClose={() => setReplying(false)} />
       ) : null}
@@ -134,18 +160,48 @@ function ThreadCard({
   );
 }
 
+function ThreadResolutionError({ resolution }: { resolution: ThreadMutationLane }) {
+  if (!resolution.error) return null;
+  return (
+    <div className="mt-3">
+      <PullRequestMutationError
+        error={resolution.error}
+        busy={resolution.submitting}
+        onRetry={() => void resolution.retry()}
+        onRefresh={() => void resolution.refresh()}
+      />
+    </div>
+  );
+}
+
 function ThreadHeader({
   item,
   location,
   onFold,
+  onShowInCode,
 }: {
   item: ReviewThread;
   location: string;
   onFold?: () => void;
+  onShowInCode?: () => void;
 }) {
   return (
     <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-2 pb-3 text-xs">
-      <span className="text-fade font-mono text-ink/85">{location}</span>
+      {onShowInCode ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          className="h-7 min-w-0 max-w-full gap-1.5 px-1.5 font-mono text-xs text-ink/85"
+          aria-label={`Show ${location} in Code`}
+          onClick={onShowInCode}
+        >
+          <FileCode size={12} aria-hidden className="shrink-0 text-muted" />
+          <span className="min-w-0 text-fade">{location}</span>
+        </Button>
+      ) : (
+        <span className="text-fade font-mono text-ink/85">{location}</span>
+      )}
       <Badge variant="ghost" size="compact" className="text-muted">
         {item.isResolved ? "Resolved" : "Unresolved"}
       </Badge>
@@ -214,7 +270,13 @@ function ThreadActions({
   );
 }
 
-function ThreadComments({ item }: { item: ReviewThread }) {
+function ThreadComments({
+  item,
+  suggestions,
+}: {
+  item: ReviewThread;
+  suggestions?: PullRequestReviewThreadProps["suggestions"];
+}) {
   return (
     <>
       <div className="divide-y divide-border/40">
@@ -226,10 +288,10 @@ function ThreadComments({ item }: { item: ReviewThread }) {
                 {formatRelativeCompact(comment.createdAt)}
               </time>
             </div>
-            <PullRequestCommentBody
+            <CommentContent
               body={comment.body}
               bodyHtml={comment.bodyHtml}
-              className={cn("mt-3", CONVERSATION_MARKDOWN_CLASS)}
+              removedLines={suggestions ? suggestions.removedLines : undefined}
             />
           </section>
         ))}
@@ -238,6 +300,37 @@ function ThreadComments({ item }: { item: ReviewThread }) {
         <p className="border-t border-border/40 pt-3 font-mono text-xs text-muted">
           Showing {item.comments.length} of {item.totalCount} thread comments.
         </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * A comment's text. Where the diff is on screen (`removedLines` set), a suggested change is drawn from the Markdown
+ * source as removed and added lines, since GitHub's rendered form of it carries an Apply button.
+ */
+function CommentContent({
+  body,
+  bodyHtml,
+  removedLines,
+}: {
+  body: string;
+  bodyHtml?: string | null;
+  removedLines: readonly string[] | null | undefined;
+}) {
+  const proseClass = cn("mt-3", CONVERSATION_MARKDOWN_CLASS);
+  const segments = removedLines === undefined ? null : splitCommentSuggestions(body);
+  if (!segments || !segments.some((segment) => segment.kind === "suggestion")) {
+    return <PullRequestCommentBody body={body} bodyHtml={bodyHtml} className={proseClass} />;
+  }
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.kind === "text" ? (
+          <PullRequestCommentBody key={index} body={segment.text} className={proseClass} />
+        ) : (
+          <PullRequestSuggestedChange key={index} removed={removedLines ?? null} added={segment.lines} />
+        ),
       )}
     </>
   );

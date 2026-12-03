@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import type { PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
 import { GithubPullRequestClientError } from "../github/github-pull-request-client.js";
 import type {
@@ -525,6 +525,13 @@ function encodeTimelineCursor(
     lane,
     cursor: parsedCursor.data,
   });
+}
+
+/** A single-commit comparison ends at the commit itself; anything else is a malformed request. */
+function assertCommitComparison(request: { commitOid?: string; headOid: string }): void {
+  if (request.commitOid && request.commitOid.toLowerCase() !== request.headOid.toLowerCase()) {
+    throw new GithubPullRequestClientError("invalid_input", "The commit comparison is invalid.");
+  }
 }
 
 function decodeFilesCursor(request: PullRequestFilesRequest) {
@@ -1263,6 +1270,7 @@ export class PullRequestService {
     request: PullRequestFilesRequest,
     signal: AbortSignal,
   ): Promise<PullRequestFilesResult> {
+    assertCommitComparison(request);
     const decoded = decodeFilesCursor(request);
     if (!decoded) return staleFilesCursorResult();
     const viewer = await this.getViewer(signal);
@@ -1295,7 +1303,13 @@ export class PullRequestService {
     const state: FileScanState = { items: [], page: decoded.page, offset: decoded.offset, nextState: null, boundedData: null, scannedPages: 0 };
     while (state.scannedPages < FILE_SCAN_MAX_PAGES) {
       state.nextState = null;
-      const remote = await this.client.listFiles({ viewer, identity: request.identity, page: state.page, signal });
+      const remote = await this.client.listFiles({
+        viewer,
+        identity: request.identity,
+        page: state.page,
+        signal,
+        ...(request.commitOid ? { commit: { baseOid: request.baseOid, headOid: request.headOid } } : {}),
+      });
       this.assertFileScanSnapshot(request, remote, signal);
       if (appendMatchingFiles(state, remote, request)) break;
       state.scannedPages += 1;
@@ -1320,10 +1334,78 @@ export class PullRequestService {
     signal: AbortSignal,
   ): void {
     if (signal.aborted) throw new GithubPullRequestClientError("cancelled", "The pull request request was cancelled.");
-    this.recordIdentitySnapshot(request.identity, snapshotVersion(remote.headOid), snapshotVersion(remote.baseOid));
+    // A commit's oids are not the pull request's, so recording them would look like a force-push and
+    // drop every cache of the pull request.
+    if (!request.commitOid) {
+      this.recordIdentitySnapshot(request.identity, snapshotVersion(remote.headOid), snapshotVersion(remote.baseOid));
+    }
     if (remote.baseOid !== request.baseOid || remote.headOid !== request.headOid) {
       throw new GithubPullRequestClientError("conflict", "The pull request comparison changed while files were loading.");
     }
+  }
+
+  /**
+   * Load one page of the pull request's commits, newest first. Pages are never cached: they are small,
+   * and the head check below is what keeps a page from a pushed-over pull request off the screen.
+   */
+  async commits(
+    request: PullRequestCommitsRequest,
+    connection: object = DEFAULT_CONNECTION,
+  ): Promise<PullRequestCommitsResult> {
+    return this.runOperation(connection, request.operationId, async (signal) => {
+      try {
+        const viewer = await this.getViewer(signal);
+        const page = await this.client.listCommits({
+          viewer,
+          identity: request.identity,
+          limit: request.limit,
+          ...(request.cursor ? { cursor: request.cursor } : {}),
+          signal,
+        });
+        if (page.headOid.toLowerCase() !== request.headOid.toLowerCase()) {
+          throw new GithubPullRequestClientError(
+            "conflict",
+            "The pull request changed while its commits were loading.",
+          );
+        }
+        return {
+          ok: true,
+          items: page.items,
+          nextCursor: page.nextCursor,
+          headOid: page.headOid,
+          fetchedAt: new Date(this.now()).toISOString(),
+        };
+      } catch (error) {
+        return { ok: false, error: safeError(error, signal) };
+      }
+    });
+  }
+
+  /** Load one page of the paths the viewer has marked Viewed on GitHub, against the head they see. */
+  async viewedFiles(
+    request: PullRequestViewedFilesRequest,
+    connection: object = DEFAULT_CONNECTION,
+  ): Promise<PullRequestViewedFilesResult> {
+    return this.runOperation(connection, request.operationId, async (signal) => {
+      try {
+        const viewer = await this.getViewer(signal);
+        const page = await this.client.listViewedFiles({
+          viewer,
+          identity: request.identity,
+          ...(request.cursor ? { cursor: request.cursor } : {}),
+          signal,
+        });
+        if (page.headOid.toLowerCase() !== request.headOid.toLowerCase()) {
+          throw new GithubPullRequestClientError(
+            "conflict",
+            "The pull request changed while its Viewed files were loading.",
+          );
+        }
+        return { ok: true, paths: page.paths, nextCursor: page.nextCursor, headOid: page.headOid };
+      } catch (error) {
+        return { ok: false, error: safeError(error, signal) };
+      }
+    });
   }
 
   /** Load one immutable, snapshot-qualified changed-file patch. */
@@ -1333,6 +1415,7 @@ export class PullRequestService {
   ): Promise<PullRequestPatchResult> {
     return this.runOperation(connection, request.operationId, async (signal) => {
       try {
+        assertCommitComparison(request);
         const locator = decodePullRequestFileLocator(request.locator);
         if (!locator) {
           throw new GithubPullRequestClientError(
@@ -1353,6 +1436,7 @@ export class PullRequestService {
             headOid: request.headOid,
             position: locator.position,
             fingerprint: locator.fingerprint,
+            ...(request.commitOid ? { commitScoped: true } : {}),
           },
           signal,
         );
@@ -1376,11 +1460,13 @@ export class PullRequestService {
             "GitHub returned a mismatched pull request patch snapshot.",
           );
         }
-        this.recordIdentitySnapshot(
-          request.identity,
-          snapshotVersion(remote.headOid),
-          snapshotVersion(remote.baseOid),
-        );
+        if (!request.commitOid) {
+          this.recordIdentitySnapshot(
+            request.identity,
+            snapshotVersion(remote.headOid),
+            snapshotVersion(remote.baseOid),
+          );
+        }
         const fetchedAtMs = this.now();
         const result = this.createPatchResult(request, remote, fetchedAtMs);
         this.writeCachedPatch(

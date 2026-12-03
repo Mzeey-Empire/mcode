@@ -239,6 +239,20 @@ const resolvedPullRequest: PullRequestRemoteClient["resolvePullRequest"] = async
   openedAt: "2026-07-10T12:00:00.000Z",
 });
 
+function fakeCommitReads(options: {
+  listCommits?: PullRequestRemoteClient["listCommits"];
+  listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
+}) {
+  return {
+    listCommits: vi.fn(
+      options.listCommits ?? (async () => ({ items: [], nextCursor: null, headOid: "a".repeat(40) })),
+    ),
+    listViewedFiles: vi.fn(
+      options.listViewedFiles ?? (async () => ({ paths: [], nextCursor: null, headOid: "a".repeat(40) })),
+    ),
+  };
+}
+
 function fakeClient(options: {
   viewer?: PullRequestViewerContext;
   getViewer?: (signal: AbortSignal) => Promise<PullRequestViewerContext>;
@@ -249,6 +263,8 @@ function fakeClient(options: {
   listTimeline?: (request: PullRequestRemoteTimelineRequest) => ReturnType<PullRequestRemoteClient["listTimeline"]>;
   listFiles?: (request: PullRequestRemoteFilesRequest) => ReturnType<PullRequestRemoteClient["listFiles"]>;
   getPatch?: (request: PullRequestRemotePatchRequest) => ReturnType<PullRequestRemoteClient["getPatch"]>;
+  listCommits?: PullRequestRemoteClient["listCommits"];
+  listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
 } = {}) {
   const getViewer = vi.fn(
     options.getViewer ?? (async () => options.viewer ?? viewer()),
@@ -305,6 +321,7 @@ function fakeClient(options: {
     })),
   );
   const resolvePullRequest = vi.fn(resolvedPullRequest);
+  const { listCommits, listViewedFiles } = fakeCommitReads(options);
   const getPatch = vi.fn(
     options.getPatch ?? (async (request) => ({
       kind: "patch" as const,
@@ -337,6 +354,8 @@ function fakeClient(options: {
       listFiles,
       getPatch,
       resolvePullRequest,
+      listCommits,
+      listViewedFiles,
     } satisfies PullRequestRemoteClient,
     getViewer,
     listPage,
@@ -347,6 +366,8 @@ function fakeClient(options: {
     listFiles,
     getPatch,
     resolvePullRequest,
+    listCommits,
+    listViewedFiles,
   };
 }
 
@@ -1552,6 +1573,96 @@ describe("PullRequestService", () => {
     await service.patch(patchRequest(firstLocator, { operationId: "patch-lru-3" }));
 
     expect(getPatch).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("PullRequestService commit comparison and Viewed state", () => {
+  const identity = () => summary(["authored"]).identity;
+  const commitOid = "c".repeat(40);
+  const commitItem = {
+    oid: commitOid,
+    abbreviatedOid: "ccccccc",
+    parentOid: "b".repeat(40),
+    subject: "Fix navigation",
+    committedAt: "2026-07-10T12:00:00.000Z",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+  };
+
+  it("pages commits against the head the viewer sees and rejects a page from another head", async () => {
+    let remoteHead = "a".repeat(40);
+    const { client, listCommits } = fakeClient({
+      listCommits: async () => ({ items: [commitItem], nextCursor: "older", headOid: remoteHead }),
+    });
+    const service = new PullRequestService(client);
+    const request = { operationId: "commits-1", identity: identity(), headOid: "a".repeat(40), limit: 30 };
+
+    expect(await service.commits(request)).toMatchObject({ ok: true, items: [commitItem], nextCursor: "older" });
+    remoteHead = "e".repeat(40);
+    expect(await service.commits({ ...request, operationId: "commits-2" }))
+      .toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(listCommits).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists one commit's own files without disturbing the pull request's cached snapshot", async () => {
+    const remoteFile = {
+      globalPosition: 0, path: "src/only-in-commit.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+    const { client, listFiles } = fakeClient({
+      listFiles: async (request) => ({
+        items: request.commit ? [remoteFile] : [],
+        page: request.page,
+        hasNextPage: false,
+        providerLimitReached: false,
+        baseOid: request.commit?.baseOid ?? "b".repeat(40),
+        headOid: request.commit?.headOid ?? "a".repeat(40),
+      }),
+    });
+    const service = new PullRequestService(client);
+    await service.files(filesRequest({ operationId: "all-1" }));
+
+    const commit = await service.files(filesRequest({
+      operationId: "commit-1", baseOid: "b".repeat(40), headOid: commitOid, commitOid,
+    }));
+    await service.files(filesRequest({ operationId: "all-2" }));
+
+    expect(commit).toMatchObject({ ok: true, headOid: commitOid, items: [{ path: "src/only-in-commit.ts" }] });
+    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(listFiles.mock.calls[1][0].commit).toEqual({ baseOid: "b".repeat(40), headOid: commitOid });
+  });
+
+  it("rejects a commit comparison whose head is not the commit", async () => {
+    const { client, listFiles } = fakeClient();
+    const result = await new PullRequestService(client).files(filesRequest({ commitOid }));
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+
+  it("returns a commit patch without recording the commit as a new pull request head", async () => {
+    const remoteFile = {
+      globalPosition: 0, path: "src/file.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+    const locator = createPullRequestFileLocator(remoteFile);
+    const { client, getPatch } = fakeClient();
+    const service = new PullRequestService(client);
+
+    const result = await service.patch(patchRequest(locator, { headOid: commitOid, commitOid }));
+
+    expect(result).toMatchObject({ ok: true, headOid: commitOid });
+    expect(getPatch.mock.calls[0][0].commitScoped).toBe(true);
+  });
+
+  it("reads Viewed paths against the head the viewer sees", async () => {
+    const { client } = fakeClient({
+      listViewedFiles: async () => ({ paths: ["src/a.ts"], nextCursor: null, headOid: "e".repeat(40) }),
+    });
+    const result = await new PullRequestService(client).viewedFiles({
+      operationId: "viewed-1", identity: identity(), headOid: "a".repeat(40),
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "conflict" } });
   });
 });
 
