@@ -5,6 +5,7 @@
  */
 
 import type { WebSocket } from "ws";
+import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
 import * as NodeHTTP from "node:http";
 import type { z } from "zod";
@@ -338,6 +339,7 @@ export interface RouterDeps {
   ciWatcherService: CiWatcherService;
   /** Single writer of committed linked pull-request state. */
   pullRequestLinkFunnel: PullRequestLinkFunnel;
+  pullRequestLinkService: PullRequestLinkService;
   /** Thread repository for resolving worktree paths in git operations. */
   threadRepo: ThreadRepo;
   threadAttentionService: ThreadAttentionService;
