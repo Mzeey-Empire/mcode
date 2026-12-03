@@ -33,7 +33,16 @@ export type PullRequestCodeLaneStatus =
   | "idle"
   | "loading"
   | "ready"
-  | "error";
+  | "error"
+  /** The file list is a copy saved in the browser, and the live read that replaces it has not landed. */
+  | "saved-refreshing"
+  /** The live read failed, so the saved file list stays on screen. */
+  | "saved-error";
+
+/** Whether a Code files lane shows a copy saved in the browser rather than a read from this session. */
+export function isSavedFilesLane(status: PullRequestCodeLaneStatus): boolean {
+  return status === "saved-refreshing" || status === "saved-error";
+}
 
 /** Unified or split presentation selected for pull request patches. */
 export type PullRequestCodeViewMode = "unified" | "split";
@@ -137,6 +146,18 @@ export interface PullRequestFilesLoadOptions {
   transport?: PullRequestTransport;
 }
 
+/** One All commits snapshot as saved in the browser: its complete file list and the patches that were loaded. */
+export interface SavedCodeSnapshot {
+  viewerNodeId: string;
+  identity: PullRequestIdentity;
+  baseOid: string;
+  headOid: string;
+  /** When the copy was written, in epoch milliseconds. */
+  savedAt: number;
+  files: PullRequestFile[];
+  patches: PullRequestPatchSuccess[];
+}
+
 /** Public state and actions for pull request Code reads. */
 export interface PullRequestCodeStoreState {
   entries: Record<string, PullRequestCodeEntry>;
@@ -172,6 +193,17 @@ export interface PullRequestCodeStoreState {
   foldViewedPathsOnce: (paths: readonly string[]) => void;
   /** Open one file and make it active, leaving the other files as they are. */
   revealPath: (path: string) => void;
+  /**
+   * Show a copy of the All commits file list, saved in the browser, with the patches saved beside it, so Code opens
+   * on content after a restart. Does nothing for a snapshot that already holds files from this session. The snapshot
+   * is made if it does not exist yet but not activated, so a later activation finds it.
+   */
+  hydrateSavedSnapshot: (saved: SavedCodeSnapshot) => boolean;
+  /**
+   * Remove what saved copies put in Code for one pull request, after GitHub said the viewer may no longer see it.
+   * Snapshots with a list read in this session stay.
+   */
+  discardSavedSnapshots: (identity: PullRequestIdentity, transport?: PullRequestTransport) => void;
   /** Invalidate remote Code data for one identity while preserving its view choices. */
   invalidateAfterMutation: (
     identity: PullRequestIdentity,
@@ -378,6 +410,12 @@ async function cancelOperationIds(
   );
 }
 
+/** The status of a files lane with no read running: a saved list stays saved until a live read replaces it. */
+function settledFilesStatus(lane: PullRequestFilesLaneState): PullRequestCodeLaneStatus {
+  if (lane.fetchedAt === null) return "idle";
+  return isSavedFilesLane(lane.status) ? "saved-refreshing" : "ready";
+}
+
 function clearSnapshotOperations(
   entry: PullRequestCodeEntry,
   patches: Record<string, PullRequestPatchLaneState>,
@@ -395,7 +433,7 @@ function clearSnapshotOperations(
       ...entry,
       filesLane: {
         ...entry.filesLane,
-        status: entry.filesLane.fetchedAt === null ? "idle" : "ready",
+        status: settledFilesStatus(entry.filesLane),
         operationId: null,
         generation:
           entry.filesLane.generation + (entry.filesLane.operationId ? 1 : 0),
@@ -473,7 +511,7 @@ function beginFilesLane(append: boolean): StartedFilesLane | null {
         lastAccessedAt: nextAccess(),
         filesLane: {
           ...entry.filesLane,
-          status: "loading",
+          status: isSavedFilesLane(entry.filesLane.status) ? "saved-refreshing" : "loading",
           operationId,
           generation,
           error: null,
@@ -517,7 +555,7 @@ function failFilesLane(started: StartedFilesLane, error: PullRequestError): void
         ...entry,
         filesLane: {
           ...entry.filesLane,
-          status: "error",
+          status: isSavedFilesLane(entry.filesLane.status) ? "saved-error" : "error",
           operationId: null,
           error,
         },
@@ -978,6 +1016,47 @@ async function loadPatchLane(
   }
 }
 
+function canHoldSavedFiles(entry: PullRequestCodeEntry): boolean {
+  return (
+    entry.commitOid === null &&
+    !entry.sinceReview &&
+    entry.files.length === 0 &&
+    entry.filesLane.fetchedAt === null &&
+    queriesMatch(entry.query, { search: "", changeTypes: [] })
+  );
+}
+
+// A saved patch is immutable per base, head and file, so a live files read leaves it in place. It is held to the same
+// bounds as a live patch, and a patch that does not match its file in the saved list is dropped.
+function savedPatchLanes(
+  entry: PullRequestCodeEntry,
+  saved: SavedCodeSnapshot,
+  existing: Record<string, PullRequestPatchLaneState>,
+): Record<string, PullRequestPatchLaneState> {
+  const filesByLocator = new Map(saved.files.map((file) => [file.locator, file]));
+  const lanes: Record<string, PullRequestPatchLaneState> = {};
+  for (const result of saved.patches) {
+    const file = filesByLocator.get(result.locator);
+    if (!file || !patchMatchesFile(result, entry, file)) continue;
+    const patchKey = patchLaneKey(entry, file);
+    if (existing[patchKey]) continue;
+    const bounded = patchWithinWebBounds(result) ? result : tooLargePatchResult(result);
+    lanes[patchKey] = {
+      patchKey,
+      snapshotKey: entry.snapshotKey,
+      locator: file.locator,
+      path: file.path,
+      blobOid: file.blobOid,
+      generation: 1,
+      lastAccessedAt: nextAccess(),
+      status: "ready",
+      result: bounded,
+      rawBytes: patchResultBytes(bounded),
+    };
+  }
+  return lanes;
+}
+
 /** Bounded immutable-head store for pull request files and patches. */
 export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
   (set, get) => ({
@@ -1263,6 +1342,65 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
           },
         },
       });
+    },
+
+    hydrateSavedSnapshot: (saved) => {
+      const state = get();
+      const snapshotKey = getPullRequestCodeSnapshotKey(saved.viewerNodeId, saved.identity, saved.baseOid, saved.headOid);
+      const entry = state.entries[snapshotKey] ?? createEntry({ ...saved, commitOid: null, sinceReview: false });
+      const first = saved.files[0];
+      if (!first || !canHoldSavedFiles(entry)) return false;
+      const filled: PullRequestCodeEntry = {
+        ...entry,
+        files: saved.files,
+        activePath: entry.activePath ?? first.path,
+        expandedPaths: Object.keys(entry.expandedPaths).length === 0 ? { [first.path]: true } : entry.expandedPaths,
+        filesLane: {
+          ...entry.filesLane,
+          status: entry.filesLane.status === "error" ? "saved-error" : "saved-refreshing",
+          fetchedAt: saved.savedAt,
+          staleAt: saved.savedAt,
+          nextCursor: null,
+          boundedData: null,
+          complete: true,
+          partialReason: null,
+        },
+      };
+      const entries = { ...state.entries, [snapshotKey]: filled };
+      const patches = evictPatchLru({ ...state.patches, ...savedPatchLanes(filled, saved, state.patches) }, "");
+      const evicted = evictSnapshots(entries, patches, state.activeSnapshotKey ?? snapshotKey);
+      set({
+        entries: evicted.entries,
+        patches: evicted.patches,
+        patchPresentationRevision: state.patchPresentationRevision + 1,
+      });
+      if (evicted.operationIds.length > 0) void cancelOperationIds(evicted.operationIds, getPullRequestTransport());
+      return true;
+    },
+
+    discardSavedSnapshots: (identity, transportOverride) => {
+      const state = get();
+      const targetIdentityKey = identityKey(identity);
+      const entries = { ...state.entries };
+      const patches = { ...state.patches };
+      const operationIds: string[] = [];
+      for (const [snapshotKey, entry] of Object.entries(state.entries)) {
+        if (entry.identityKey !== targetIdentityKey || !isSavedFilesLane(entry.filesLane.status)) continue;
+        operationIds.push(...activeOperationIds(entry, patches));
+        delete entries[snapshotKey];
+        filePromises.delete(snapshotKey);
+        for (const [patchKey, patch] of Object.entries(patches)) {
+          if (patch.snapshotKey === snapshotKey) delete patches[patchKey];
+        }
+      }
+      if (Object.keys(entries).length === Object.keys(state.entries).length) return;
+      set({
+        entries,
+        patches,
+        activeSnapshotKey: state.activeSnapshotKey && entries[state.activeSnapshotKey] ? state.activeSnapshotKey : null,
+        patchPresentationRevision: state.patchPresentationRevision + 1,
+      });
+      void cancelOperationIds(operationIds, transportOverride ?? getPullRequestTransport());
     },
 
     invalidateAfterMutation: async (identity, transportOverride) => {
