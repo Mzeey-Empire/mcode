@@ -296,46 +296,26 @@ describe("pullRequestCodeStore", () => {
     expect(lane?.rawBytes).toBe(0);
   });
 
-  it("counts token caches in the 16 MiB LRU and evicts the oldest patch", async () => {
+  it("keeps patch text within the 16 MiB LRU and evicts the oldest patch", async () => {
+    const bigPatch = `@@ -1,1500 +1,1500 @@\n${Array.from({ length: 1500 }, () => `+${"x".repeat(1_000)}`).join("\n")}`;
     const patch = vi.fn().mockImplementation(async (request) => {
       const index = Number(request.locator.split("_")[1]);
-      return patchResult(file(index));
+      return patchResult(file(index), bigPatch);
     });
     const transport = fakeTransport({ patch });
     activate(transport);
+    const keyOf = (index: number) =>
+      getPullRequestPatchKey("VIEWER_1", IDENTITY, BASE_OID, HEAD_OID, file(index).locator);
 
-    for (let index = 1; index <= 6; index += 1) {
-      const item = file(index);
-      await usePullRequestCodeStore.getState().ensurePatch(item, transport);
-      const patchKey = getPullRequestPatchKey(
-        "VIEWER_1",
-        IDENTITY,
-        BASE_OID,
-        HEAD_OID,
-        item.locator,
-      );
-      expect(
-        usePullRequestCodeStore
-          .getState()
-          .reportPatchDerivedBytes(patchKey, { tokenBytes: 3 * 1024 * 1024 }),
-      ).toBe(true);
+    for (let index = 1; index <= 12; index += 1) {
+      await usePullRequestCodeStore.getState().ensurePatch(file(index), transport);
     }
 
-    const state = usePullRequestCodeStore.getState();
-    const total = Object.values(state.patches).reduce(
-      (bytes, lane) => bytes + lane.estimatedBytes,
-      0,
-    );
-    const firstKey = getPullRequestPatchKey(
-      "VIEWER_1",
-      IDENTITY,
-      BASE_OID,
-      HEAD_OID,
-      file(1).locator,
-    );
+    const { patches } = usePullRequestCodeStore.getState();
+    const total = Object.values(patches).reduce((bytes, lane) => bytes + lane.rawBytes, 0);
     expect(total).toBeLessThanOrEqual(16 * 1024 * 1024);
-    expect(state.patches[firstKey]).toBeUndefined();
-    expect(Object.keys(state.patches)).toHaveLength(5);
+    expect(patches[keyOf(1)]).toBeUndefined();
+    expect(patches[keyOf(12)]?.status).toBe("ready");
   });
 
   it("invalidates the same pull request on either OID change and marks drafts outdated", async () => {

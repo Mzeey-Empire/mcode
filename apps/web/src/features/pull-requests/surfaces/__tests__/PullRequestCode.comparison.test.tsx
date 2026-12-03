@@ -27,7 +27,7 @@ import { usePullRequestCommitsStore } from "../../state/pullRequestCommitsStore"
 import { usePullRequestFileTreeStore } from "../../state/pullRequestFileTreeStore";
 import { usePullRequestViewedStore } from "../../state/pullRequestViewedStore";
 import type { PullRequestDetailPlacement } from "../PullRequestDetailToolbar";
-import type { PullRequestDiffTarget } from "../PullRequestVirtualDiff";
+import type { PullRequestDiffTarget } from "../PullRequestDiffViewport";
 
 vi.mock("@/transport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/transport")>()),
