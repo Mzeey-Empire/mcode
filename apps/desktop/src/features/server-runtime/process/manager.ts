@@ -5,6 +5,8 @@
  */
 
 import { app } from "electron";
+import type { LaunchEvent } from "../../launch-window/launch-state.js";
+import { readStartupWork } from "../../launch-window/progress-reader.js";
 import { SERVER_STARTUP_TIMEOUT_MS, type LaunchRecord, type MainLaunchMark } from "@mcode/contracts/launch-telemetry";
 import type * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -68,6 +70,12 @@ export type ServerLaunchHooks = {
 
 /** Manages the lifecycle of the detached Mcode server process. */
 export class ServerManager {
+  /** Reports only this manager's spawned process, never a reused server. */
+  onStartupEvent: ((event: LaunchEvent) => void) | null = null;
+
+  private reportSpawned(): void {
+    this.onStartupEvent?.({ type: "spawned", startupId: this.startupId });
+  }
   private serverProcess: NodeChildProcess.ChildProcess | null = null;
   private serverProcessGeneration = 0;
   private ownedServerIdentity: OwnedServerIdentity | null = null;
@@ -317,6 +325,7 @@ export class ServerManager {
       throw new Error("Server start was cancelled because the app is quitting");
     }
     const spawned = spawnServerProcess(this._port, this.platform, this.startupId, launchId);
+    this.reportSpawned();
     this.launch?.mark("serverSpawned");
     const generation = this.assignServerProcess(spawned.child);
     this.registerSpawnedServer(spawned.child, spawned.stderrStream, generation);
@@ -506,8 +515,14 @@ export class ServerManager {
   /** Poll the server health endpoint until it becomes ready or its child exits. */
   private async waitForReady(timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    let nextProgressRead = 0;
     while (Date.now() < deadline) {
       if (!this.serverProcess) throw this.createStartupFailureError();
+      if (Date.now() >= nextProgressRead) {
+        nextProgressRead = Date.now() + 100;
+        const work = readStartupWork(getMcodeDir(), this.startupId);
+        if (work) this.onStartupEvent?.({ type: "work", startupId: this.startupId, work });
+      }
       if (await this.isHealthy()) return;
       await delay(HEALTH_POLL_INTERVAL);
     }

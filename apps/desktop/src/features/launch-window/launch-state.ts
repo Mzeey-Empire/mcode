@@ -1,0 +1,24 @@
+import type { DatabaseUpdateStage, LaunchState, StartupWork } from "@mcode/contracts/launch";
+
+/** The desktop's current launch and its renderer state. */
+export type LaunchMachine = { startupId: string | null; state: LaunchState };
+/** Inputs from the server process and its authenticated connection. */
+export type LaunchEvent = { type: "spawned"; startupId: string } | { type: "work"; startupId: string; work: StartupWork } | { type: "ready" };
+const stageOrder: Record<DatabaseUpdateStage, number> = { saving: 0, applying: 1, checking: 2 };
+
+function wouldRegress(previous: LaunchState, work: Extract<StartupWork, { kind: "working" }>): boolean {
+  return previous.kind === "updating" && (stageOrder[work.stage] < stageOrder[previous.stage] || work.done < previous.done);
+}
+
+/** Ignore stale reports and keep progress monotonic until a new process starts. */
+export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): LaunchMachine {
+  if (event.type === "spawned") return { startupId: event.startupId, state: { kind: "starting" } };
+  if (event.type === "work" && event.startupId !== machine.startupId) return machine;
+  if (machine.state.kind === "ready") return machine;
+  if (event.type === "ready" || event.work.kind !== "working") return { ...machine, state: { kind: "ready" } };
+  const work = event.work;
+  const previous = machine.state;
+  if (wouldRegress(previous, work)) return machine;
+  const total = previous.kind === "updating" ? previous.total : work.total;
+  return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, total), total } };
+}

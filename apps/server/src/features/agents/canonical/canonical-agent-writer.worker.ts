@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { writeStartupProgress } from "../../../application/bootstrap/startup-progress.js";
 import { notifyCommittedThreadActivity } from "../../thread-control/persistence/thread-activity.js";
 import { gc } from "bun";
 import { Database } from "bun:sqlite";
@@ -44,7 +45,7 @@ function openDatabase(dbPath: string, bootstrap = false): void {
   if (boundary || !NodePath.isAbsolute(dbPath) || (!bootstrap && !NodeFS.existsSync(dbPath))) {
     throw new Error("Canonical writer requires an existing absolute database path");
   }
-  const connection = bootstrap ? openBootstrapDatabase({ dbPath, launchTelemetry }) : new Database(dbPath, { strict: true, readwrite: true });
+  const connection = bootstrap ? openBootstrapDatabase({ dbPath, launchTelemetry, onWork: writeStartupProgress }) : new Database(dbPath, { strict: true, readwrite: true });
   try {
     applySQLiteConnectionPolicy(connection, true);
     ordinaryHandlers = applicationDatabaseHandlers(connection);

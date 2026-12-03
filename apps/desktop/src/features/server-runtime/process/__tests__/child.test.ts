@@ -2,6 +2,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+import { app } from "electron";
 
 const fixture = await vi.hoisted(async () => {
   const fs = await import("node:fs");
@@ -63,6 +65,22 @@ describe("server startup error capture", () => {
 });
 
 describe("server child environment", () => {
+  it.each([false, true])("forwards migration delay only when unpackaged (packaged=%s)", async (packaged) => {
+    vi.stubEnv("MCODE_DEV_MIGRATION_DELAY_MS", "250");
+    const previousResources = process.resourcesPath;
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: fixture.directory });
+    const bin = NodePath.join(fixture.directory, "bin");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    for (const name of ["mcode-bun.exe", "mcode-bun", "mcode-server.exe", "mcode-server"]) NodeFS.writeFileSync(NodePath.join(bin, name), "fixture");
+    app.isPackaged = packaged;
+    try {
+      const environment = await startServer();
+      expect(environment.MCODE_DEV_MIGRATION_DELAY_MS).toBe(packaged ? undefined : "250");
+    } finally {
+      app.isPackaged = false;
+      Object.defineProperty(process, "resourcesPath", { configurable: true, value: previousResources });
+    }
+  });
   it("hands the server the desktop data directory and runs no git lookups", async () => {
     const environment = await startServer();
 

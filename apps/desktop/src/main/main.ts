@@ -19,6 +19,10 @@ import {
   shell,
 } from "electron";
 import { autoUpdater } from "electron-updater";
+import { LaunchController } from "../features/launch-window/launch-controller.js";
+import { createLaunchWindow } from "../features/launch-window/launch-window.js";
+import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
+import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
 import * as NodeOS from "node:os";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
@@ -389,6 +393,9 @@ const serverRuntime = new ServerRuntime({
   reliabilityHarnessCapabilityPath: process.env.MCODE_RELIABILITY_CAPABILITY_PATH,
 });
 
+const previousLaunchVersion = readLaunchVersion(app.getPath("userData"));
+const launchDatabaseExists = NodeFS.existsSync(NodePath.join(getMcodeDir(), "mcode.db"));
+
 // Spawning needs no ready app, so overlap Electron startup; connectWindow reports failures after ready.
 // --version exits before ready and must not leave a detached server behind.
 if (!printsVersion) {
@@ -641,16 +648,31 @@ app.whenReady().then(async () => {
 
     // Create window
     desktopWindow = windows;
-    windows.createWindow();
-    launchRecord.mark("windowCreated");
+    const userData = app.getPath("userData");
+    const launchClassification = classifyLaunch({ recordedVersion: previousLaunchVersion, currentVersion: app.getVersion(), databaseExists: launchDatabaseExists });
+    let card: BrowserWindow | null = null;
+    const controller = new LaunchController({
+      classification: launchClassification,
+      openMain: () => { windows.createWindow(); launchRecord.mark("windowCreated"); },
+      writeVersion: () => writeLaunchVersion(userData, app.getVersion()),
+      showCard: () => {
+        card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.getState().kind === "ready" });
+      },
+      closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
+      publish: (state) => { if (card && !card.isDestroyed()) card.webContents.send("launch:state", state); },
+    });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getState(), resize: (height) => card?.setContentSize(480, height, hostRuntime.platform === "darwin"), quit: () => app.quit() });
+    const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked
     recreateWindowOnActivate = () => {
-      windows.recreateWindowIfNeeded();
+      if (launchClassification !== "updated" || controller.getState().kind === "ready") windows.recreateWindowIfNeeded();
     };
     app.on("activate", recreateWindowOnActivate);
 
     const port = await serverRuntime.connectWindow();
+    controller.dispatch({ type: "ready" });
+    stopObservingStartup();
     console.log(`Server started on port ${port}`);
 
     serverRuntime.registerLifecycle();
