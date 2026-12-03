@@ -48,6 +48,13 @@ export interface PullRequestDetailLaneState {
   fetchedAt: number | null;
   staleAt: number | null;
   boundedData: PullRequestBoundedDataMarker | null;
+  /**
+   * The head commit the lane's data belongs to: the entry's detail head when the read that landed it started, or the
+   * saved detail's head for a restored lane. Null when no detail was known then. A lane's status says nothing about
+   * this: a cancelled or failed re-read leaves old data in a `ready` lane, so only this tells whether it matches the
+   * detail beside it.
+   */
+  readForHead: string | null;
 }
 
 /** Incremental UTF-8 byte estimates for one cached pull request identity. */
@@ -213,6 +220,8 @@ interface StartedLane {
   identity: PullRequestIdentity;
   operationId: string;
   generation: number;
+  /** The entry's detail head when the read started; a detail landing meanwhile does not change what this read was for. */
+  headOid: string | null;
 }
 
 interface Freshness {
@@ -260,6 +269,7 @@ function emptyLane(): PullRequestDetailLaneState {
     fetchedAt: null,
     staleAt: null,
     boundedData: null,
+    readForHead: null,
   };
 }
 
@@ -592,7 +602,7 @@ function beginLane(key: string, laneName: PullRequestDetailLane): StartedLane | 
       },
     },
   });
-  return { key, identity: entry.identity, operationId: id, generation };
+  return { key, identity: entry.identity, operationId: id, generation, headOid: entry.detail?.head.oid ?? null };
 }
 
 function currentLane(
@@ -640,18 +650,36 @@ function stoppedEntry(
   return withByteSizes(stopped);
 }
 
+// The detail names its own head; every other lane belongs to the head the entry knew when its read started, unless the
+// caller knows better.
+function landedHead(
+  started: StartedLane,
+  laneName: PullRequestDetailLane,
+  candidate: PullRequestDetailEntry,
+  override: string | null | undefined,
+): string | null {
+  if (laneName === "detail") return candidate.detail?.head.oid ?? null;
+  return override === undefined ? started.headOid : override;
+}
+
 function commitCandidate(
   started: StartedLane,
   laneName: PullRequestDetailLane,
   candidate: PullRequestDetailEntry,
   freshness: Freshness,
-  options: { keepOperation?: boolean; forceMarker?: PullRequestBoundedDataMarker | null } = {},
+  options: {
+    keepOperation?: boolean;
+    forceMarker?: PullRequestBoundedDataMarker | null;
+    /** The head the landed data belongs to when that is not the head this read started at, as when a page is appended. */
+    readForHead?: string | null;
+  } = {},
 ): boolean {
   const current = currentLane(started, laneName);
   if (!current) return false;
   const marker = options.forceMarker === undefined
     ? freshness.boundedData
     : options.forceMarker;
+  const readForHead = landedHead(started, laneName, candidate, options.readForHead);
   const completed = withByteSizes({
     ...candidate,
     lastAccessedAt: Date.now(),
@@ -666,6 +694,7 @@ function commitCandidate(
         fetchedAt: Date.parse(freshness.fetchedAt),
         staleAt: Date.parse(freshness.staleAt),
         boundedData: marker,
+        readForHead,
       },
     },
   });
@@ -917,6 +946,8 @@ function processResourceResponse(
     forceMarker: append
       ? strongerBoundedData(current.entry.lanes[laneName].boundedData, result.boundedData)
       : result.boundedData,
+    // A page appended to a list read for an older head does not make that list belong to the head this read started at.
+    ...(append ? { readForHead: current.entry.lanes[laneName].readForHead } : {}),
   });
   if (committed && candidate.invalidatedOperationIds.length > 0) {
     void cancelOperations(candidate.invalidatedOperationIds, transport);
@@ -1265,22 +1296,33 @@ const NOT_HYDRATED: PullRequestHydrationOutcome = {
 };
 
 // A lane with an operation in flight keeps it: the live read it is running replaces the saved content when it lands.
-function savedLaneState(savedAt: number, lane: PullRequestDetailLaneState): PullRequestDetailLaneState {
+function savedLaneState(saved: SavedLaneSource, lane: PullRequestDetailLaneState): PullRequestDetailLaneState {
   const failed = lane.status === "error";
   return {
     ...lane,
     status: failed ? "saved-error" : "saved-refreshing",
     stale: failed,
-    fetchedAt: savedAt,
-    staleAt: savedAt,
+    fetchedAt: saved.savedAt,
+    staleAt: saved.savedAt,
     boundedData: null,
+    readForHead: saved.headOid,
   };
+}
+
+/** When a saved copy was written and the head its detail names, which every lane restored from it belongs to. */
+interface SavedLaneSource {
+  savedAt: number;
+  headOid: string | null;
+}
+
+function savedLaneSource(saved: PullRequestSavedLanes): SavedLaneSource {
+  return { savedAt: saved.savedAt, headOid: saved.detail.head.oid };
 }
 
 function withSavedLane(
   entry: PullRequestDetailEntry,
   laneName: PullRequestDetailLane,
-  savedAt: number,
+  saved: SavedLaneSource,
   fields: Partial<PullRequestDetailEntry>,
   byteSizes: Partial<Omit<PullRequestDetailByteSizes, "base">>,
 ): PullRequestDetailEntry {
@@ -1288,7 +1330,7 @@ function withSavedLane(
     {
       ...entry,
       ...fields,
-      lanes: { ...entry.lanes, [laneName]: savedLaneState(savedAt, entry.lanes[laneName]) },
+      lanes: { ...entry.lanes, [laneName]: savedLaneState(saved, entry.lanes[laneName]) },
     },
     byteSizes,
   );
@@ -1301,7 +1343,7 @@ interface SavedLaneFiller {
 }
 
 function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
-  const { savedAt } = saved;
+  const source = savedLaneSource(saved);
   const fillers: SavedLaneFiller[] = [];
   if (saved.checks) {
     const { items, nextCursor } = saved.checks;
@@ -1310,7 +1352,7 @@ function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
       lane: "checks",
       laneName: "checks",
       fill: (entry) =>
-        withSavedLane(entry, "checks", savedAt, { checks: merged.items, checksNextCursor: nextCursor }, { checks: merged.bytes }),
+        withSavedLane(entry, "checks", source, { checks: merged.items, checksNextCursor: nextCursor }, { checks: merged.bytes }),
     });
   }
   if (saved.comments) {
@@ -1320,7 +1362,7 @@ function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
       lane: "comments",
       laneName: "comments",
       fill: (entry) =>
-        withSavedLane(entry, "comments", savedAt, { comments: merged.items, commentsNextCursor: nextCursor }, { comments: merged.bytes }),
+        withSavedLane(entry, "comments", source, { comments: merged.items, commentsNextCursor: nextCursor }, { comments: merged.bytes }),
     });
   }
   if (saved.timeline) {
@@ -1333,7 +1375,7 @@ function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
         withSavedLane(
           entry,
           "timelineInitial",
-          savedAt,
+          source,
           { timeline: merged.items, olderCursor, newerCursor, hasMoreOlder, hasMoreNewer },
           { timeline: merged.bytes },
         ),
@@ -1354,7 +1396,7 @@ function hydrateSavedEntry(
   let next = entry;
   const outcome = { ...NOT_HYDRATED };
   if (entry.detail === null && entry.lanes.detail.fetchedAt === null) {
-    next = withSavedLane(next, "detail", saved.savedAt, { detail: saved.detail }, { detail: estimateValueBytes(saved.detail) });
+    next = withSavedLane(next, "detail", savedLaneSource(saved), { detail: saved.detail }, { detail: estimateValueBytes(saved.detail) });
     outcome.detail = true;
   }
   const sameHead = next.detail !== null && next.detail.head.oid === saved.detail.head.oid;

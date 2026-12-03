@@ -174,12 +174,20 @@ function hydrateCodeSnapshots(identityKey: string, session: SavedCopySession, co
 
 function hasContent(entry: PullRequestDetailEntry, lane: PullRequestDetailLane): boolean {
   const state = entry.lanes[lane];
-  // Only a lane whose last read finished and confirmed its data is written. A saved lane was not read this visit, so
-  // writing it would give old data the new record's date. A lane kept on screen while a replacement read runs
-  // ("refreshing") or after that read failed ("error") may hold data for the previous head, and the record would pair
-  // it with the new detail; the next save after the read lands writes it.
-  // A lane stopped at a limit is a partial copy that would lose the note saying so.
-  return state.fetchedAt !== null && state.boundedData === null && state.status === "ready";
+  // Only a lane read for the head of the detail being saved is written, so a record never pairs checks or comments of
+  // one commit with the detail of another. The lane's own record of that head decides: its status cannot, because a
+  // replacement read that is cancelled or fails leaves the old head's data in a "ready" lane. The next save after the
+  // replacement read lands writes the lane.
+  // A lane must also have finished its last read: a saved lane was not read this visit, so writing it would give old
+  // data the new record's date. A lane stopped at a limit is a partial copy that would lose the note saying so.
+  return (
+    state.fetchedAt !== null &&
+    state.boundedData === null &&
+    state.status === "ready" &&
+    // A lane read before any head was known records none, which must not match a detail whose head is unknown too.
+    state.readForHead !== null &&
+    state.readForHead === entry.detail?.head.oid
+  );
 }
 
 function timelineSavable(entry: PullRequestDetailEntry): boolean {
