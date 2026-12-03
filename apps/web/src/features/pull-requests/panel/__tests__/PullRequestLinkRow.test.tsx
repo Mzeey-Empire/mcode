@@ -216,6 +216,7 @@ describe("PullRequestLinkRow", () => {
 
     const option = await screen.findByRole("option", { name: /other\/lib #9/ });
     expect(within(option).getByText("Another repository")).toBeVisible();
+    expect(within(option).getByRole("img", { name: "Unknown pull request state" })).toBeVisible();
     expect(listPullRequestTargets).not.toHaveBeenCalledWith(expect.objectContaining({ query: "9" }));
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("PR must belong to the workspace repository (acme/app).");

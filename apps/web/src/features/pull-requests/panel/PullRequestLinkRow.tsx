@@ -1,4 +1,4 @@
-import { Check, CircleX, Link, Plus } from "lucide-react";
+import { Check, CircleDashed, CircleX, Link, Plus } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -146,7 +146,8 @@ function SuggestionOption({
 
 function OtherRepositoryOption({ query }: { query: Extract<LinkQuery, { kind: "url" }> }) {
   return (
-    <div role="option" aria-selected={false} aria-disabled className="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-compact">
+    <div role="option" aria-selected={false} aria-disabled className="flex min-h-9 w-full items-center gap-1.5 rounded-sm pl-0 pr-2 text-compact">
+      <span role="img" aria-label="Unknown pull request state" className="grid w-7 shrink-0 place-items-center text-muted"><CircleDashed aria-hidden className="size-4" /></span>
       <span className="shrink-0 font-mono text-caption text-muted">
         {query.repository} #{query.number}
       </span>
