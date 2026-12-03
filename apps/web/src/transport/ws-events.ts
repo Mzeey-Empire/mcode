@@ -377,6 +377,10 @@ export function startPushListeners(): void {
   );
 
   // thread.checksUpdated: CI check status polled for a thread's PR
+  unsubs.push(pushEmitter.on("pullRequest.changed", (data) => {
+    const parsed = WS_CHANNELS["pullRequest.changed"].safeParse(data);
+    if (parsed.success) applyPullRequestChange(parsed.data);
+  }));
   unsubs.push(
     pushEmitter.on("thread.checksUpdated", (data) => {
       const parsed = WS_CHANNELS["thread.checksUpdated"].safeParse(data);
@@ -756,3 +760,4 @@ export function stopPushListeners(): void {
   }
   unsubs = [];
 }
+import { applyPullRequestChange } from "@/features/pull-requests/state/pullRequestChanges";

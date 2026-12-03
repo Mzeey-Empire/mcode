@@ -1052,6 +1052,8 @@ export interface GithubPullRequestCommandResult {
 
 /** Command runner seam used to test GitHub requests without remote writes. */
 export interface GithubPullRequestCommandRunner {
+  /** Invalidate remote reads for one observed pull request. */
+  invalidatePullRequestCache?: (owner: string, repository: string, number: number) => void;
   run(
     args: readonly string[],
     options: {
@@ -2347,6 +2349,10 @@ function buildGithubReviewDraftMutation(
 /** GitHub CLI adapter for bounded, batched pull request inbox reads. */
 export class GithubPullRequestClient
 implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequestRemoteCandidateClient {
+  /** Invalidate the direct transport's ETag bodies before a watcher push. */
+  invalidatePullRequestCache(owner: string, repository: string, number: number): void {
+    this.runner.invalidatePullRequestCache?.(owner, repository, number);
+  }
   private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
   private attachSupport: Promise<boolean> | null = null;
   constructor(

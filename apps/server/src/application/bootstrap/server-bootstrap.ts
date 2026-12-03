@@ -690,13 +690,17 @@ ipcServer.onConnection((port) => {
 });
 
 // Construct CI watcher with a combined broadcast that covers both WebSocket and IPC push
+const pullRequestChanges = new PullRequestChangePublisher((change) => pullRequestService.invalidateFromWatch(change), (change) => {
+  broadcast("pullRequest.changed", change);
+  portPush.send("pullRequest.changed", change);
+});
 const ciWatcherService = new CiWatcherService(githubService, (channel, data) => {
   broadcast(channel, data);
   portPush.send(channel, data);
 }, ({ threadId, prNumber, state, title, url, linkVersion }) =>
   pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion), async (threadId) => {
   await pullRequestLinkFunnel.refresh(threadId, null, null);
-}, (entries) => pullRequestWatchService.poll(entries));
+}, (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });
@@ -711,7 +715,7 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
 });
 container.registerInstance(PullRequestLinkFunnel, pullRequestLinkFunnel);
 const pullRequestWatchService = new PullRequestWatchService(container.resolve("Database"), databaseWriter,
-  container.resolve(GithubPullRequestClient), pullRequestLinkFunnel);
+  container.resolve(GithubPullRequestClient), pullRequestLinkFunnel, (changes) => pullRequestChanges.publishSweep(changes));
 container.registerInstance(PullRequestWatchService, pullRequestWatchService);
 threadRepo.pullRequests = pullRequestLinkFunnel;
 container.resolve(PullRequestReviewLinkRepo).pullRequests = pullRequestLinkFunnel;
@@ -1595,3 +1599,4 @@ process.once("SIGINT", () => {
   requestShutdown({ trigger: "signal", signal: "SIGINT" });
 });
 }
+import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
