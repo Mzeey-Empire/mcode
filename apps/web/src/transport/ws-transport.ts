@@ -39,6 +39,7 @@ import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
 import type { CreateAndSendResult, SendMessageInput, CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ThreadStartup, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
 import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestCandidatesRequest, PullRequestReviewerCandidatesResult, PullRequestLabelCandidatesResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
@@ -1296,6 +1297,8 @@ export function createWsTransport(
       rpc<PullRequestReviewLinkResult>("pullRequest.reviewLink", request),
     postPullRequestComment: (request: PullRequestPostCommentRequest) =>
       rpc<PullRequestPostCommentResult>("pullRequest.postComment", request),
+    stagePullRequestAttachment: (request: PullRequestStageAttachmentRequest, bytes: ArrayBuffer) =>
+      rpcBinary<PullRequestStageAttachmentResult>("pullRequest.stageAttachment", request, bytes),
     submitPullRequestReview: (request: PullRequestSubmitReviewRequest) =>
       rpc<PullRequestSubmitReviewResult>("pullRequest.submitReview", request),
     setPullRequestReadiness: (request: PullRequestSetReadinessRequest) =>

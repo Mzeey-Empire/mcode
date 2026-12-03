@@ -1,8 +1,11 @@
 import type { PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestTimeline } from "../PullRequestTimeline";
+import { useStartReply } from "../PullRequestSummary";
+import { usePullRequestMutationStore } from "../../state/pullRequestMutationStore";
+import { getPullRequestDetailKey } from "../../state/pullRequestDetailStore";
 
 const virtualizerProbe = vi.hoisted(() => ({
   options: [] as Array<{
@@ -85,6 +88,36 @@ function opened(providerNodeId: string, occurredAt: string): PullRequestTimeline
     url: null,
   };
 }
+
+it("shows themed audio with its name and duration, and offers Reply", async () => {
+  const item: PullRequestTimelineItem = {
+    kind: "issue_comment", providerNodeId: "audio-comment", occurredAt: "2026-07-11T12:00:00Z", updatedAt: "2026-07-11T12:00:00Z",
+    actor: { providerNodeId: "ada", login: "ada", avatarUrl: null, profileUrl: null }, url: null,
+    body: "Review notes", bodyHtml: '<audio src="https://github.com/user-attachments/assets/review-notes.m4a"></audio>',
+  };
+  const identity = { provider: "github", repositoryNodeId: "audio-repo", owner: "acme", repository: "app", number: 412 } as const;
+  const key = getPullRequestDetailKey(identity);
+  function ReplyTimeline() {
+    const reply = useStartReply(key, identity);
+    return <PullRequestTimeline items={[item]} onReply={(comment) => reply({ author: comment.actor })} />;
+  }
+  usePullRequestMutationStore.getState().setCommentDraft(identity, "");
+  const { container, rerender } = render(<ReplyTimeline />);
+  expect(screen.getByRole("button", { name: "Play review-notes.m4a" })).toBeVisible();
+  expect(screen.getByText("review-notes.m4a")).toBeVisible();
+  const audio = container.querySelector("audio");
+  if (!audio) throw new Error("Missing audio element");
+  Object.defineProperty(audio, "duration", { value: 18, configurable: true });
+  fireEvent.loadedMetadata(audio);
+  expect(screen.getByText("0:18")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(usePullRequestMutationStore.getState().commentDrafts[key]).toBe("@ada ");
+  usePullRequestMutationStore.getState().setCommentDraft(identity, "Keep my draft");
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(usePullRequestMutationStore.getState().commentDrafts[key]).toBe("Keep my draft");
+  rerender(<PullRequestTimeline items={[item]} />);
+  expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+});
 
 function bounds(top: number, bottom = top + 20): DOMRect {
   return {
@@ -416,5 +449,60 @@ describe("PullRequestTimeline", () => {
 
     expect(formatProbe.calls.get(first.occurredAt)).toBe(firstBefore + 1);
     expect(formatProbe.calls.get(second.occurredAt)).toBe(secondBefore);
+  });
+
+  describe("scroll to the newest row after a comment is posted", () => {
+    // A spy on a prototype accessor is shared, so its recorded calls must not leak into the next test.
+    afterEach(() => vi.restoreAllMocks());
+
+    function commentItem(providerNodeId: string, occurredAt: string): PullRequestTimelineItem {
+      return {
+        kind: "issue_comment",
+        providerNodeId,
+        occurredAt,
+        updatedAt: occurredAt,
+        actor: null,
+        url: null,
+        body: "Posted from the dock",
+      };
+    }
+
+    function spyOnScrolling() {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(500);
+      return vi.spyOn(Element.prototype, "scrollTop", "set");
+    }
+
+    it("keeps scrolling to the end until the new comment's row arrives, then reports the request handled", () => {
+      const setScrollTop = spyOnScrolling();
+      const onHandled = vi.fn();
+      const request = { requested: true, onHandled };
+      const before = [opened("node-a", "2026-07-11T12:00:00.000Z")];
+      const view = render(<PullRequestTimeline items={before} scrollToEnd={request} />);
+
+      expect(setScrollTop).toHaveBeenCalledWith(500);
+      expect(onHandled).not.toHaveBeenCalled();
+
+      view.rerender(
+        <PullRequestTimeline
+          items={[...before, commentItem("node-b", "2026-07-11T12:05:00.000Z")]}
+          scrollToEnd={request}
+        />,
+      );
+
+      expect(onHandled).toHaveBeenCalledOnce();
+    });
+
+    it("does not move the viewport when nothing was requested", () => {
+      const setScrollTop = spyOnScrolling();
+
+      render(
+        <PullRequestTimeline
+          items={[opened("node-a", "2026-07-11T12:00:00.000Z")]}
+          scrollToEnd={{ requested: false, onHandled: vi.fn() }}
+        />,
+      );
+
+      expect(setScrollTop).not.toHaveBeenCalledWith(500);
+    });
   });
 });

@@ -2,7 +2,10 @@ import type { PullRequestCheck, PullRequestConversationItem, PullRequestDetail }
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
+import {
+  getPullRequestMutationIdentityKey,
+  usePullRequestMutationStore,
+} from "@/features/pull-requests/state/pullRequestMutationStore";
 import { PullRequestSummary } from "../PullRequestSummary";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -346,7 +349,7 @@ describe("PullRequestSummary", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("opens a compact reply composer and preserves its draft when closed", async () => {
+  it("confirms Prompt to fix before it hands the comment to a task", async () => {
     const user = userEvent.setup();
     const onPromptFix = vi.fn();
     render(
@@ -373,22 +376,48 @@ describe("PullRequestSummary", () => {
         providerNodeId: "comment-1",
       }),
     );
-    await user.click(await screen.findByRole("button", { name: "Reply" }));
-    const reply = screen.getByRole("textbox", { name: "Reply to commenter" });
-    expect(reply).toHaveValue("@commenter ");
-    expect(screen.getByRole("button", { name: "Post reply" })).toBeDisabled();
+  });
 
-    await user.type(reply, "Please recheck this.");
-    expect(screen.getByRole("button", { name: "Post reply" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
-    expect(
-      screen.queryByRole("textbox", { name: "Reply to commenter" }),
-    ).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Reply" }));
-    expect(screen.getByRole("textbox", { name: "Reply to commenter" })).toHaveValue(
-      "@commenter Please recheck this.",
+  it("hands Reply to the docked comment box: it seeds the author's handle and asks for focus", async () => {
+    const user = userEvent.setup();
+    const pullRequest = detail();
+    const draftKey = getPullRequestMutationIdentityKey(pullRequest.identity);
+    render(
+      <PullRequestSummary
+        detail={pullRequest}
+        checks={checks()}
+        comments={comments()}
+        commentCapability={{ allowed: true }}
+      />,
     );
+    const before = usePullRequestMutationStore.getState().commentFocusRequest;
+
+    await user.click(await screen.findByRole("button", { name: "Reply" }));
+
+    expect(screen.queryByRole("textbox", { name: "Reply to commenter" })).not.toBeInTheDocument();
+    expect(usePullRequestMutationStore.getState().commentDrafts[draftKey]).toBe("@commenter ");
+    expect(usePullRequestMutationStore.getState().commentFocusRequest).toBe(before + 1);
+  });
+
+  it("keeps a draft the user already wrote when Reply is chosen", async () => {
+    const user = userEvent.setup();
+    const pullRequest = detail();
+    usePullRequestMutationStore.getState().setCommentDraft(pullRequest.identity, "Half-written thought");
+    render(
+      <PullRequestSummary
+        detail={pullRequest}
+        checks={checks()}
+        comments={comments()}
+        commentCapability={{ allowed: true }}
+      />,
+    );
+    const before = usePullRequestMutationStore.getState().commentFocusRequest;
+
+    await user.click(await screen.findByRole("button", { name: "Reply" }));
+
+    const draftKey = getPullRequestMutationIdentityKey(pullRequest.identity);
+    expect(usePullRequestMutationStore.getState().commentDrafts[draftKey]).toBe("Half-written thought");
+    expect(usePullRequestMutationStore.getState().commentFocusRequest).toBe(before + 1);
   });
 
   it("expands checks and comments with explicit bounded markers", async () => {
@@ -418,7 +447,7 @@ describe("PullRequestSummary", () => {
     ).not.toBeInTheDocument();
 
     expect(await screen.findByText("Please verify")).toBeVisible();
-    expect(screen.getByText("apps/web/src/app/App.tsx:42")).toBeVisible();
+    expect(screen.getByText("App.tsx:42").parentElement).toHaveTextContent("apps/web/src/app/App.tsx:42");
     expect(screen.getByText("Showing 1 of 3 thread comments.")).toBeVisible();
     expect(
       screen.getByText(
@@ -453,6 +482,40 @@ describe("PullRequestSummary", () => {
 
     expect(onLoadMoreChecks).toHaveBeenCalledOnce();
     expect(onLoadMoreComments).toHaveBeenCalledOnce();
+  });
+
+  it("opens a folded Comments section and reports it handled when a comment was just posted", async () => {
+    const onHandled = vi.fn();
+    render(
+      <PullRequestSummary
+        detail={detail()}
+        checks={[]}
+        comments={comments()}
+        commentsLoaded
+        defaultCommentsOpen={false}
+        commentsJump={{ requested: true, onHandled }}
+      />,
+    );
+
+    expect(await screen.findByText("Please verify")).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Comments, / })).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(onHandled).toHaveBeenCalledOnce());
+  });
+
+  it("leaves a folded Comments section folded when no comment was posted", () => {
+    render(
+      <PullRequestSummary
+        detail={detail()}
+        checks={[]}
+        comments={comments()}
+        commentsLoaded
+        defaultCommentsOpen={false}
+        commentsJump={{ requested: false, onHandled: vi.fn() }}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /^Comments, / })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Please verify")).not.toBeInTheDocument();
   });
 
   it("requests each resource once when its default-open section mounts", async () => {

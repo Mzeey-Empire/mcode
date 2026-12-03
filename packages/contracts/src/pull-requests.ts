@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PULL_REQUEST_ATTACHMENT_MAX_FILES, PullRequestCommentAttachmentSchema } from "./pull-request-attachments.js";
 import { lazySchema } from "./utils/lazySchema.js";
 
 /** Default number of pull requests requested per inbox page. */
@@ -289,6 +290,7 @@ export const PullRequestCapabilityNameSchema = lazySchema(() =>
     "close",
     "merge",
     "reviewWorktree",
+    "attachments",
   ]),
 );
 
@@ -336,6 +338,8 @@ export const PullRequestCapabilitiesSchema = lazySchema(() =>
     close: PullRequestCapabilitySchema(),
     merge: PullRequestCapabilitySchema(),
     reviewWorktree: PullRequestCapabilitySchema(),
+    /** Comment attachments need GitHub CLI 2.99.0 or later on github.com; an older server omits it. */
+    attachments: PullRequestCapabilitySchema().optional(),
   }),
 );
 
@@ -1805,6 +1809,8 @@ export const PullRequestPostCommentRequestSchema = lazySchema(() =>
   z.object({
     ...pullRequestMutationRequestBase,
     body: nonEmptyPullRequestMutationBodySchema,
+    /** Staged files to upload with the comment, named by the ids their uploads returned. */
+    attachments: z.array(PullRequestCommentAttachmentSchema()).max(PULL_REQUEST_ATTACHMENT_MAX_FILES).optional(),
   }),
 );
 

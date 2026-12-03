@@ -1,5 +1,21 @@
 import type { PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import { getTransport } from "./index";
+
+/** Uploads the files chosen for a pull request comment before the comment posts. */
+export interface PullRequestAttachmentTransport {
+  /** Send one frame of a file; the staged attachment comes back with the last frame, null before it. */
+  stage(
+    request: PullRequestStageAttachmentRequest,
+    bytes: ArrayBuffer,
+  ): Promise<PullRequestStageAttachmentResult>;
+}
+
+/** Create the attachment upload method over the active connection. */
+export function getPullRequestAttachmentTransport(): PullRequestAttachmentTransport {
+  const transport = getTransport();
+  return { stage: (request, bytes) => transport.stagePullRequestAttachment(request, bytes) };
+}
 
 /** Explicit, non-cancellable remote pull request mutation transport. */
 export interface PullRequestMutationTransport {

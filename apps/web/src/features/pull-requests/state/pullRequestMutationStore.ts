@@ -1,7 +1,13 @@
 import { PULL_REQUEST_LABELS_MAX, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEWERS_MAX, type PullRequestDetail, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult, type PullRequestRequestReviewRequest, type PullRequestRequestReviewResult, type PullRequestRemoveReviewRequestRequest, type PullRequestRemoveReviewRequestResult, type PullRequestAddLabelRequest, type PullRequestAddLabelResult, type PullRequestRemoveLabelRequest, type PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
+  checkPullRequestCommentFile,
+  uploadPullRequestCommentFile,
+} from "@/features/pull-requests/lib/pull-request-comment-files";
+import {
+  getPullRequestAttachmentTransport,
   getPullRequestMutationTransport,
+  type PullRequestAttachmentTransport,
   type PullRequestMutationTransport,
 } from "@/transport/pull-request-mutations";
 import {
@@ -87,13 +93,41 @@ type PullRequestOutcomeUnknownLane = PullRequestMutationLane & {
 export interface PullRequestMutationDependencies {
   mutationTransport?: PullRequestMutationTransport;
   readTransport?: PullRequestTransport;
+  attachmentTransport?: PullRequestAttachmentTransport;
 }
+
+/** One file chosen for the next comment, with the server's id for it once it has been uploaded. */
+export interface PullRequestCommentFile {
+  /** Stable key for the chip, since two files can share a name. */
+  key: string;
+  file: File;
+  /** Set after the server holds the file; a comment names it by this id. Null until then. */
+  stagedId: string | null;
+}
+
+/** Result of sending a comment: GitHub's answer, or the upload that failed before anything was posted. */
+export type PullRequestSendCommentResult =
+  | PullRequestPostCommentResult
+  | { ok: false; uploadFailed: true; error: PullRequestMutationError };
 
 /** Public state and actions for explicit pull request remote effects. */
 export interface PullRequestMutationStoreState {
   lanes: Record<string, PullRequestMutationLane>;
   commentDrafts: Record<string, string>;
+  /** Files chosen for each pull request's next comment; kept until the comment posts. */
+  commentFiles: Record<string, readonly PullRequestCommentFile[]>;
+  /** Bumped when something outside the comment box, such as a comment's Reply, wants it focused. */
+  commentFocusRequest: number;
   setCommentDraft: (identity: PullRequestIdentity, body: string) => boolean;
+  /** Add chosen files to the next comment. Returns the reason the first refused file was refused, or null. */
+  addCommentFiles: (identity: PullRequestIdentity, files: readonly File[]) => string | null;
+  removeCommentFile: (identity: PullRequestIdentity, key: string) => void;
+  requestCommentFocus: () => void;
+  /** Upload any chosen files, then post the comment with them. Nothing posts when an upload fails. */
+  sendComment: (
+    request: Omit<PullRequestPostCommentRequest, "idempotencyKey" | "attachments">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestSendCommentResult>;
   postComment: (
     request: Omit<PullRequestPostCommentRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
@@ -303,16 +337,92 @@ function invalidateReadCaches(
   ]);
 }
 
-function clearPostedCommentDraft(identity: PullRequestIdentity, postedBody: string): void {
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([entryKey]) => entryKey !== key));
+}
+
+/** Drop the posted text and the files it carried, keeping anything the user chose after pressing send. */
+function clearPostedComment(identity: PullRequestIdentity, request: PullRequestPostCommentRequest): void {
   const identityKey = getPullRequestMutationIdentityKey(identity);
-  usePullRequestMutationStore.setState((state) => ({
-    commentDrafts:
-      state.commentDrafts[identityKey] === postedBody
-        ? Object.fromEntries(
-            Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
-          )
-        : state.commentDrafts,
-  }));
+  const postedIds = new Set(request.attachments?.map((attachment) => attachment.id));
+  usePullRequestMutationStore.setState((state) => {
+    const remainingFiles = (state.commentFiles[identityKey] ?? []).filter(
+      (entry) => !entry.stagedId || !postedIds.has(entry.stagedId),
+    );
+    return {
+      commentDrafts:
+        state.commentDrafts[identityKey] === request.body
+          ? withoutKey(state.commentDrafts, identityKey)
+          : state.commentDrafts,
+      commentFiles:
+        remainingFiles.length > 0
+          ? { ...state.commentFiles, [identityKey]: remainingFiles }
+          : withoutKey(state.commentFiles, identityKey),
+    };
+  });
+}
+
+function patchCommentFiles(
+  identityKey: string,
+  update: (files: readonly PullRequestCommentFile[]) => readonly PullRequestCommentFile[],
+): void {
+  usePullRequestMutationStore.setState((state) => {
+    const files = update(state.commentFiles[identityKey] ?? []);
+    return {
+      commentFiles: files.length > 0
+        ? { ...state.commentFiles, [identityKey]: files }
+        : withoutKey(state.commentFiles, identityKey),
+    };
+  });
+}
+
+function uploadFailure(message: string): PullRequestSendCommentResult {
+  return { ok: false, uploadFailed: true, error: { code: "remote_unavailable", message } };
+}
+
+async function stageChosenFiles(
+  identity: PullRequestIdentity,
+  chosen: readonly PullRequestCommentFile[],
+  attachmentTransport: PullRequestAttachmentTransport,
+): Promise<PullRequestSendCommentResult | null> {
+  const identityKey = getPullRequestMutationIdentityKey(identity);
+  for (const entry of chosen) {
+    if (entry.stagedId) continue;
+    const upload = await uploadPullRequestCommentFile(attachmentTransport, entry.file, identity.owner);
+    if (!upload.ok) return uploadFailure(upload.message);
+    patchCommentFiles(identityKey, (files) =>
+      files.map((file) => (file.key === entry.key ? { ...file, stagedId: upload.id } : file)),
+    );
+  }
+  return null;
+}
+
+/**
+ * Upload the files still waiting on the server, then post the comment naming every staged file. A file the
+ * server already holds is not sent again, so a retry after a failed post resends only the comment.
+ */
+async function sendCommentWithFiles(
+  request: Omit<PullRequestPostCommentRequest, "idempotencyKey" | "attachments">,
+  dependencies: PullRequestMutationDependencies = {},
+): Promise<PullRequestSendCommentResult> {
+  const identityKey = getPullRequestMutationIdentityKey(request.identity);
+  const store = usePullRequestMutationStore.getState();
+  const chosen = store.commentFiles[identityKey] ?? [];
+  if (chosen.length === 0) return store.postComment(request, dependencies);
+  const attachmentTransport = dependencies.attachmentTransport ?? getPullRequestAttachmentTransport();
+  const failed = await stageChosenFiles(request.identity, chosen, attachmentTransport);
+  if (failed) return failed;
+  const attachments = (usePullRequestMutationStore.getState().commentFiles[identityKey] ?? [])
+    .flatMap((file) => (file.stagedId ? [{ id: file.stagedId }] : []));
+  const result = await usePullRequestMutationStore.getState().postComment(
+    { ...request, attachments },
+    dependencies,
+  );
+  // The server dropped a staged file (restart or expiry); upload it again on the next send.
+  if (!result.ok && result.error.code === "invalid_input") {
+    patchCommentFiles(identityKey, (files) => files.map((file) => ({ ...file, stagedId: null })));
+  }
+  return result;
 }
 
 function clearSubmittedReviewDrafts(
@@ -365,7 +475,7 @@ function applyAcceptedResult(
   if (!result.ok) return;
   switch (result.effect) {
     case "comment":
-      clearPostedCommentDraft(identity, (request as PullRequestPostCommentRequest).body);
+      clearPostedComment(identity, request as PullRequestPostCommentRequest);
       break;
     case "review":
       if (draftSnapshotKey) {
@@ -504,6 +614,37 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
   (set, get) => ({
     lanes: {},
     commentDrafts: {},
+    commentFiles: {},
+    commentFocusRequest: 0,
+
+    addCommentFiles: (identity, files) => {
+      const identityKey = getPullRequestMutationIdentityKey(identity);
+      const state = get();
+      if (!(identityKey in state.commentFiles) && Object.keys(state.commentFiles).length >= MAX_COMMENT_DRAFTS) {
+        return "Too many pull requests have files waiting. Send or remove some first.";
+      }
+      const accepted: PullRequestCommentFile[] = [];
+      let firstRefusal: string | null = null;
+      for (const file of files) {
+        const refusal = checkPullRequestCommentFile(
+          file,
+          (state.commentFiles[identityKey]?.length ?? 0) + accepted.length,
+        );
+        if (refusal) firstRefusal ??= refusal;
+        else accepted.push({ key: crypto.randomUUID(), file, stagedId: null });
+      }
+      if (accepted.length > 0) patchCommentFiles(identityKey, (current) => [...current, ...accepted]);
+      return firstRefusal;
+    },
+
+    removeCommentFile: (identity, key) =>
+      patchCommentFiles(getPullRequestMutationIdentityKey(identity), (files) =>
+        files.filter((file) => file.key !== key),
+      ),
+
+    requestCommentFocus: () => set((state) => ({ commentFocusRequest: state.commentFocusRequest + 1 })),
+
+    sendComment: (request, dependencies) => sendCommentWithFiles(request, dependencies),
 
     setCommentDraft: (identity, body) => {
       if (textEncoder.encode(body).byteLength > PULL_REQUEST_MUTATION_BODY_MAX_BYTES) {
@@ -720,6 +861,7 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
           Object.entries(state.lanes).filter(([, lane]) => laneMustBeRetained(lane)),
         ),
         commentDrafts: {},
+        commentFiles: {},
       }));
     },
   }),
