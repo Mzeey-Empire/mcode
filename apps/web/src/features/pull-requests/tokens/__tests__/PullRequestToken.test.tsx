@@ -208,7 +208,7 @@ describe("clicking a token", () => {
 });
 
 describe("the hover card", () => {
-  it("shows repository, state, title, author, age, and the click hints, from one read", async () => {
+  it("shows repository, state, title, author, and age from one read, and no click hints", async () => {
     seedThread([ownLink({ state: "open", title: "Link pull requests to threads" })]);
     resolvePullRequest.mockResolvedValue(createResolveResult(createPullRequestDetail({ title: "Link pull requests to threads", createdAt: new Date(Date.now() - 2 * 86_400_000).toISOString() })));
     renderMarkdown(OWN_URL);
@@ -217,11 +217,9 @@ describe("the hover card", () => {
     await user.hover(await screen.findByRole("link", { name: /Pull request #412/ }));
 
     expect(await screen.findByText("octocat")).toBeInTheDocument();
-    expect(screen.getByText("acme/app #412")).toBeInTheDocument();
-    expect(screen.getByText("Open")).toBeInTheDocument();
+    expect(screen.getByText("acme/app").parentElement).toHaveTextContent("acme/app#412·Open");
     expect(screen.getByText(/opened 2d ago/)).toBeInTheDocument();
-    expect(screen.getByText("Click: right panel")).toBeInTheDocument();
-    expect(screen.getByText(/\+click: in-app Browser$/)).toBeInTheDocument();
+    expect(screen.queryByText(/click:/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/check/i)).not.toBeInTheDocument();
     expect(resolvePullRequest).toHaveBeenCalledTimes(1);
     expect(resolvePullRequest).toHaveBeenCalledWith(expect.objectContaining({ owner: "Acme", repository: "App", number: 412 }));
@@ -265,30 +263,20 @@ describe("the hover card", () => {
 
     await userEvent.setup().hover(await screen.findByRole("link", { name: /Pull request #412/ }));
 
-    expect(await screen.findByText("acme/app #412")).toBeInTheDocument();
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect((await screen.findByText("acme/app")).parentElement).toHaveTextContent("acme/app#412·Merged");
     expect(screen.queryByText("octocat")).not.toBeInTheDocument();
     expect(screen.queryByText("Couldn’t load this pull request")).not.toBeInTheDocument();
   });
 
-  it("names the destinations the Links settings choose", async () => {
-    chooseLinks({ pullRequest: { click: "system", modifiedClick: "panel" } });
+  it("shows the author's initial when GitHub gives no avatar", async () => {
+    const detail = createPullRequestDetail();
+    resolvePullRequest.mockResolvedValue(createResolveResult({ ...detail, author: detail.author && { ...detail.author, avatarUrl: null } }));
     renderMarkdown(OWN_URL);
 
     await userEvent.setup().hover(await screen.findByRole("link", { name: /Pull request #412/ }));
 
-    expect(await screen.findByText("Click: system browser")).toBeInTheDocument();
-    expect(screen.getByText(/\+click: right panel$/)).toBeInTheDocument();
-  });
-
-  it("says a new tab in the web app, where there is no in-app Browser", async () => {
-    delete (window as unknown as Record<string, unknown>).desktopBridge;
-    chooseLinks({ pullRequest: { click: "browser" } });
-    renderMarkdown(OWN_URL);
-
-    await userEvent.setup().hover(await screen.findByRole("link", { name: /Pull request #412/ }));
-
-    expect(await screen.findByText("Click: new tab")).toBeInTheDocument();
+    expect(await screen.findByText("octocat")).toBeInTheDocument();
+    expect(screen.getByText("o")).toBeInTheDocument();
   });
 });
 
