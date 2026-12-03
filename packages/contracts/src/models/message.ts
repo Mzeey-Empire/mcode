@@ -8,6 +8,23 @@ import { PreviewAnnotationBundleSchema } from "./browser-preview.js";
 import { ProviderIdentitySchema } from "../compat/agent-model.js";
 import { TurnOutcomeSchema } from "./turn-outcome.js";
 import { HtmlVisualPlacementSchema, HtmlVisualSchema } from "./html-visual.js";
+import { PullRequestWatchEndReasonSchema } from "./thread-pull-request.js";
+
+/** Bounded PR evidence for a server wake, separate from strictly parsed notice metadata. */
+const pullRequestWakeSchema = lazySchema(() => z.array(z.object({
+  number: z.number().int().positive(),
+  repository: z.string().min(1).max(512),
+  watchInstance: z.string().min(1).max(256),
+  changeKind: z.enum(["checks-failed", "checks-passed", "changes-requested", "review", "comment", "conflicted", "closed", "watch-ended"]),
+  failedCheckCount: z.number().int().nonnegative(),
+  failedCheckNames: z.array(z.string().min(1).max(256)).max(16),
+  endReason: PullRequestWatchEndReasonSchema.nullable(),
+}).strict()).max(32));
+
+/** PR entries delivered together in one wake. */
+export type PullRequestWake = z.infer<ReturnType<typeof pullRequestWakeSchema>>;
+/** Validate bounded PR wake evidence without exposing schema internals to the wire registry. */
+export const PullRequestWakeSchema: () => z.ZodType<PullRequestWake> = pullRequestWakeSchema;
 
 /** Canonical provenance for a user-side message sent by a parent agent. */
 export const ParentAgentMessageProvenanceSchema = lazySchema(() => z.object({
@@ -50,7 +67,7 @@ export interface DelegatedTaskNotice {
 export interface SystemNoticeMetadata {
   /**
    * `provider-turn` marks the opening line of a turn the provider started without a prompt.
-   * `delegated-task` marks a user-role message that the server wrote to wake a Coordinator, so it renders as from the Delegated thread.
+   * `delegated-task` marks a server wake for delegated tasks, PR changes, or both.
    */
   kind: "diagnostic" | "warning" | "security" | "configuration" | "deprecation" | "model-rerouted" | "authentication-recovered" | "provider-turn" | "turn-reverted" | "turn-revert-undone" | "turn-revert-interrupted" | "delegated-task";
   revertId?: string;
@@ -159,6 +176,8 @@ export const MessageSchema = lazySchema(() =>
     systemNotice: SystemNoticeMetadataSchema().nullable().optional(),
     /** Set on the system message that marks a provider switch in the timeline. */
     providerSwitch: ProviderSwitchMarkerSchema().nullable().optional(),
+    /** PR evidence shown instead of the hidden server wake prompt. */
+    pullRequestWake: PullRequestWakeSchema().nullable().optional(),
     /** Set on the system message that shows an HTML visual in the timeline. */
     visual: HtmlVisualSchema().nullable().optional(),
     /** Where `visual` shows while its turn runs. Live only: never saved, so a reloaded visual has none. */
@@ -199,7 +218,7 @@ export const ThreadProviderSwitchedEventSchema: () => z.ZodType<ThreadProviderSw
 export const SessionNoticesSchema = lazySchema<z.ZodType<Message[]>>(() => z.array(MessageSchema()).max(20));
 
 /** Paginated message list with cursor metadata. */
-export const PaginatedMessagesSchema = lazySchema(() =>
+const paginatedMessagesSchema = lazySchema(() =>
   z.object({
     messages: z.array(MessageSchema()),
     hasMore: z.boolean(),
@@ -214,4 +233,6 @@ export const PaginatedMessagesSchema = lazySchema(() =>
   }),
 );
 /** Paginated message response from the server. */
-export type PaginatedMessages = z.infer<ReturnType<typeof PaginatedMessagesSchema>>;
+export type PaginatedMessages = z.infer<ReturnType<typeof paginatedMessagesSchema>>;
+/** Validate transcript pages without expanding every message field in the method registry. */
+export const PaginatedMessagesSchema: () => z.ZodType<PaginatedMessages> = paginatedMessagesSchema;

@@ -1,6 +1,6 @@
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import "reflect-metadata";
-import { observeThreadPullRequests } from "../../links/pull-request-link-funnel.js";
+import { followBranchPullRequests } from "../../links/pull-request-link-funnel.js";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -274,7 +274,7 @@ describe("ReviewWorktreeService", () => {
       "feature/review",
     );
     await threadRepo.updateWorktreePath(thread.id, "C:/managed/review-42");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest()]);
+    followBranchPullRequests(db, thread.id, [createMockThreadPullRequest()]);
     const link = await reviewLinkRepo.insert({
       worktreeId: NodeCrypto.randomUUID(),
       provider: "github",

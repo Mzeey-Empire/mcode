@@ -18,7 +18,7 @@ import type { StoredAttachment } from "@mcode/contracts/models/attachment";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import { HtmlVisualSchema } from "@mcode/contracts/models/html-visual";
 import { PreviewAnnotationBundleSchema } from "@mcode/contracts/models/browser-preview";
-import { ProviderSwitchMarkerSchema, LegacyMessageProvenanceSchema, ParentAgentMessageProvenanceSchema, SystemNoticeMetadataSchema } from "@mcode/contracts/models/message";
+import { ProviderSwitchMarkerSchema, LegacyMessageProvenanceSchema, ParentAgentMessageProvenanceSchema, SystemNoticeMetadataSchema, PullRequestWakeSchema, type PullRequestWake } from "@mcode/contracts/models/message";
 import { SelectedTextCommentsSchema } from "@mcode/contracts/models/selected-text-comment";
 import { THREAD_GET_TRANSCRIPT_MAX_BYTES } from "@mcode/contracts/thread-control";
 import { messages, threads, toolCallRecords, turnSteers } from "../../../../runtime/persistence/sqlite/schema.js";
@@ -27,6 +27,10 @@ import type { TurnFileEvidenceEvent } from "@mcode/contracts/models/turn-file-ev
 import { listTurnFileEvidence } from "../../turns/persistence/turn-file-evidence-store.js";
 
 type MessageRow = typeof messages.$inferSelect & { toolCallCount?: number };
+
+function parsePullRequestWake(text: string | null | undefined): PullRequestWake | null {
+  return text == null ? null : PullRequestWakeSchema().parse(parseJsonField(text));
+}
 
 type MessageOriginInput =
   | { type: "composer" }
@@ -132,6 +136,7 @@ function rowToMessage(row: MessageRow): Message {
     outcomeExecutionId: row.outcomeExecutionId ?? null,
     systemNotice: parseSystemNotice(row.systemNotice),
     providerSwitch: row.providerSwitch === null ? null : ProviderSwitchMarkerSchema().parse(parseJsonField(row.providerSwitch)),
+    pullRequestWake: parsePullRequestWake(row.pullRequestWake),
     visual: parseVisual(row.visual),
     is_internal: row.isInternal === 1,
     ...(row.parentAgentProvenance
@@ -208,6 +213,7 @@ export class MessageStore {
       isInternal: placeholder("isInternal"),
       selectedTextComments: placeholder("selectedTextComments"),
       systemNotice: placeholder("systemNotice"),
+      pullRequestWake: placeholder("pullRequestWake"),
     }).prepare();
   }
 
@@ -285,6 +291,7 @@ export class MessageStore {
     messageId?: string,
     selectedTextComments?: SelectedTextComment[],
     systemNotice?: SystemNoticeMetadata,
+    pullRequestWake?: PullRequestWake,
   ): Message {
     const id = messageId ?? NodeCrypto.randomUUID();
     const now = new Date().toISOString();
@@ -293,6 +300,7 @@ export class MessageStore {
     const previewAnnotationsJson = serializePreviewAnnotations(previewAnnotations);
     const selectedTextCommentsJson = serializeSelectedTextComments(selectedTextComments);
     const systemNoticeJson = systemNotice ? JSON.stringify(SystemNoticeMetadataSchema().parse(systemNotice)) : null;
+    const wake = pullRequestWake ? PullRequestWakeSchema().parse(pullRequestWake) : null;
     const modelValue = model ?? null;
     const source = this.messageSource(origin);
 
@@ -316,9 +324,10 @@ export class MessageStore {
       isInternal: isInternal ? 1 : 0,
       selectedTextComments: selectedTextCommentsJson,
       systemNotice: systemNoticeJson,
+      pullRequestWake: wake === null ? null : JSON.stringify(wake),
     });
 
-    return this.createdMessage({
+    return { ...this.createdMessage({
       id,
       threadId,
       role,
@@ -334,7 +343,7 @@ export class MessageStore {
       model: modelValue,
       isInternal,
       systemNotice,
-    });
+    }), pullRequestWake: wake };
   }
 
   /** Create a switch marker without notice metadata so older builds can read it as plain text. */

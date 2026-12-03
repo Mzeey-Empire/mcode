@@ -1,6 +1,6 @@
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import "reflect-metadata";
-import { observeThreadPullRequests } from "../../../pull-requests/links/pull-request-link-funnel.js";
+import { followBranchPullRequests } from "../../../pull-requests/links/pull-request-link-funnel.js";
 import { describe, it, expect, beforeEach } from "vitest";
 
 import type { Database } from "bun:sqlite";
@@ -163,7 +163,7 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
 
   it("promotes a branchless checkout to a named branch, preserves base_branch, and clears stale PR metadata", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "release", true, "claude", undefined, "branchless", "release");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 12 })]);
+    followBranchPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 12 })]);
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "feat/new", "named", null, null);
 
@@ -201,7 +201,7 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
 
   it("does not clear PR metadata when checkout branch and state are unchanged", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "feat/same");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 34 })]);
+    followBranchPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 34 })]);
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "feat/same", "named", null, null);
 
@@ -213,7 +213,7 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
   it("reports a detached HEAD that moved to another commit and keeps the PR metadata", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "release", true, "claude", undefined, "branchless", "release");
     threadRepo.updateCheckoutFromHead(thread.id, "HEAD", "branchless", "release", "aaaaaaa");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 56 })]);
+    followBranchPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 56 })]);
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "HEAD", "branchless", "release", "bbbbbbb");
 
