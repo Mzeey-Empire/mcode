@@ -418,6 +418,76 @@ describe("pull request saved copies across a restart", () => {
       expect(checkNames()).toEqual(["build-for-new-head"]);
     });
 
+    /** Makes each Checks read wait for the test; `answers[n]` answers the n-th read started, in start order. */
+    function holdChecksReads(github: PullRequestTransport): ((result: PullRequestGetResult) => void)[] {
+      const answers: ((result: PullRequestGetResult) => void)[] = [];
+      const answerOther = vi.mocked(github.get).getMockImplementation();
+      if (!answerOther) throw new Error("The fake GitHub has no read");
+      vi.mocked(github.get).mockImplementation(async (request) => {
+        if (request.resource !== "checks") return answerOther(request);
+        return new Promise<PullRequestGetResult>((resolve) => {
+          answers.push(resolve);
+        });
+      });
+      return answers;
+    }
+
+    it("drops a first checks read that was running when the detail named a new head, and reads again", async () => {
+      await saveCopy(makeSavedCopy("viewer-a", { checks: null }));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      const checksAnswers = holdChecksReads(github);
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      // The copy has no checks, so the view's own first read is the one in flight when the detail lands.
+      void usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+      await vi.waitFor(() => expect(checksAnswers).toHaveLength(1));
+      expect(entry().lanes.checks.status).toBe("loading");
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
+      await vi.waitFor(() => expect(checksAnswers).toHaveLength(2));
+      checksAnswers[0]?.(checksNamed("build-for-old-head"));
+      await vi.waitFor(() => expect(github.cancel).toHaveBeenCalled());
+      expect(checkNames()).toEqual([]);
+      checksAnswers[1]?.(checksNamed("build-for-new-head"));
+
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("ready"));
+      expect(checkNames()).toEqual(["build-for-new-head"]);
+    });
+
+    it("drops a checks refresh that was running when the detail named a new head, and reads again", async () => {
+      await saveCopy(makeSavedCopy("viewer-a", { checks: null }));
+      const live = heldDetailRead();
+      const github = githubAnswering(() => live.pending);
+      const checksAnswers = holdChecksReads(github);
+      installPullRequestSavedCopySync();
+      openPullRequest(github);
+      await hydrateFromSavedCopy(IDENTITY_KEY, github);
+      void usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+      await vi.waitFor(() => expect(checksAnswers).toHaveLength(1));
+      checksAnswers[0]?.(checksNamed("build-for-old-head"));
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("ready"));
+      void usePullRequestDetailStore.getState().loadChecks(IDENTITY_KEY, { transport: github });
+      await vi.waitFor(() => expect(checksAnswers).toHaveLength(2));
+      expect(entry().lanes.checks.status).toBe("refreshing");
+
+      live.answer(detailAt("Live title", NEW_HEAD));
+      await vi.waitFor(() => expect(entry().detail?.head.oid).toBe(NEW_HEAD));
+      await vi.waitFor(() => expect(checksAnswers).toHaveLength(3));
+      // The old head's list stays on screen, marked as read again, while the dropped refresh answers late.
+      expect(checkNames()).toEqual(["build-for-old-head"]);
+      expect(entry().lanes.checks.status).toBe("refreshing");
+      checksAnswers[1]?.(checksNamed("late-build-for-old-head"));
+      await vi.waitFor(() => expect(github.cancel).toHaveBeenCalled());
+      expect(checkNames()).toEqual(["build-for-old-head"]);
+      checksAnswers[2]?.(checksNamed("build-for-new-head"));
+
+      await vi.waitFor(() => expect(entry().lanes.checks.status).toBe("ready"));
+      expect(checkNames()).toEqual(["build-for-new-head"]);
+    });
+
     it("drops a timeline read that was running when the saved detail was replaced on a new head", async () => {
       await saveCopy(
         makeSavedCopy("viewer-a", {
