@@ -17,7 +17,7 @@ import type { OverviewSubject } from "@/features/thread-overview/overview-subjec
 import { basename } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/transport";
-import { ChevronDown, GitBranch, GitFork } from "lucide-react";
+import { ChevronDown, GitBranch, GitFork, TriangleAlert } from "lucide-react";
 import { useRef, useState, type ComponentType, type ReactNode } from "react";
 
 interface NewThreadTarget {
@@ -38,13 +38,14 @@ interface TargetRowContentProps {
   children: ReactNode;
   /** Absent for a row that opens nothing. */
   open?: boolean;
+  problem?: string;
 }
 
-function TargetRowContent({ Icon, children, open }: TargetRowContentProps) {
+function TargetRowContent({ Icon, children, open, problem }: TargetRowContentProps) {
   return (<>
     <span className="flex min-w-0 items-center gap-2">
       <OverviewRowIcon>
-        <Icon />
+        <Icon className={problem ? "text-error" : undefined} />
       </OverviewRowIcon>
       <span className="text-fade">{children}</span>
     </span>
@@ -64,7 +65,8 @@ function WorkspaceRowLabel({ label, meta }: { label: string; meta: string | null
   </>);
 }
 
-function TargetLabelText({ label }: { label: TargetLabel }) {
+function TargetLabelText({ label, problem }: { label: TargetLabel; problem?: string }) {
+  if (problem) return <span className="text-error" aria-label={problem}>{label.prefix} {label.name}</span>;
   return (<>
     {label.prefix ? <span className="text-muted">{label.prefix} </span> : null}
     <span className="font-medium text-ink">{label.name}</span>
@@ -135,8 +137,10 @@ function WorkspaceRow({ target, readOnly }: { target: NewThreadTarget; readOnly:
 function BranchRow({ pick, workspaceId, testId, readOnly }: { pick: TargetPick; workspaceId: string; testId: string; readOnly: boolean }) {
   const [open, setOpen] = useState(false);
   const rowRef = useRef<HTMLButtonElement>(null);
-  const Icon = pick.list === "worktrees" ? GitFork : GitBranch;
-  if (readOnly) return <StaticTargetRow testId={testId} Icon={Icon}><TargetLabelText label={pick.label} /></StaticTargetRow>;
+  const problem = pick.pullRequest?.problem?.message;
+  const Icon = problem ? TriangleAlert : pick.list === "worktrees" ? GitFork : GitBranch;
+  const label = <TargetLabelText label={pick.label} problem={problem} />;
+  if (readOnly) return <StaticTargetRow testId={testId} Icon={Icon}>{label}</StaticTargetRow>;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -144,7 +148,7 @@ function BranchRow({ pick, workspaceId, testId, readOnly }: { pick: TargetPick; 
         render={rowButton({
           testId,
           open,
-          children: <TargetRowContent Icon={Icon} open={open}><TargetLabelText label={pick.label} /></TargetRowContent>,
+          children: <TargetRowContent Icon={Icon} open={open} problem={problem}>{label}</TargetRowContent>,
         })}
       />
       <OverviewSideMenu rowRef={rowRef} className={PICKER_PANEL_CLASS}>
