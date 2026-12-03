@@ -182,6 +182,17 @@ describe("PullRequestInbox", () => {
     expect(row).toHaveTextContent("feature-415 → #412");
     expect(screen.getByRole("option", { name: /Pull request 412,/ })).toHaveAttribute("aria-level", "1");
   });
+  it("names a stacked pull request's parent without indenting it under an unrelated row", () => {
+    const parent = summary(412);
+    const child = summary(415);
+    child.base = { ...parent.head };
+    child.baseIsDefault = false;
+    seedItems([parent, summary(500), child]);
+    render(<PullRequestInbox autoLoad={false} />);
+    const row = screen.getByRole("option", { name: /Pull request 415,/ });
+    expect(row).toHaveAttribute("aria-level", "1");
+    expect(row).toHaveTextContent("feature-415 → #412");
+  });
   beforeEach(() => {
     virtualizerSpies.measureElement.mockClear();
     usePullRequestStore.getState().reset();
