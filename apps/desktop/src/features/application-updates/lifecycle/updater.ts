@@ -116,6 +116,11 @@ export function createUpdaterLifecycle(
     applyChannelConfig(updater, updaterSettings.releaseLine);
   };
 
+  // electron-updater keeps its download cache per app name, which a dev build shares with the
+  // installed Mcode, so a dev build installing on quit could run whatever that cache holds.
+  const installsOnQuit = (updaterSettings: UpdaterSettings): boolean =>
+    application.isPackaged && updaterSettings.autoInstallOnQuit;
+
   const focusMainWindow = (): void => {
     const win = windows.getFocusedWindow() ?? windows.getAllWindows()[0];
     if (!win || win.isDestroyed()) return;
@@ -158,7 +163,7 @@ export function createUpdaterLifecycle(
         const updaterSettings = settings();
         applyUpdaterChannelFromSettings(updaterSettings);
         updater.autoDownload = updaterSettings.autoDownload;
-        updater.autoInstallOnAppQuit = updaterSettings.autoInstallOnQuit;
+        updater.autoInstallOnAppQuit = installsOnQuit(updaterSettings);
 
         status.publish({ state: "checking" });
         await updater.checkForUpdates();
@@ -241,7 +246,7 @@ export function createUpdaterLifecycle(
     const updaterSettings = settings();
     applyUpdaterChannelFromSettings(updaterSettings);
     updater.autoDownload = updaterSettings.autoDownload;
-    updater.autoInstallOnAppQuit = updaterSettings.autoInstallOnQuit;
+    updater.autoInstallOnAppQuit = installsOnQuit(updaterSettings);
 
     updater.on("checking-for-update", () => {
       status.publish({ state: "checking" });

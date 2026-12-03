@@ -19,7 +19,7 @@ vi.mock("electron", () => ({
   }),
 }));
 
-function createLifecycle() {
+function createLifecycle({ isPackaged = false }: { isPackaged?: boolean } = {}) {
   const listeners = new Map<string, (...args: unknown[]) => void>();
   const updater = {
     channel: "",
@@ -37,7 +37,7 @@ function createLifecycle() {
     removeAllListeners: vi.fn(() => listeners.clear()),
   };
   const application = {
-    isPackaged: false,
+    isPackaged,
     getVersion: vi.fn(() => "0.13.0"),
     on: vi.fn(),
     removeListener: vi.fn(),
@@ -95,6 +95,17 @@ function createLifecycle() {
 
 describe("updater lifecycle", () => {
   let current: ReturnType<typeof createLifecycle>;
+
+  it("installs on quit only from a packaged build", async () => {
+    current = createLifecycle({ isPackaged: true });
+    expect(current.updater.autoInstallOnAppQuit).toBe(true);
+    current.lifecycle.cleanup();
+
+    current = createLifecycle({ isPackaged: false });
+    expect(current.updater.autoInstallOnAppQuit).toBe(false);
+    await current.lifecycle.checkForUpdatesNow();
+    expect(current.updater.autoInstallOnAppQuit).toBe(false);
+  });
 
   afterEach(() => {
     current.lifecycle.cleanup();
