@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useDiffStore } from "@/stores/diffStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useUiStore } from "@/stores/uiStore";
 import { openLink, openLinkAt } from "../open-link";
 import type { LinkDestination } from "../link-destinations";
 
@@ -45,6 +46,7 @@ beforeEach(() => {
   openExternalUrl = vi.fn();
   window.desktopBridge = { openExternalUrl, preview: {} } as unknown as typeof window.desktopBridge;
   useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+  useUiStore.setState({ primarySurface: "chat" });
   useWorkspaceStore.setState({
     workspaces: [workspace],
     threads: [thread, otherThread],
@@ -188,6 +190,19 @@ describe("openLinkAt", () => {
     expect(useWorkspaceStore.getState().activeThreadId).toBe("t2");
     expect(panelOf("t2").activeTabId).toBe("pull-request:acme/app#12");
   });
+
+  it.each([["the open thread", "t1"], ["another thread", "t2"]])(
+    "leaves the Pull requests page to show %s's panel",
+    (_label, threadId) => {
+      useUiStore.getState().setPrimarySurface("pullRequests");
+
+      openLinkAt(PR_URL, "panel", threadId);
+
+      expect(useUiStore.getState().primarySurface).toBe("chat");
+      expect(useWorkspaceStore.getState().activeThreadId).toBe(threadId);
+      expect(panelOf(threadId).activeTabId).toBe("pull-request:acme/app#12");
+    },
+  );
 
   it("falls back to the system browser when the thread is unknown", () => {
     openLinkAt(PR_URL, "panel", "missing-thread");
