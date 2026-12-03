@@ -9,7 +9,6 @@ const PULL_REQUEST_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+
 
 const PULL_REQUEST_URL_IN_TEXT = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:[/?#]\S*)?/g;
 
-/** Sentence punctuation that follows a pasted address without being part of it. */
 const TRAILING_PUNCTUATION = /[.,;:!?)\]'"]+$/;
 
 /** A run of plain text, or a pull request address found inside it. */

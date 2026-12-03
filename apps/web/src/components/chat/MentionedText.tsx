@@ -57,7 +57,6 @@ function isVisibleMention(
     && text.slice(range.start, range.end) === rawMention;
 }
 
-/** Appends a run of text between mentions, drawing the pull request addresses in it as tokens when asked to. */
 function addPlainText(nodes: ReactNode[], run: string, pullRequestTokens: boolean, key: string): void {
   if (run === "") return;
   if (!pullRequestTokens) {

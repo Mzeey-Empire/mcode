@@ -328,15 +328,10 @@ function MarkdownLinkAnchor({
   );
 }
 
-/**
- * Whether the link is a bare pull request address: its text is the address itself, as an autolink or a link
- * whose text repeats it. A link with words of its own keeps them.
- */
 function isBarePullRequestLink(href: string | undefined, childText: string | null): href is string {
   return !!href && childText !== null && childText.trim() === href.trim() && pullRequestOfUrl(href) !== null;
 }
 
-/** A bare pull request address becomes a token; every other link keeps its own text and the click rule. */
 function MarkdownLink({ href, children, workspacePath, tone }: MarkdownLinkProps) {
   if (isBarePullRequestLink(href, getPlainTextChild(children))) return <PullRequestToken url={href.trim()} tone={tone} />;
   return <TextMarkdownLink href={href} workspacePath={workspacePath}>{children}</TextMarkdownLink>;
