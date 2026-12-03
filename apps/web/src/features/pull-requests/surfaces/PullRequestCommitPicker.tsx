@@ -8,7 +8,7 @@ import {
   matchPullRequestCommits,
   usePullRequestCommitsStore,
 } from "@/features/pull-requests/state/pullRequestCommitsStore";
-import { formatRelative } from "@/lib/format-relative";
+import { formatRelativeCompact } from "@/lib/format-relative";
 
 /** The commit picker's panel is wider than a plain picker so a subject keeps most of its words. */
 const COMMIT_PANEL_CLASS = "w-[min(92vw,38rem)] p-2";
@@ -45,7 +45,7 @@ function commitRow(commit: PullRequestCommit): PickerRow {
     key: commit.oid,
     prefix: commit.abbreviatedOid,
     name: commit.subject,
-    tag: formatRelative(commit.committedAt),
+    tag: formatRelativeCompact(commit.committedAt),
     group: "commits",
   };
 }
