@@ -77,7 +77,6 @@ export function PullRequestIdentityLead({ identity, title, state, url, ownReposi
   const isOwn = ownRepository !== null && repository.toLowerCase() === ownRepository;
   const { titleRef, repositoryRef, hidden } = useYieldingOwnRepository(isOwn, title !== null);
   const href = url ? safePullRequestHttpUrl(url) : null;
-  // The repository, number and title read as one link, so the whole name is the target and hover underlines only the name.
   const label = (
     <>
       {hidden ? null : (

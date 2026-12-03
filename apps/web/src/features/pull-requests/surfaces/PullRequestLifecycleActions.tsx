@@ -231,7 +231,6 @@ function MergeSubmenu({
   );
 }
 
-/** The state-changing entries: open and draft pull requests convert and close, a closed one reopens, a merged one has none. */
 function LifecycleRemoteActions({
   detail,
   reasons,

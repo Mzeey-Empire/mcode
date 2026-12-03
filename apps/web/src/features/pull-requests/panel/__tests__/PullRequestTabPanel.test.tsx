@@ -136,7 +136,6 @@ describe("PullRequestTabPanel", () => {
     expect(screen.queryByLabelText(/Head branch/)).not.toBeInTheDocument();
   });
 
-  /** Holds the screen's read of pull request `number` open until the test lets it land. */
   function holdScreenRead(number: number, held: PullRequestGetResult) {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

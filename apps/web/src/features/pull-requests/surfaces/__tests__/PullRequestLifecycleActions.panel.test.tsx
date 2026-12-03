@@ -156,7 +156,6 @@ describe("PullRequestLifecycleActions in the right panel", () => {
     expect(onOpenInPullRequests).toHaveBeenCalledOnce();
   });
 
-  /** Whether the shown detail was read again after a mutation, which is how the view picks up the new state. */
   function rereadsShownDetail(read: PullRequestTransport) {
     return vi.mocked(read.get).mock.calls.some(([request]) => request.resource === "detail");
   }

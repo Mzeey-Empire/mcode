@@ -53,7 +53,6 @@ function CheckStatusGlyph({ kind }: { kind: PullRequestChecksStatus["kind"] }) {
   return null;
 }
 
-/** The status button on the right of the tab row. It opens Summary's Checks section. */
 function CheckStatusButton({ status, onJump }: { status: PullRequestChecksStatus; onJump: () => void }) {
   if (status.kind === "none") return <span className="text-caption text-muted">{status.label}</span>;
   return (

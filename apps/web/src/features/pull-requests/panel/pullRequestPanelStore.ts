@@ -77,7 +77,6 @@ export const usePullRequestPanelStore = create<PullRequestPanelStoreState>((set,
 
   loadList: async (threadId) => {
     const refreshedAt = get().lists[threadId]?.refreshedAt ?? null;
-    // Rows that were read before stay on screen while the next read runs; only a first read shows Loading.
     set((state) => ({
       lists: { ...state.lists, [threadId]: { status: refreshedAt === null ? "loading" : "ready", refreshedAt } },
     }));
