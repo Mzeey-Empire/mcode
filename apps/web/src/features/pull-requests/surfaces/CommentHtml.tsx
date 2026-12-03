@@ -1,4 +1,6 @@
-import { createElement, memo, useState, type ReactNode } from "react";
+import { createElement, memo, useRef, useState, type ReactNode } from "react";
+import { Pause, Play } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/chat/ImageAttachmentLightbox";
 import type { CommentHtmlNode } from "../lib/sanitize-comment-html";
 
@@ -48,6 +50,7 @@ function renderImage(node: ElementNode, key: number, context: RenderContext): Re
 }
 
 function renderMedia(node: ElementNode, key: number, children: ReactNode): ReactNode {
+  if (node.tag === "audio") return <CommentAudio key={key} node={node}>{children}</CommentAudio>;
   const props = {
     key,
     controls: true,
@@ -56,6 +59,52 @@ function renderMedia(node: ElementNode, key: number, children: ReactNode): React
     ...(typeof node.attrs.src === "string" ? { src: node.attrs.src } : {}),
   };
   return createElement(node.tag, props, children);
+}
+
+function audioSource(node: ElementNode): string | undefined {
+  if (typeof node.attrs.src === "string") return node.attrs.src;
+  for (const child of node.children) {
+    if (child.kind === "element" && child.tag === "source" && typeof child.attrs.src === "string") return child.attrs.src;
+  }
+  return undefined;
+}
+
+function audioName(src: string | undefined): string {
+  return src ? new URL(src).pathname.split("/").at(-1) || "Audio attachment" : "Audio attachment";
+}
+
+function CommentAudio({ node, children }: { node: ElementNode; children: ReactNode }) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [position, setPosition] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const name = audioName(audioSource(node));
+  const seconds = Math.floor(duration);
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return <span className="my-2 flex min-w-0 items-center gap-2 rounded-lg bg-hover px-2 py-1.5">
+    <audio ref={audio} src={typeof node.attrs.src === "string" ? node.attrs.src : undefined} preload="metadata"
+      onLoadedMetadata={() => setDuration(Number.isFinite(audio.current?.duration) ? audio.current?.duration ?? 0 : 0)}
+      onTimeUpdate={() => setPosition(audio.current?.currentTime ?? 0)}
+      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+      onError={() => setFailed(true)}>{children}</audio>
+    <Button type="button" variant="ghost" size="icon-compact" aria-label={`${playing ? "Pause" : "Play"} ${name}`} disabled={failed}
+      onClick={() => {
+        if (!audio.current) return;
+        if (playing) audio.current.pause();
+        else void audio.current.play().catch(() => setFailed(true));
+      }}>
+      {playing ? <Pause aria-hidden className="size-3" /> : <Play aria-hidden className="size-3" />}
+    </Button>
+    <input type="range" aria-label={`Seek ${name}`} min={0} max={duration} step="any" value={position} disabled={duration === 0 || failed}
+      className="min-w-0 flex-1 accent-muted" onChange={(event) => {
+        if (audio.current) audio.current.currentTime = Number(event.target.value);
+        setPosition(Number(event.target.value));
+      }} />
+    <span className="shrink-0 font-mono text-caption text-muted">{duration > 0 ? time : "--:--"}</span>
+    <span className="text-fade min-w-0 font-mono text-caption text-muted">{name}</span>
+    {failed ? <span role="alert" className="text-caption text-error">Audio unavailable</span> : null}
+  </span>;
 }
 
 function renderChildren(nodes: readonly CommentHtmlNode[], context: RenderContext): ReactNode[] {
