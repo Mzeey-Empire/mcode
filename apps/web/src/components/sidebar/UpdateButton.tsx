@@ -232,7 +232,7 @@ function WhatsNewPill({ version, notes }: WhatsNewPillProps) {
       nightlyTooltip={`Updated to ${version}`}
       onOpenChange={(open) => (open ? recordSeen(version) : acknowledge())}
     >
-      <Button variant="ghost" aria-label={`Updated to ${updateVersionLabel(version)}`} className={cn(GHOST_TEXT_CLASS, "aria-expanded:bg-selected")}>
+      <Button variant="ghost" aria-label={`Updated to ${updateVersionLabel(version)}`} className={cn(GHOST_TEXT_CLASS, "justify-normal border-0 whitespace-normal select-auto aria-expanded:bg-selected")}>
         <Check aria-hidden />
         <span className="flex gap-1.5 text-fade">
           <span>Updated to</span>
@@ -244,7 +244,7 @@ function WhatsNewPill({ version, notes }: WhatsNewPillProps) {
 }
 
 function VersionText({ children }: { children: string }) {
-  return <span className="font-mono text-caption font-normal text-muted">{children}</span>;
+  return <span className="font-mono text-caption font-normal text-muted [font-variant-ligatures:none]">{children}</span>;
 }
 
 interface ReleaseNotesHoverProps {
@@ -304,10 +304,12 @@ function ReleaseNotesHover({ version, notes, nightlyTooltip, installed = false, 
         align={installed ? "center" : "end"}
         sideOffset={8}
         collisionPadding={8}
+        // The installed card must stay above its pill like the prototype; a short window scrolls its list instead of flipping.
+        collisionAvoidance={installed ? { side: "none", align: "shift" } : undefined}
         initialFocus={false}
         data-testid="release-notes-card"
-        aria-label={installed ? `What's new in ${updateVersionLabel(version)}` : undefined}
-        className="flex max-h-(--available-height) w-[340px] max-w-(--available-width) flex-col gap-3 rounded-dialog p-4"
+        aria-label={installed ? `What’s new in ${updateVersionLabel(version)}` : undefined}
+        className="flex max-h-(--available-height) w-[340px] text-base max-w-(--available-width) flex-col gap-3 rounded-dialog p-4"
       >
         <ReleaseNotesCard version={version} notes={notes} titled={installed} maxItems={installed ? MAX_WHATS_NEW_ITEMS : undefined} />
       </PopoverContent>

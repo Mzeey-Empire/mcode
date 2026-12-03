@@ -1,5 +1,4 @@
 import { useId, useMemo } from "react";
-import { Button } from "@/components/ui/button";
 import { MAX_RELEASE_NOTE_ITEMS, parseReleaseNotes } from "@/features/updates/release-notes";
 import { releaseNotesUrl, updateVersionLabel } from "@/features/updates/update-button-state";
 
@@ -29,17 +28,16 @@ export function ReleaseNotesCard({ version, notes, titled = false, maxItems = MA
       <div className="scroll-fade-y -mx-4 -my-1 flex flex-1 flex-col gap-5 px-4 py-1">
         <section aria-labelledby={headingId} className="flex flex-col gap-3">
           <h3 id={headingId} className="text-base leading-[22px] font-semibold text-ink">
-            What&apos;s new
-            {titled ? <> in <span className="font-mono">{updateVersionLabel(version)}</span></> : null}
+            {titled ? <>What’s new in <span className="font-mono [font-variant-ligatures:none]">{updateVersionLabel(version)}</span></> : "What's new"}
           </h3>
           {parsed.items.length > 0 ? (
             <ul className="flex flex-col gap-2">
               {parsed.items.map((item, index) => (
-                <li key={`${index}-${item}`} className="flex gap-2.5 text-body-small text-ink">
-                  <span aria-hidden className="flex h-5 w-1 shrink-0 items-center">
-                    <span className="size-1 rounded-full bg-muted" />
-                  </span>
-                  <span className="min-w-0">{item}</span>
+                <li
+                  key={`${index}-${item}`}
+                  className="flex gap-2.5 text-body-small text-ink before:mt-2 before:size-1 before:shrink-0 before:rounded-full before:bg-muted before:content-['']"
+                >
+                  {item}
                 </li>
               ))}
             </ul>
@@ -48,13 +46,22 @@ export function ReleaseNotesCard({ version, notes, titled = false, maxItems = MA
           ) : null}
         </section>
       </div>
-      <Button
-        variant="link"
-        className="h-auto shrink-0 self-start px-0 text-body-small font-medium"
-        onClick={() => void window.desktopBridge?.openExternalUrl(releaseNotesUrl(version))}
-      >
-        Full release notes
-      </Button>
+      <div className="shrink-0">
+        <a
+          href={releaseNotesUrl(version)}
+          target="_blank"
+          rel="noreferrer"
+          className="text-left text-body-small font-medium text-link underline underline-offset-4 hover:text-focus focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus active:text-ink"
+          onClick={(event) => {
+            // The desktop shell opens the release in the system browser; without it the anchor's own target does.
+            if (!window.desktopBridge) return;
+            event.preventDefault();
+            void window.desktopBridge.openExternalUrl(releaseNotesUrl(version));
+          }}
+        >
+          Full release notes
+        </a>
+      </div>
     </>
   );
 }

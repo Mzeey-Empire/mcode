@@ -333,7 +333,7 @@ describe("ReleaseNotesCard", () => {
     await userEvent.tab();
     await screen.findByTestId("release-notes-card");
     await userEvent.tab();
-    expect(screen.getByRole("button", { name: "Full release notes" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: "Full release notes" })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: /Download/ })).toHaveFocus());
     await waitFor(() => expect(screen.queryByTestId("release-notes-card")).toBeNull());
@@ -342,9 +342,10 @@ describe("ReleaseNotesCard", () => {
   it("renders script and markdown links as inert text", async () => {
     const notes = '<ul><li>Fix<script>window.pwned = true</script></li></ul>\n- See [docs](javascript:alert(1))';
     const { container } = render(<ReleaseNotesCard version="0.10.0" notes={notes} />);
-    expect(container.querySelector("script, a, img")).toBeNull();
+    expect(container.querySelector("script, img, ul a, li a")).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.getByRole("listitem")).toHaveTextContent("Fix");
-    await userEvent.click(screen.getByRole("button", { name: "Full release notes" }));
+    await userEvent.click(screen.getByRole("link", { name: "Full release notes" }));
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/mzeey-empire/mcode/releases/tag/v0.10.0");
   });
 });
@@ -367,10 +368,10 @@ describe("Updated to pill", () => {
     await userEvent.hover(await pill());
     expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
     const card = await screen.findByTestId("release-notes-card");
-    expect(within(card).getByRole("heading")).toHaveTextContent("What's new in v0.14.0");
+    expect(within(card).getByRole("heading")).toHaveTextContent("What’s new in v0.14.0");
     expect(within(card).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Archived threads live under Archived", "Fixed a crash"]);
     expect(container.ownerDocument.querySelector("script, b")).toBeNull();
-    await userEvent.click(within(card).getByRole("button", { name: "Full release notes" }));
+    await userEvent.click(within(card).getByRole("link", { name: "Full release notes" }));
     expect(openExternalUrl).toHaveBeenCalledWith(releaseNotesUrl("0.14.0"));
     expect(localStorage.getItem(SEEN_KEY)).toBe("0.14.0");
     expect(screen.getByRole("button", { name: "Updated to v0.14.0" })).toBeInTheDocument();
@@ -385,7 +386,7 @@ describe("Updated to pill", () => {
     render(<UpdateButton />);
     await pill();
     await userEvent.tab();
-    expect(await screen.findByTestId("release-notes-card")).toHaveTextContent("What's new in v0.14.0");
+    expect(await screen.findByTestId("release-notes-card")).toHaveTextContent("What’s new in v0.14.0");
     expect(localStorage.getItem(SEEN_KEY)).toBe("0.14.0");
   });
 
@@ -395,7 +396,7 @@ describe("Updated to pill", () => {
     await userEvent.hover(await pill());
     const card = await screen.findByTestId("release-notes-card");
     expect(within(card).queryByRole("listitem")).toBeNull();
-    expect(within(card).getByRole("button", { name: "Full release notes" })).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: "Full release notes" })).toBeInTheDocument();
   });
 
   it("shows none on a fresh install and records its version", async () => {
