@@ -15,6 +15,7 @@ import {
   type PullRequestTimelineRepository,
   type ShowTimelineThreadInCode,
   TimelineRowView,
+  type TimelineRowContext,
 } from "./PullRequestTimelineRows";
 
 const VIRTUALIZATION_THRESHOLD = 30;
@@ -50,6 +51,7 @@ export interface PullRequestTimelineProps {
   repository?: PullRequestTimelineRepository;
   /** Opens a line comment's thread in Code. Without it a line comment's file is plain text. */
   onShowInCode?: ShowTimelineThreadInCode;
+  onReply?: TimelineRowContext["onReply"];
   hasMoreOlder?: boolean;
   hasMoreNewer?: boolean;
   boundedData?: PullRequestBoundedDataMarker | null;
@@ -193,6 +195,7 @@ function TimelineList({
   initialFailed,
   repository,
   onShowInCode,
+  onReply,
 }: {
   rows: readonly PullRequestTimelineRow[];
   virtualized: boolean;
@@ -201,6 +204,7 @@ function TimelineList({
   initialFailed: boolean;
   repository: PullRequestTimelineRepository | undefined;
   onShowInCode: ShowTimelineThreadInCode | undefined;
+  onReply: TimelineRowContext["onReply"];
 }) {
   const { isExpanded, toggle } = useTimelineExpansion();
   if (rows.length === 0) {
@@ -227,6 +231,7 @@ function TimelineList({
             onToggle={toggle}
             repository={repository}
             onShowInCode={onShowInCode}
+            onReply={onReply}
           />
         ))}
       </ol>
@@ -254,6 +259,7 @@ function TimelineList({
             onToggle={toggle}
             repository={repository}
             onShowInCode={onShowInCode}
+            onReply={onReply}
             className="absolute left-0 top-0 w-full"
             style={{ transform: `translateY(${virtualItem.start}px)` }}
             measureRef={(element) => {
@@ -472,6 +478,7 @@ function PullRequestTimelineComponent({
   items,
   repository,
   onShowInCode,
+  onReply,
   hasMoreOlder = false,
   hasMoreNewer = false,
   boundedData = null,
@@ -520,6 +527,7 @@ function PullRequestTimelineComponent({
           initialFailed={initialFailed}
           repository={repository}
           onShowInCode={onShowInCode}
+          onReply={onReply}
         />
       </ScrollArea>
 

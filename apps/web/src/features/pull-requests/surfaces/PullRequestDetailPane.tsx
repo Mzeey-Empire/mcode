@@ -59,6 +59,7 @@ import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
 import { usePullRequestSendToAgent, type SendCommentToAgent } from "./usePullRequestSendToAgent";
 import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
+import { useStartReply } from "./PullRequestSummary";
 import {
   PullRequestForkDialog,
   type PullRequestForkMode,
@@ -294,6 +295,9 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
   onShowInCode,
   scrollToEnd,
 }: PullRequestTimelinePanelProps) {
+  const startReply = useStartReply(identityKey, detail.identity);
+  const replyToTimelineComment = useCallback((item: Extract<import("@mcode/contracts/pull-requests").PullRequestTimelineItem, { kind: "issue_comment" }>) => startReply({ author: item.actor }), [startReply]);
+  const canReply = usePullRequestStore((state) => state.capabilities?.comment?.allowed === true);
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestTimelineResources(identityKey)),
   );
@@ -338,6 +342,7 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
       )}
       <PullRequestTimeline
         items={resources.items}
+        onReply={canReply && pullRequestMutationExpected(detail) !== null ? replyToTimelineComment : undefined}
         repository={{ owner: detail.identity.owner, name: detail.identity.repository }}
         onShowInCode={onShowInCode}
         scrollToEnd={scrollToEnd}
@@ -416,18 +421,18 @@ function refreshSucceeded(
 
 function PullRequestReviewAction({
   activeTab,
+  compact,
   unavailableReason,
   draftCount,
   onOpen,
 }: {
   activeTab: PullRequestDetailTab;
-  compact,
+  compact: boolean;
   unavailableReason: string | null;
   draftCount: number;
   onOpen: () => void;
 }): ReactNode {
   if (activeTab !== "code") return null;
-  compact: boolean;
 
   return (
     <>
@@ -441,12 +446,12 @@ function PullRequestReviewAction({
         type="button"
         variant="outline"
         size="compact"
+        aria-label="Submit review"
         className="shrink-0 border-border/60 bg-background/50 text-ink shadow-none hover:bg-hover/40"
         aria-describedby={
           unavailableReason ? "pull-request-review-unavailable" : undefined
         }
         disabled={Boolean(unavailableReason)}
-        aria-label="Submit review"
         onClick={onOpen}
       >
         {compact ? <MessageSquare aria-hidden className="size-3.5" /> : "Submit review"}
@@ -1239,12 +1244,12 @@ function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
         reviewAction={
           <PullRequestReviewAction
             activeTab={activeTab}
+            compact={props.isNarrow}
             unavailableReason={reviewUnavailableReason}
             draftCount={activeDraftCount}
             onOpen={() => setSubmitReviewOpen(true)}
           />
         }
-            compact={props.isNarrow}
         placement={props.placement ?? "screen"}
         ownRepository={props.ownRepository ?? null}
         threadId={props.threadId ?? null}
