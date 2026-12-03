@@ -50,26 +50,31 @@ function remark(entry: z.infer<typeof remarkSchema>, bucket: "reviews" | "commen
 async function readRemarks(root: string, pullPath: string, number: number, api: ApiRead, previous?: RemarkMarks) {
   const remarks: WatchObservation["remarks"] = [];
   const remarkMarks: RemarkMarks = previous ? structuredClone(previous)
-    : { reviews: 0, comments: { highestId: 0, updatedAt: null }, issueComments: { highestId: 0, updatedAt: null } };
+    : { reviews: [], comments: { highestId: 0, updatedAt: null }, issueComments: { highestId: 0, updatedAt: null } };
   remarkMarks.reviews = await readReviews(`${pullPath}/reviews`, api, remarkMarks.reviews, remarks);
   await readComments(`${pullPath}/comments`, "comments", api, remarkMarks.comments, remarks, previous !== undefined);
   await readComments(`${root}/issues/${number}/comments`, "issue-comments", api, remarkMarks.issueComments, remarks, previous !== undefined);
   return { remarks, remarkMarks };
 }
 
-async function readReviews(path: string, api: ApiRead, seen: number, remarks: WatchObservation["remarks"]) {
-  for (let page = Math.floor(seen / 100) + 1; ; page++) {
+async function readReviews(path: string, api: ApiRead, previous: number[] | null, remarks: WatchObservation["remarks"]) {
+  // A legacy count cannot identify submitted reviews; establish its first complete poll silently.
+  const seen = new Set(previous);
+  for (let page = 1; ; page++) {
     const entries = remarksPageSchema.parse(await api(`${path}?per_page=100&page=${page}`));
-    for (const [index, entry] of entries.entries()) {
-      if ((page - 1) * 100 + index >= seen && entry.state !== "PENDING") remarks.push(remark(entry, "reviews"));
+    for (const entry of entries) {
+      if (entry.state === "PENDING") continue;
+      if (previous !== null && !seen.has(entry.id)) remarks.push(remark(entry, "reviews"));
+      seen.add(entry.id);
     }
-    if (entries.length < 100) return (page - 1) * 100 + entries.length;
+    if (entries.length < 100) return [...seen].sort((a, b) => a - b);
   }
 }
 
 async function readComments(path: string, bucket: "comments" | "issue-comments", api: ApiRead,
   mark: RemarkMarks["comments"], remarks: WatchObservation["remarks"], incremental: boolean) {
-  const since = mark.updatedAt ? `&since=${encodeURIComponent(mark.updatedAt)}` : "";
+  // GitHub's exclusive, second-precision cursor needs an overlap for same-second comments.
+  const since = mark.updatedAt ? `&since=${encodeURIComponent(new Date(Date.parse(mark.updatedAt) - 1_000).toISOString())}` : "";
   const highestId = mark.highestId;
   for (let page = 1; ; page++) {
     const entries = remarksPageSchema.parse(await api(`${path}?per_page=100${since}&page=${page}`));

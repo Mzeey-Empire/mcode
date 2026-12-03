@@ -10,6 +10,58 @@ describe("incremental remarks", () => {
   const checks = async () => ({ repository: { pullRequest: { headRefOid: "head", commits: { nodes: [] } } } });
   const comment = (id: number, author = "them") => ({ id, user: { login: author }, html_url: `https://github.com/o/r/pull/42#${id}`, updated_at: "2026-12-02T10:00:00Z" });
 
+  it.each(["/pulls/42/comments", "/issues/42/comments"])("finds a second comment in the same second in %s", async (bucket) => {
+    let entries = [comment(10)];
+    const api = async (path: string) => {
+      if (!path.includes("?")) return pull;
+      if (!path.includes(bucket)) return [];
+      const since = new URL(`https://api.github.com/${path}`).searchParams.get("since");
+      return entries.filter((entry) => !since || Date.parse(entry.updated_at) > Date.parse(since));
+    };
+    const first = await readGithubWatchObservation(input, api, checks);
+    entries = [comment(10), comment(11)];
+    const next = await readGithubWatchObservation({ ...input, marks: first.remarkMarks }, api, checks);
+    expect(next.remarks.map((entry) => entry.id)).toEqual([`${bucket.includes("issues") ? "issue-comments" : "comments"}:11`]);
+  });
+
+  it.each(["deleted pending", "late submission"])("finds submitted reviews once after %s", async (scenario) => {
+    let entries = [{ ...comment(10), state: "PENDING" }, { ...comment(20), state: "APPROVED" }];
+    const api = async (path: string) => !path.includes("?") ? pull : path.includes("/reviews?") ? entries : [];
+    const first = await readGithubWatchObservation(input, api, checks);
+    entries = scenario === "deleted pending"
+      ? [{ ...comment(20), state: "APPROVED" }, { ...comment(30), state: "APPROVED" }]
+      : [{ ...comment(10), state: "APPROVED" }, { ...comment(20), state: "APPROVED" }];
+    const next = await readGithubWatchObservation({ ...input, marks: first.remarkMarks }, api, checks);
+    const baseline = initialWatchBaseline("g", first, 0);
+    expect(advanceWatch({ instance: "w", number: 42, repository: "o/r", until: "merged" }, baseline, next, 1).notices)
+      .toMatchObject([{ changeKind: "review", url: `https://github.com/o/r/pull/42#${scenario === "deleted pending" ? 30 : 10}` }]);
+    const quiet = await readGithubWatchObservation({ ...input, marks: next.remarkMarks }, api, checks);
+    expect(quiet.remarks).toEqual([]);
+  });
+
+  it.each(["count", "legacy ids", "legacy without ids"])("upgrades %s without replaying old reviews", async (legacy) => {
+    const api = async (path: string) => !path.includes("?") ? pull : path.includes("/reviews?") ? [{ ...comment(10), state: "APPROVED" }] : [];
+    const first = await readGithubWatchObservation(input, api, checks);
+    const baseline = initialWatchBaseline("g", first, 0);
+    const previous = watchBaselineSchema.parse({ ...baseline, observation: { ...first,
+      remarks: legacy === "legacy without ids" ? [{ id: "old-review", kind: "review", author: "them", url: "https://github.com/o/r/pull/42#10" }] : first.remarks,
+      remarkMarks: legacy === "count" ? { ...first.remarkMarks, reviews: 1 } : undefined } });
+    const next = await readGithubWatchObservation({ ...input, marks: previous.observation.remarkMarks }, api, checks);
+    expect(next.remarks).toEqual([]);
+    expect(next.remarkMarks?.reviews).toEqual([10]);
+  });
+
+  it("keeps review marks unchanged when a later reviews page fails", async () => {
+    const first = await readGithubWatchObservation(input, async (path) => !path.includes("?") ? pull : [], checks);
+    const marks = structuredClone(first.remarkMarks);
+    await expect(readGithubWatchObservation({ ...input, marks: first.remarkMarks }, async (path) => {
+      if (!path.includes("?")) return pull;
+      if (path.endsWith("page=2")) throw new Error("failed page");
+      return Array.from({ length: 100 }, (_, i) => ({ ...comment(i + 1), state: "APPROVED" }));
+    }, checks)).rejects.toThrow();
+    expect(first.remarkMarks).toEqual(marks);
+  });
+
   it.each([0, 250])("uses five calls for a quiet poll after %i old comments", async (count) => {
     let calls = 0;
     const api = async (path: string) => {

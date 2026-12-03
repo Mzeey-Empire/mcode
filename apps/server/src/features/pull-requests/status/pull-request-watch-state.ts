@@ -5,7 +5,8 @@ import type { PullRequestWatchEndReason } from "@mcode/contracts/models/thread-p
 const commentMarkSchema = z.object({ highestId: z.number().int().nonnegative(), updatedAt: z.string().nullable() });
 /** Cursors advance only after all observation pages succeed. */
 export const remarkMarksSchema = z.object({
-  reviews: z.number().int().nonnegative(), comments: commentMarkSchema, issueComments: commentMarkSchema,
+  reviews: z.union([z.array(z.number().int()).nullable(), z.number().int().nonnegative().transform(() => null)]),
+  comments: commentMarkSchema, issueComments: commentMarkSchema,
 });
 /** Incremental remark cursors retained across restarts. */
 export type RemarkMarks = z.infer<typeof remarkMarksSchema>;
@@ -24,19 +25,23 @@ export const watchObservationSchema = z.object({
 export type WatchObservation = z.infer<typeof watchObservationSchema>;
 /** Restart-safe progress and stop counters for one watch instance. */
 const baselineObservationSchema = watchObservationSchema.transform(({ remarks, ...observation }) => ({
-  ...observation, remarkMarks: observation.remarkMarks ?? legacyMarks(remarks),
+  ...observation, remarkMarks: observation.remarkMarks
+    ? { ...observation.remarkMarks, reviews: observation.remarkMarks.reviews ?? legacyMarks(remarks).reviews }
+    : legacyMarks(remarks),
 }));
 
 function legacyMarks(remarks: WatchObservation["remarks"]): RemarkMarks {
-  const marks: RemarkMarks = { reviews: 0, comments: { highestId: 0, updatedAt: null }, issueComments: { highestId: 0, updatedAt: null } };
+  const marks: RemarkMarks = { reviews: null, comments: { highestId: 0, updatedAt: null }, issueComments: { highestId: 0, updatedAt: null } };
+  const reviewIds = new Set<number>();
   for (const remark of remarks) {
     const [bucket, id] = remark.id.split(":");
-    if (bucket === "reviews") marks.reviews++;
+    if (bucket === "reviews" && id && Number.isSafeInteger(Number(id))) reviewIds.add(Number(id));
     if (bucket === "comments" || bucket === "issue-comments") {
       const mark = bucket === "comments" ? marks.comments : marks.issueComments;
       mark.highestId = Math.max(mark.highestId, Number(id) || 0);
     }
   }
+  if (reviewIds.size > 0) marks.reviews = [...reviewIds].sort((a, b) => a - b);
   return marks;
 }
 
