@@ -118,12 +118,15 @@ function useInlineRename() {
 function useThreadClicks(rename: ReturnType<typeof useInlineRename>) {
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace);
   const setActiveThread = useWorkspaceStore((s) => s.setActiveThread);
+  const setPrimarySurface = useUiStore((s) => s.setPrimarySurface);
   const lastClickTimeRef = useRef<Map<string, number>>(new Map());
   const { inlineEditRef, start } = rename;
   const select = useCallback((workspaceId: string, threadId: string) => {
     setActiveWorkspace(workspaceId);
+    // A picked thread must be visible, so leave Pull requests for the chat.
+    setPrimarySurface("chat");
     setActiveThread(threadId);
-  }, [setActiveWorkspace, setActiveThread]);
+  }, [setActiveWorkspace, setActiveThread, setPrimarySurface]);
   const click = useCallback((workspaceId: string, threadId: string) => {
     // If already editing this thread, clicks are absorbed to avoid conflicting with the input.
     if (inlineEditRef.current?.threadId === threadId) return;

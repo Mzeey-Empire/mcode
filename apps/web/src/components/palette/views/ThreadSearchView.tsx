@@ -12,6 +12,7 @@ import { ThreadStatusLane } from "@/features/thread-attention/ThreadStatusLane";
 import { threadRowLook, useThreadRowState } from "@/features/thread-attention/thread-row-presentation";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
 import { useRecentThreadsStore } from "@/stores/recentThreadsStore";
+import { useUiStore } from "@/stores/uiStore";
 import {
   useSidebarSearchStore,
   type SortDirection,
@@ -236,6 +237,7 @@ export function ThreadSearchView() {
   const handleSelect = (thread: Thread | RecentThread) => {
     setSidebarScope(thread.user_completed_at === null ? "active" : "completed");
     setActiveWorkspace(thread.workspace_id);
+    useUiStore.getState().setPrimarySurface("chat");
     setActiveThread(thread.id);
     close();
   };

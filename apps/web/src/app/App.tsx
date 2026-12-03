@@ -753,6 +753,7 @@ export function App() {
           handler: () => {
             const threads = useWorkspaceStore.getState().threads;
             if (threads[i]) {
+              useUiStore.getState().setPrimarySurface("chat");
               useWorkspaceStore.getState().setActiveThread(threads[i].id);
             }
           },
