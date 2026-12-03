@@ -13,6 +13,8 @@
  * Two differences are known and reported apart from the failures: the prototype's failed sentence has the clause
  * "No fix is out yet." that arrives with the update check (#2781), and a glyph the prototype draws with a CSS mask
  * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
+ * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
+ * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
  * A closed Details panel is compared without its opacity: the prototype fades it only in play mode, which the
  * motion checks cover.
  *
@@ -60,6 +62,9 @@ const STATES = {
   "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Copy details"] },
 };
 const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
+const BACKUP_FILE_NAME = FAILED.failure.refusal.backupPath.split("\\").pop();
+/** The wrap the built card gives the backup's file name where the prototype has `white-space: nowrap`. */
+const KNOWN_FILE_NAME_WRAP = { display: "inline-block", "max-width": "100%", "white-space": "normal", "text-wrap-mode": "wrap", "overflow-wrap": "anywhere" };
 const VIEWPORTS = [
   { width: 1280, height: 560 },
   { width: 480, height: 520 },
@@ -464,6 +469,18 @@ function takeKnownSentenceDifference(node) {
   return [...taken, ...node.children.flatMap(takeKnownSentenceDifference)];
 }
 
+/** Gives the prototype's backup file name the built card's wrap, so the rest compares, and returns it to report apart. */
+function takeKnownFileNameWrap(node) {
+  if (node.text === BACKUP_FILE_NAME) {
+    Object.assign(node.style, KNOWN_FILE_NAME_WRAP);
+    // An inline block's box is its whole line and an inline's only its glyphs, so the boxes differ with the text in
+    // the same place; the parent's box still catches a change in layout.
+    node.rect = null;
+    return [node.text];
+  }
+  return node.children.flatMap(takeKnownFileNameWrap);
+}
+
 async function compareStateCard(browser, state, viewport, theme) {
   const label = state + " " + viewport.width + "w " + theme;
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
@@ -472,6 +489,7 @@ async function compareStateCard(browser, state, viewport, theme) {
   const protoCard = await proto.evaluate(readCard, ["body > main.desk", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const builtCard = await built.evaluate(readCard, ["#root > main", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const known = takeKnownSentenceDifference(protoCard.tree);
+  const wrapped = takeKnownFileNameWrap(protoCard.tree);
   const found = [];
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
@@ -481,6 +499,7 @@ async function compareStateCard(browser, state, viewport, theme) {
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
   for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
+  for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
   await stack(browser, await proto.screenshot({ fullPage: true }), await built.screenshot({ fullPage: true }), file, label);
   await context.close();

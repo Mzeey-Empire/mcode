@@ -17,7 +17,8 @@ const NO_DRAG = "[-webkit-app-region:no-drag]";
 
 /**
  * A path that wraps only after a separator, so a folder name stays whole unless it alone is wider than the line.
- * The file name after the last separator is kept whole.
+ * The file name moves to a line of its own whole, and breaks there only when it is still wider than the line, as a
+ * backup's name, with its timestamp and id, is in the 480 px launch window.
  */
 function PathWithBreaks({ path }: { readonly path: string }) {
   const folders = path.split(/(?<=[\\/])(?![\\/])/);
@@ -30,7 +31,7 @@ function PathWithBreaks({ path }: { readonly path: string }) {
           <wbr />
         </Fragment>
       ))}
-      <span className="whitespace-nowrap">{file}</span>
+      <span className="inline-block max-w-full wrap-anywhere">{file}</span>
     </>
   );
 }
