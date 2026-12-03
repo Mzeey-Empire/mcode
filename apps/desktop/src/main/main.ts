@@ -394,7 +394,6 @@ const serverRuntime = new ServerRuntime({
 });
 
 const previousLaunchVersion = readLaunchVersion(app.getPath("userData"));
-// Same resolution as the server's database path, so dev launches (MCODE_DB_PATH) are classified by their real database.
 const launchDatabaseExists = NodeFS.existsSync(process.env.MCODE_DB_PATH ?? NodePath.join(getMcodeDir(), "mcode.db"));
 
 // Spawning needs no ready app, so overlap Electron startup; connectWindow reports failures after ready.

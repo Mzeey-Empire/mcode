@@ -12,7 +12,6 @@ const STAGE_LABEL = {
   checking: "Checking",
 } as const;
 
-/** How full the bar is, from 0 to 1. A zero total (nothing to apply yet) reads as empty, not as a division by zero. */
 function fillFraction(done: number, total: number): number {
   return total > 0 ? Math.min(1, done / total) : 0;
 }
@@ -26,8 +25,7 @@ interface LaunchCardProps {
 }
 
 /**
- * Draws the launch state the desktop sends. It derives nothing itself: the stage, the count and the bar all come
- * straight from `state`.
+ * Draws the launch state the desktop sends: the stage label, the count and the bar.
  */
 export function LaunchCard({ state, leaving = false, ref }: LaunchCardProps) {
   const updating = state.kind === "updating";
@@ -37,10 +35,8 @@ export function LaunchCard({ state, leaving = false, ref }: LaunchCardProps) {
     <section
       ref={ref}
       aria-label="Mcode launch window"
-      // The whole card drags the window, since the window has no title bar.
       className={cn(
         "flex w-[48rem] max-w-full flex-col rounded-lg border border-border bg-panel p-5 text-ink shadow-dialog [-webkit-app-region:drag]",
-        // A window is always 480 wide, so below 520px the card is the window: no frame of its own.
         "max-[520px]:w-full max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:shadow-none",
         "transition-opacity duration-(--duration-fast) ease-(--ease-standard)",
         leaving

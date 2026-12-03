@@ -165,11 +165,7 @@ function pendingMigrations(db: Database, migrationsDir: string) {
     .filter((migration) => watermark < migration.folderMillis);
 }
 
-/**
- * How many migrations a plan will apply, read from the inspection before anything is written, so the backup can
- * report it. A repair may record later migrations as applied, so on that path the applying stage reports fewer.
- */
-function plannedMigrationCount(inspection: PresentInspection, plan: ExecutablePlan, catalogue: MigrationCatalogue): number {
+function migrationsPendingBeforeRepair(inspection: PresentInspection, plan: ExecutablePlan, catalogue: MigrationCatalogue): number {
   const baselineWhen = plan.kind === "migrate" && plan.baseline ? catalogue.entries[0]?.when ?? 0 : 0;
   const watermark = inspection.receipts.reduce((latest, receipt) => Math.max(latest, receipt.createdAt ?? 0), baselineWhen);
   return catalogue.entries.filter((entry) => watermark < entry.when).length;
@@ -243,7 +239,6 @@ function hasApplicationTables(inspection: PresentInspection): boolean {
   return inspection.schema.tables.size > 0;
 }
 
-/** The backup comes before any repair, so a repair that fails still leaves the way back. */
 function backUpBeforeMigrating(
   inspection: PresentInspection,
   plan: ExecutablePlan,
@@ -252,7 +247,7 @@ function backUpBeforeMigrating(
   opts: OpenDatabaseOptions | undefined,
 ): string | null {
   if (plan.kind !== "migrate" || !hasApplicationTables(inspection)) return null;
-  opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total: plannedMigrationCount(inspection, plan, catalogue) });
+  opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total: migrationsPendingBeforeRepair(inspection, plan, catalogue) });
   const backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
   opts?.launchTelemetry?.marks.push({ name: "migration backup created", at: Date.now() });
   return backupPath;

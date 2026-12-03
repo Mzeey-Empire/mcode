@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { LaunchCard, type LaunchCardState } from "./LaunchCard";
 
 interface Shown {
-  /** What the card draws. "ready" keeps the last content so the leave fade does not flash another state. */
   readonly card: LaunchCardState;
   readonly leaving: boolean;
 }
@@ -26,15 +25,14 @@ export function LaunchSurface() {
 
   useEffect(() => {
     if (!bridge) return;
-    // A push that lands before getState resolves is newer than the answer, so the answer must not overwrite it.
-    let pushed = false;
+    let snapshotSuperseded = false;
     let active = true;
     const unsubscribe = bridge.onState((next) => {
-      pushed = true;
+      snapshotSuperseded = true;
       setShown((previous) => show(previous, next));
     });
     void bridge.getState().then((next) => {
-      if (active && !pushed) setShown((previous) => show(previous, next));
+      if (active && !snapshotSuperseded) setShown((previous) => show(previous, next));
     });
     return () => {
       active = false;
@@ -54,7 +52,6 @@ export function LaunchSurface() {
   }, [bridge]);
 
   return (
-    // Above 520px (a browser tab, never the 480px window) the card sits centred on a desk, as in the prototype.
     <main className="flex min-h-screen items-center justify-center bg-(--neutral-200) text-body px-4 py-8 max-[520px]:items-start max-[520px]:p-0 dark:bg-(--neutral-700)">
       <LaunchCard ref={card} state={shown.card} leaving={shown.leaving} />
     </main>

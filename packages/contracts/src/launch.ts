@@ -14,7 +14,7 @@ const countsShape = () => ({
   total: z.number().int().nonnegative(),
 });
 
-/** What a starting server says about its database work. `total` counts the migrations this start applies. */
+/** What a starting server says about its database work. `total` counts the migrations still to apply; a history repair can lower it after the saving stage. */
 export const StartupWorkSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("no-work") }),

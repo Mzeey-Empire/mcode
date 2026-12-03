@@ -5,7 +5,6 @@ import { LaunchSurface } from "../LaunchSurface";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
 
-/** A launch bridge the test drives: `push` plays the desktop sending a state. */
 function createFakeBridge(initial: Promise<LaunchState>) {
   const listeners = new Set<(state: LaunchState) => void>();
   const reportContentSize = vi.fn<(height: number) => void>();

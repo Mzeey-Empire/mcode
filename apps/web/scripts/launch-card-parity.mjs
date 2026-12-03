@@ -26,7 +26,6 @@ import { ensurePlaywright } from "../../../.agents/skills/electorn-live-testing/
 const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../../", import.meta.url)));
 const PROTOTYPE = NodePath.join(REPO_ROOT, "docs/prototypes/database-upgrade-screen/launch-window.html");
 
-/** The prototype's states and the LaunchState the desktop would send for each. */
 const STATES = {
   running: { kind: "updating", stage: "applying", done: 12, total: 20 },
   saving: { kind: "updating", stage: "saving", done: 0, total: 20 },
@@ -37,7 +36,6 @@ const VIEWPORTS = [
 ];
 const THEMES = ["light", "dark"];
 
-/** Computed properties compared on every element. Sizes and positions come from the box, not from computed width. */
 const STYLE_PROPS = [
   "display", "position", "box-sizing", "flex-direction", "flex-wrap", "align-items", "justify-content", "row-gap", "column-gap",
   "overflow-x", "overflow-y", "text-align", "white-space", "text-wrap-mode", "text-wrap-style", "vertical-align",
@@ -52,7 +50,6 @@ const STYLE_PROPS = [
   "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
   "box-shadow", "opacity", "transform",
 ];
-/** The bar's fill moves by a full-width fill sliding under the track, so its own width and transform are not compared; the visible extent is. */
 const FILL_SKIPPED_PROPS = new Set(["transform"]);
 const RECT_TOLERANCE_PX = 0.5;
 
@@ -74,7 +71,6 @@ const { chromium } = scratchRequire("playwright");
 const prototypeUrl = (state, theme) => NodeURL.pathToFileURL(PROTOTYPE).href + "?state=" + state + "&theme=" + theme;
 const builtUrl = () => new URL("/launch.html", options.url).href;
 
-/** Runs in the page: reads the card's visible element tree and the page background it sits on. */
 function readCard([rootSelector, props, fillSkipped]) {
   const hidden = (cs) => cs.display === "none" || cs.visibility === "hidden";
   const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(" ");
@@ -128,14 +124,12 @@ function paintable(style) {
   return kept;
 }
 
-/** Differences in what the element is: its tag, role, accessible values and text. */
 function identityDifferences(proto, built, note) {
   for (const key of ["tag", "role", "aria", "text"]) {
     if (proto[key] !== built[key]) note(key, proto[key], built[key]);
   }
 }
 
-/** Differences in where the element sits and how big it is; a bar fill is compared by how much of its track it covers. */
 function boxDifferences(proto, built, note) {
   const isFill = proto.fill !== undefined;
   for (const key of ["x", "y", "w", "h"]) {
@@ -172,7 +166,6 @@ async function settled(page) {
   await page.evaluate(async () => {
     await document.fonts.ready;
     for (let i = 0; i < 3; i += 1) {
-      // A spinner never finishes, so only animations with an end are awaited.
       const finite = document.getAnimations().filter((a) => a.effect.getComputedTiming().iterations !== Infinity);
       await Promise.all(finite.map((a) => a.finished.catch(() => undefined)));
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -207,7 +200,6 @@ async function openBuilt(context, state, theme) {
 async function openPrototype(context, state, theme) {
   const page = await context.newPage();
   await page.goto(prototypeUrl(state, theme));
-  // The draft chrome sits under the card's page and is not part of the design; hiding it leaves the page the card is centred on.
   await page.addStyleTag({ content: ".chrome { display: none !important; }" });
   await settled(page);
   return page;
@@ -224,7 +216,6 @@ async function stack(browser, protoPng, builtPng, file, label) {
   await page.close();
 }
 
-/** The transition an element really has: "none" when no property transitions, whatever its duration says. */
 const effectiveTransition = (t) => (t.property === "none" ? "none" : t.property + " " + t.duration + " " + t.timing);
 
 async function readFillTransition(page, selector) {
@@ -261,7 +252,6 @@ async function motionChecks(browser) {
     expect(tag + " bar fill transition", effectiveTransition(protoFill), effectiveTransition(await readFillTransition(built, "[role=progressbar] > div")));
     await context.close();
 
-    // The card fades in over --duration-overlay (--duration-fast when motion is reduced) and out over --duration-fast.
     const fresh = await browser.newContext({ viewport: { width: 480, height: 240 }, reducedMotion, colorScheme: "light" });
     const page = await fresh.newPage();
     await page.addInitScript(() => {
@@ -289,7 +279,6 @@ async function motionChecks(browser) {
   return problems;
 }
 
-/** Opens the prototype and the built card in one state, width and theme, prints their differences, and saves the stacked screenshot. Returns the number of differences. */
 async function compareStateCard(browser, state, viewport, theme) {
   const label = state + " " + viewport.width + "w " + theme;
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });

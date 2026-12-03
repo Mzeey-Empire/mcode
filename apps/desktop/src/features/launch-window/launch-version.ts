@@ -7,7 +7,7 @@ export function classifyLaunch(input: { recordedVersion: string | null; currentV
   return input.recordedVersion === null && !input.databaseExists ? "fresh" : "updated";
 }
 
-/** Read the last successful version, treating an unreadable record as a first launch. */
+/** Read the last successful version; a missing or unreadable record reads as none. */
 export function readLaunchVersion(userData: string): string | null {
   try {
     const value: unknown = JSON.parse(NodeFS.readFileSync(NodePath.join(userData, "launch-version.json"), "utf8"));

@@ -56,8 +56,7 @@ const PRELOADER_SLOT = "<!-- mcode:preloader -->";
 
 /**
  * Puts the animated mark in index.html with its CSS inlined, so the preloader paints and moves
- * before any script or stylesheet loads, in dev and in the build. Only index.html gets it: launch.html is the
- * database update card's page and paints its own card.
+ * before any script or stylesheet loads, in dev and in the build.
  */
 function mcodePreloaderPlugin(): Plugin {
   return {
@@ -150,7 +149,6 @@ export default defineConfig({
     manifest: true,
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
-      // launch.html is the database update card's own page, so its window loads the card and not the app.
       input: {
         index: NodePath.resolve(__dirname, "index.html"),
         launch: NodePath.resolve(__dirname, "launch.html"),
