@@ -11,6 +11,11 @@ describe("launch failure facts", () => {
     expect(launchFailureClipboardText(failure)).toBe("UNIQUE constraint failed: t.a\nBackup: /data/mcode.db.bak-1");
   });
 
+  it("shows what ran out when the disk is full", () => {
+    const failure = { kind: "refused", refusal: { kind: "disk-full", databasePath: "/data/mcode.db", detail: "SQLITE_FULL: database or disk is full" } } as const;
+    expect(launchFailureFacts(failure)).toEqual({ error: "SQLITE_FULL: database or disk is full", backupPath: null });
+  });
+
   it("explains other refusals in full and copies no backup line when there is none", () => {
     const failure = { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/mcode.db" } } as const;
     expect(launchFailureFacts(failure).backupPath).toBeNull();
