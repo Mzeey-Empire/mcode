@@ -161,6 +161,9 @@ describe("Try again", () => {
     const { controls } = drawFailure(refused("database-busy"));
 
     expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("data-variant", "ink");
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ghost");
 
     await press("Try again");
 
@@ -178,14 +181,15 @@ describe("Try again", () => {
 
   it.each(
     (Object.keys(REFUSALS) as StartupRefusal["kind"][]).filter((kind) => kind !== "database-busy"),
-  )("is not offered for %s, which keeps Copy details as the primary button", (kind) => {
+  )("is not offered for %s, which keeps Quit as the primary button", (kind) => {
     drawFailure(refused(kind));
 
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy details" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ink");
   });
 
-  it("moves Copy details and Open data folder into Details", async () => {
+  it("keeps Copy details and Open data folder in Details", async () => {
     const { controls } = drawFailure(refused("database-busy"));
     expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open data folder" })).not.toBeInTheDocument();
