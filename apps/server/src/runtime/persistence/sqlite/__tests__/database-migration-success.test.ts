@@ -137,6 +137,22 @@ describe("successful database migration recovery", () => {
     expect(unchanged).toEqual([{ kind: "no-work" }]);
   });
 
+  it("reports a backup that cannot fit as itself and leaves the ledger as it was", () => {
+    const current = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR ?? "";
+    const previousEntry = readJournal(current).entries.at(-2);
+    if (!previousEntry) throw new Error("Expected at least two migration entries");
+    const previous = NodePath.join(directory, "previous");
+    copyMigrationsThrough(current, previous, previousEntry.tag);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    openDatabase({ dbPath: databasePath }).close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const before = NodeFS.readFileSync(databasePath);
+
+    expect(() => openDatabase({ dbPath: databasePath, migrationBackupSpace: { availableBytes: 0n, retainedGenerations: 5 } }))
+      .toThrow(expect.objectContaining({ name: "Error", message: expect.stringMatching(/requires \d+ bytes/) }));
+    expect(NodeFS.readFileSync(databasePath).equals(before)).toBe(true);
+  });
+
   it("keeps old startup failures seen when upgrading through 0110", () => {
     const current = NodePath.join(process.cwd(), "drizzle");
     const previous = NodePath.join(directory, "drizzle-through-0109");

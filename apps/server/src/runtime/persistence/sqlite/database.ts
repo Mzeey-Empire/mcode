@@ -164,7 +164,12 @@ function pendingMigrations(db: Database, migrationsDir: string) {
     .filter((migration) => !last || Number(last.created_at) < migration.folderMillis);
 }
 
-/** Apply Drizzle's watermark-selected statements inside the caller's repair and verification transaction. */
+/**
+ * Applies the migrations newer than the ledger's watermark exactly as Drizzle's own migrator does
+ * (same table, same watermark rule, same statements), but without the migrator's private
+ * BEGIN/COMMIT. That lets the caller put the repair, the migrations and the final checks in one
+ * transaction, which the migrator cannot join.
+ */
 function applyPendingMigrations(db: Database, migrations: ReturnType<typeof pendingMigrations>, onWork?: (work: StartupWork) => void): void {
   const record = db.prepare("INSERT INTO \"__drizzle_migrations\" (\"hash\", \"created_at\") VALUES (?, ?)");
   let done = 0;
@@ -256,8 +261,11 @@ function applyUnderWriteLock(
   applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork, (total) => {
     if (!hasApplicationTables(inspection)) return;
     // Repairs establish the pending count first; the backup's separate connection still sees the pre-transaction data.
+    // A failed copy changed nothing, so it must surface as itself rather than as a failed migration with no backup.
+    progress.migrating = false;
     opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total });
     progress.backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
+    progress.migrating = true;
     telemetry?.marks.push({ name: "migration backup created", at: Date.now() });
   });
 }
