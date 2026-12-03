@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { buttonVariants } from "@/components/ui/button";
-import { formatRelative } from "@/lib/format-relative";
+import { formatRelativeCompact } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import {
   githubCompareUrl,
@@ -70,10 +70,10 @@ function Lane({ children }: { children?: ReactNode }) {
   );
 }
 
-/** The event's age, as the same units a comment thread uses, linking to the event on GitHub when it has a safe link. */
+/** The event's age as a bare unit such as "3h", linking to the event on GitHub when it has a safe link. */
 function When({ at, url }: { at: string; url: string | null }) {
   const href = url ? safePullRequestHttpUrl(url) : null;
-  const time = <time dateTime={at}>{formatRelative(at)}</time>;
+  const time = <time dateTime={at}>{formatRelativeCompact(at)}</time>;
   return (
     <span className="ml-auto shrink-0 pl-3 text-xs text-muted">
       {href ? (
