@@ -178,8 +178,8 @@ function ThreadPath({ item }: { item: ReviewThread }) {
   const name = fileName(item.path);
   const folder = item.path.slice(0, item.path.length - name.length);
   return <>
-    <span className="min-w-0 text-fade">{folder}</span>
-    <span className="shrink-0">{name}{item.line === null ? "" : `:${item.line}`}</span>
+    <span className="min-w-0 shrink-[1000] text-fade">{folder}</span>
+    <span className="min-w-0 text-fade">{name}{item.line === null ? "" : `:${item.line}`}</span>
   </>;
 }
 
