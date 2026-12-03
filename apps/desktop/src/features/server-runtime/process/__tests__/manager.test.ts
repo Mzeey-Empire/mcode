@@ -1817,6 +1817,24 @@ describe("ServerManager", () => {
       }
     });
 
+    it.each([
+      ["the startup lock", () => vi.mocked(NodeFS.mkdirSync)],
+      ["the server log", () => vi.mocked(NodeFS.openSync)],
+    ])("returns disk-full when the disk is too full to write %s", async (_name, write) => {
+      vi.stubEnv("MCODE_DB_PATH", "/tmp/custom-data/app.sqlite");
+      write().mockImplementation(() => {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      });
+      try {
+        const error = await manager.start().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(ServerStartupRefusedError);
+        expect(error).toMatchObject({ refusal: { kind: "disk-full", databasePath: "/tmp/custom-data/app.sqlite", detail: "ENOSPC: no space left on device" } });
+      } finally {
+        write().mockReset();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("returns disk-full from startup-failure.json as a typed refusal", async () => {
       const diskFull: StartupRefusal = { kind: "disk-full", databasePath: "/tmp/mcode/mcode.db", detail: "SQLITE_FULL: database or disk is full" };
       const error = await startExitedServer((startupId) => JSON.stringify({ version: 1, startupId, refusal: diskFull }));

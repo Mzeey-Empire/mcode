@@ -13,7 +13,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared";
-import { getDatabasePath } from "@mcode/shared/paths";
 import { STARTUP_DISK_FULL_EXIT_CODE } from "@mcode/contracts/startup-failure";
 import {
   getServerPortBand,
@@ -43,7 +42,7 @@ import {
 } from "./startup.js";
 import { forceKillServerProcessTree, stopServerHeldByLock } from "./shutdown.js";
 import { serverLogTail } from "./server-log-tail.js";
-import { readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
+import { diskFullRefusalError, isDiskFullError, readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
 
 /** Interval between server readiness probes. */
 const HEALTH_POLL_INTERVAL = 25;
@@ -179,7 +178,8 @@ export class ServerManager {
       }
     } catch (error) {
       this.clearPlannedExits(replacedProcesses);
-      throw error;
+      // The startup lock and the server log are written before the server runs, so a full disk can stop the start here.
+      throw isDiskFullError(error) ? diskFullRefusalError(error.message) : error;
     }
   }
 
@@ -550,11 +550,7 @@ export class ServerManager {
     const refusal = readStartupRefusal(getMcodeDir(), this.startupId);
     if (refusal) return new ServerStartupRefusedError(refusal);
     if (this.serverExitCode === STARTUP_DISK_FULL_EXIT_CODE) {
-      return new ServerStartupRefusedError({
-        kind: "disk-full",
-        databasePath: getDatabasePath(),
-        detail: "The disk was too full for Mcode to record how much space the update needs.",
-      });
+      return diskFullRefusalError("The disk was too full for Mcode to record how much space the update needs.");
     }
     const logExcerpt = this.readServerLogTail();
     return new Error(
