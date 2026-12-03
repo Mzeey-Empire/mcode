@@ -386,7 +386,6 @@ function applyAcceptedResult(
   }
 }
 
-/** How an accepted reviewer or label write changes the shown detail, or null for any other effect. */
 function targetWritePatch(
   result: Extract<PullRequestMutationResult, { ok: true }>,
 ): ((detail: PullRequestDetail) => PullRequestDetail) | null {
