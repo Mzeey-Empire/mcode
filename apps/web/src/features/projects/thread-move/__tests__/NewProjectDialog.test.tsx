@@ -27,7 +27,7 @@ const HIDDEN = createMockWorkspace({ id: "ws-hidden", name: "No project", path: 
 const THREAD = createMockThread({ id: "t-1", title: "SQLite WAL vs rollback journal", workspace_id: HIDDEN.id });
 const SHARER = createMockThread({ id: "t-2", title: "Branch: WAL checkpoint tuning", workspace_id: HIDDEN.id });
 const OPERATION = "op-1";
-const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" };
+const FAILED_RESULT: WorkspaceMoveResult = { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null };
 /** The failure notice's title, which names the project the move was heading to. */
 const MOVE_FAILED = /^Couldn't move the folder to /;
 
@@ -43,6 +43,16 @@ function preflight(sharerTitles: readonly string[] = [SHARER.title], defaultLoca
 
 function frame(revision: number, result?: WorkspaceMoveResult): WorkspaceMoveFrame {
   return { operationId: OPERATION, revision, phase: result ? "done" : "renamed", copiedBytes: null, totalBytes: null, ...(result ? { result } : {}) };
+}
+
+const MB = 1024 * 1024;
+
+function copyingFrame(revision: number, copiedMb: number, totalMb = 48): WorkspaceMoveFrame {
+  return { operationId: OPERATION, revision, phase: "copying", copiedBytes: copiedMb * MB, totalBytes: totalMb * MB };
+}
+
+function copyFailedFrame(revision: number, failure: Partial<Extract<WorkspaceMoveResult, { status: "failed" }>> = {}): WorkspaceMoveFrame {
+  return frame(revision, { status: "failed", error: "ENOSPC: no space left on device, copyfile 'bench.db'", cause: { kind: "no-space", drive: "D:" }, copy: { kind: "removed" }, ...failure });
 }
 
 function seed(workspaces = [ALPHA, HIDDEN]): void {
@@ -75,11 +85,14 @@ async function openNewProject(): Promise<UserEvent> {
 const nameField = () => screen.getByRole("textbox", { name: "Name" });
 const locationField = () => screen.getByRole("textbox", { name: "Location" });
 const createButton = () => screen.getByRole("button", { name: /^(Create project|Try again)$/ });
+/** A path set on a line of its own: the path breaks into spans, so the line is found by its whole text. */
+const pathLine = (within_: HTMLElement, path: string) =>
+  within(within_).getByText((_, element) => element?.tagName === "P" && element.textContent === path);
 /** The footer's status while a move runs, in place of every button. */
 const movingStatus = () => screen.getByText("Moving the thread");
 
-/** The status region a notice sits in. The footer's own status region is empty until a move runs, so it never matches. */
-function noticeStatus(text: HTMLElement): HTMLElement {
+/** The status region some text sits in: a notice's, or the footer's once a move runs. The footer's is empty until then. */
+function statusRegionOf(text: HTMLElement): HTMLElement {
   const region = text.closest<HTMLElement>("[role='status']");
   if (!region) throw new Error(`"${text.textContent}" is not inside a status region`);
   return region;
@@ -113,6 +126,8 @@ describe("New project from this folder", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    useConnectionStore.setState({ status: "connecting" });
     cleanup();
     closeMoveThreadDialog();
     delete window.desktopBridge;
@@ -154,7 +169,7 @@ describe("New project from this folder", () => {
 
       expect(mockTransport.createProjectFromFolder).toHaveBeenCalledExactlyOnceWith({ threadId: THREAD.id, name: "wal-notes", parentPath: "/work/notes" });
       expect(movingStatus()).toBeVisible();
-      expect(movingStatus().closest("[role='status']")).not.toBeNull();
+      expect(statusRegionOf(movingStatus())).toBeVisible();
       expect(document.activeElement).not.toBe(document.body);
       expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
       expect(screen.queryByRole("button", { name: /^(Create project|Try again)$/ })).toBeNull();
@@ -223,7 +238,7 @@ describe("New project from this folder", () => {
       ["Invalid project name", "name", "Use letters, numbers, dots, dashes or underscores."],
       ["Project location must be an absolute folder", "location", "Enter a full path, such as ~/src."],
     ])("shows the server's refusal %j under the field it is about, and clears it on the next edit", async (error, field, message) => {
-      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ status: "failed", error });
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ status: "failed", error, cause: { kind: "other" } });
       const user = await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
 
@@ -292,7 +307,7 @@ describe("New project from this folder", () => {
       vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight([SHARER.title, "Compare checkpoint modes"]));
       await openNewProject();
 
-      const notice = noticeStatus(await screen.findByText("2 other threads work in this folder and move with it"));
+      const notice = statusRegionOf(await screen.findByText("2 other threads work in this folder and move with it"));
       expect(notice).toHaveTextContent("2 other threads work in this folder and move with it");
       expect(within(notice).getAllByRole("listitem").map((item) => item.textContent)).toEqual([SHARER.title, "Compare checkpoint modes"]);
     });
@@ -318,7 +333,7 @@ describe("New project from this folder", () => {
       await openNewProject();
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
 
-      const notice = noticeStatus(await screen.findByText("“Branch: WAL checkpoint tuning” is running"));
+      const notice = statusRegionOf(await screen.findByText("“Branch: WAL checkpoint tuning” is running"));
       expect(notice).toHaveTextContent("“Branch: WAL checkpoint tuning” is running");
       expect(notice).toHaveTextContent("It works in this folder, so it moves with the new project. You can move once it stops.");
       expect(screen.queryByText(/other thread works in this folder/)).toBeNull();
@@ -423,12 +438,12 @@ describe("New project from this folder", () => {
       await retype(user, nameField(), "wal-notes");
       await startMove(user);
 
-      push(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" }));
+      push(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null }));
 
       const alert = await screen.findByRole("alert");
       expect(within(alert).getByText("Couldn't move the folder to wal-notes")).toBeVisible();
       expect(alert).not.toHaveTextContent("~/src");
-      expect(alert).toHaveTextContent("Your files are still in the old folder. Close any app using files in the folder, then try again.");
+      expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
       expect(alert).not.toHaveTextContent("Nothing changed");
       expect(screen.queryByText("EBUSY: resource busy or locked, rename 'a'")).toBeNull();
       await user.click(within(alert).getByRole("button", { name: "Details" }));
@@ -459,16 +474,133 @@ describe("New project from this folder", () => {
       await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
       await startMove(user);
 
-      push(frame(3, { status: "rollback-pending", error: "EPERM: operation not permitted", markerPath: "/home/.mcode/no-project/a/.mcode-move.json" }));
+      push(frame(3, { status: "rollback-pending", error: "EPERM: operation not permitted", markerPath: "/home/.mcode/no-project/a/.mcode-move.json", cause: { kind: "permission" }, copyPath: null }));
 
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Mcode couldn't put the folder back. Your files are in /home/.mcode/no-project/a.");
-      expect(alert).toHaveTextContent("The threads in this folder can't run until then. Mcode tries again when it restarts.");
+      expect(alert).toHaveTextContent("The threads in this folder can't run until Mcode finishes. It tries again when it restarts.");
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Create project" })).toBeNull();
       expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
       await user.click(within(alert).getByRole("button", { name: "Details" }));
       expect(screen.getByText("EPERM: operation not permitted")).toBeVisible();
+    });
+  });
+
+  describe("a failure's typed cause", () => {
+    async function reachFailure(failure: WorkspaceMoveFrame, sharerTitles: readonly string[] = [SHARER.title]): Promise<UserEvent> {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight(sharerTitles));
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await startMove(user);
+      push(failure);
+      await screen.findByRole("alert");
+      return user;
+    }
+
+    const permissionFrame = () => frame(2, { status: "failed", error: "EPERM: operation not permitted, lstat '~/src'", cause: { kind: "permission" }, copy: null });
+
+    it("words a refused write from its cause, puts the error on Location under the field, and keeps the raw error behind its disclosure", async () => {
+      const user = await reachFailure(permissionFrame());
+
+      const alert = screen.getByRole("alert");
+      expect(within(alert).getByText("Permission denied")).toBeVisible();
+      expect(within(alert).getByText("Choose a location you can write to.")).toBeVisible();
+      expect(alert).toHaveTextContent("Your files are still in the old folder.");
+      expect(alert).not.toHaveTextContent("Nothing changed");
+      expect(alert).not.toHaveTextContent("Close any app");
+      expect(locationField()).toHaveAttribute("aria-invalid", "true");
+      expect(locationField()).toHaveAccessibleDescription(expect.stringContaining("Permission denied"));
+      expect(nameField()).not.toHaveAttribute("aria-invalid");
+      expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await user.click(within(alert).getByRole("button", { name: "Details" }));
+      expect(screen.getByText("EPERM: operation not permitted, lstat '~/src'")).toBeVisible();
+    });
+
+    it("says the thread stays in No project, in the singular, when it is the only one in the folder and the request never answered", async () => {
+      vi.mocked(mockTransport.readThreadMovePreflight).mockResolvedValue(preflight([]));
+      vi.mocked(mockTransport.createProjectFromFolder).mockRejectedValueOnce(new Error("socket closed"));
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+
+      await user.click(createButton());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("The thread stays in No project here until Mcode hears how the move ended.");
+    });
+
+    it("words a full drive that stopped the move before any copy from its cause, and marks Location", async () => {
+      await reachFailure(frame(2, { status: "failed", error: "ENOSPC: no space left on device", cause: { kind: "no-space", drive: "D:" }, copy: null }));
+
+      const alert = screen.getByRole("alert");
+      expect(within(alert).getByText("D: is full")).toBeVisible();
+      expect(within(alert).getByText("Free up space on D:, or choose another location.")).toBeVisible();
+      expect(alert).toHaveTextContent("Your files are still in the old folder.");
+      expect(alert).not.toHaveTextContent("Nothing changed");
+      expect(locationField()).toHaveAttribute("aria-invalid", "true");
+    });
+
+    it("words a refusal the server sent before the move began from its cause too", async () => {
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ status: "failed", error: "EACCES: permission denied, stat '~/src'", cause: { kind: "permission" } });
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+
+      await user.click(createButton());
+
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).getByText("Permission denied")).toBeVisible();
+      expect(within(alert).getByText("Choose a location you can write to.")).toBeVisible();
+      expect(locationField()).toHaveAttribute("aria-invalid", "true");
+    });
+
+    it("keeps ticket 08's title, body and place for a file in use: no field is marked and the notice follows the form", async () => {
+      await reachFailure(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null }));
+
+      const alert = screen.getByRole("alert");
+      expect(within(alert).getByText("Couldn't move the folder to sqlite-wal-vs-rollback")).toBeVisible();
+      expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
+      expect(locationField()).not.toHaveAttribute("aria-invalid");
+      expect(nameField()).not.toHaveAttribute("aria-invalid");
+      expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("does not read raw error text that mentions EPERM as a file in use when the cause is other", async () => {
+      await reachFailure(frame(2, { status: "failed", error: "EPERM: operation not permitted, rename 'a'", cause: { kind: "other" }, copy: null }));
+
+      const alert = screen.getByRole("alert");
+      expect(within(alert).getByText("Couldn't move the folder to sqlite-wal-vs-rollback")).toBeVisible();
+      expect(alert).toHaveTextContent("Your files are still in the old folder. Try again in a moment.");
+      expect(alert).not.toHaveTextContent("Close any app");
+      expect(locationField()).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("goes back to the form when Location changes", async () => {
+      const user = await reachFailure(permissionFrame());
+      expect(createButton()).toHaveTextContent("Try again");
+
+      await retype(user, locationField(), "~/work");
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(locationField()).not.toHaveAttribute("aria-invalid");
+      expect(createButton()).toHaveTextContent("Create project");
+      expect(createButton()).toBeEnabled();
+    });
+
+    it("goes back to the form when Name changes, whatever the failure was", async () => {
+      const user = await reachFailure(frame(2, { status: "failed", error: "EBUSY: locked", cause: { kind: "in-use" }, copy: null }));
+
+      await user.type(nameField(), "-2");
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(createButton()).toHaveTextContent("Create project");
+    });
+
+    it("sends the request again for a Try again that changes nothing", async () => {
+      const user = await reachFailure(permissionFrame());
+
+      await startMove(user);
+
+      expect(mockTransport.createProjectFromFolder).toHaveBeenCalledTimes(2);
+      expect(movingStatus()).toBeVisible();
     });
   });
 
@@ -510,7 +642,7 @@ describe("New project from this folder", () => {
 
       await act(async () => endLookup(frame(1)));
       expect(movingStatus()).toBeVisible();
-      push(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'" }));
+      push(frame(2, { status: "failed", error: "EBUSY: resource busy or locked, rename 'a'", cause: { kind: "in-use" }, copy: null }));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
       expect(mockTransport.createProjectFromFolder).not.toHaveBeenCalled();
@@ -556,7 +688,7 @@ describe("New project from this folder", () => {
       await user.click(createButton());
       await waitFor(() => expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenCalledWith({ operationId: OPERATION }));
 
-      push(frame(3, { status: "failed", error: "EBUSY: locked" }));
+      push(frame(3, { status: "failed", error: "EBUSY: locked", cause: { kind: "other" }, copy: null }));
       await act(async () => answerStatus(frame(1)));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
@@ -617,15 +749,50 @@ describe("New project from this folder", () => {
         await settle();
         expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
         const previousStatus = useConnectionStore.getState().status;
-        vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValueOnce(frame(4, FAILED_RESULT));
+        const read = vi.mocked(mockTransport.readWorkspaceMoveStatus);
+        let finishRead: (result: WorkspaceMoveFrame) => void = () => {};
+        read.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
 
         try {
           await act(async () => {
             useConnectionStore.setState({ status: "connecting" });
             useConnectionStore.setState({ status: "connected" });
           });
+          expect(read.mock.calls.filter(([input]) => "operationId" in input)).toHaveLength(4);
+          await act(async () => finishRead(frame(4, FAILED_RESULT)));
           vi.useRealTimers();
           expect(await screen.findByText(MOVE_FAILED)).toBeVisible();
+        } finally {
+          act(() => useConnectionStore.setState({ status: previousStatus }));
+        }
+      });
+
+      it("restores copy progress when a reconnect returns the same revision after three failed reads", async () => {
+        const inProgress = copyingFrame(7, 10);
+        await startWithFailingStatusRead([inProgress]);
+        expect(screen.getByRole("progressbar", { name: "Copying files" })).toHaveAttribute("aria-valuenow", "20");
+
+        const previousStatus = useConnectionStore.getState().status;
+        const read = vi.mocked(mockTransport.readWorkspaceMoveStatus);
+        const readsBeforeReconnect = read.mock.calls.length;
+        const reconnect = () => act(async () => {
+          useConnectionStore.setState({ status: "reconnecting" });
+          useConnectionStore.setState({ status: "connected" });
+        });
+
+        try {
+          await reconnect();
+          await settle();
+          expect(read.mock.calls.slice(readsBeforeReconnect)).toEqual([
+            [{ operationId: OPERATION }], [{ operationId: OPERATION }], [{ operationId: OPERATION }],
+          ]);
+          expect(screen.getByRole("alert")).toHaveTextContent("Couldn't get the result of the move");
+          expect(screen.queryByRole("progressbar", { name: "Copying files" })).toBeNull();
+
+          read.mockResolvedValueOnce(inProgress);
+          await reconnect();
+          expect(screen.queryByText(/Couldn't get the result of the move/)).toBeNull();
+          expect(screen.getByRole("progressbar", { name: "Copying files" })).toHaveAttribute("aria-valuenow", "20");
         } finally {
           act(() => useConnectionStore.setState({ status: previousStatus }));
         }
@@ -660,6 +827,272 @@ describe("New project from this folder", () => {
 
       expect(movingStatus()).toBeVisible();
       expect(screen.getByRole("dialog", { name: /^Move to / })).toBeVisible();
+    });
+  });
+
+  describe("copying to another drive", () => {
+    const copyBar = () => screen.getByRole("progressbar", { name: "Copying files" });
+
+    it("shows the percentage each frame reports, and changes only when a frame arrives", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await startMove(user);
+
+      push(copyingFrame(2, 12));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "25");
+      expect(copyBar()).toHaveAttribute("aria-valuetext", "25%");
+      expect(screen.getByText("Copying files")).toBeVisible();
+      expect(screen.getByText("25%")).toBeVisible();
+      expect(screen.queryByText(/ MB/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^(Create project|Try again|Moving…)$/ })).toBeNull();
+
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.useRealTimers();
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "25");
+
+      push(copyingFrame(3, 31));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "64");
+      expect(screen.getByText("64%")).toBeVisible();
+
+      push(copyingFrame(2, 5));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "64");
+    });
+
+    it("names the drive the files are going to when the location starts with one", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await retype(user, locationField(), "d:\\projects");
+      await startMove(user);
+
+      push(copyingFrame(2, 12));
+
+      expect(screen.getByText("Copying to D:")).toBeVisible();
+      expect(screen.getByRole("progressbar", { name: "Copying to D:" })).toHaveAttribute("aria-valuenow", "25");
+      expect(screen.queryByText("Copying files")).toBeNull();
+    });
+
+    it("announces the copy, then the thread's move, in one status region while focus stays in the dialog", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await retype(user, locationField(), "d:\\projects");
+      await startMove(user);
+      push(copyingFrame(2, 12));
+
+      const region = statusRegionOf(screen.getByText("Copying to D:"));
+      expect(region).toHaveTextContent("Copying to D:");
+      expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+
+      push(copyingFrame(3, 48));
+
+      expect(region).toBeInTheDocument();
+      expect(region).toHaveTextContent("Moving the thread");
+      expect(region).not.toHaveTextContent("Copying to D:");
+      expect(await screen.findByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+    });
+
+    it("shows no bar for a move on the same drive, which only renames", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await startMove(user);
+
+      push(frame(2));
+      push({ ...frame(3), phase: "converted" });
+
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(movingStatus()).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^(Create project|Try again|Moving…|Cancel)$/ })).toBeNull();
+    });
+
+    it("swaps the bar for the thread-moving status once the files are across, and keeps it while the copy is published and the project converted", async () => {
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await startMove(user);
+      push(copyingFrame(2, 47));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "97");
+
+      push(copyingFrame(3, 48));
+      push({ ...copyingFrame(4, 48), phase: "published" });
+      push({ ...copyingFrame(5, 48), phase: "converted" });
+
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(movingStatus()).toBeVisible();
+      expect(screen.queryByText(/^Copying/)).toBeNull();
+    });
+
+    it("shows the progress a status read reports when the subscription started after the first frames", async () => {
+      vi.mocked(mockTransport.readWorkspaceMoveStatus).mockImplementation(async (input) => ("operationId" in input ? copyingFrame(7, 40) : null));
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+
+      await startMove(user);
+
+      expect(await screen.findByRole("progressbar", { name: "Copying files" })).toHaveAttribute("aria-valuenow", "83");
+    });
+
+    it("shows the failure, not the bar, when the move ends between the subscription and the status read", async () => {
+      let answerStatus: (read: WorkspaceMoveFrame) => void = () => {};
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      vi.mocked(mockTransport.readWorkspaceMoveStatus).mockImplementation((input) =>
+        "operationId" in input ? new Promise((resolve) => { answerStatus = resolve; }) : Promise.resolve(null));
+      vi.mocked(mockTransport.createProjectFromFolder).mockResolvedValueOnce({ operationId: OPERATION });
+      await user.click(createButton());
+      await waitFor(() => expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenCalledWith({ operationId: OPERATION }));
+
+      push(copyFailedFrame(9));
+      await act(async () => answerStatus(copyingFrame(4, 30)));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+    });
+
+    it("opens on the copy's current progress for a thread whose copy is running, and follows it on", async () => {
+      vi.mocked(mockTransport.readWorkspaceMoveStatus).mockImplementation(async (input) =>
+        "threadId" in input ? copyingFrame(3, 20) : copyingFrame(4, 35));
+
+      await openDialog();
+
+      await waitFor(() => expect(copyBar()).toHaveAttribute("aria-valuenow", "72"));
+      expect(screen.getByText("Copying files")).toBeVisible();
+      expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenNthCalledWith(1, { threadId: THREAD.id });
+      expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenNthCalledWith(2, { operationId: OPERATION });
+
+      push(copyingFrame(5, 44));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "91");
+    });
+
+    it("shows the failure of a copy that ended between the lookup by thread and the subscription", async () => {
+      vi.mocked(mockTransport.readWorkspaceMoveStatus).mockImplementation(async (input) =>
+        "threadId" in input ? copyingFrame(3, 20) : copyFailedFrame(6));
+
+      await openDialog();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(createButton()).toHaveTextContent("Try again");
+    });
+
+    it("reads the status again after a reconnect, so a move that ended while the socket was down does not keep showing the copy", async () => {
+      useConnectionStore.setState({ status: "connected" });
+      const user = await openNewProject();
+      await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+      await startMove(user);
+      push(copyingFrame(2, 10));
+      expect(copyBar()).toHaveAttribute("aria-valuenow", "20");
+      vi.mocked(mockTransport.readWorkspaceMoveStatus).mockResolvedValue(copyFailedFrame(8));
+
+      act(() => useConnectionStore.setState({ status: "reconnecting" }));
+      expect(screen.getByRole("progressbar")).toBeVisible();
+      act(() => useConnectionStore.setState({ status: "connected" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("D: is full");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(mockTransport.readWorkspaceMoveStatus).toHaveBeenLastCalledWith({ operationId: OPERATION });
+    });
+
+    describe("a failed copy", () => {
+      async function reachCopyFailure(failure: WorkspaceMoveFrame): Promise<UserEvent> {
+        const user = await openNewProject();
+        await waitFor(() => expect(nameField()).toHaveValue("sqlite-wal-vs-rollback"));
+        await startMove(user);
+        push(copyingFrame(2, 31));
+        push(failure);
+        await screen.findByRole("alert");
+        return user;
+      }
+
+      it("puts the error on Location, with the raw error behind its disclosure and Try again ready", async () => {
+        const user = await reachCopyFailure(copyFailedFrame(3));
+
+        const alert = screen.getByRole("alert");
+        expect(within(alert).getByText("D: is full")).toBeVisible();
+        expect(within(alert).getByText("Free up space on D:, or choose another location.")).toBeVisible();
+        expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
+        expect(alert).not.toHaveTextContent("Nothing changed");
+        expect(locationField()).toHaveAttribute("aria-invalid", "true");
+        expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByText(/ENOSPC/)).toBeNull();
+        await user.click(within(alert).getByRole("button", { name: "Details" }));
+        expect(screen.getByText(/ENOSPC: no space left on device/)).toBeVisible();
+        expect(createButton()).toHaveTextContent("Try again");
+        expect(createButton()).toBeEnabled();
+      });
+
+      it.each([
+        ["a full drive", { kind: "no-space", drive: "E:" }, "E: is full", "Free up space on E:, or choose another location."],
+        ["a refused write", { kind: "permission" }, "Permission denied", "Choose a location you can write to."],
+        ["any other failure", { kind: "other" }, "Couldn't copy the folder there", "Try again, or choose another location."],
+      ] as const)("words %s on the Location field from its typed cause, not from the error text", async (_name, cause, title, detail) => {
+        await reachCopyFailure(copyFailedFrame(3, { error: "unexpected", cause }));
+
+        const alert = screen.getByRole("alert");
+        expect(within(alert).getByText(title)).toBeVisible();
+        expect(within(alert).getByText(detail)).toBeVisible();
+        expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
+        expect(locationField()).toHaveAttribute("aria-invalid", "true");
+      });
+
+      it("treats a file in use as a notice below the form, not a Location error", async () => {
+        await reachCopyFailure(copyFailedFrame(3, { error: "EBUSY: resource busy or locked", cause: { kind: "in-use" } }));
+
+        const alert = screen.getByRole("alert");
+        expect(within(alert).getByText("Couldn't move the folder to sqlite-wal-vs-rollback")).toBeVisible();
+        expect(within(alert).getByText("A file in the old folder is in use. Close any app using it, then try again.")).toBeVisible();
+        expect(alert).toHaveTextContent("Your files are still in the old folder. Mcode deleted the partial copy.");
+        expect(locationField()).not.toHaveAttribute("aria-invalid");
+      });
+
+      it("names the kept copy after a lost project name race", async () => {
+        const path = "D:/projects/sqlite-wal-vs-rollback";
+        await reachCopyFailure(copyFailedFrame(3, {
+          cause: { kind: "other" }, error: "A project with this name already exists", copy: { kind: "kept", path },
+        }));
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toBeVisible();
+        expect(within(alert).getByText("Your files are still in the old folder. Mcode couldn't delete the partial copy:")).toBeVisible();
+        expect(pathLine(alert, path)).toBeVisible();
+        expect(within(alert).getByText("Delete the partial copy to free up space.")).toBeVisible();
+        expect(alert).not.toHaveTextContent("when it restarts");
+      });
+
+      it("names the staging path and explains why Mcode left the folder alone", async () => {
+        const path = "D:/projects/.mcode-copy-op-1";
+        await reachCopyFailure(copyFailedFrame(3, { cause: { kind: "other" }, copy: { kind: "foreign-staging", path } }));
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toBeVisible();
+        expect(within(alert).getByText("Your files are still in the old folder. A folder Mcode didn't create was in the way, so Mcode left it alone:")).toBeVisible();
+        expect(pathLine(alert, path)).toBeVisible();
+        expect(within(alert).getByText("Delete it if you don't need it.")).toBeVisible();
+        expect(alert).not.toHaveTextContent("when it restarts");
+      });
+
+      it("names the blocked staging copy in the rollback notice", async () => {
+        const path = "D:/projects/.mcode-copy-op-1";
+        await reachCopyFailure(frame(3, {
+          status: "rollback-pending", error: "EBUSY: resource busy or locked", cause: { kind: "in-use" },
+          markerPath: "/home/.mcode/no-project/a/.mcode-move.json", copyPath: path,
+        }));
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent(`Mcode couldn't remove the copy at ${path} yet. Your files are still in the old folder. The threads in this folder can't run until Mcode finishes. It tries again when it restarts.`);
+        expect(alert).not.toHaveTextContent("put the folder back");
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      });
+
+      it("keeps ticket 08's layout for a failure on the same drive: Location is not in error and the notice follows the form", async () => {
+        await reachCopyFailure(frame(3, { status: "failed", error: "EBUSY: resource busy or locked", cause: { kind: "in-use" }, copy: null }));
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent("Couldn't move the folder to sqlite-wal-vs-rollback");
+        expect(alert).toHaveTextContent("A file in the old folder is in use. Close any app using it, then try again.");
+        expect(alert).not.toHaveTextContent("Nothing changed");
+        expect(locationField()).not.toHaveAttribute("aria-invalid");
+        expect(locationField().compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      });
     });
   });
 

@@ -78,6 +78,17 @@ describe("Notice", () => {
       expect(screen.queryByRole("button")).toBeNull();
     });
 
+    it("lets a control name the notice it is about through the title id", () => {
+      render(
+        <>
+          <input aria-label="Location" aria-describedby="location-notice" />
+          <Notice appearance="inline" tone="error" title="Permission denied" titleId="location-notice" detail="Choose a location you can write to." />
+        </>,
+      );
+
+      expect(screen.getByRole("textbox", { name: "Location" })).toHaveAccessibleDescription("Permission denied");
+    });
+
     it("still runs its one action", async () => {
       const user = userEvent.setup();
       const onRetry = vi.fn();

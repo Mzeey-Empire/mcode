@@ -43,6 +43,12 @@ export function destinationPath(values: NewProjectValues): string {
   return joinPaths(values.location.trim(), values.name);
 }
 
+/** The Windows drive a path starts with, such as "D:", or null for a path that names none. */
+export function windowsDriveOf(path: string): string | null {
+  const letter = /^([A-Za-z]):/.exec(path.trim())?.[1];
+  return letter === undefined ? null : `${letter.toUpperCase()}:`;
+}
+
 function isFolderNameReserved(name: string): boolean {
   return name.endsWith(".") || name.endsWith(" ") || WINDOWS_RESERVED_NAME.test(name);
 }

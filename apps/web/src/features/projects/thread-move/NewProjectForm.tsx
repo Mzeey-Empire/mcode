@@ -1,4 +1,4 @@
-import { useId, type Ref } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { FieldError } from "@/components/ui/field-error";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +12,11 @@ interface NewProjectFormProps {
   readonly nameFieldRef?: Ref<HTMLInputElement>;
   /** Freezes the values while the move runs. They stay at full strength: the form is the record of what is moving. */
   readonly locked: boolean;
+  /**
+   * An error about the Location itself, shown under it. While it shows, the field takes the error state and names
+   * the notice's title as its description. The form hands over the id the title must carry.
+   */
+  readonly locationNotice?: (titleId: string) => ReactNode;
   readonly onChange: (values: NewProjectValues) => void;
 }
 
@@ -21,12 +26,23 @@ interface NewProjectFormProps {
  */
 const LOCKED_FIELD_CLASS = "read-only:bg-field read-only:hover:border-control-border";
 
+/**
+ * Whether Location is in error and what describes it: its own field message when it has one, else the title of the
+ * failure notice that sits under it.
+ */
+function locationFieldState(message: string | null, hasNotice: boolean, messageId: string, noticeTitleId: string) {
+  if (message !== null) return { invalid: true, describedBy: messageId };
+  return { invalid: hasNotice, describedBy: hasNotice ? noticeTitleId : undefined };
+}
+
 /** Name and Location for a project that does not exist yet. */
-export function NewProjectForm({ values, messages, nameFieldRef, locked, onChange }: NewProjectFormProps) {
+export function NewProjectForm({ values, messages, nameFieldRef, locked, locationNotice, onChange }: NewProjectFormProps) {
   const nameId = useId();
   const locationId = useId();
   const nameErrorId = `${nameId}-error`;
   const locationErrorId = `${locationId}-error`;
+  const locationNoticeTitleId = `${locationId}-notice`;
+  const locationState = locationFieldState(messages.location, locationNotice !== undefined, locationErrorId, locationNoticeTitleId);
   // Read-only, not disabled: a disabled control fades to half strength, which would make the values being moved look unavailable.
   const lockedFieldClass = locked ? LOCKED_FIELD_CLASS : undefined;
   return (
@@ -60,13 +76,14 @@ export function NewProjectForm({ values, messages, nameFieldRef, locked, onChang
             autoComplete="off"
             readOnly={locked}
             className={lockedFieldClass}
-            aria-invalid={messages.location !== null || undefined}
-            aria-describedby={messages.location === null ? undefined : locationErrorId}
+            aria-invalid={locationState.invalid || undefined}
+            aria-describedby={locationState.describedBy}
             onChange={(event) => onChange({ ...values, location: event.target.value })}
           />
           <FolderBrowseButton disabled={locked} startPath={values.location} onPick={(location) => onChange({ ...values, location })} />
         </div>
         {messages.location === null ? null : <FieldError id={locationErrorId}>{messages.location}</FieldError>}
+        {locationNotice?.(locationNoticeTitleId)}
       </div>
     </div>
   );

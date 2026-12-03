@@ -17,12 +17,14 @@ import { useSidebarUiStore } from "../sidebar/sidebar-ui-store";
 import { isNoProjectWorkspace, isProjectWorkspace } from "../state/project-workspaces";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { MoveThreadCommand } from "./MoveThreadCommand";
+import { CopyProgressStatus } from "./CopyProgressStatus";
 import { NewProjectForm } from "./NewProjectForm";
 import { BusyNotice, MoveFailureNotice, ResultUnknownNotice, SharersNotice } from "./NewProjectNotices";
 import { closeMoveThreadDialog, useMoveThreadStore } from "./move-thread-store";
 import { MOVE_DIALOG_CLASS, MoveDialogBody } from "./MoveDialogLayout";
 import { MoveDialogFooter, MovingStatus } from "./MoveDialogFooter";
-import { endsAtClose, followsMove, isPastForm } from "./new-project-run";
+import { windowsDriveOf } from "./new-project-fields";
+import { endsAtClose, failureIsAboutLocation, followsMove, isPastForm } from "./new-project-run";
 import { PreflightFailedNotice } from "./PreflightFailedNotice";
 import { useMoveTarget, type MoveTargetState } from "./useMoveTarget";
 import { preflightOf, useMovePreflight, type MovePreflightState } from "./useMovePreflight";
@@ -287,26 +289,36 @@ interface NewProjectBodyProps {
   readonly nameFieldRef: Ref<HTMLInputElement>;
 }
 
-/** What the folder check found: the threads that move along, or that the check failed. */
-function FolderCheckNotice({ newProject, preflight }: { newProject: NewProjectMove; preflight: MovePreflightState }) {
-  const { sharers, busy } = newProject;
-  if (newProject.retryLookup) return <PreflightFailedNotice onRetry={newProject.retryLookup} />;
-  if (preflight.read.status === "failed") return <PreflightFailedNotice onRetry={preflight.retry} />;
-  // When the only other thread is the busy one, its own notice already says everything the sharers notice would.
-  const shown = sharers !== null && !(sharers.count === 1 && busy !== null && !busy.isOpenThread);
-  return shown ? <SharersNotice titles={sharers.titles} count={sharers.count} /> : null;
+/**
+ * Where a failed move's notice goes. A failure about the destination is about the Location, so its notice sits under
+ * that field; any other failure sits below the form.
+ */
+function failureNotices(newProject: NewProjectMove): { readonly underLocation: ((titleId: string) => ReactNode) | undefined; readonly belowForm: ReactNode } {
+  const { run, values } = newProject;
+  if (run.kind === "result-unknown") return { underLocation: undefined, belowForm: <ResultUnknownNotice /> };
+  if (run.kind !== "failed" && run.kind !== "rollback-pending") return { underLocation: undefined, belowForm: null };
+  const notice = (titleId?: string) => (
+    <MoveFailureNotice failure={run} projectName={values.name.trim()} threadCount={newProject.threadCount} titleId={titleId} />
+  );
+  return run.kind === "failed" && failureIsAboutLocation(run) ? { underLocation: notice, belowForm: null } : { underLocation: undefined, belowForm: notice() };
 }
 
-/** How a move that did not finish cleanly ended, or null while there is nothing to say. */
-function MoveOutcomeNotice({ newProject }: { newProject: NewProjectMove }) {
-  const { run, values, threadCount } = newProject;
-  if (run.kind === "result-unknown") return <ResultUnknownNotice />;
-  if (run.kind !== "failed" && run.kind !== "rollback-pending") return null;
-  return <MoveFailureNotice failure={run} projectName={values.name.trim()} threadCount={threadCount} />;
+/** The other threads the notice lists, or null when it would only repeat the busy notice. */
+function sharersToList({ sharers, busy }: NewProjectMove): NonNullable<NewProjectMove["sharers"]> | null {
+  return sharers !== null && !(sharers.count === 1 && busy !== null && !busy.isOpenThread) ? sharers : null;
+}
+
+/** What the folder check found: the threads that move along, or that the check failed. */
+function FolderCheckNotice({ newProject, preflight }: { newProject: NewProjectMove; preflight: MovePreflightState }) {
+  if (newProject.retryLookup) return <PreflightFailedNotice onRetry={newProject.retryLookup} />;
+  if (preflight.read.status === "failed") return <PreflightFailedNotice onRetry={preflight.retry} />;
+  const sharers = sharersToList(newProject);
+  return sharers ? <SharersNotice titles={sharers.titles} count={sharers.count} /> : null;
 }
 
 function NewProjectBody({ newProject, preflight, moving, nameFieldRef }: NewProjectBodyProps) {
   const { run, values, busy } = newProject;
+  const { underLocation, belowForm } = failureNotices(newProject);
   return (
     <div className="grid gap-4">
       {endsAtClose(run) ? null : (
@@ -315,11 +327,12 @@ function NewProjectBody({ newProject, preflight, moving, nameFieldRef }: NewProj
           messages={newProject.messages}
           nameFieldRef={nameFieldRef}
           locked={moving}
+          locationNotice={underLocation}
           onChange={newProject.setValues}
         />
       )}
       {busy ? <BusyNotice busy={busy} /> : null}
-      <MoveOutcomeNotice newProject={newProject} />
+      {belowForm}
       <FolderCheckNotice newProject={newProject} preflight={preflight} />
     </div>
   );
@@ -362,11 +375,17 @@ function MoveSubmitButton({ retrying, disabled, onClick }: { retrying: boolean; 
   );
 }
 
+/** What the footer says while the new project's move runs: the copy's progress when files cross drives, else the thread's move. */
+function newProjectStatus({ run, values }: NewProjectMove): ReactNode {
+  if (run.kind !== "moving") return null;
+  return run.copy ? <CopyProgressStatus progress={run.copy} drive={windowsDriveOf(values.location)} /> : <MovingStatus />;
+}
+
 function NewProjectFooter({ newProject, chooserOpen }: { newProject: NewProjectMove; chooserOpen: boolean }) {
   const { run } = newProject;
   const retrying = run.kind === "failed";
   return (
-    <MoveDialogFooter status={run.kind === "moving" ? <MovingStatus /> : null}>
+    <MoveDialogFooter status={newProjectStatus(newProject)}>
       <Button type="button" variant="outline" onClick={closeMoveThreadDialog}>Cancel</Button>
       <Button type="button" disabled={!newProject.canCreate || chooserOpen} onClick={newProject.create}>
         {retrying ? <RotateCcw aria-hidden data-icon="inline-start" /> : <FolderPlus aria-hidden data-icon="inline-start" />}

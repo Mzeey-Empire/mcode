@@ -62,6 +62,8 @@ export interface NoticeProps {
   /** Defaults to `card`. */
   appearance?: NoticeAppearance;
   title: ReactNode;
+  /** The id of the title element, so a control the notice is about can name it in `aria-describedby`. */
+  titleId?: string;
   detail?: ReactNode;
   /** One primary action. A notice never offers a second. */
   action?: NoticeAction;
@@ -116,17 +118,18 @@ function NoticeAction({ action }: { action: NoticeAction }) {
 interface NoticeHeaderProps {
   tone: NoticeTone;
   title: ReactNode;
+  titleId?: string;
   busy?: boolean;
   disclosure: { open: boolean; onToggle: () => void } | null;
   onDismiss?: () => void;
   dismissLabel?: string;
 }
 
-function NoticeHeader({ tone, title, busy = false, disclosure, onDismiss, dismissLabel = "Dismiss" }: NoticeHeaderProps) {
+function NoticeHeader({ tone, title, titleId, busy = false, disclosure, onDismiss, dismissLabel = "Dismiss" }: NoticeHeaderProps) {
   return (
     <div className="flex items-center gap-3">
       <NoticeIcon tone={tone} busy={busy} />
-      <div className="min-w-0 flex-1 text-body font-medium text-ink">{title}</div>
+      <div id={titleId} className="min-w-0 flex-1 text-body font-medium text-ink">{title}</div>
       {disclosure ? <NoticeDisclosure open={disclosure.open} onToggle={disclosure.onToggle} /> : null}
       {onDismiss ? (
         <Button type="button" variant="ghost" size="icon-compact" aria-label={dismissLabel} onClick={onDismiss} className="text-muted">
@@ -170,9 +173,12 @@ function DetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void
   );
 }
 
+const RAW_TEXT_CLASS = "rounded-control bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted";
+
 interface InlineNoticeBodyProps {
   tone: NoticeTone;
   title: ReactNode;
+  titleId: string | undefined;
   detail: ReactNode;
   busy: boolean;
   action: NoticeAction | undefined;
@@ -183,12 +189,12 @@ interface InlineNoticeBodyProps {
   disclosure: { open: boolean; onToggle: () => void } | null;
 }
 
-function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail, showMore, disclosure }: InlineNoticeBodyProps) {
+function InlineNoticeBody({ tone, title, titleId, detail, busy, action, more, showDetail, showMore, disclosure }: InlineNoticeBodyProps) {
   return (
     <>
       <div className="flex items-start gap-2">
         <InlineNoticeIcon tone={tone} busy={busy} />
-        <div className="min-w-0 flex-1 text-body font-medium text-ink">{title}</div>
+        <div id={titleId} className="min-w-0 flex-1 text-body font-medium text-ink">{title}</div>
       </div>
       {showDetail ? <div className="pl-6 text-body-small text-pretty text-muted">{detail}</div> : null}
       {action || disclosure ? (
@@ -197,7 +203,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
           {disclosure ? <DetailsToggle open={disclosure.open} onToggle={disclosure.onToggle} /> : null}
         </div>
       ) : null}
-      {showMore ? <div className="ml-6 rounded-control bg-page px-3 py-2.5 font-mono text-caption break-all whitespace-pre-wrap text-muted">{more}</div> : null}
+      {showMore ? <div className={cn("ml-6", RAW_TEXT_CLASS)}>{more}</div> : null}
     </>
   );
 }
@@ -207,7 +213,7 @@ function InlineNoticeBody({ tone, title, detail, busy, action, more, showDetail,
  * surface; `inline` is borderless text for use inside a form or dialog body.
  * Errors announce assertively; every other tone announces politely.
  */
-export function Notice({ tone, appearance = "card", title, detail, action, busy = false, collapsible = false, more, onDismiss, dismissLabel, className, "data-testid": testId }: NoticeProps) {
+export function Notice({ tone, appearance = "card", title, titleId, detail, action, busy = false, collapsible = false, more, onDismiss, dismissLabel, className, "data-testid": testId }: NoticeProps) {
   const [open, setOpen] = useState(false);
   const { canCollapse, showDetail, showMore } = disclosureState({ detail, collapsible, more, open });
   const disclosure = canCollapse ? { open, onToggle: () => setOpen((value) => !value) } : null;
@@ -216,7 +222,7 @@ export function Notice({ tone, appearance = "card", title, detail, action, busy 
   if (appearance === "inline") {
     return (
       <div role={role} data-tone={tone} data-testid={testId} className={cn("flex flex-col gap-1.5", className)}>
-        <InlineNoticeBody tone={tone} title={title} detail={detail} busy={busy} action={action} more={more} showDetail={showDetail} showMore={showMore} disclosure={disclosure} />
+        <InlineNoticeBody tone={tone} title={title} titleId={titleId} detail={detail} busy={busy} action={action} more={more} showDetail={showDetail} showMore={showMore} disclosure={disclosure} />
       </div>
     );
   }
@@ -231,6 +237,7 @@ export function Notice({ tone, appearance = "card", title, detail, action, busy 
       <NoticeHeader
         tone={tone}
         title={title}
+        titleId={titleId}
         busy={busy}
         disclosure={disclosure}
         onDismiss={onDismiss}
