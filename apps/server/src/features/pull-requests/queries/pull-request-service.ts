@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestStacksRequest, PullRequestStacksResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
 import { GithubPullRequestClientError } from "../github/github-pull-request-client.js";
 import type {
@@ -529,10 +529,36 @@ function encodeTimelineCursor(
 }
 
 /** A single-commit comparison ends at the commit itself; anything else is a malformed request. */
-function assertCommitComparison(request: { commitOid?: string; headOid: string }): void {
+function assertCommitComparison(request: { commitOid?: string; range?: true; headOid: string }): void {
   if (request.commitOid && request.commitOid.toLowerCase() !== request.headOid.toLowerCase()) {
     throw new GithubPullRequestClientError("invalid_input", "The commit comparison is invalid.");
   }
+  // A comparison is one commit or a net range, never both.
+  if (request.commitOid && request.range) {
+    throw new GithubPullRequestClientError("invalid_input", "The commit comparison is invalid.");
+  }
+}
+
+type FixedComparisonRequest = { baseOid: string; headOid: string; commitOid?: string; range?: true };
+
+/** How the client reads a comparison that is not the pull request's own: one commit, or a net range. */
+function fixedComparisonScope(request: FixedComparisonRequest) {
+  const pair = { baseOid: request.baseOid, headOid: request.headOid };
+  if (request.commitOid) return { commit: pair };
+  return request.range ? { range: pair } : {};
+}
+
+function patchComparisonScope(request: FixedComparisonRequest) {
+  if (request.commitOid) return { commitScoped: true };
+  return request.range ? { rangeScoped: true } : {};
+}
+
+/**
+ * Only a read of the pull request's own base and head may record its snapshot: a commit's or a range's oids are not
+ * the pull request's, so recording them would look like a force-push and drop every cache of the pull request.
+ */
+function readsPullRequestSnapshot(request: { commitOid?: string; range?: true }): boolean {
+  return !request.commitOid && !request.range;
 }
 
 function decodeFilesCursor(request: PullRequestFilesRequest) {
@@ -1330,7 +1356,7 @@ export class PullRequestService {
         identity: request.identity,
         page: state.page,
         signal,
-        ...(request.commitOid ? { commit: { baseOid: request.baseOid, headOid: request.headOid } } : {}),
+        ...fixedComparisonScope(request),
       });
       this.assertFileScanSnapshot(request, remote, signal);
       if (appendMatchingFiles(state, remote, request)) break;
@@ -1357,8 +1383,8 @@ export class PullRequestService {
   ): void {
     if (signal.aborted) throw new GithubPullRequestClientError("cancelled", "The pull request request was cancelled.");
     // A commit's oids are not the pull request's, so recording them would look like a force-push and
-    // drop every cache of the pull request.
-    if (!request.commitOid) {
+    // drop every cache of the pull request. The same holds for a range that starts at an earlier commit.
+    if (readsPullRequestSnapshot(request)) {
       this.recordIdentitySnapshot(request.identity, snapshotVersion(remote.headOid), snapshotVersion(remote.baseOid));
     }
     if (remote.baseOid !== request.baseOid || remote.headOid !== request.headOid) {
@@ -1430,6 +1456,31 @@ export class PullRequestService {
     });
   }
 
+  /**
+   * Read what the viewer has not reviewed yet: the commit of their latest submitted review and the commits after
+   * it. An answer for a head other than the one the viewer sees is a conflict, never painted.
+   */
+  async sinceReview(
+    request: PullRequestSinceReviewRequest,
+    connection: object = DEFAULT_CONNECTION,
+  ): Promise<PullRequestSinceReviewResult> {
+    return this.runOperation(connection, request.operationId, async (signal) => {
+      try {
+        const viewer = await this.getViewer(signal);
+        const result = await this.client.readSinceReview({ viewer, identity: request.identity, signal });
+        if (result.headOid.toLowerCase() !== request.headOid.toLowerCase()) {
+          throw new GithubPullRequestClientError(
+            "conflict",
+            "The pull request changed while its review history was loading.",
+          );
+        }
+        return { ok: true, headOid: result.headOid, baseline: result.baseline };
+      } catch (error) {
+        return { ok: false, error: safeError(error, signal) };
+      }
+    });
+  }
+
   /** Load one immutable, snapshot-qualified changed-file patch. */
   async patch(
     request: PullRequestPatchRequest,
@@ -1458,7 +1509,7 @@ export class PullRequestService {
             headOid: request.headOid,
             position: locator.position,
             fingerprint: locator.fingerprint,
-            ...(request.commitOid ? { commitScoped: true } : {}),
+            ...patchComparisonScope(request),
           },
           signal,
         );
@@ -1482,7 +1533,7 @@ export class PullRequestService {
             "GitHub returned a mismatched pull request patch snapshot.",
           );
         }
-        if (!request.commitOid) {
+        if (readsPullRequestSnapshot(request)) {
           this.recordIdentitySnapshot(
             request.identity,
             snapshotVersion(remote.headOid),

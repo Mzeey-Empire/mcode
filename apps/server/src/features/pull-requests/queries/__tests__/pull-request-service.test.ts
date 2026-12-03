@@ -242,8 +242,12 @@ const resolvedPullRequest: PullRequestRemoteClient["resolvePullRequest"] = async
 function fakeCommitReads(options: {
   listCommits?: PullRequestRemoteClient["listCommits"];
   listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
+  readSinceReview?: PullRequestRemoteClient["readSinceReview"];
 }) {
   return {
+    readSinceReview: vi.fn(
+      options.readSinceReview ?? (async () => ({ headOid: "a".repeat(40), baseline: null })),
+    ),
     listCommits: vi.fn(
       options.listCommits ?? (async () => ({ items: [], nextCursor: null, headOid: "a".repeat(40) })),
     ),
@@ -265,6 +269,7 @@ function fakeClient(options: {
   getPatch?: (request: PullRequestRemotePatchRequest) => ReturnType<PullRequestRemoteClient["getPatch"]>;
   listCommits?: PullRequestRemoteClient["listCommits"];
   listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
+  readSinceReview?: PullRequestRemoteClient["readSinceReview"];
 } = {}) {
   const getViewer = vi.fn(
     options.getViewer ?? (async () => options.viewer ?? viewer()),
@@ -321,7 +326,7 @@ function fakeClient(options: {
     })),
   );
   const resolvePullRequest = vi.fn(resolvedPullRequest);
-  const { listCommits, listViewedFiles } = fakeCommitReads(options);
+  const { listCommits, listViewedFiles, readSinceReview } = fakeCommitReads(options);
   const getPatch = vi.fn(
     options.getPatch ?? (async (request) => ({
       kind: "patch" as const,
@@ -356,6 +361,7 @@ function fakeClient(options: {
       resolvePullRequest,
       listCommits,
       listViewedFiles,
+      readSinceReview,
     } satisfies PullRequestRemoteClient,
     getViewer,
     listPage,
@@ -368,6 +374,7 @@ function fakeClient(options: {
     resolvePullRequest,
     listCommits,
     listViewedFiles,
+    readSinceReview,
   };
 }
 
@@ -1661,6 +1668,73 @@ describe("PullRequestService commit comparison and Viewed state", () => {
 
     expect(result).toMatchObject({ ok: true, headOid: commitOid });
     expect(getPatch.mock.calls[0][0].commitScoped).toBe(true);
+  });
+
+  describe("net range comparison and Since your last review", () => {
+    const baselineOid = "9".repeat(40);
+    const remoteFile = {
+      globalPosition: 0, path: "src/net-edit.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+
+    it("lists a range's files through the comparison and leaves the pull request's cached snapshot alone", async () => {
+      const { client, listFiles } = fakeClient({
+        listFiles: async (request) => ({
+          items: request.range ? [remoteFile] : [],
+          page: request.page,
+          hasNextPage: false,
+          providerLimitReached: false,
+          baseOid: request.range?.baseOid ?? "b".repeat(40),
+          headOid: request.range?.headOid ?? "a".repeat(40),
+        }),
+      });
+      const service = new PullRequestService(client);
+      await service.files(filesRequest({ operationId: "all-1" }));
+
+      const range = await service.files(filesRequest({
+        operationId: "range-1", baseOid: baselineOid, headOid: "a".repeat(40), range: true,
+      }));
+      await service.files(filesRequest({ operationId: "all-2" }));
+
+      expect(range).toMatchObject({ ok: true, baseOid: baselineOid, items: [{ path: "src/net-edit.ts" }] });
+      // The second All commits read is served from cache: the range did not look like a force-push.
+      expect(listFiles).toHaveBeenCalledTimes(2);
+      expect(listFiles.mock.calls[1][0].range).toEqual({ baseOid: baselineOid, headOid: "a".repeat(40) });
+      expect(listFiles.mock.calls[1][0].commit).toBeUndefined();
+    });
+
+    it("rejects a comparison that names both a single commit and a range", async () => {
+      const { client, listFiles } = fakeClient();
+      const result = await new PullRequestService(client).files(filesRequest({ commitOid: "a".repeat(40), range: true }));
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(listFiles).not.toHaveBeenCalled();
+    });
+
+    it("returns a range patch without recording the baseline as a new pull request base", async () => {
+      const locator = createPullRequestFileLocator(remoteFile);
+      const { client, getPatch } = fakeClient();
+
+      const result = await new PullRequestService(client)
+        .patch(patchRequest(locator, { baseOid: baselineOid, range: true }));
+
+      expect(result).toMatchObject({ ok: true, baseOid: baselineOid });
+      expect(getPatch.mock.calls[0][0].rangeScoped).toBe(true);
+      expect(getPatch.mock.calls[0][0].commitScoped).toBeUndefined();
+    });
+
+    it("hands the baseline to the viewer and rejects an answer for another head", async () => {
+      let remoteHead = "a".repeat(40);
+      const baseline = { oid: baselineOid, commitCount: 3, changedFiles: 2 };
+      const { client } = fakeClient({ readSinceReview: async () => ({ headOid: remoteHead, baseline }) });
+      const service = new PullRequestService(client);
+      const request = { operationId: "since-1", identity: identity(), headOid: "a".repeat(40) };
+
+      expect(await service.sinceReview(request)).toEqual({ ok: true, headOid: remoteHead, baseline });
+      remoteHead = "e".repeat(40);
+      expect(await service.sinceReview({ ...request, operationId: "since-2" }))
+        .toMatchObject({ ok: false, error: { code: "conflict" } });
+    });
   });
 
   it("reads Viewed paths against the head the viewer sees", async () => {

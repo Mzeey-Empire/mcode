@@ -35,16 +35,33 @@ function serveThirtyFourCommits() {
   return commits;
 }
 
-async function renderPicker(selectedOid: string | null = null) {
+interface RenderPickerOptions {
+  selectedOid?: string | null;
+  sinceReviewSelected?: boolean;
+  /** The baseline GitHub reported for the viewer's last review; absent means the option is not offered. */
+  baseline?: { oid: string; commitCount: number; changedFiles: number } | null;
+}
+
+async function renderPicker({ selectedOid = null, sinceReviewSelected = false, baseline = null }: RenderPickerOptions = {}) {
   usePullRequestCommitsStore
     .getState()
     .activate({ viewerNodeId: "VIEWER_1", identity: FIXTURE_IDENTITY, headOid: HEAD });
+  vi.mocked(mockTransport.getPullRequestSinceReview).mockResolvedValue({ ok: true, headOid: HEAD, baseline });
   await act(async () => {
     await usePullRequestCommitsStore.getState().loadMore();
+    await usePullRequestCommitsStore.getState().loadSinceReview();
   });
   const onSelect = vi.fn();
-  render(<PullRequestCommitPicker selectedOid={selectedOid} onSelect={onSelect} />);
-  return { onSelect };
+  const onSelectSinceReview = vi.fn();
+  render(
+    <PullRequestCommitPicker
+      selectedOid={selectedOid}
+      sinceReviewSelected={sinceReviewSelected}
+      onSelect={onSelect}
+      onSelectSinceReview={onSelectSinceReview}
+    />,
+  );
+  return { onSelect, onSelectSinceReview };
 }
 
 describe("PullRequestCommitPicker", () => {
@@ -115,7 +132,7 @@ describe("PullRequestCommitPicker", () => {
 
   it("names the picked commit on the trigger and reports the pick", async () => {
     serveThirtyFourCommits();
-    const { onSelect } = await renderPicker(fixtureOid(7));
+    const { onSelect } = await renderPicker({ selectedOid: fixtureOid(7) });
 
     expect(screen.getByRole("button", { name: `Comparison: ${fixtureOid(7).slice(0, 7)} Commit 7` })).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: /Comparison:/ }));
@@ -127,5 +144,50 @@ describe("PullRequestCommitPicker", () => {
     await userEvent.click(screen.getByRole("button", { name: /Comparison:/ }));
     await userEvent.click(await screen.findByRole("option", { name: /All commits/ }));
     expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+
+  describe("Since your last review", () => {
+    const baseline = { oid: "9".repeat(40), commitCount: 3, changedFiles: 2 };
+
+    it("sits between All commits and the commit list with its commit count", async () => {
+      serveThirtyFourCommits();
+      await renderPicker({ baseline });
+      await userEvent.click(screen.getByRole("button", { name: "Comparison: All commits" }));
+
+      const options = await screen.findAllByRole("option");
+      expect(options[0]).toHaveTextContent("All commits");
+      expect(options[1]).toHaveTextContent("Since your last review");
+      expect(options[1]).toHaveTextContent("3 commits");
+      expect(options[2]).toHaveTextContent("Commit 34");
+    });
+
+    it("is not offered when GitHub reports no baseline", async () => {
+      serveThirtyFourCommits();
+      await renderPicker();
+      await userEvent.click(screen.getByRole("button", { name: "Comparison: All commits" }));
+      expect(await screen.findAllByRole("option")).not.toHaveLength(0);
+      expect(screen.queryByRole("option", { name: /Since your last review/ })).not.toBeInTheDocument();
+    });
+
+    it("hides the option while searching commits", async () => {
+      serveThirtyFourCommits();
+      await renderPicker({ baseline });
+      await userEvent.click(screen.getByRole("button", { name: "Comparison: All commits" }));
+      await userEvent.type(await screen.findByRole("combobox"), "Commit 9");
+
+      expect(await screen.findByRole("option", { name: /Commit 9/ })).toBeVisible();
+      expect(screen.queryByRole("option", { name: /Since your last review/ })).not.toBeInTheDocument();
+    });
+
+    it("names the comparison on the trigger, marks it selected, and reports the pick", async () => {
+      serveThirtyFourCommits();
+      const { onSelectSinceReview } = await renderPicker({ baseline, sinceReviewSelected: true });
+
+      await userEvent.click(screen.getByRole("button", { name: "Comparison: Since your last review" }));
+      const option = await screen.findByRole("option", { name: /Since your last review/ });
+      expect(option).toHaveAttribute("aria-selected", "true");
+      await userEvent.click(option);
+      expect(onSelectSinceReview).toHaveBeenCalledOnce();
+    });
   });
 });
