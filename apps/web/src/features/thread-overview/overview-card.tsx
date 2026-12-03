@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { OVERVIEW_CARD_WIDTH } from "@/lib/composer-layout";
 import type { OverviewPresentation } from "@/stores/overviewStore";
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { OverviewProjectSettingsButton } from "./entries/project-actions";
@@ -48,8 +49,8 @@ export function OverviewCard({ subject, entries, presentation, className, style 
       data-floating-card
       data-testid="thread-overview-card"
       data-presentation={presentation}
-      className={cn("relative flex w-[28rem] flex-col overflow-hidden rounded-composer border border-border bg-panel text-ink", className)}
-      style={style}
+      className={cn("relative flex flex-col overflow-hidden rounded-composer border border-border bg-panel text-ink", className)}
+      style={{ width: OVERVIEW_CARD_WIDTH, ...style }}
     >
       <div ref={scrollerRef} onScroll={measure} className="min-h-0 overflow-y-auto">
         <div ref={contentRef} className="flex flex-col gap-1 p-4">
