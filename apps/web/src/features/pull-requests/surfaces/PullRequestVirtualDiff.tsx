@@ -193,7 +193,7 @@ function FileHeader({
         aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.file.path}`}
         data-diff-focus-key={row.key}
         tabIndex={focusActive ? 0 : -1}
-        className="h-full min-w-0 flex-1 justify-start gap-2 rounded-none bg-transparent px-3 text-left text-xs font-normal hover:bg-transparent"
+        className="h-full min-w-0 flex-1 justify-start gap-2 rounded-none bg-transparent px-3 text-left text-xs font-normal hover:bg-transparent aria-expanded:bg-transparent"
         onFocus={() => onFocusActive(row.key)}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
