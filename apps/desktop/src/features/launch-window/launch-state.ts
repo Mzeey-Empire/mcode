@@ -20,6 +20,13 @@ function replaceFix(machine: LaunchMachine, fix: LaunchFix): LaunchMachine {
   return { ...machine, state: { ...machine.state, fix } };
 }
 
+function applyWork(machine: LaunchMachine, event: Extract<LaunchEvent, { type: "work" }>): LaunchMachine {
+  if (event.startupId !== machine.startupId || event.work.kind !== "working") return machine;
+  const work = event.work;
+  if (wouldRegress(machine.state, work)) return machine;
+  return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, work.total), total: work.total } };
+}
+
 /**
  * Ignore stale reports and keep progress monotonic until a new process starts. Only the server's answer ends a launch,
  * so finished database work leaves the progress where it is. The total follows the server, which lowers it when a
@@ -33,9 +40,5 @@ export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): Launch
   if (event.type === "failed") return { ...machine, state: { kind: "failed", failure: event.failure, fix: initialLaunchFix(event.failure) } };
   if (machine.state.kind === "ready") return machine;
   if (event.type === "ready") return { ...machine, state: { kind: "ready" } };
-  if (event.startupId !== machine.startupId || event.work.kind !== "working") return machine;
-  const work = event.work;
-  const previous = machine.state;
-  if (wouldRegress(previous, work)) return machine;
-  return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, work.total), total: work.total } };
+  return applyWork(machine, event);
 }
