@@ -20,8 +20,6 @@ type ComparisonRow = { readonly kind: "all" } | { readonly kind: "commit"; reado
 export interface PullRequestCommitPickerProps {
   /** The commit the Code tab is showing, or null for All commits. */
   selectedOid: string | null;
-  /** Files changed by the whole pull request, shown on the All commits row. */
-  changedFiles: number;
   onSelect: (commitOid: string | null) => void;
 }
 
@@ -48,7 +46,7 @@ function commitRow(commit: PullRequestCommit): PickerRow {
  * The Code tab's one comparison control: All commits, or a single commit newest first. Searching loads every page so
  * a match is never hidden behind "Load more". The trigger is one button however long the list is.
  */
-export function PullRequestCommitPicker({ selectedOid, changedFiles, onSelect }: PullRequestCommitPickerProps) {
+export function PullRequestCommitPicker({ selectedOid, onSelect }: PullRequestCommitPickerProps) {
   const [open, setOpen] = useState(false);
   const commits = usePullRequestCommitsStore((state) => state.commits);
   const selected = commits.find((commit) => commit.oid === selectedOid) ?? null;
@@ -80,7 +78,6 @@ export function PullRequestCommitPicker({ selectedOid, changedFiles, onSelect }:
         {open ? (
           <ComparisonList
             selectedOid={selectedOid}
-            changedFiles={changedFiles}
             onPick={(oid) => {
               onSelect(oid);
               setOpen(false);
@@ -94,11 +91,9 @@ export function PullRequestCommitPicker({ selectedOid, changedFiles, onSelect }:
 
 function ComparisonList({
   selectedOid,
-  changedFiles,
   onPick,
 }: {
   selectedOid: string | null;
-  changedFiles: number;
   onPick: (commitOid: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -119,15 +114,8 @@ function ComparisonList({
   }, [matches, searching]);
   const renderItem = useCallback(
     (item: ComparisonRow): PickerRow =>
-      item.kind === "all"
-        ? {
-            key: ALL_COMMITS_KEY,
-            name: "All commits",
-            tag: `${changedFiles} ${changedFiles === 1 ? "file" : "files"}`,
-            group: "all",
-          }
-        : commitRow(item.commit),
-    [changedFiles],
+      item.kind === "all" ? { key: ALL_COMMITS_KEY, name: "All commits", group: "all" } : commitRow(item.commit),
+    [],
   );
   return (
     <Picker

@@ -244,7 +244,6 @@ interface PullRequestCodeBarProps {
   treeVisible: boolean;
   selectedOid: string | null;
   selectedCommit: PullRequestCommit | null;
-  changedFiles: number;
   viewedCount: number;
   totalFiles: number;
   onSelectCommit: (commitOid: string | null) => void;
@@ -260,7 +259,6 @@ function PullRequestCodeBar({
   treeVisible,
   selectedOid,
   selectedCommit,
-  changedFiles,
   viewedCount,
   totalFiles,
   onSelectCommit,
@@ -282,7 +280,7 @@ function PullRequestCodeBar({
       >
         <PanelLeft size={14} aria-hidden />
       </Button>
-      <PullRequestCommitPicker selectedOid={selectedOid} changedFiles={changedFiles} onSelect={onSelectCommit} />
+      <PullRequestCommitPicker selectedOid={selectedOid} onSelect={onSelectCommit} />
       {selectedCommit ? (
         <span
           data-testid="pull-request-code-commit-stat"
@@ -876,7 +874,6 @@ export function PullRequestCode({
           treeVisible={treeVisible}
           selectedOid={selectedOid}
           selectedCommit={commit}
-          changedFiles={detail.changedFiles}
           viewedCount={viewedCount}
           totalFiles={totalFiles}
           onSelectCommit={selectCommit}
