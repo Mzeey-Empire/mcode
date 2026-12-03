@@ -30,7 +30,8 @@ describe("PullRequestDescription", () => {
   it("falls back to the Markdown source when GitHub's rendering is missing", async () => {
     renderDescription({ bodyHtml: null });
 
-    expect(await screen.findByText("markdown")).toBeVisible();
+    // The Markdown renderer loads lazily, and its first load in a cold test run can take seconds.
+    expect(await screen.findByText("markdown", {}, { timeout: 12_000 })).toBeVisible();
   });
 
   it("says so when the pull request has no description", () => {
