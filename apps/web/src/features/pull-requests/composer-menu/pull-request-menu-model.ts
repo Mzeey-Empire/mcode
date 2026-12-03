@@ -10,7 +10,6 @@ export interface PullRequestMenuTrigger {
   readonly query: string;
 }
 
-/** A `#` at the start of the text or after whitespace, then the word typed so far, up to the caret. */
 const PULL_REQUEST_TRIGGER_RE = /(^|\s)#([\w-]*)$/u;
 
 /** Reads a `#` trigger from the text before the caret in the editor text node `nodeKey`; a space after the word ends it. */
