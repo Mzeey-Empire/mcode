@@ -19,7 +19,6 @@ function fillFraction(done: number, total: number): number {
 
 interface LaunchCardProps {
   readonly state: LaunchCardState;
-  /** What the failure card asks of the desktop. */
   readonly controls: FailureControls;
   /** True once the desktop reports ready: the card fades out before its window closes. */
   readonly leaving?: boolean;
@@ -27,7 +26,6 @@ interface LaunchCardProps {
   readonly ref?: Ref<HTMLElement>;
 }
 
-/** The starting and updating content: the title, the bar, the stage label and the count. */
 function ProgressView({ state }: { readonly state: Exclude<LaunchCardState, { kind: "failed" }> }) {
   const updating = state.kind === "updating";
   const done = updating ? state.done : 0;

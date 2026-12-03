@@ -9,18 +9,13 @@ import { failureCopy } from "./failure-copy";
 /** What the failure card needs from the desktop. */
 export type FailureControls = Pick<LaunchBridge, "animatesResize" | "quit" | "copyDetails" | "openDataFolder">;
 
-/** How long Copy details says "Copied" before it goes back. */
 const COPIED_MS = 2000;
 
 /** The whole card is a window drag handle, so everything the user presses or selects opts out. */
 const NO_DRAG = "[-webkit-app-region:no-drag]";
 
-/**
- * A path that wraps only after a separator, so a folder name stays whole unless it alone is wider than the line.
- * The file name moves to a line of its own whole, and breaks there only when it is still wider than the line, as a
- * backup's name, with its timestamp and id, is in the 480 px launch window.
- */
-function PathWithBreaks({ path }: { readonly path: string }) {
+/** A backup's file name, with its timestamp and id, is wider than the 480 px window, so it alone may break inside. */
+function PathWrappedAtSeparators({ path }: { readonly path: string }) {
   const folders = path.split(/(?<=[\\/])(?![\\/])/);
   const file = folders.pop() ?? "";
   return (
@@ -88,7 +83,7 @@ export function FailureView({ failure, controls }: FailureViewProps) {
               <p className="flex flex-col gap-0.5">
                 <span className="text-body-small text-muted">Backup</span>
                 <span className="font-mono text-code wrap-normal [font-variant-ligatures:none]">
-                  <PathWithBreaks path={backupPath} />
+                  <PathWrappedAtSeparators path={backupPath} />
                 </span>
               </p>
             ) : null}

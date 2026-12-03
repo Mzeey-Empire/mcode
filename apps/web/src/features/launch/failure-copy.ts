@@ -9,7 +9,6 @@ export interface FailureCopy {
 
 const REPORT_IT = "Copy the details and report the problem.";
 
-/** Keyed by every refusal kind plus "unexpected", so a new refusal kind fails typecheck until it has its own words. */
 const FAILURE_COPY = {
   "migration-failed": {
     title: "Mcode couldn’t update your data",

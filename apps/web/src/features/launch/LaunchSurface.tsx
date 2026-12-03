@@ -10,7 +10,6 @@ interface Shown {
 
 const STARTING: Shown = { card: { kind: "starting" }, leaving: false };
 
-/** Stands in when the page has no desktop bridge, as in a browser tab, where no failure can arrive. */
 const noBridge = () => Promise.reject(new Error("The launch card has no desktop bridge"));
 const NO_BRIDGE: FailureControls = { animatesResize: false, quit: noBridge, copyDetails: noBridge, openDataFolder: noBridge };
 

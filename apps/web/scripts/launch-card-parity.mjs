@@ -53,7 +53,6 @@ const FAILED = {
 };
 const PROGRESS_READY = "[role=progressbar][aria-valuenow]";
 const FAILED_READY = "section[role=alert]";
-/** `press` lists the buttons the built card is clicked on to reach the state the prototype shows from its URL. */
 const STATES = {
   running: { launch: { kind: "updating", stage: "applying", done: 12, total: 20 }, ready: PROGRESS_READY, press: [] },
   saving: { launch: { kind: "updating", stage: "saving", done: 0, total: 20 }, ready: PROGRESS_READY, press: [] },
@@ -63,7 +62,6 @@ const STATES = {
 };
 const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
 const BACKUP_FILE_NAME = FAILED.failure.refusal.backupPath.split("\\").pop();
-/** The wrap the built card gives the backup's file name where the prototype has `white-space: nowrap`. */
 const KNOWN_FILE_NAME_WRAP = { display: "inline-block", "max-width": "100%", "white-space": "normal", "text-wrap-mode": "wrap", "overflow-wrap": "anywhere" };
 const VIEWPORTS = [
   { width: 1280, height: 560 },
@@ -254,7 +252,6 @@ async function settled(page) {
   });
 }
 
-/** The fake desktop bridge of every built page; `animatesResize` is what a Mac reports, and what the prototype's glide shows. */
 function installBridge({ launchState, themeName, animatesResize }) {
   localStorage.setItem("mcode-theme", themeName);
   const listeners = new Set();
@@ -308,7 +305,6 @@ async function stack(browser, protoPng, builtPng, file, label) {
   await page.close();
 }
 
-/** The Details panel's height, the fade of its content and the chevron: prototype selector, then built selector. */
 const FAILED_TRANSITIONS = [
   ["Details panel height", '.win[data-s="failed"] .collapsible', "section[role=alert] > div:nth-child(2)"],
   ["Details panel fade", '.win[data-s="failed"] .collapsible > div', "section[role=alert] > div:nth-child(2) > div"],
@@ -379,7 +375,6 @@ async function motionChecks(browser) {
   return problems;
 }
 
-/** Presses the Details toggle in the page and samples the card's height and the panel's opacity on every frame for 600 ms. */
 function traceDetailsToggle({ card, panel, toggle }) {
   const cardElement = document.querySelector(card);
   const panelElement = document.querySelector(panel);
@@ -398,7 +393,6 @@ function traceDetailsToggle({ card, panel, toggle }) {
   });
 }
 
-/** The first sample from which `pick` stays within `tolerance` of its final value. */
 function settleMs(samples, pick, tolerance) {
   const final = pick(samples.at(-1));
   const firstUnsettled = samples.findLastIndex((sample) => Math.abs(pick(sample) - final) > tolerance);
@@ -407,7 +401,6 @@ function settleMs(samples, pick, tolerance) {
 
 const SETTLE_TOLERANCE_MS = 40;
 
-/** Opens and closes Details in the prototype's play page and in the built card, and compares the two curves. */
 async function detailsCurveChecks(browser) {
   const problems = [];
   for (const reducedMotion of ["no-preference", "reduce"]) {
@@ -442,7 +435,6 @@ async function detailsCurveChecks(browser) {
   return problems;
 }
 
-/** Where the window resizes in one step: no height glide on the panel, and a quick fade of the card's contents instead. */
 async function oneStepResizeChecks(browser) {
   const problems = [];
   const context = await browser.newContext({ viewport: { width: 480, height: 400 }, colorScheme: "light" });
@@ -462,14 +454,12 @@ async function oneStepResizeChecks(browser) {
   return problems;
 }
 
-/** Takes the clause only the prototype has out of its sentence, so the text compares, and returns it to report apart. */
 function takeKnownSentenceDifference(node) {
   const taken = node.text.includes(KNOWN_SENTENCE_CLAUSE) ? [node.text] : [];
   node.text = node.text.replace(KNOWN_SENTENCE_CLAUSE, "");
   return [...taken, ...node.children.flatMap(takeKnownSentenceDifference)];
 }
 
-/** Gives the prototype's backup file name the built card's wrap, so the rest compares, and returns it to report apart. */
 function takeKnownFileNameWrap(node) {
   if (node.text === BACKUP_FILE_NAME) {
     Object.assign(node.style, KNOWN_FILE_NAME_WRAP);
@@ -508,7 +498,6 @@ async function compareStateCard(browser, state, viewport, theme) {
 
 const VIDEO_SIZE = { width: 1280, height: 720 };
 
-/** Records the prototype's play "nofix" path and the same sequence in the built card, so the two can be watched together. */
 async function captureVideos(browser) {
   const folder = NodePath.join(outDir, "motion");
   NodeFS.mkdirSync(folder, { recursive: true });
