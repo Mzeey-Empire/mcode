@@ -427,8 +427,9 @@ describe("PullRequestSummary comment list controls", () => {
     settled.unmount();
 
     renderSummary([], { defaultCommentsOpen: false });
-    // The Reviewers row also says None when nobody was asked, so look inside the Comments header.
-    expect(within(screen.getByRole("button", { name: /^Comments, / })).getByText("None")).toBeVisible();
+    // The Reviewers row also says None when nobody was asked, so look inside the Comments heading.
+    const commentsHeading = screen.getByRole("button", { name: /^Comments/ }).parentElement as HTMLElement;
+    expect(within(commentsHeading).getByText("None")).toBeVisible();
   });
 
   it("hides the count and the controls when there are no comments", () => {

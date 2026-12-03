@@ -1,18 +1,5 @@
-import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestCheck, PullRequestCheckState, PullRequestConversationItem, PullRequestDetail, PullRequestMutationExpected } from "@mcode/contracts/pull-requests";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import {
-  ArrowDownUp,
-  ChevronDown,
-  CircleCheck,
-  CircleQuestionMark,
-  CircleMinus,
-  CircleX,
-  ListFilter,
-  MessageCircle,
-  Send,
-  type LucideIcon,
-} from "lucide-react";
-import { ErrorIcon } from "@/components/ui/icon-map";
+import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestMutationExpected } from "@mcode/contracts/pull-requests";
+import { ArrowDownUp, ChevronDown, ListFilter, Send } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -20,18 +7,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
-  type ReactNode,
 } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Spinner } from "@/components/ui/spinner";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import {
@@ -40,6 +17,7 @@ import {
 } from "@/features/pull-requests/state/pullRequestMutationStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
+import { checksFoldSummary } from "../lib/pull-request-checks-view";
 import {
   arrangeConversation,
   conversationSummary,
@@ -47,18 +25,20 @@ import {
   type ConversationView,
 } from "../lib/pull-request-conversation-view";
 import { ConversationAuthor } from "./ConversationAuthor";
+import { PullRequestChecksContent } from "./PullRequestChecks";
 import { PullRequestCommentBody } from "./PullRequestCommentBody";
-import { buildPullRequestMutationExpected } from "./PullRequestMutationError";
+import { PullRequestDescription } from "./PullRequestDescription";
 import { PullRequestLabels } from "./PullRequestLabels";
+import { buildPullRequestMutationExpected } from "./PullRequestMutationError";
 import type { PullRequestScrollRequest } from "./pull-request-scroll-request";
+import { ResourceList, ResourceListState, ResourceLoadContinuation } from "./PullRequestResourceParts";
 import { PullRequestReviewers } from "./PullRequestReviewers";
 import { PullRequestReviewThread } from "./PullRequestReviewThread";
-import { RemoteMarkdown } from "./RemoteMarkdown";
+import { PullRequestSummarySection, type PullRequestChecksJump } from "./PullRequestSummarySection";
 import { CONVERSATION_MARKDOWN_CLASS } from "./remote-prose-class";
 import type { SendCommentToAgent } from "./usePullRequestSendToAgent";
 
-const RESOURCE_VIRTUALIZATION_THRESHOLD = 100;
-const RESOURCE_OVERSCAN = 4;
+export type { PullRequestChecksJump };
 
 /** Props for the read-only pull request Summary tab. */
 export interface PullRequestSummaryProps {
@@ -109,10 +89,11 @@ export interface PullRequestSummaryProps {
   checksJump?: PullRequestChecksJump;
   /** Asks the Comments section to open and scroll into view, as a just-posted comment does. */
   commentsJump?: PullRequestScrollRequest;
+  /** The thread whose Links settings place a check's run; null on the Pull requests screen, which has none. */
+  threadId?: string | null;
+  /** Tightens the side padding to match the detail head in a narrow pane. */
+  isNarrow?: boolean;
 }
-
-/** A pending request to reveal Checks; see {@link PullRequestScrollRequest} for why it is a flag. */
-export type PullRequestChecksJump = PullRequestScrollRequest;
 
 type ResolvedPullRequestSummaryProps = Omit<
   PullRequestSummaryProps,
@@ -127,6 +108,8 @@ type ResolvedPullRequestSummaryProps = Omit<
   | "commentsLoaded"
   | "defaultChecksOpen"
   | "defaultCommentsOpen"
+  | "threadId"
+  | "isNarrow"
 > & {
   detailBoundedData: PullRequestBoundedDataMarker | null;
   checksHasMore: boolean;
@@ -139,10 +122,16 @@ type ResolvedPullRequestSummaryProps = Omit<
   commentsLoaded: boolean;
   defaultChecksOpen: boolean;
   defaultCommentsOpen: boolean;
+  threadId: string | null;
+  isNarrow: boolean;
 };
 
 function resolveDescriptionProps(props: PullRequestSummaryProps) {
-  return { detailBoundedData: props.detailBoundedData ?? null };
+  return {
+    detailBoundedData: props.detailBoundedData ?? null,
+    threadId: props.threadId ?? null,
+    isNarrow: props.isNarrow ?? false,
+  };
 }
 
 function resolveChecksProps(props: PullRequestSummaryProps) {
@@ -174,49 +163,6 @@ function resolvePullRequestSummaryProps(
     ...resolveChecksProps(props),
     ...resolveCommentsProps(props),
   };
-}
-
-function titleCase(value: string): string {
-  return value
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
-function checkVisual(state: PullRequestCheckState): {
-  /** Null while the check runs, where the row renders the shared Spinner. */
-  icon: LucideIcon | null;
-  className: string;
-} {
-  if (state === "passing") {
-    return {
-      icon: CircleCheck,
-      className: "text-[var(--diff-add-strong)]",
-    };
-  }
-  if (state === "failing" || state === "cancelled") {
-    return { icon: CircleX, className: "text-[var(--diff-remove-strong)]" };
-  }
-  if (state === "pending") {
-    return { icon: null, className: "text-primary" };
-  }
-  if (state === "neutral" || state === "skipped") {
-    return { icon: CircleMinus, className: "text-muted" };
-  }
-  return { icon: CircleQuestionMark, className: "text-muted" };
-}
-
-function boundedMessage(
-  marker: PullRequestBoundedDataMarker,
-  subject: "check records" | "comments",
-): string {
-  if (marker.reason === "record_limit") {
-    return `Record limit reached. Additional ${subject} are not shown.`;
-  }
-  if (marker.reason === "byte_limit") {
-    return `Data limit reached. Additional ${subject} are not shown.`;
-  }
-  return `Refresh limit reached. Additional ${subject} remain.`;
 }
 
 function useFirstOpenTrigger(
@@ -251,179 +197,6 @@ function useFirstOpenTrigger(
     onFirstOpen?.();
   };
 }
-
-function BoundedDataNotice({
-  marker,
-  subject,
-}: {
-  marker: PullRequestBoundedDataMarker;
-  subject: "check records" | "comments";
-}) {
-  return (
-    <p
-      role="status"
-      data-bounded-reason={marker.reason}
-      className="mt-2 flex items-start gap-2 bg-hover/30 px-2.5 py-2 text-xs text-muted"
-    >
-      <ErrorIcon
-        size={13}
-        aria-hidden
-        className="mt-0.5 shrink-0 text-primary/80"
-      />
-      {boundedMessage(marker, subject)}
-    </p>
-  );
-}
-
-interface ResourceListProps<T> {
-  items: readonly T[];
-  label: string;
-  estimateSize: number;
-  getItemKey: (item: T) => string;
-  rowClassName: string;
-  listClassName?: string;
-  renderItem: (item: T) => ReactNode;
-}
-
-function ResourceList<T>({
-  items,
-  label,
-  estimateSize,
-  getItemKey,
-  rowClassName,
-  listClassName,
-  renderItem,
-}: ResourceListProps<T>) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const virtualized = items.length > RESOURCE_VIRTUALIZATION_THRESHOLD;
-  const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
-    count: virtualized ? items.length : 0,
-    getScrollElement: () => viewportRef.current,
-    estimateSize: () => estimateSize,
-    getItemKey: (index) => {
-      const item = items[index];
-      return item ? getItemKey(item) : index;
-    },
-    overscan: RESOURCE_OVERSCAN,
-    useFlushSync: false,
-  });
-
-  if (!virtualized) {
-    return (
-      <ul aria-label={label} className={cn("m-0 list-none p-0", listClassName)}>
-        {items.map((item, index) => (
-          <li
-            key={getItemKey(item)}
-            data-provider-node-id={getItemKey(item)}
-            aria-posinset={index + 1}
-            aria-setsize={items.length}
-            className={rowClassName}
-          >
-            {renderItem(item)}
-          </li>
-        ))}
-      </ul>
-    );
-  }
-
-  return (
-    <ScrollArea
-      className="h-80 bg-background/20"
-      viewportRef={viewportRef}
-      viewportProps={{ "aria-label": `${label} viewport` }}
-    >
-      <ul
-        aria-label={label}
-        className="relative m-0 list-none p-0"
-        style={{ height: virtualizer.getTotalSize() }}
-      >
-        {virtualizer.getVirtualItems().map((virtualItem) => {
-          const item = items[virtualItem.index];
-          if (!item) return null;
-          const style: CSSProperties = {
-            position: "absolute",
-            left: 0,
-            top: 0,
-            width: "100%",
-            transform: `translateY(${virtualItem.start}px)`,
-          };
-          return (
-            <li
-              key={virtualItem.key}
-              ref={(element) => {
-                if (element) virtualizer.measureElement(element);
-              }}
-              data-index={virtualItem.index}
-              data-provider-node-id={getItemKey(item)}
-              aria-posinset={virtualItem.index + 1}
-              aria-setsize={items.length}
-              className={rowClassName}
-              style={style}
-            >
-              {renderItem(item)}
-            </li>
-          );
-        })}
-      </ul>
-    </ScrollArea>
-  );
-}
-
-const CheckRow = memo(function CheckRow({
-  check,
-}: {
-  check: PullRequestCheck;
-}) {
-  const visual = checkVisual(check.state);
-  const CheckIcon = visual.icon;
-
-  return (
-    <>
-      {CheckIcon ? (
-        <CheckIcon
-          size={15}
-          data-check-state={check.state}
-          aria-hidden
-          className={cn("shrink-0", visual.className)}
-        />
-      ) : (
-        <Spinner size={16} data-check-state={check.state} className={visual.className} />
-      )}
-      <span className="min-w-0 flex-1 text-fade text-ink/90">
-        {check.name}
-      </span>
-      {check.isRequired === true && (
-        <Badge variant="ghost" size="compact" className="text-muted">
-          Required
-        </Badge>
-      )}
-      <span className="font-mono text-muted">
-        {titleCase(check.state)}
-      </span>
-    </>
-  );
-});
-
-CheckRow.displayName = "CheckRow";
-
-const CheckList = memo(function CheckList({
-  checks,
-}: {
-  checks: readonly PullRequestCheck[];
-}) {
-  return (
-    <ResourceList
-      items={checks}
-      label="Loaded checks"
-      estimateSize={40}
-      getItemKey={(check) => check.providerNodeId}
-      rowClassName="flex min-w-0 items-center gap-2.5 py-2 text-xs"
-      renderItem={(check) => <CheckRow check={check} />}
-    />
-  );
-});
-
-CheckList.displayName = "CheckList";
 
 type IssueComment = Extract<
   PullRequestConversationItem,
@@ -650,226 +423,6 @@ const ConversationList = memo(function ConversationList({
 
 ConversationList.displayName = "ConversationList";
 
-function SummaryDescription({
-  body,
-  boundedData,
-}: {
-  body: string;
-  boundedData: PullRequestBoundedDataMarker | null;
-}) {
-  return (
-    <section aria-label="Description">
-      {body ? (
-        <RemoteMarkdown
-          content={body}
-          className="max-w-[72ch] [&_h1:first-child]:mt-0 [&_h2:first-child]:mt-0 [&_h3:first-child]:mt-0"
-        />
-      ) : (
-        <p className="text-xs text-muted">No description</p>
-      )}
-      {boundedData && (
-        <p
-          role="status"
-          data-bounded-reason={boundedData.reason}
-          className="mt-2 flex items-start gap-2 bg-hover/30 px-2.5 py-2 text-xs text-muted"
-        >
-          <ErrorIcon
-            size={13}
-            aria-hidden
-            className="mt-0.5 shrink-0 text-primary/80"
-          />
-          Description truncated at the remote data limit.
-        </p>
-      )}
-    </section>
-  );
-}
-
-function ResourceListState({
-  loading,
-  loaded,
-  itemCount,
-  loadingLabel,
-  emptyLabel,
-  children,
-}: {
-  loading: boolean;
-  loaded: boolean;
-  itemCount: number;
-  loadingLabel: string;
-  emptyLabel: string;
-  children: ReactNode;
-}) {
-  if (loading && itemCount === 0) {
-    return (
-      <p
-        role="status"
-        className="flex items-center gap-2 py-3 text-xs text-muted"
-      >
-        <Spinner size={12} aria-hidden />
-        {loadingLabel}
-      </p>
-    );
-  }
-  if (loaded && itemCount === 0) {
-    return <p className="py-3 text-xs text-muted">{emptyLabel}</p>;
-  }
-  return children;
-}
-
-function ResourceLoadContinuation({
-  boundedData,
-  subject,
-  hasMore,
-  loading,
-  onLoadMore,
-  loadingLabel,
-  loadMoreLabel,
-}: {
-  boundedData: PullRequestBoundedDataMarker | null;
-  subject: "check records" | "comments";
-  hasMore: boolean;
-  loading: boolean;
-  onLoadMore: (() => void) | undefined;
-  loadingLabel: string;
-  loadMoreLabel: string;
-}) {
-  if (boundedData) return <BoundedDataNotice marker={boundedData} subject={subject} />;
-  if (!hasMore || !onLoadMore) return null;
-
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="compact"
-      className="mt-2 w-full text-xs text-muted"
-      onClick={onLoadMore}
-      disabled={loading}
-    >
-      {loading ? loadingLabel : loadMoreLabel}
-    </Button>
-  );
-}
-
-/** The count beside a section title. A Comments section with nothing in it shows none. */
-function SectionCount({ label, totalCount }: { label: "Checks" | "Comments"; totalCount: number }) {
-  if (label === "Comments" && totalCount === 0) return null;
-  return (
-    <Badge variant="ghost" size="compact" className={cn("text-muted", label === "Checks" && "ml-auto")}>
-      {totalCount}
-    </Badge>
-  );
-}
-
-function PullRequestResourceSection({
-  label,
-  icon,
-  loadedCount,
-  totalCount,
-  summary = null,
-  defaultOpen,
-  onOpenChange,
-  jump,
-  children,
-}: {
-  label: "Checks" | "Comments";
-  icon: ReactNode;
-  loadedCount: number;
-  totalCount: number;
-  /** One line shown while the section is folded; null shows none. A section with nothing in it shows no count. */
-  summary?: string | null;
-  defaultOpen: boolean;
-  onOpenChange: (open: boolean) => void;
-  jump?: PullRequestChecksJump;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  const sectionRef = useRef<HTMLDivElement>(null);
-  const jumpRequested = jump?.requested === true;
-  const onJumpHandled = jump?.onHandled;
-  // Open during render so the effect below scrolls to the section at its open height.
-  if (jumpRequested && !open) setOpen(true);
-  useEffect(() => {
-    if (!jumpRequested) return;
-    onOpenChange(true);
-    sectionRef.current?.scrollIntoView?.({ block: "start" });
-    onJumpHandled?.();
-  }, [jumpRequested, onJumpHandled, onOpenChange]);
-
-  return (
-    <Collapsible
-      ref={sectionRef}
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        onOpenChange(next);
-      }}
-      className="border-t border-border/45"
-    >
-      <CollapsibleTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          className="group h-11 w-full justify-start rounded-none px-0 text-xs hover:bg-hover/15 aria-expanded:bg-transparent dark:hover:bg-hover/10 dark:aria-expanded:bg-transparent"
-          aria-label={`${label}, ${loadedCount} loaded of ${totalCount}`}
-        >
-          {icon}
-          <span>{label}</span>
-          <SectionCount label={label} totalCount={totalCount} />
-          <span className={cn("flex items-center gap-2", label === "Comments" && "ml-auto")}>
-            {!open && summary ? <span className="text-muted">{summary}</span> : null}
-            <ChevronDown
-              size={13}
-              aria-hidden
-              className="text-muted transition-transform group-data-[state=open]:rotate-180"
-            />
-          </span>
-        </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="pb-1">{children}</CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function ChecksResourceContent({
-  checks,
-  loading,
-  loaded,
-  boundedData,
-  hasMore,
-  onLoadMore,
-}: {
-  checks: readonly PullRequestCheck[];
-  loading: boolean;
-  loaded: boolean;
-  boundedData: PullRequestBoundedDataMarker | null;
-  hasMore: boolean;
-  onLoadMore: (() => void) | undefined;
-}) {
-  return (
-    <>
-      <ResourceListState
-        loading={loading}
-        loaded={loaded}
-        itemCount={checks.length}
-        loadingLabel="Loading checks"
-        emptyLabel="No checks reported."
-      >
-        <CheckList checks={checks} />
-      </ResourceListState>
-      <ResourceLoadContinuation
-        boundedData={boundedData}
-        subject="check records"
-        hasMore={hasMore}
-        loading={loading}
-        onLoadMore={onLoadMore}
-        loadingLabel="Loading checks"
-        loadMoreLabel="Load more checks"
-      />
-    </>
-  );
-}
-
 /** Unresolved filter and Newest or Oldest sort. They have nothing to act on until a comment exists. */
 function ConversationTools({
   view,
@@ -1052,6 +605,8 @@ function PullRequestSummaryContent({
   defaultCommentsOpen,
   checksJump,
   commentsJump,
+  threadId,
+  isNarrow,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
@@ -1089,7 +644,7 @@ function PullRequestSummaryContent({
   return (
     <section
       aria-label="Pull request summary"
-      className="mx-auto min-w-0 w-full max-w-5xl space-y-10 px-4 pb-12 sm:px-6"
+      className={cn("flex min-w-0 w-full flex-col gap-1 pt-3 pb-6", isNarrow ? "px-4" : "px-6")}
     >
       <dl className="m-0 grid grid-cols-[10.4rem_minmax(0,1fr)] gap-y-1.5 text-caption">
         <PullRequestReviewers
@@ -1107,30 +662,30 @@ function PullRequestSummaryContent({
           onRefresh={onRefresh}
         />
       </dl>
-      <SummaryDescription body={detail.body} boundedData={detailBoundedData} />
-      <PullRequestResourceSection
+      <PullRequestDescription detail={detail} boundedData={detailBoundedData} />
+      <PullRequestSummarySection
         label="Checks"
-        icon={null}
-        loadedCount={checks.length}
-        totalCount={detail.checkCount}
+        ariaLabel={`Checks, ${checks.length} loaded of ${detail.checkCount}`}
+        summary={checksFoldSummary(detail)}
         defaultOpen={defaultChecksOpen}
         onOpenChange={handleChecksOpenChange}
         jump={checksJump}
       >
-        <ChecksResourceContent
+        <PullRequestChecksContent
+          counts={detail}
           checks={checks}
           loading={checksLoading}
           loaded={checksLoaded}
           boundedData={checksBoundedData}
           hasMore={checksHasMore}
           onLoadMore={onLoadMoreChecks}
+          threadId={threadId}
         />
-      </PullRequestResourceSection>
-      <PullRequestResourceSection
+      </PullRequestSummarySection>
+      <PullRequestSummarySection
         label="Comments"
-        icon={<MessageCircle size={13} aria-hidden className="text-muted" />}
-        loadedCount={comments.length}
-        totalCount={conversationCount}
+        ariaLabel={`Comments, ${comments.length} loaded of ${conversationCount}`}
+        count={conversationCount > 0 ? conversationCount : null}
         summary={conversationSummary(comments, conversationCount)}
         defaultOpen={defaultCommentsOpen}
         onOpenChange={handleCommentsOpenChange}
@@ -1150,7 +705,7 @@ function PullRequestSummaryContent({
           onPromptFix={reviewTask}
           thread={thread}
         />
-      </PullRequestResourceSection>
+      </PullRequestSummarySection>
     </section>
   );
 }

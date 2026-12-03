@@ -1581,6 +1581,27 @@ describe("GithubPullRequestClient", () => {
     expect(args).toContain("number=42");
   });
 
+  it("carries the description's rendered HTML and drops one that is too long or belongs to a clipped body", async () => {
+    const html = '<p>See <img src="https://private-user-images.githubusercontent.com/1/a.png?jwt=x"></p>';
+    const read = async (overrides: Record<string, unknown>) => {
+      const run = vi.fn(async (_args: readonly string[]) => ({
+        stdout: JSON.stringify({ data: { repositoryNode: repositoryNode(detailNode(overrides)) } }),
+        stderr: "",
+      }));
+      const result = await new GithubPullRequestClient({ run }).getDetail({
+        viewer: viewer(), identity: identity(), signal: new AbortController().signal,
+      });
+      return { item: result.item, query: run.mock.calls[0]?.[0].join(" ") ?? "" };
+    };
+
+    const kept = await read({ bodyHTML: html });
+    expect(kept.query).toMatch(/\bbodyHTML\b/);
+    expect(kept.item.bodyHtml).toBe(html);
+    expect((await read({ bodyHTML: "<p>" + "x".repeat(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH) + "</p>" })).item.bodyHtml).toBeNull();
+    expect((await read({ body: "y".repeat(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH + 1), bodyHTML: html })).item.bodyHtml).toBeNull();
+    expect((await read({})).item.bodyHtml).toBeNull();
+  });
+
   it("reads GitHub's merge state, the viewer's merge rights, and a scheduled auto-merge", async () => {
     const read = async (overrides: Record<string, unknown>, repository: Record<string, unknown> = {}) => {
       const node = detailNode(overrides);
