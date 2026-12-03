@@ -21,14 +21,12 @@ import {
 } from "./pull-request-link-query";
 import { linkPullRequestToThread } from "./thread-link-actions";
 
-/** One pull request the field offers, with why it cannot be picked when it cannot. */
 interface Suggestion {
   readonly target: PullRequestTarget;
   readonly block: SuggestionBlock;
   readonly url: string | null;
 }
 
-/** What the suggestions area shows for the current text. */
 type SuggestionView =
   | { readonly kind: "other-repository"; readonly query: Extract<LinkQuery, { kind: "url" }> }
   | { readonly kind: "loading" }
@@ -192,7 +190,6 @@ function SuggestionList({ view, listId, highlighted, ownRepository, onPick }: Su
   );
 }
 
-/** The suggestions the keyboard can pick, in the order the arrow keys walk them. */
 function pickable(view: SuggestionView): Suggestion[] {
   if (view.kind !== "items" || !view.settled) return [];
   return view.items.filter((suggestion) => suggestion.block === null && suggestion.url !== null);
@@ -205,7 +202,6 @@ interface FieldState {
   readonly pending: boolean;
 }
 
-/** The text the field links when Enter finds nothing to pick: a pasted address goes to the server as it is. */
 function pastedUrl(text: string): string | null {
   const query = parseLinkQuery(text);
   return query.kind === "url" ? `https://github.com/${query.repository}/pull/${query.number}` : null;
@@ -270,10 +266,6 @@ interface LinkFieldProps {
   readonly onClose: () => void;
 }
 
-/**
- * The open link field: a combobox that takes `#number`, a title word, or a pasted address, with repository
- * suggestions of every state below it. A refused link says why under the field and leaves the text to edit.
- */
 function LinkField(props: LinkFieldProps) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);

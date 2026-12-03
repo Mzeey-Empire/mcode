@@ -32,7 +32,6 @@ function showRefusal(number: number, refusal: LinkRefusal): void {
   useToastStore.getState().show({ kind: "failed", title: `Couldn’t link #${number}`, meta: refusal.reason });
 }
 
-/** The tab's pull request as the thread's link holds it, or null when the thread does not link it. */
 function useStoredLink(threadId: string, entryId: string): ThreadPullRequest | null {
   return (
     useWorkspaceStore((state) =>
@@ -105,7 +104,6 @@ function ThreadLinkMenuItems({
   );
 }
 
-/** Unlink beside Retry and Open on GitHub, in the same style, for a pull request whose identity cannot be read. */
 function UnlinkWhenUnavailable({ threadId, number }: { threadId: string; number: number }) {
   const [pending, setPending] = useState(false);
   const unlink = async (): Promise<void> => {
@@ -143,7 +141,7 @@ export function useThreadLinkSlots(threadId: string, entryId: string, ownReposit
     const canLink = ownRepository === null || repository.toLowerCase() === ownRepository;
     return {
       threadLinkSlot: storedNumber === null && canLink ? <LinkToThreadButton threadId={threadId} repository={repository} number={target.number} /> : null,
-      // Another repository's pull request has neither entry, so the menu leaves the group out.
+
       moreExtra:
         storedNumber === null && !canLink ? null : (
           <DropdownMenuGroup>
