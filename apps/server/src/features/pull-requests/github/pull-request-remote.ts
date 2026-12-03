@@ -205,7 +205,17 @@ export interface PullRequestRemoteReplyThread {
   providerNodeId: string;
   pullRequestProviderNodeId: string;
   isOutdated: boolean;
+  isResolved: boolean;
   viewerCanReply: boolean;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+}
+
+/** Review-thread state GitHub reports right after a resolve or unresolve. */
+export interface PullRequestRemoteThreadResolution {
+  providerNodeId: string;
+  isResolved: boolean;
+  resolvedBy: PullRequestActor | null;
 }
 
 /** Fresh remote state and permissions checked immediately before a mutation. */
@@ -259,6 +269,18 @@ export interface PullRequestRemoteMutationClient {
   ): Promise<PullRequestRemoteMutationPreflight>;
   postComment(input: {
     pullRequestProviderNodeId: string;
+    body: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteCommentReceipt>;
+  setThreadResolved(input: {
+    threadProviderNodeId: string;
+    resolved: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteThreadResolution>;
+  replyToThread(input: {
+    threadProviderNodeId: string;
     body: string;
     clientMutationId: string;
     signal: AbortSignal;

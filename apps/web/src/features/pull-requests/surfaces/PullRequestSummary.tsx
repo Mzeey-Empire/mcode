@@ -1,13 +1,15 @@
-import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCapability, PullRequestCheck, PullRequestCheckState, PullRequestConversationItem, PullRequestDetail } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestCheck, PullRequestCheckState, PullRequestConversationItem, PullRequestDetail, PullRequestMutationExpected } from "@mcode/contracts/pull-requests";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDownUp,
   ChevronDown,
   CircleCheck,
   CircleQuestionMark,
   CircleMinus,
   CircleX,
+  ListFilter,
   MessageCircle,
-  UserRound,
+  Send,
   type LucideIcon,
 } from "lucide-react";
 import { ErrorIcon } from "@/components/ui/icon-map";
@@ -38,24 +40,24 @@ import {
 } from "@/features/pull-requests/state/pullRequestMutationStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
+import {
+  arrangeConversation,
+  conversationSummary,
+  DEFAULT_CONVERSATION_VIEW,
+  type ConversationView,
+} from "../lib/pull-request-conversation-view";
+import { ConversationAuthor } from "./ConversationAuthor";
+import { PullRequestCommentBody } from "./PullRequestCommentBody";
 import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
-import { pullRequestMutationExpected } from "./PullRequestMutationError";
+import { buildPullRequestMutationExpected } from "./PullRequestMutationError";
 import { PullRequestReviewers } from "./PullRequestReviewers";
+import { PullRequestReviewThread } from "./PullRequestReviewThread";
 import { RemoteMarkdown } from "./RemoteMarkdown";
-import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
+import { CONVERSATION_MARKDOWN_CLASS } from "./remote-prose-class";
+import type { SendCommentToAgent } from "./usePullRequestSendToAgent";
 
 const RESOURCE_VIRTUALIZATION_THRESHOLD = 100;
 const RESOURCE_OVERSCAN = 4;
-const CONVERSATION_MARKDOWN_CLASS = [
-  "max-w-[72ch]",
-  "[&_[data-github-alert]]:rounded-none",
-  "[&_[data-github-alert]]:border-0",
-  "[&_details[data-github-disclosure]]:rounded-none",
-  "[&_details[data-github-disclosure]]:border-0",
-  "[&_details[data-github-disclosure]]:border-t",
-  "[&_details[data-github-disclosure]]:bg-transparent",
-  "[&_details[data-github-disclosure]>summary]:px-0",
-].join(" ");
 
 /** Props for the read-only pull request Summary tab. */
 export interface PullRequestSummaryProps {
@@ -93,6 +95,11 @@ export interface PullRequestSummaryProps {
   onPromptFix?: (
     comment: Extract<PullRequestConversationItem, { kind: "issue_comment" }>,
   ) => void;
+  /**
+   * Appends one comment or thread to the agent's draft. Set only in the panel beside a thread, where it
+   * replaces the Review task; the Pull requests screen leaves it unset and keeps the Review task.
+   */
+  onSendToAgent?: SendCommentToAgent;
   defaultChecksOpen?: boolean;
   defaultCommentsOpen?: boolean;
   /** Asks the Checks section to open and scroll into view, as the tab row's check status does. */
@@ -420,40 +427,19 @@ const CheckList = memo(function CheckList({
 
 CheckList.displayName = "CheckList";
 
-function ConversationAuthor({
-  author,
-}: {
-  author: PullRequestActor | null;
-}) {
-  const label = author?.login ?? "Unknown actor";
-  const avatarUrl = author?.avatarUrl
-    ? safePullRequestHttpUrl(author.avatarUrl)
-    : null;
-
-  return (
-    <span className="flex min-w-0 items-center gap-2 font-medium text-ink/90">
-      {avatarUrl ? (
-        <img
-          src={avatarUrl}
-          alt=""
-          className="size-5 shrink-0 rounded-full object-cover"
-        />
-      ) : (
-        <UserRound
-          size={16}
-          aria-hidden
-          className="shrink-0 text-muted"
-        />
-      )}
-      <span className="text-fade">{label}</span>
-    </span>
-  );
-}
-
 type IssueComment = Extract<
   PullRequestConversationItem,
   { kind: "issue_comment" }
 >;
+
+interface ThreadContext {
+  identity: PullRequestDetail["identity"];
+  expected: PullRequestMutationExpected | null;
+  mutationTransport?: PullRequestMutationTransport;
+  readTransport?: PullRequestTransport;
+  onRefresh?: () => Promise<boolean> | boolean;
+  onSendToAgent?: SendCommentToAgent;
+}
 
 interface ConversationRowProps {
   item: PullRequestConversationItem;
@@ -463,6 +449,8 @@ interface ConversationRowProps {
   onReply: (item: IssueComment) => void;
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
+  onSendToAgent?: SendCommentToAgent;
+  thread: ThreadContext;
   replyComposer: ReactNode;
 }
 
@@ -473,6 +461,7 @@ function IssueCommentActions({
   onReply,
   onTogglePrompt,
   onPromptFix,
+  onSendToAgent,
 }: {
   item: IssueComment;
   canReply: boolean;
@@ -480,11 +469,24 @@ function IssueCommentActions({
   onReply: (item: IssueComment) => void;
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
+  onSendToAgent?: SendCommentToAgent;
 }) {
-  if (!canReply && !onPromptFix) return null;
+  if (!canReply && !onPromptFix && !onSendToAgent) return null;
 
   return (
     <div className="mt-3 flex items-center gap-2">
+      {onSendToAgent && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          className="text-xs text-ink"
+          onClick={() => onSendToAgent(item)}
+        >
+          <Send size={12} aria-hidden />
+          Send to agent
+        </Button>
+      )}
       {onPromptFix && (
         <Button
           type="button"
@@ -557,8 +559,9 @@ function IssueCommentRow({
   onReply,
   onTogglePrompt,
   onPromptFix,
+  onSendToAgent,
   replyComposer,
-}: Omit<ConversationRowProps, "item"> & { item: IssueComment }) {
+}: Omit<ConversationRowProps, "item" | "thread"> & { item: IssueComment }) {
   const author = item.author?.login ?? "Unknown actor";
 
   return (
@@ -573,7 +576,11 @@ function IssueCommentRow({
         </time>
       </header>
       <div>
-        <RemoteMarkdown content={item.body} className={CONVERSATION_MARKDOWN_CLASS} />
+        <PullRequestCommentBody
+          body={item.body}
+          bodyHtml={item.bodyHtml}
+          className={CONVERSATION_MARKDOWN_CLASS}
+        />
       </div>
       {!replying && (
         <IssueCommentActions
@@ -583,6 +590,7 @@ function IssueCommentRow({
           onReply={onReply}
           onTogglePrompt={onTogglePrompt}
           onPromptFix={onPromptFix}
+          onSendToAgent={onSendToAgent}
         />
       )}
       <PromptFixConfirmation
@@ -595,65 +603,11 @@ function IssueCommentRow({
   );
 }
 
-function ReviewThreadRow({
-  item,
-}: {
-  item: Extract<PullRequestConversationItem, { kind: "review_thread" }>;
-}) {
-  const location = `${item.path}${item.line === null ? "" : `:${item.line}`}`;
-  return (
-    <article
-      aria-label={`Review thread on ${location}`}
-      className="min-w-0 overflow-hidden rounded-lg bg-panel/45 px-4 py-4"
-    >
-      <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-2 pb-3 text-xs">
-        <span className="text-fade font-mono text-ink/85">
-          {location}
-        </span>
-        <Badge variant="ghost" size="compact" className="text-muted">
-          {item.isResolved ? "Resolved" : "Unresolved"}
-        </Badge>
-        {item.isOutdated && (
-          <Badge variant="ghost" size="compact" className="text-muted">
-            Outdated
-          </Badge>
-        )}
-      </header>
-      <div className="divide-y divide-border/40">
-        {item.comments.map((comment) => {
-          return (
-            <section key={comment.providerNodeId} className="py-4 first:pt-0">
-              <div className="flex items-center gap-2 text-xs text-muted">
-                <ConversationAuthor author={comment.author} />
-                <time
-                  dateTime={comment.createdAt}
-                  className="font-mono tabular-nums"
-                >
-                  {formatRelative(comment.createdAt)}
-                </time>
-              </div>
-              <RemoteMarkdown
-                content={comment.body}
-                className={cn("mt-3", CONVERSATION_MARKDOWN_CLASS)}
-              />
-            </section>
-          );
-        })}
-      </div>
-      {item.totalCount > item.comments.length && (
-        <p className="border-t border-border/40 pt-3 font-mono text-xs text-muted">
-          Showing {item.comments.length} of {item.totalCount} thread comments.
-        </p>
-      )}
-    </article>
-  );
-}
-
-const ConversationRow = memo(function ConversationRow(props: ConversationRowProps) {
+const ConversationRow = memo(function ConversationRow({ thread, ...props }: ConversationRowProps) {
   if (props.item.kind === "issue_comment") {
     return <IssueCommentRow {...props} item={props.item} />;
   }
-  return <ReviewThreadRow item={props.item} />;
+  return <PullRequestReviewThread item={props.item} {...thread} />;
 });
 
 ConversationRow.displayName = "ConversationRow";
@@ -666,6 +620,7 @@ const ConversationList = memo(function ConversationList({
   onReply,
   onTogglePrompt,
   onPromptFix,
+  thread,
   replyComposer,
 }: {
   comments: readonly PullRequestConversationItem[];
@@ -675,6 +630,7 @@ const ConversationList = memo(function ConversationList({
   onReply: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
   onTogglePrompt: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
   onPromptFix?: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
+  thread: ThreadContext;
   replyComposer: ReactNode;
 }) {
   return (
@@ -697,6 +653,8 @@ const ConversationList = memo(function ConversationList({
           onReply={onReply}
           onTogglePrompt={onTogglePrompt}
           onPromptFix={item.kind === "issue_comment" ? onPromptFix : undefined}
+          onSendToAgent={item.kind === "issue_comment" ? thread.onSendToAgent : undefined}
+          thread={thread}
           replyComposer={replyComposer}
         />
       )}
@@ -807,11 +765,22 @@ function ResourceLoadContinuation({
   );
 }
 
+/** The count beside a section title. A Comments section with nothing in it shows none. */
+function SectionCount({ label, totalCount }: { label: "Checks" | "Comments"; totalCount: number }) {
+  if (label === "Comments" && totalCount === 0) return null;
+  return (
+    <Badge variant="ghost" size="compact" className={cn("text-muted", label === "Checks" && "ml-auto")}>
+      {totalCount}
+    </Badge>
+  );
+}
+
 function PullRequestResourceSection({
   label,
   icon,
   loadedCount,
   totalCount,
+  summary = null,
   defaultOpen,
   onOpenChange,
   jump,
@@ -821,6 +790,8 @@ function PullRequestResourceSection({
   icon: ReactNode;
   loadedCount: number;
   totalCount: number;
+  /** One line shown while the section is folded; null shows none. A section with nothing in it shows no count. */
+  summary?: string | null;
   defaultOpen: boolean;
   onOpenChange: (open: boolean) => void;
   jump?: PullRequestChecksJump;
@@ -858,18 +829,15 @@ function PullRequestResourceSection({
         >
           {icon}
           <span>{label}</span>
-          <Badge
-            variant="ghost"
-            size="compact"
-            className="ml-auto text-muted"
-          >
-            {totalCount}
-          </Badge>
-          <ChevronDown
-            size={13}
-            aria-hidden
-            className="text-muted transition-transform group-data-[state=open]:rotate-180"
-          />
+          <SectionCount label={label} totalCount={totalCount} />
+          <span className={cn("flex items-center gap-2", label === "Comments" && "ml-auto")}>
+            {!open && summary ? <span className="text-muted">{summary}</span> : null}
+            <ChevronDown
+              size={13}
+              aria-hidden
+              className="text-muted transition-transform group-data-[state=open]:rotate-180"
+            />
+          </span>
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="pb-1">{children}</CollapsibleContent>
@@ -916,6 +884,41 @@ function ChecksResourceContent({
   );
 }
 
+/** Unresolved filter and Newest or Oldest sort. They have nothing to act on until a comment exists. */
+function ConversationTools({
+  view,
+  onChange,
+}: {
+  view: ConversationView;
+  onChange: (view: ConversationView) => void;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-1 pb-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        className="text-xs text-muted aria-pressed:text-ink"
+        aria-pressed={view.unresolvedOnly}
+        onClick={() => onChange({ ...view, unresolvedOnly: !view.unresolvedOnly })}
+      >
+        <ListFilter size={12} aria-hidden />
+        Unresolved
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        className="text-xs text-muted"
+        onClick={() => onChange({ ...view, order: view.order === "newest" ? "oldest" : "newest" })}
+      >
+        <ArrowDownUp size={12} aria-hidden />
+        {view.order === "newest" ? "Newest first" : "Oldest first"}
+      </Button>
+    </div>
+  );
+}
+
 function CommentsResourceContent({
   comments,
   loading,
@@ -929,6 +932,7 @@ function CommentsResourceContent({
   onReply,
   onTogglePrompt,
   onPromptFix,
+  thread,
   replyComposer,
 }: {
   comments: readonly PullRequestConversationItem[];
@@ -943,25 +947,30 @@ function CommentsResourceContent({
   onReply: (item: IssueComment) => void;
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
+  thread: ThreadContext;
   replyComposer: ReactNode;
 }) {
+  const [view, setView] = useState<ConversationView>(DEFAULT_CONVERSATION_VIEW);
+  const shown = useMemo(() => arrangeConversation(comments, view), [comments, view]);
   return (
     <>
+      {comments.length > 0 ? <ConversationTools view={view} onChange={setView} /> : null}
       <ResourceListState
         loading={loading}
         loaded={loaded}
-        itemCount={comments.length}
+        itemCount={shown.length}
         loadingLabel="Loading comments"
-        emptyLabel="No comments yet."
+        emptyLabel={comments.length > 0 ? "No unresolved comments" : "No comments yet."}
       >
         <ConversationList
-          comments={comments}
+          comments={shown}
           activeReplyId={activeReplyId}
           activePromptId={activePromptId}
           canReply={canReply}
           onReply={onReply}
           onTogglePrompt={onTogglePrompt}
           onPromptFix={onPromptFix}
+          thread={thread}
           replyComposer={replyComposer}
         />
       </ResourceListState>
@@ -1063,7 +1072,7 @@ function useReplyComposer({
 }: {
   activeReply: ActiveReply | null;
   identity: PullRequestDetail["identity"];
-  expected: ReturnType<typeof pullRequestMutationExpected>;
+  expected: PullRequestMutationExpected | null;
   capability: PullRequestCapability | null | undefined;
   mutationTransport: PullRequestMutationTransport | undefined;
   readTransport: PullRequestTransport | undefined;
@@ -1124,13 +1133,25 @@ function PullRequestSummaryContent({
   readTransport,
   onRefresh,
   onPromptFix,
+  onSendToAgent,
   defaultChecksOpen,
   defaultCommentsOpen,
   checksJump,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
-  const expected = pullRequestMutationExpected(detail);
+  const { providerNodeId, state, readiness } = detail;
+  const baseOid = detail.base.oid;
+  const headOid = detail.head.oid;
+  const expected = useMemo(
+    () => buildPullRequestMutationExpected(providerNodeId, state, readiness, baseOid, headOid),
+    [providerNodeId, state, readiness, baseOid, headOid],
+  );
+  const thread = useMemo<ThreadContext>(
+    () => ({ identity: detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent }),
+    [detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent],
+  );
+  const reviewTask = onSendToAgent ? undefined : onPromptFix;
   const { activeReply, activeReplyId, startReply: startActiveReply, clearActiveReply } =
     useActiveReply(identityKey, detail.identity);
   const { activePromptId, toggleActivePrompt, clearActivePrompt } =
@@ -1198,6 +1219,7 @@ function PullRequestSummaryContent({
         icon={<MessageCircle size={13} aria-hidden className="text-muted" />}
         loadedCount={comments.length}
         totalCount={conversationCount}
+        summary={conversationSummary(comments, conversationCount)}
         defaultOpen={defaultCommentsOpen}
         onOpenChange={handleCommentsOpenChange}
       >
@@ -1213,7 +1235,8 @@ function PullRequestSummaryContent({
           canReply={canReply}
           onReply={startReply}
           onTogglePrompt={togglePrompt}
-          onPromptFix={onPromptFix}
+          onPromptFix={reviewTask}
+          thread={thread}
           replyComposer={replyComposer}
         />
       </PullRequestResourceSection>

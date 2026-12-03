@@ -371,6 +371,58 @@ describe("pull request WebSocket routing", () => {
     expect(postComment.mock.calls[0]).toHaveLength(1);
   });
 
+  describe("review thread tools", () => {
+    const threadParams = {
+      identity: {
+        provider: "github",
+        repositoryNodeId: "R_repo",
+        owner: "Mzeey-Empire",
+        repository: "mcode",
+        number: 42,
+      },
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_thread",
+    };
+
+    it("routes resolve and reply to the mutation service", async () => {
+      const setThreadResolved = vi.fn().mockResolvedValue({ ok: true, effect: "threadResolution" });
+      const replyToThread = vi.fn().mockResolvedValue({ ok: true, effect: "threadReply" });
+      const deps = { pullRequestMutationService: { setThreadResolved, replyToThread } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "resolve-thread",
+        method: "pullRequest.setThreadResolved",
+        params: { ...threadParams, resolved: true },
+      }), deps, { client: {} as WebSocket });
+      await routeMessage(JSON.stringify({
+        id: "reply-thread",
+        method: "pullRequest.replyToThread",
+        params: { ...threadParams, body: "Fixed." },
+      }), deps, { client: {} as WebSocket });
+
+      expect(setThreadResolved).toHaveBeenCalledWith(expect.objectContaining({
+        threadProviderNodeId: "PRRT_thread",
+        resolved: true,
+      }));
+      expect(replyToThread).toHaveBeenCalledWith(expect.objectContaining({ body: "Fixed." }));
+    });
+
+    it("rejects a blank reply before it reaches GitHub", async () => {
+      const replyToThread = vi.fn();
+      const deps = { pullRequestMutationService: { replyToThread } } as unknown as RouterDeps;
+
+      const response = await routeMessage(JSON.stringify({
+        id: "reply-thread",
+        method: "pullRequest.replyToThread",
+        params: { ...threadParams, body: "" },
+      }), deps, { client: {} as WebSocket });
+
+      expect(replyToThread).not.toHaveBeenCalled();
+      expect(response).toHaveProperty("error");
+    });
+  });
+
   it("routes resolve through the requesting connection and returns the failed lookup as data", async () => {
     const connection = {} as WebSocket;
     const resolve = vi.fn().mockResolvedValue({

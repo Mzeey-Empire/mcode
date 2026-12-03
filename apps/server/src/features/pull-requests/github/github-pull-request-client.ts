@@ -55,6 +55,7 @@ import type {
   PullRequestRemoteCommentReceipt,
   PullRequestRemoteReviewReceipt,
   PullRequestRemoteMergeReceipt,
+  PullRequestRemoteThreadResolution,
 } from "./pull-request-remote.js";
 import {
   isGithubGeneratedPath,
@@ -291,6 +292,7 @@ const GITHUB_COMMENT_FIELDS = `fragment PullRequestCommentFields on PullRequestR
   id
   author { ...PullRequestActorFields }
   body
+  bodyHTML
   createdAt
   updatedAt
   url
@@ -309,6 +311,10 @@ const GITHUB_REVIEW_THREAD_FIELDS = `fragment PullRequestReviewThreadFields on P
   originalStartLine
   subjectType
   isResolved
+  resolvedBy { ...PullRequestActorFields }
+  viewerCanResolve
+  viewerCanUnresolve
+  viewerCanReply
   isOutdated
   comments(first: 20) {
     totalCount
@@ -480,6 +486,7 @@ const GITHUB_COMMENTS_QUERY = `query PullRequestComments(
             id
             author { ...PullRequestActorFields }
             body
+            bodyHTML
             createdAt
             updatedAt
             url
@@ -663,8 +670,27 @@ const githubMutationPreflightSchema = z.object({
 const githubMutationReplyThreadSchema = z.object({
   id: z.string().min(1).max(256),
   isOutdated: z.boolean(),
+  isResolved: z.boolean(),
   viewerCanReply: z.boolean(),
+  viewerCanResolve: z.boolean(),
+  viewerCanUnresolve: z.boolean(),
   pullRequest: z.object({ id: z.string().min(1).max(256) }),
+});
+
+const githubThreadResolutionMutationSchema = z.object({
+  thread: z.object({
+    id: z.string().min(1).max(256),
+    isResolved: z.boolean(),
+    // Parsed by normalizeGithubActor, which treats a malformed actor as absent.
+    resolvedBy: z.unknown(),
+  }),
+});
+const githubThreadReplyMutationSchema = z.object({
+  comment: z.object({
+    id: z.string().min(1).max(256),
+    url: z.string().max(4_096),
+    createdAt: z.string().datetime({ offset: true }),
+  }),
 });
 
 const githubCommentMutationSchema = z.object({
@@ -756,7 +782,10 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
     ... on PullRequestReviewThread {
       id
       isOutdated
+      isResolved
       viewerCanReply
+      viewerCanResolve
+      viewerCanUnresolve
       pullRequest { id }
     }
   }
@@ -767,7 +796,23 @@ const GITHUB_POST_COMMENT_MUTATION = `mutation PostPullRequestComment($input: Ad
     commentEdge { node { id url createdAt } }
   }
 }`;
-const GITHUB_BEGIN_REVIEW_MUTATION = `mutation BeginPullRequestReview($input: AddPullRequestReviewInput!) {
+const GITHUB_RESOLVE_THREAD_MUTATION = `mutation ResolveReviewThread($input: ResolveReviewThreadInput!) {
+  resolveReviewThread(input: $input) {
+    thread { id isResolved resolvedBy { ...PullRequestActorFields } }
+  }
+}
+${GITHUB_ACTOR_FIELDS}`;
+const GITHUB_UNRESOLVE_THREAD_MUTATION = `mutation UnresolveReviewThread($input: UnresolveReviewThreadInput!) {
+  unresolveReviewThread(input: $input) {
+    thread { id isResolved resolvedBy { ...PullRequestActorFields } }
+  }
+}
+${GITHUB_ACTOR_FIELDS}`;
+// With no pullRequestReviewId the reply is posted at once instead of joining a pending review.
+const GITHUB_REPLY_TO_THREAD_MUTATION = `mutation ReplyToPullRequestReviewThread($input: AddPullRequestReviewThreadReplyInput!) {
+  addPullRequestReviewThreadReply(input: $input) { comment { id url createdAt } }
+}`;
+const GITHUB_BEGIN_REVIEW_MUTATION =`mutation BeginPullRequestReview($input: AddPullRequestReviewInput!) {
   addPullRequestReview(input: $input) { pullRequestReview { id pullRequest { id } } }
 }`;
 const GITHUB_SUBMIT_REVIEW_MUTATION = `mutation SubmitPullRequestReview($input: SubmitPullRequestReviewInput!) {
@@ -1851,7 +1896,9 @@ function githubMutationReplyThreads(
     const thread = githubMutationReplyThreadSchema.safeParse(node);
     return thread.success
       ? [{ providerNodeId: thread.data.id, pullRequestProviderNodeId: thread.data.pullRequest.id,
-        isOutdated: thread.data.isOutdated, viewerCanReply: thread.data.viewerCanReply }]
+        isOutdated: thread.data.isOutdated, isResolved: thread.data.isResolved,
+        viewerCanReply: thread.data.viewerCanReply, viewerCanResolve: thread.data.viewerCanResolve,
+        viewerCanUnresolve: thread.data.viewerCanUnresolve }]
       : [];
   });
 }
@@ -2796,6 +2843,68 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return "open";
+  }
+
+  /** Resolve or unresolve one review thread, returning the state GitHub reports afterwards. */
+  async setThreadResolved(input: {
+    threadProviderNodeId: string;
+    resolved: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteThreadResolution> {
+    const payload = await this.runMutationPayload(
+      input.resolved ? GITHUB_RESOLVE_THREAD_MUTATION : GITHUB_UNRESOLVE_THREAD_MUTATION,
+      { input: {
+        threadId: input.threadProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      input.resolved ? "resolveReviewThread" : "unresolveReviewThread",
+      githubThreadResolutionMutationSchema,
+      input.signal,
+    );
+    if (payload.thread.id !== input.threadProviderNodeId || payload.thread.isResolved !== input.resolved) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return {
+      providerNodeId: payload.thread.id,
+      isResolved: payload.thread.isResolved,
+      resolvedBy: payload.thread.isResolved ? normalizeGithubActor(payload.thread.resolvedBy) : null,
+    };
+  }
+
+  /** Post one reply inside a review thread, outside any pending review. */
+  async replyToThread(input: {
+    threadProviderNodeId: string;
+    body: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteCommentReceipt> {
+    const payload = await this.runMutationPayload(
+      GITHUB_REPLY_TO_THREAD_MUTATION,
+      { input: {
+        pullRequestReviewThreadId: input.threadProviderNodeId,
+        body: input.body,
+        clientMutationId: input.clientMutationId,
+      } },
+      "addPullRequestReviewThreadReply",
+      githubThreadReplyMutationSchema,
+      input.signal,
+    );
+    const url = normalizeGithubHttpUrl(payload.comment.url);
+    if (!url) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return { providerNodeId: payload.comment.id, url, createdAt: payload.comment.createdAt };
   }
 
   /** Merge one pull request with GitHub's atomic expected-head guard. */

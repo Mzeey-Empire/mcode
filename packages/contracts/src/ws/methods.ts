@@ -173,6 +173,10 @@ import {
   PullRequestReopenResultSchema,
   PullRequestResolveRequestSchema,
   PullRequestResolveResultSchema,
+  PullRequestSetThreadResolvedRequestSchema,
+  PullRequestSetThreadResolvedResultSchema,
+  PullRequestReplyToThreadRequestSchema,
+  PullRequestReplyToThreadResultSchema,
   PullRequestMergeRequestSchema,
   PullRequestMergeResultSchema,
 } from "../pull-requests.js";
@@ -1414,6 +1418,14 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.reopen": {
     params: PullRequestReopenRequestSchema(),
     result: PullRequestReopenResultSchema(),
+  },
+  "pullRequest.setThreadResolved": {
+    params: PullRequestSetThreadResolvedRequestSchema(),
+    result: PullRequestSetThreadResolvedResultSchema(),
+  },
+  "pullRequest.replyToThread": {
+    params: PullRequestReplyToThreadRequestSchema(),
+    result: PullRequestReplyToThreadResultSchema(),
   },
   "pullRequest.merge": {
     params: PullRequestMergeRequestSchema(),
