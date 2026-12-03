@@ -990,6 +990,7 @@ export class PullRequestService {
         return {
           ok: true as const,
           viewer: viewer.actor,
+          ...(viewer.host ? { host: viewer.host } : {}),
           capabilities: resolvePullRequestCapabilities(viewer),
           fetchedAt: new Date(fetchedAtMs).toISOString(),
           staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
