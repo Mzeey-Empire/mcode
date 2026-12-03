@@ -37,18 +37,17 @@
  * card as videos, and writes the Details open and close curves of both as JSON, to the output folder's motion folder.
  *
  * The prototype's draft chrome (state and theme links, notes, play bar) sits outside the card's page and is not read.
- * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill.
+ * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill. The element reading
+ * and comparison it shares with update-pill-parity.mjs live in parity-lib.mjs.
  */
 import * as NodeFS from "node:fs";
-import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import { ensurePlaywright } from "../../../.agents/skills/electorn-live-testing/scripts/ensure-playwright.mjs";
-
-const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../../", import.meta.url)));
-const PROTOTYPE = NodePath.join(REPO_ROOT, "docs/prototypes/database-upgrade-screen/launch-window.html");
+import {
+  FILL_SKIPPED_PROPS, PLAY_WRAPPERS, REPO_ROOT, RECT_TOLERANCE_PX, SPINNER_PROPS, STYLE_PROPS,
+  countNodes, differences, loadChromium, prototypeUrl, readCard, settled, stack,
+} from "./parity-lib.mjs";
 
 const DATABASE_PATH = "C:\\Users\\alex\\.mcode\\mcode.db";
 const MIGRATION_FAILED = {
@@ -128,28 +127,6 @@ const VIEWPORTS = [
 ];
 const THEMES = ["light", "dark"];
 
-const STYLE_PROPS = [
-  "display", "position", "box-sizing", "flex-direction", "flex-wrap", "align-items", "justify-content", "row-gap", "column-gap",
-  "overflow-x", "overflow-y", "text-align", "white-space", "text-wrap-mode", "text-wrap-style", "vertical-align",
-  "padding-top", "padding-right", "padding-bottom", "padding-left",
-  "margin-top", "margin-right", "margin-bottom", "margin-left",
-  "max-width",
-  "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "font-variant-numeric", "font-variant-ligatures",
-  "color", "background-color", "background-image",
-  "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-  "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
-  "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-  "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
-  "box-shadow", "opacity", "transform",
-  "overflow-wrap", "user-select", "cursor", "min-width", "flex-grow", "flex-shrink", "grid-template-rows",
-  "mask-image",
-];
-const FILL_SKIPPED_PROPS = new Set(["transform"]);
-/** A spinner turns, so its transform is whatever frame the screenshot caught; what must match is the animation that turns it. */
-const SPINNER_PROPS = ["animation-name", "animation-duration", "animation-timing-function", "animation-iteration-count"];
-const PLAY_WRAPPERS = ".pc, .rt";
-const RECT_TOLERANCE_PX = 0.5;
-
 const { values: options } = NodeUtil.parseArgs({
   options: {
     url: { type: "string", default: "http://localhost:5189" },
@@ -161,167 +138,8 @@ const { values: options } = NodeUtil.parseArgs({
 const outDir = NodePath.resolve(options.out ?? NodePath.join(REPO_ROOT, ".dev", "launch-card-parity", new Date().toISOString().replace(/[:.]/g, "-")));
 NodeFS.mkdirSync(outDir, { recursive: true });
 
-const scratchModules = ensurePlaywright(REPO_ROOT);
-const scratchRequire = NodeModule.createRequire(NodePath.join(NodePath.dirname(scratchModules), "package.json"));
-const { chromium } = scratchRequire("playwright");
-
-const prototypeUrl = (state, theme) => NodeURL.pathToFileURL(PROTOTYPE).href + "?state=" + state + "&theme=" + theme;
+const chromium = loadChromium();
 const builtUrl = () => new URL("/launch.html", options.url).href;
-
-function readCard([rootSelector, props, fillSkipped, spinnerProps, wrappers]) {
-  const hidden = (cs) => cs.display === "none" || cs.visibility === "hidden";
-  const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(" ");
-  const attributes = ["aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-expanded"];
-  /** A glyph is read as an icon whatever draws it, so a CSS-masked ::before and an <svg> compare by size and colour. */
-  const icon = (width, height, color, inert) => ({
-    tag: "icon", role: null, aria: "", text: "", rect: null, inert,
-    style: { width, height, color }, children: [],
-  });
-  function maskedGlyph(el, inert) {
-    const before = getComputedStyle(el, "::before");
-    const masked = before.getPropertyValue("mask-image") !== "none" || before.getPropertyValue("-webkit-mask-image") !== "none";
-    if (before.content === "none" || before.content === "normal" || before.display === "none" || !masked) return null;
-    const glyph = icon(before.width, before.height, before.backgroundColor, inert);
-    glyph.style.transform = before.transform;
-    return glyph;
-  }
-  function describe(el, parent) {
-    const cs = getComputedStyle(el);
-    const box = el.getBoundingClientRect();
-    const node = {
-      tag: el.tagName.toLowerCase(),
-      role: el.getAttribute("role"),
-      aria: attributes.map((a) => a + "=" + el.getAttribute(a)).join(" "),
-      text: ownText(el),
-      rect: { x: box.x, y: box.y, w: box.width, h: box.height },
-      inert: Boolean(el.closest("[inert]")),
-      style: {},
-      children: [],
-    };
-    for (const prop of props) node.style[prop] = cs.getPropertyValue(prop);
-    if (el.classList.contains("spinner") || el.dataset.slot === "spinner") {
-      for (const prop of spinnerProps) node.style[prop] = cs.getPropertyValue(prop);
-      delete node.style.transform;
-      // A turning box's bounding rect grows and shrinks with the frame; its centre and its own size do not.
-      const [width, height] = [parseFloat(cs.width), parseFloat(cs.height)];
-      node.rect = { x: box.x + box.width / 2 - width / 2, y: box.y + box.height / 2 - height / 2, w: width, h: height };
-    }
-    if (!parent) {
-      node.style["background-color"] = "(compared as page background)";
-      // The root is the page's own wrapper; its place in the page is compared by box, not by how the page lays it out.
-      for (const prop of ["min-width", "flex-grow", "flex-shrink"]) delete node.style[prop];
-    }
-    if (parent?.getAttribute("role") === "progressbar") {
-      const track = parent.getBoundingClientRect();
-      node.fill = Math.max(0, Math.min(box.right, track.right) - Math.max(box.left, track.left)) / track.width;
-      for (const prop of fillSkipped) delete node.style[prop];
-    }
-    return node;
-  }
-  function svgGlyph(svg) {
-    const style = getComputedStyle(svg);
-    const glyph = icon(style.width, style.height, style.color, Boolean(svg.closest("[inert]")));
-    glyph.style.transform = style.transform;
-    return glyph;
-  }
-  function readChildren(el, inert) {
-    const nodes = [];
-    const masked = maskedGlyph(el, inert);
-    if (masked) nodes.push(masked);
-    for (const child of el.children) {
-      if (hidden(getComputedStyle(child))) continue;
-      if (wrappers && child.matches(wrappers)) nodes.push(...readChildren(child, inert));
-      else nodes.push(child instanceof SVGElement && child.tagName.toLowerCase() === "svg" ? svgGlyph(child) : walk(child, el));
-    }
-    return nodes;
-  }
-  function walk(el, parent) {
-    const node = describe(el, parent);
-    node.children = readChildren(el, node.inert);
-    return node;
-  }
-  const root = document.querySelector(rootSelector);
-  let background = "transparent";
-  for (let el = root; el; el = el.parentElement) {
-    const color = getComputedStyle(el).backgroundColor;
-    if (color !== "rgba(0, 0, 0, 0)" && color !== "transparent") { background = color; break; }
-  }
-  return { background, tree: walk(root, null) };
-}
-
-/** A box-shadow without its empty layers: Tailwind always lists its four unused ring and inset slots, which paint nothing. */
-function paintedShadows(shadow) {
-  const layers = shadow.split(/,\s*(?![^(]*\))/).filter((layer) => layer !== "rgba(0, 0, 0, 0) 0px 0px 0px 0px" && layer !== "none");
-  return layers.length ? layers.join(", ") : "none";
-}
-
-/** Drops what cannot paint: the style and colour of a border with no width (Tailwind's base sets "solid" there), and empty shadow layers. */
-function paintable(style) {
-  const kept = { ...style };
-  for (const side of ["top", "right", "bottom", "left"]) {
-    if (kept["border-" + side + "-width"] === "0px") {
-      delete kept["border-" + side + "-style"];
-      delete kept["border-" + side + "-color"];
-    }
-  }
-  if (kept["box-shadow"] !== undefined) kept["box-shadow"] = paintedShadows(kept["box-shadow"]);
-  return kept;
-}
-
-function identityDifferences(proto, built, note) {
-  for (const key of ["tag", "role", "aria", "text"]) {
-    if (proto[key] !== built[key]) note(key, proto[key], built[key]);
-  }
-}
-
-function boxDifferences(proto, built, note) {
-  if (!proto.rect || !built.rect) return;
-  const isFill = proto.fill !== undefined;
-  for (const key of ["x", "y", "w", "h"]) {
-    if (isFill && (key === "x" || key === "w")) continue;
-    if (Math.abs(proto.rect[key] - built.rect[key]) > RECT_TOLERANCE_PX) note("box " + key, proto.rect[key], built.rect[key]);
-  }
-  if (isFill && Math.abs(proto.fill - built.fill) > 0.005) note("visible fill", proto.fill, built.fill);
-}
-
-function styleDifferences(proto, built, note) {
-  const protoStyle = paintable(proto.style);
-  const builtStyle = paintable(built.style);
-  // The prototype fades a closed panel only in play mode; the motion checks compare that.
-  if (proto.inert || built.inert) {
-    delete protoStyle.opacity;
-    delete builtStyle.opacity;
-  }
-  for (const prop of new Set([...Object.keys(protoStyle), ...Object.keys(builtStyle)])) {
-    if (protoStyle[prop] !== builtStyle[prop]) note(prop, protoStyle[prop], builtStyle[prop]);
-  }
-}
-
-function differences(proto, built, path, out) {
-  const here = path + ">" + proto.tag + (proto.role ? "[" + proto.role + "]" : "");
-  const note = (what, p, b) => out.push(here + " " + what + ": prototype " + JSON.stringify(p) + ", built " + JSON.stringify(b));
-  identityDifferences(proto, built, note);
-  boxDifferences(proto, built, note);
-  styleDifferences(proto, built, note);
-  if (proto.children.length !== built.children.length) note("visible children", proto.children.length, built.children.length);
-  const shared = Math.min(proto.children.length, built.children.length);
-  for (let i = 0; i < shared; i += 1) differences(proto.children[i], built.children[i], here + "#" + i, out);
-}
-
-function countNodes(node) {
-  return 1 + node.children.reduce((sum, child) => sum + countNodes(child), 0);
-}
-
-async function settled(page) {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    for (let i = 0; i < 3; i += 1) {
-      const finite = document.getAnimations().filter((a) => a.effect.getComputedTiming().iterations !== Infinity);
-      await Promise.all(finite.map((a) => a.finished.catch(() => undefined)));
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }
-  });
-}
 
 function installBridge({ launchState, themeName, animatesResize }) {
   localStorage.setItem("mcode-theme", themeName);
@@ -377,17 +195,6 @@ async function openPrototype(context, { state, path, step }, theme) {
   }
   await settled(page);
   return page;
-}
-
-async function stack(browser, protoPng, builtPng, file, label) {
-  const page = await browser.newPage();
-  const img = (png) => '<img style="display:block" src="data:image/png;base64,' + png.toString("base64") + '">';
-  await page.setContent(
-    '<body style="margin:0;background:#888;font:12px monospace;color:#fff"><div style="padding:4px">prototype ' + label + "</div>" +
-      img(protoPng) + '<div style="padding:4px">built</div>' + img(builtPng) + "</body>",
-  );
-  await page.screenshot({ path: file, fullPage: true });
-  await page.close();
 }
 
 const FAILED_TRANSITIONS = [
