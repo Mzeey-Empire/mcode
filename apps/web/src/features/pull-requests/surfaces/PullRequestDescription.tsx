@@ -7,7 +7,6 @@ import { PullRequestCommentBody } from "./PullRequestCommentBody";
 import { PullRequestSummarySection } from "./PullRequestSummarySection";
 import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
 
-/** Opens the pull request on GitHub, where its description is edited. */
 function EditOnGitHub({ href }: { href: string }) {
   return (
     <Tooltip>
