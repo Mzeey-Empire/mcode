@@ -1,4 +1,5 @@
 import type { ChecksStatus } from "@mcode/contracts/github";
+import { arrangeByStack, type StackMemberships } from "@mcode/contracts/models/pull-request-stack";
 import { rankPullRequests, type ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 
 /** One link of the list with the checks painted for it. */
@@ -29,6 +30,30 @@ export function orderPullRequestList(entries: readonly PullRequestListEntry[]): 
   return [...entries].sort(
     (a, b) => attentionRank(a) - attentionRank(b) || (rankOf.get(a.link) ?? 0) - (rankOf.get(b.link) ?? 0),
   );
+}
+
+/** One row of the list: a link's entry and where it sits among the pull requests it is stacked with. */
+export interface PullRequestListRow {
+  readonly entry: PullRequestListEntry;
+  /** How many of the stack's linked pull requests sit below this one; each level indents the row. */
+  readonly depth: number;
+  /** The unmerged pull request this one sits on, or null when it stands alone or is at the bottom. */
+  readonly parent: number | null;
+}
+
+/**
+ * Nests stacked pull requests below their base within the ranked list: a stack sits together, bottom first,
+ * where its best-ranked member sat. Stored links are read, never changed, and no link is added.
+ */
+export function arrangePullRequestList(
+  entries: readonly PullRequestListEntry[],
+  memberships: StackMemberships,
+): PullRequestListRow[] {
+  const entryOf = new Map(entries.map((entry) => [entry.link, entry]));
+  return arrangeByStack(entries.map((entry) => entry.link), memberships).flatMap((row) => {
+    const entry = entryOf.get(row.item);
+    return entry ? [{ entry, depth: row.depth, parent: row.parent }] : [];
+  });
 }
 
 /**

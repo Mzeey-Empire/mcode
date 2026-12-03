@@ -8,6 +8,7 @@ import type { ThreadStartup } from "./thread-startup.js";
 import type { BackgroundCommand } from "./models/tool-call-record.js";
 import type { ReviewState } from "./models/review-comparison.js";
 import type { CheckRun, ChecksStatus, LinkChecks } from "./github.js";
+import type { PullRequestStackMembership } from "./models/pull-request-stack.js";
 import type { PullRequestChecksSummary } from "./pull-requests.js";
 
 const DEFAULT_TIMESTAMP = "2026-01-01T00:00:00.000Z";
@@ -50,6 +51,22 @@ export function createMockGitReviewState(
 /** Build a linked PR with valid defaults for contract consumers' tests. */
 export function createMockThreadPullRequest(overrides: Partial<ThreadPullRequest> = {}): ThreadPullRequest {
   return { number: 42, state: "open", title: null, url: null, ...overrides };
+}
+
+/**
+ * Build the stack GitHub reports for pull requests given bottom first. Every member is open and ready until
+ * `overrides` says otherwise.
+ */
+export function createMockPullRequestStackMembership(
+  numbers: readonly number[],
+  overrides: Partial<PullRequestStackMembership> = {},
+): PullRequestStackMembership {
+  return {
+    number: 1,
+    baseRefName: "main",
+    members: numbers.map((number) => ({ number, state: "open", draft: false, readiness: "ready" })),
+    ...overrides,
+  };
 }
 
 /**

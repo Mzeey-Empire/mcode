@@ -69,6 +69,7 @@ import {
   pullRequestCapabilityReason,
   pullRequestMutationExpected,
 } from "./PullRequestMutationError";
+import { PullRequestDetailStackChip } from "./PullRequestDetailStackChip";
 import { PullRequestMergeBar } from "./PullRequestMergeBar";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
@@ -713,7 +714,7 @@ function PullRequestDetailPaneToolbar(props: PullRequestDetailPaneContentProps) 
       stale={isStaleLane(detailLane)}
       forkAllowed={props.reviewTaskAllowed}
       forkUnavailableReason={props.reviewTaskReason}
-      stackSlot={stackSlot}
+      stackSlot={stackSlot ?? <PullRequestDetailStackChip detail={detail} threadId={props.threadId} />}
       threadLinkSlot={threadLinkSlot}
       watchSlot={watchSlot}
       moreMenu={{ threadId: props.threadId, onOpenInPullRequests: props.onOpenInPullRequests, extraGroups: moreExtra }}
@@ -801,6 +802,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
       <PullRequestMergeBar
         detail={detail}
         identityKey={props.identityKey}
+        threadId={props.threadId}
         capabilities={props.capabilities}
         stale={isStaleLane(props.detailLane)}
         isNarrow={isNarrow}

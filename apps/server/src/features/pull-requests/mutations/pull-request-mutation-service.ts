@@ -1,7 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared";
-import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestMergeStackRequest, PullRequestMergeStackResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
   GithubPullRequestMutationClientError,
@@ -15,10 +15,13 @@ import type {
 import type { PullRequestService } from "../queries/pull-request-service.js";
 import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import { PullRequestAttachmentStaging, type PullRequestStagedFile } from "./pull-request-attachment-staging.js";
+import { awaitStackMerge, blockingMember, confirmStack, stackMergeFailure, stackMergeOutcomeUnknown, type StackMergePolling } from "./pull-request-stack-merge.js";
 
 const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 512;
 const WRITE_PERMISSION_RANK = 3;
+const STACK_MERGE_POLL_INTERVAL_MS = 1_500;
+const STACK_MERGE_TIMEOUT_MS = 90_000;
 
 type PullRequestMutationRequest =
   | PullRequestPostCommentRequest
@@ -30,6 +33,7 @@ type PullRequestMutationRequest =
   | PullRequestSetFileViewedRequest
   | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest
+  | PullRequestMergeStackRequest
   | PullRequestEnableAutoMergeRequest
   | PullRequestDisableAutoMergeRequest
   | PullRequestRequestReviewRequest
@@ -46,6 +50,7 @@ type PullRequestMutationResult =
   | PullRequestSetFileViewedResult
   | PullRequestReplyToThreadResult
   | PullRequestMergeResult
+  | PullRequestMergeStackResult
   | PullRequestEnableAutoMergeResult
   | PullRequestDisableAutoMergeResult
   | PullRequestRequestReviewResult
@@ -62,6 +67,7 @@ type PullRequestMutationEffect =
   | "threadReply"
   | "fileViewed"
   | "merge"
+  | "mergeStack"
   | "enableAutoMerge"
   | "disableAutoMerge"
   | "requestReview"
@@ -75,6 +81,8 @@ interface PullRequestMutationServiceOptions {
   idempotencyMaxEntries?: number;
   /** Holds files between their upload and the comment that carries them. Tests inject a temp-directory instance. */
   attachments?: PullRequestAttachmentStaging;
+  /** How a stack merge is polled; tests inject a fake clock and sleep. */
+  stackMergePolling?: Partial<StackMergePolling>;
 }
 
 interface IdempotencyEntry {
@@ -254,6 +262,7 @@ export class PullRequestMutationService {
   private readonly now: () => number;
   private readonly idempotencyTtlMs: number;
   private readonly idempotencyMaxEntries: number;
+  private readonly stackMergePolling: StackMergePolling;
   private readonly registry = new Map<string, IdempotencyEntry>();
   private readonly attachments: PullRequestAttachmentStaging;
 
@@ -272,6 +281,13 @@ export class PullRequestMutationService {
       root: NodePath.join(getMcodeDir(), "temp", "pull-request-attachments"),
       planFor: (owner, signal) => client.getAccountPlan(owner, signal),
     });
+    this.stackMergePolling = {
+      intervalMs: STACK_MERGE_POLL_INTERVAL_MS,
+      timeoutMs: STACK_MERGE_TIMEOUT_MS,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      now: Date.now,
+      ...options.stackMergePolling,
+    };
   }
 
   /** Receive one frame of a file staged for the next comment. */
@@ -572,6 +588,44 @@ export class PullRequestMutationService {
         return failure(mutationError(error, preflight.snapshot));
       }
     }) as Promise<PullRequestMergeResult>;
+  }
+
+  /**
+   * Merge a stack all or nothing through GitHub's asynchronous stack merge, then follow it to the end. GitHub
+   * merges the target and every unmerged pull request below it atomically, or hands the whole group to the base's
+   * merge queue; it never merges part. A stack merge never bypasses rules, so no bypass flag is sent.
+   */
+  async mergeStack(request: PullRequestMergeStackRequest): Promise<PullRequestMergeStackResult> {
+    return this.runIdempotent("mergeStack", request, async (viewer, preflight, signal) => {
+      const policy = this.checkMergeStackPolicy(request, preflight);
+      if (policy) return policy;
+      const { owner, repository, number } = request.identity;
+      const target = { owner, repository, number };
+      try {
+        const memberships = (await this.client.readStacks({ pullRequests: [target], signal })).map((entry) => entry.stack);
+        const confirmation = confirmStack(request, memberships);
+        if (!confirmation.ok) return this.stackNotConfirmed(confirmation, preflight);
+        const started = await this.client.startStackMerge({
+          target, headOid: preflight.snapshot.headOid, method: request.method, signal,
+        });
+        const finished = await awaitStackMerge(this.client, started, target, signal, this.stackMergePolling);
+        if (finished === "unknown") return failure(stackMergeOutcomeUnknown());
+        if (finished.state === "failed") {
+          const blockingNumber = blockingMember(finished.message, confirmation.members);
+          return { ...failure(stackMergeFailure(finished)), ...(blockingNumber === undefined ? {} : { blockingNumber }) };
+        }
+        for (const member of request.members) this.invalidate(viewer, { ...request.identity, number: member });
+        return {
+          ok: true,
+          effect: "mergeStack",
+          idempotencyKey: request.idempotencyKey,
+          outcome: finished.state,
+          members: request.members,
+        };
+      } catch (error) {
+        return failure(mutationError(error, preflight.snapshot));
+      }
+    }) as Promise<PullRequestMergeStackResult>;
   }
 
   /**
@@ -1037,6 +1091,39 @@ export class PullRequestMutationService {
       );
     }
     return null;
+  }
+
+  private checkMergeStackPolicy(
+    request: PullRequestMergeStackRequest,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult | null {
+    if (preflight.snapshot.state !== "open") {
+      return conflict("state_changed", "Only open pull requests can be merged.", preflight.snapshot);
+    }
+    if (preflight.snapshot.readiness === "draft") {
+      return conflict("readiness_changed", "Draft pull requests cannot be merged.", preflight.snapshot);
+    }
+    if (permissionRank(preflight.viewerPermission) < WRITE_PERMISSION_RANK && !preflight.viewerCanMergeAsAdmin) {
+      return conflict("permission_changed", "GitHub no longer permits this viewer to merge the pull request.", preflight.snapshot);
+    }
+    // A merge-queue base is not a refusal here: GitHub queues the whole group through the same call.
+    return preflight.allowedMergeMethods.includes(request.method)
+      ? null
+      : conflict("merge_blocked", "The selected merge method is not allowed for this repository.", preflight.snapshot);
+  }
+
+  private stackNotConfirmed(
+    confirmation: Extract<ReturnType<typeof confirmStack>, { ok: false }>,
+    preflight: PullRequestRemoteMutationPreflight,
+  ): PullRequestMutationResult {
+    const reason = confirmation.reason === "member_unmergeable" ? "readiness_changed" : "state_changed";
+    const message = {
+      stack_gone: "The pull request is no longer in a stack.",
+      stack_changed: "The stack changed before the merge.",
+      member_unmergeable: "A pull request in the stack is closed or a draft.",
+    }[confirmation.reason];
+    const result = conflict(reason, message, preflight.snapshot);
+    return confirmation.blockingNumber === undefined ? result : { ...result, blockingNumber: confirmation.blockingNumber };
   }
 
   private checkEnableAutoMergePolicy(

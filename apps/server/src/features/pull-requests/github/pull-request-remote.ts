@@ -1,5 +1,7 @@
 import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestCommit, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestFileChangeType, PullRequestFilePatchStatus, PullRequestRelationship, PullRequestResolveResult, PullRequestState, PullRequestSummary, PullRequestTimelineItem, PullRequestTimelineLane, PullRequestMergeMethod, PullRequestMergeability, PullRequestMutationExpected, PullRequestReadiness, PullRequestReviewDraftSubmission, PullRequestReviewState, PullRequestReviewSubmissionEvent, PullRequestLabel, PullRequestReviewerTarget, PullRequestWithdrawnReviewer } from "@mcode/contracts/pull-requests";
 
+import type { GithubRepositoryStack, GithubStackRef, StackMergeStatus } from "./github-pull-request-stack.js";
+
 /** Fixed remote query buckets used to load all inbox relationships without per-item requests. */
 export type PullRequestRemoteBucket = "authored" | "reviewRequested" | "reviewed";
 
@@ -56,6 +58,21 @@ export interface PullRequestRemoteResolveRequest {
   owner: string;
   repository: string;
   number: number;
+  signal: AbortSignal;
+}
+
+/** Input for reading the GitHub stack of several pull requests at once. */
+export interface PullRequestRemoteStacksRequest {
+  pullRequests: readonly GithubStackRef[];
+  signal: AbortSignal;
+}
+
+/** Input for starting or polling one asynchronous stack merge, addressed through the highest pull request. */
+export interface PullRequestRemoteStackMergeRequest {
+  target: GithubStackRef;
+  /** Head commit of the target the user confirmed, which GitHub checks before merging. */
+  headOid: string;
+  method: PullRequestMergeMethod;
   signal: AbortSignal;
 }
 
@@ -427,6 +444,13 @@ export interface PullRequestRemoteMutationClient {
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<void>;
+  /**
+   * Ask GitHub to merge the target and every unmerged pull request below it in one atomic step, or to queue
+   * them together. GitHub answers at once with a status that may still be pending.
+   */
+  startStackMerge(input: PullRequestRemoteStackMergeRequest): Promise<StackMergeStatus>;
+  /** Read the status of a pending stack merge by the id GitHub returned. */
+  pollStackMerge(input: { target: GithubStackRef; uuid: string; signal: AbortSignal }): Promise<StackMergeStatus>;
 }
 
 /** Reads behind the Summary menus that ask someone to review and put labels on a pull request. */
@@ -455,4 +479,6 @@ export interface PullRequestRemoteClient {
   getPatch(request: PullRequestRemotePatchRequest): Promise<PullRequestRemotePatchResult>;
   listCommits(request: PullRequestRemoteCommitsRequest): Promise<PullRequestRemoteCommitsPage>;
   listViewedFiles(request: PullRequestRemoteViewedFilesRequest): Promise<PullRequestRemoteViewedFilesPage>;
+  /** Read the GitHub stack of each requested pull request that belongs to one. */
+  readStacks(request: PullRequestRemoteStacksRequest): Promise<GithubRepositoryStack[]>;
 }

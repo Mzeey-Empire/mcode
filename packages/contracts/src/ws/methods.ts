@@ -186,6 +186,10 @@ import {
   PullRequestReplyToThreadResultSchema,
   PullRequestMergeRequestSchema,
   PullRequestMergeResultSchema,
+  PullRequestMergeStackRequestSchema,
+  PullRequestMergeStackResultSchema,
+  PullRequestStacksRequestSchema,
+  PullRequestStacksResultSchema,
   PullRequestEnableAutoMergeRequestSchema,
   PullRequestEnableAutoMergeResultSchema,
   PullRequestDisableAutoMergeRequestSchema,
@@ -1477,6 +1481,14 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.merge": {
     params: PullRequestMergeRequestSchema(),
     result: PullRequestMergeResultSchema(),
+  },
+  "pullRequest.mergeStack": {
+    params: PullRequestMergeStackRequestSchema(),
+    result: PullRequestMergeStackResultSchema(),
+  },
+  "pullRequest.stacks": {
+    params: PullRequestStacksRequestSchema(),
+    result: PullRequestStacksResultSchema(),
   },
   "pullRequest.enableAutoMerge": {
     params: PullRequestEnableAutoMergeRequestSchema(),

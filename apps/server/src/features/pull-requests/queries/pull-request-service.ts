@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { z } from "zod";
-import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestStacksRequest, PullRequestStacksResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
 import { GithubPullRequestClientError } from "../github/github-pull-request-client.js";
 import type {
@@ -1077,6 +1077,27 @@ export class PullRequestService {
           return { ok: false as const, error: { code: "cancelled" as const, message: "The pull request request was cancelled." } };
         }
         return resolved;
+      } catch (error) {
+        return { ok: false as const, error: safeError(error, signal) };
+      }
+    });
+  }
+
+  /**
+   * Read the GitHub stack of several pull requests at once, for the list and the stack chip. Read-only and
+   * never cached: a stack changes when a base merges, and a stale one would show a merged base as live.
+   */
+  async stacks(
+    request: PullRequestStacksRequest,
+    connection: object = DEFAULT_CONNECTION,
+  ): Promise<PullRequestStacksResult> {
+    return this.runOperation(connection, request.operationId, async (signal) => {
+      try {
+        const stacks = await this.client.readStacks({ pullRequests: request.pullRequests, signal });
+        if (signal.aborted) {
+          return { ok: false as const, error: { code: "cancelled" as const, message: "The pull request request was cancelled." } };
+        }
+        return { ok: true as const, stacks };
       } catch (error) {
         return { ok: false as const, error: safeError(error, signal) };
       }

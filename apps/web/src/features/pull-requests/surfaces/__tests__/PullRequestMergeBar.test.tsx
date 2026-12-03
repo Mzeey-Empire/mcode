@@ -1,15 +1,22 @@
 import type { PullRequestCapabilities, PullRequestDetail } from "@mcode/contracts/pull-requests";
-import { createMockPullRequestChecks } from "@mcode/contracts/testing";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { createMockPullRequestChecks, createMockPullRequestStackMembership } from "@mcode/contracts/testing";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockTransport } from "@/__tests__/mocks/transport";
 import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
-import { createPullRequestDetail, createPullRequestMergeState } from "../../__tests__/fixtures";
+import { FIXTURE_IDENTITY, createDetailGetResult, createPullRequestDetail, createPullRequestMergeState } from "../../__tests__/fixtures";
 import { MERGE_ARM_MS, MERGE_DOUBLE_CLICK_MS } from "../../hooks/useMergeArming";
+import { usePullRequestStackStore } from "../../stacks/pullRequestStackStore";
 import { STALE_ACTION_REASON } from "../PullRequestLifecycleActions";
 import { PullRequestMergeBar } from "../PullRequestMergeBar";
+
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
+}));
 
 const allowed = { allowed: true } as const;
 const capabilities: PullRequestCapabilities = {
@@ -80,6 +87,13 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
       state: "merged",
       mergeCommit: null,
     })),
+    mergeStack: vi.fn().mockImplementation(async (request) => ({
+      ok: true,
+      effect: "mergeStack",
+      idempotencyKey: request.idempotencyKey,
+      outcome: "merged",
+      members: request.members,
+    })),
     enableAutoMerge: vi.fn().mockImplementation(async (request) => ({
       ok: true,
       effect: "enableAutoMerge",
@@ -102,6 +116,8 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}) {
 
 interface BarOptions {
   stale?: boolean;
+  threadId?: string | null;
+  readTransport?: PullRequestTransport;
   capabilities?: PullRequestCapabilities;
   onRefresh?: () => Promise<boolean>;
 }
@@ -111,11 +127,12 @@ function bar(detail: PullRequestDetail, transport: PullRequestMutationTransport,
     <PullRequestMergeBar
       detail={detail}
       identityKey="merge-bar-test"
+      threadId={options.threadId ?? null}
       capabilities={options.capabilities ?? capabilities}
       stale={options.stale ?? false}
       isNarrow={false}
       mutationTransport={transport}
-      transport={readTransport()}
+      transport={options.readTransport ?? readTransport()}
       onRefresh={options.onRefresh ?? (() => Promise.resolve(true))}
     />
   );
@@ -536,5 +553,179 @@ describe("PullRequestMergeBar timing", () => {
     fireEvent.click(button("Squash and merge"));
     expect(transport.merge).not.toHaveBeenCalled();
     expect(button("Confirm squash and merge")).toBeInTheDocument();
+  });
+});
+
+describe("PullRequestMergeBar in a stack", () => {
+  const readStacks = vi.mocked(mockTransport.readPullRequestStacks);
+  const THREAD_ID = "thread-1";
+
+  const stackedDetail = (number: number, overrides: Partial<PullRequestDetail> = {}) =>
+    barDetail({}, { identity: { ...FIXTURE_IDENTITY, number }, ...overrides });
+
+  function githubStacks(...numbers: number[]): void {
+    readStacks.mockResolvedValue({
+      ok: true,
+      stacks: [{ owner: "Mzeey-Empire", repository: "mcode", stack: createMockPullRequestStackMembership(numbers) }],
+    });
+  }
+
+  function readerOf(head = "c".repeat(40)): PullRequestTransport {
+    return {
+      ...readTransport(),
+      get: vi.fn().mockImplementation(async ({ identity }) =>
+        createDetailGetResult(createPullRequestDetail({
+          identity,
+          providerNodeId: `node-${identity.number}`,
+          head: { owner: "contributor", repository: "mcode", name: "feature/top", oid: head },
+        })),
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });
+    usePullRequestStackStore.setState({ byThread: {}, asked: {} });
+    vi.clearAllMocks();
+    readStacks.mockResolvedValue({ ok: true, stacks: [] });
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("offers this pull request or the whole stack, and names the pull requests each takes", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415, 417);
+    render(bar(stackedDetail(415), mutations(), { threadId: THREAD_ID }));
+
+    expect(await screen.findByText("Stack of 2 ready")).toBeInTheDocument();
+    expect(screen.getByText("#412, then #415 · all or nothing")).toBeInTheDocument();
+    await user.click(button("Merge options"));
+    const menu = await screen.findByRole("menu");
+    const own = within(menu).getByRole("menuitemradio", { name: /This pull request/ });
+    expect(own).toHaveAttribute("aria-checked", "true");
+    expect(own).toHaveTextContent("#412, then #415 · all or nothing");
+    expect(within(menu).getByRole("menuitemradio", { name: /The whole stack/ })).toHaveTextContent(
+      "#412, then #415, then #417 · all or nothing",
+    );
+  });
+
+  it("merges the whole stack from a lower pull request on the top one's snapshot, after two clicks", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415, 417);
+    const transport = mutations();
+    render(bar(stackedDetail(412), transport, { threadId: THREAD_ID, readTransport: readerOf() }));
+
+    await screen.findByText("Ready to merge");
+    await user.click(button("Merge options"));
+    await user.click(await screen.findByRole("menuitemradio", { name: /The whole stack/ }));
+    expect(await screen.findByText("Stack of 3 ready")).toBeInTheDocument();
+    await waitFor(() => expect(button("Squash and merge stack")).toBeEnabled());
+
+    await user.click(button("Squash and merge stack"));
+    expect(transport.mergeStack).not.toHaveBeenCalled();
+    pastDoubleClickGuard();
+    await user.click(button("Confirm squash and merge stack"));
+
+    expect(transport.merge).not.toHaveBeenCalled();
+    expect(transport.mergeStack).toHaveBeenCalledOnce();
+    expect(vi.mocked(transport.mergeStack).mock.calls[0]![0]).toMatchObject({
+      identity: { number: 417 },
+      members: [412, 415, 417],
+      method: "squash",
+      threadId: THREAD_ID,
+      expected: { providerNodeId: "node-417", headOid: "c".repeat(40) },
+    });
+  });
+
+  it("waits for the top pull request to be read before the whole stack can merge", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415, 417);
+    let finish!: (result: Awaited<ReturnType<PullRequestTransport["get"]>>) => void;
+    const reader: PullRequestTransport = {
+      ...readTransport(),
+      get: vi.fn().mockImplementation(() => new Promise((resolve) => { finish = resolve; })),
+    };
+    render(bar(stackedDetail(412), mutations(), { threadId: THREAD_ID, readTransport: reader }));
+
+    await screen.findByText("Ready to merge");
+    await user.click(button("Merge options"));
+    await user.click(await screen.findByRole("menuitemradio", { name: /The whole stack/ }));
+    const main = await screen.findByRole("button", { name: "Squash and merge stack" });
+    expect(main).toBeDisabled();
+    expect(main).toHaveAccessibleDescription("Reading #417, the top of the stack.");
+
+    await act(async () => {
+      finish(createDetailGetResult(createPullRequestDetail({ identity: { ...FIXTURE_IDENTITY, number: 417 } })));
+    });
+    expect(button("Squash and merge stack")).toBeEnabled();
+  });
+
+  it("names the pull request that blocked the stack and says none of it merged", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415);
+    const mergeStack = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: "conflict", conflictReason: "merge_blocked", message: "blocked" },
+      blockingNumber: 412,
+    });
+    render(bar(stackedDetail(415), mutations({ mergeStack }), { threadId: THREAD_ID }));
+
+    await user.click(await screen.findByRole("button", { name: "Squash and merge stack" }));
+    pastDoubleClickGuard();
+    await user.click(button("Confirm squash and merge stack"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "#412 blocked the stack. None of its pull requests merged. GitHub currently blocks this merge.",
+    );
+  });
+
+  it("shows the stack merging on the pull request on screen while the merge runs", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415);
+    let settle!: (result: unknown) => void;
+    const mergeStack = vi.fn().mockReturnValue(new Promise((resolve) => { settle = resolve; }));
+    render(bar(stackedDetail(415), mutations({ mergeStack }), { threadId: THREAD_ID }));
+
+    await user.click(await screen.findByRole("button", { name: "Squash and merge stack" }));
+    pastDoubleClickGuard();
+    await user.click(button("Confirm squash and merge stack"));
+
+    expect(screen.getByText("Merging stack")).toBeInTheDocument();
+    expect(screen.getByText("#412, then #415")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    // The lane stays in flight for the rest of the file unless it settles, which would swallow the next merge.
+    await act(async () => {
+      settle({ ok: false, error: { code: "remote_unavailable", message: "offline" } });
+    });
+  });
+
+  it("says so when GitHub's merge queue took the stack", async () => {
+    const user = userEvent.setup({ delay: null });
+    githubStacks(412, 415);
+    const mergeStack = vi.fn().mockImplementation(async (request) => ({
+      ok: true, effect: "mergeStack", idempotencyKey: request.idempotencyKey, outcome: "enqueued", members: request.members,
+    }));
+    render(bar(stackedDetail(415), mutations({ mergeStack }), { threadId: THREAD_ID }));
+
+    await user.click(await screen.findByRole("button", { name: "Squash and merge stack" }));
+    pastDoubleClickGuard();
+    await user.click(button("Confirm squash and merge stack"));
+
+    expect(await screen.findByText("In the merge queue")).toBeInTheDocument();
+  });
+
+  it("offers no merge anyway for a stacked pull request, even to a viewer who can bypass", async () => {
+    githubStacks(412, 415);
+    render(bar(
+      blockedByFailure({}, { identity: { ...FIXTURE_IDENTITY, number: 415 }, viewerCanBypassMergeRequirements: true }),
+      mutations(),
+      { threadId: THREAD_ID },
+    ));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^Blocked by/));
+    noButton(/anyway/);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
