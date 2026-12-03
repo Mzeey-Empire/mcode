@@ -976,12 +976,12 @@ interface ActivePrompt {
  * Reply hands the conversation to the docked comment box instead of opening a second one: it starts the draft
  * with the author's handle, unless the user already has text there, and asks the box to take focus.
  */
-function useStartReply(
+export function useStartReply(
   identityKey: string,
   identity: PullRequestDetail["identity"],
-): (item: IssueComment) => void {
+): (item: { author: { login: string } | null }) => void {
   return useCallback(
-    (item: IssueComment): void => {
+    (item: { author: { login: string } | null }): void => {
       const actor = item.author?.login;
       if (!actor) return;
       const mutationStore = usePullRequestMutationStore.getState();

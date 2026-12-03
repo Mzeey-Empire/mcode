@@ -14,7 +14,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { memo, type CSSProperties, type ReactNode } from "react";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { formatRelativeCompact } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import {
@@ -42,6 +42,7 @@ export type ShowTimelineThreadInCode = (thread: { path: string; providerNodeId: 
 export interface TimelineRowContext {
   repository?: PullRequestTimelineRepository;
   onShowInCode?: ShowTimelineThreadInCode;
+  onReply?: (item: ItemOfKind<"issue_comment">) => void;
 }
 
 type ItemOfKind<Kind extends PullRequestTimelineItem["kind"]> = Extract<PullRequestTimelineItem, { kind: Kind }>;
@@ -340,7 +341,7 @@ function ReviewLine({ item }: { item: ItemOfKind<"review"> }) {
   );
 }
 
-function CommentLine({ item }: { item: ItemOfKind<"issue_comment"> }) {
+function CommentLine({ item, onReply }: { item: ItemOfKind<"issue_comment">; onReply?: TimelineRowContext["onReply"] }) {
   return (
     <>
       <Line icon={<MessageCircle aria-hidden className={ICON} />} at={item.occurredAt} url={item.url}>
@@ -348,6 +349,7 @@ function CommentLine({ item }: { item: ItemOfKind<"issue_comment"> }) {
       </Line>
       <CommentBlock>
         <PullRequestCommentBody body={item.body} bodyHtml={item.bodyHtml} />
+        {onReply && item.actor ? <Button type="button" variant="ghost" size="compact" className="mt-1 text-muted" onClick={() => onReply(item)}>Reply</Button> : null}
       </CommentBlock>
     </>
   );
@@ -382,7 +384,7 @@ function ItemLine({ item, context }: { item: PullRequestTimelineItem; context: T
     case "review":
       return <ReviewLine item={item} />;
     case "issue_comment":
-      return <CommentLine item={item} />;
+      return <CommentLine item={item} onReply={context.onReply} />;
     case "review_thread":
       return <ThreadLine item={item} context={context} />;
     case "checks":
@@ -586,6 +588,7 @@ function sameRowViewProps(previous: TimelineRowViewProps, next: TimelineRowViewP
     previous.expanded === next.expanded &&
     previous.onToggle === next.onToggle &&
     previous.onShowInCode === next.onShowInCode &&
+    previous.onReply === next.onReply &&
     sameRepository(previous.repository, next.repository)
   );
 }
@@ -600,6 +603,7 @@ export const TimelineRowView = memo(
     onToggle,
     repository,
     onShowInCode,
+    onReply,
     className,
     style,
     measureRef,
@@ -615,7 +619,7 @@ export const TimelineRowView = memo(
         className={cn("px-6", className)}
         style={style}
       >
-        <RowContent row={row} expanded={expanded} onToggle={onToggle} context={{ repository, onShowInCode }} />
+        <RowContent row={row} expanded={expanded} onToggle={onToggle} context={{ repository, onShowInCode, onReply }} />
       </li>
     );
   },
