@@ -17,6 +17,7 @@ const NO_BRIDGE: FailureControls = {
   copyDetails: noBridge,
   openDataFolder: noBridge,
   retry: noBridge,
+  installUpdate: noBridge,
 };
 
 const FADE_IN = ["animate-in", "fade-in", "fill-mode-backwards", "duration-(--duration-fast)", "ease-(--ease-standard)"] as const;

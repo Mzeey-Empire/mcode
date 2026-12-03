@@ -3,7 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchSurface } from "../LaunchSurface";
-import { refused } from "./launch-fixtures";
+import { failedState, refused } from "./launch-fixtures";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
 
@@ -18,6 +18,7 @@ function createFakeBridge(initial: Promise<LaunchState>) {
   const reportContentSize = vi.fn<(height: number) => void>();
   const quit = vi.fn<LaunchBridge["quit"]>(() => Promise.resolve());
   const retry = vi.fn<LaunchBridge["retry"]>(() => Promise.resolve());
+  const installUpdate = vi.fn<LaunchBridge["installUpdate"]>(() => Promise.resolve());
   const bridge: LaunchBridge = {
     getState: () => initial,
     onState: (listener) => {
@@ -30,9 +31,10 @@ function createFakeBridge(initial: Promise<LaunchState>) {
     copyDetails: () => Promise.resolve(),
     openDataFolder: () => Promise.resolve(),
     retry,
+    installUpdate,
   };
   const push = (state: LaunchState) => act(() => listeners.forEach((listener) => listener(state)));
-  return { bridge, push, reportContentSize, quit, retry, listeners };
+  return { bridge, push, reportContentSize, quit, retry, installUpdate, listeners };
 }
 
 let observers: FakeObserver[] = [];
@@ -211,7 +213,7 @@ describe("LaunchSurface", () => {
     render(<LaunchSurface />);
     await screen.findByText("Starting");
 
-    await fake.push({ kind: "failed", failure: refused("database-newer") });
+    await fake.push(failedState(refused("database-newer")));
     await userEvent.click(screen.getByRole("button", { name: "Quit" }));
 
     expect(screen.getByRole("heading", { name: "Mcode cannot open this data" })).toBeInTheDocument();
@@ -219,7 +221,7 @@ describe("LaunchSurface", () => {
   });
 
   it("shows clean progress after Try again, with nothing left of the failure, and a second failure starts closed", async () => {
-    const fake = createFakeBridge(Promise.resolve({ kind: "failed", failure: refused("database-busy") }));
+    const fake = createFakeBridge(Promise.resolve(failedState(refused("database-busy"))));
     installBridge(fake.bridge);
     render(<LaunchSurface />);
     await userEvent.click(await screen.findByRole("button", { name: "Details" }));
@@ -235,11 +237,27 @@ describe("LaunchSurface", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByText("Copied")).not.toBeInTheDocument();
 
-    await fake.push({ kind: "failed", failure: refused("database-busy") });
+    await fake.push(failedState(refused("database-busy")));
 
     expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+  });
+
+  it("follows the fix the desktop finds, and Install reaches the desktop", async () => {
+    const fake = createFakeBridge(Promise.resolve(failedState(refused("migration-failed"), { kind: "checking" })));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    expect(await screen.findByRole("status", { name: "Checking for a newer version" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Install/ })).not.toBeInTheDocument();
+
+    await fake.push(failedState(refused("migration-failed"), { kind: "found", version: "0.14.1" }));
+    await userEvent.click(screen.getByRole("button", { name: "Install 0.14.1" }));
+    await fake.push(failedState(refused("migration-failed"), { kind: "installing", version: "0.14.1" }));
+
+    expect(fake.installUpdate).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status", { name: "Installing 0.14.1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Install/ })).not.toBeInTheDocument();
   });
 
   it("stops listening to the desktop once it is gone", async () => {

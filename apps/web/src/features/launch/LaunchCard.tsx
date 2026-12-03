@@ -81,7 +81,7 @@ export function LaunchCard({ state, controls, leaving = false, ref }: LaunchCard
           : "animate-in fade-in fill-mode-backwards duration-(--duration-overlay) ease-(--ease-standard) motion-reduce:duration-(--duration-fast)",
       )}
     >
-      {state.kind === "failed" ? <FailureView failure={state.failure} controls={controls} /> : <ProgressView state={state} />}
+      {state.kind === "failed" ? <FailureView failure={state.failure} fix={state.fix} controls={controls} /> : <ProgressView state={state} />}
     </section>
   );
 }
