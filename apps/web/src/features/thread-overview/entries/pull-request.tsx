@@ -22,7 +22,7 @@ import {
   type ThreadPullRequest,
   type ThreadPullRequestState,
 } from "@mcode/contracts/models/thread-pull-request";
-import { Plus } from "lucide-react";
+import { CircleDashed, Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
 import { PullRequestStateIcon } from "@/features/pull-requests/tokens/PullRequestStateIcon";
@@ -85,12 +85,17 @@ function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: st
   return (
     <>
       <OverviewRowIcon>
-        <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />
+        {entry.link?.repository === null ? <CircleDashed size={16} aria-hidden /> : <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />}
       </OverviewRowIcon>
       <span className="shrink-0 font-mono text-caption font-normal tabular-nums text-muted">#{entry.number}</span>
-      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && "sr-only")}>{name}</span>
+      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && entry.link?.repository !== null && "sr-only")}>{name}</span>
     </>
   );
+}
+
+function overviewPrName(entry: OverviewPrLink): string {
+  if (entry.link?.repository === null) return "Unknown repository";
+  return entry.title?.trim() || `PR #${entry.number}`;
 }
 
 function PullRequestLine({
@@ -112,9 +117,9 @@ function PullRequestLine({
   onCreatePr: () => void;
   onOpenPr: (url: string, event?: MouseEvent) => void;
 }) {
-  const { url, title, number } = entry;
+  const { url, number } = entry;
   const { onContextMenu, menu } = useLinkContextMenu(url, threadId);
-  const name = title?.trim() || `PR #${number}`;
+  const name = overviewPrName(entry);
   const label = <PullRequestLineLabel entry={entry} name={name} />;
   const actionProps = {
     "data-testid": "workspace-menu-open-pr",
