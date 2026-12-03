@@ -226,9 +226,8 @@ function identityKey(summary: PullRequestSummary): string {
   return pullRequestIdentityKey(summary.identity);
 }
 
-function pullRequestIdentityKey(identity: PullRequestIdentity): string {
-  const { provider, repositoryNodeId, number } = identity;
-  return `${provider}\0${repositoryNodeId}\0${number}`;
+function pullRequestIdentityKey(identity: Pick<PullRequestIdentity, "provider" | "owner" | "repository" | "number">): string {
+  return `${identity.provider}\0${identity.owner.toLowerCase()}/${identity.repository.toLowerCase()}\0${identity.number}`;
 }
 
 function normalizedRelationships(
@@ -881,6 +880,8 @@ function safeError(error: unknown, signal: AbortSignal): PullRequestError {
 
 /** Server-owned provider-neutral pull request capability and inbox read model. */
 export class PullRequestService {
+  private cacheRevision = 0;
+  private readonly readRevisions = new WeakMap<AbortSignal, number>();
   private readonly now: () => number;
   private readonly cacheMaxEntries: number;
   private readonly detailCacheMaxBytes: number;
@@ -1191,7 +1192,9 @@ export class PullRequestService {
       fetchedAt: new Date(fetchedAtMs).toISOString(), staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
       boundedData: remote.boundedData,
     };
-    this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    if (this.readRevisions.get(signal) === this.cacheRevision) {
+      this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    }
     return result;
   }
 
@@ -1218,7 +1221,9 @@ export class PullRequestService {
       fetchedAt: new Date(fetchedAtMs).toISOString(), staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
       boundedData: strongerBoundedData(remote.boundedData, bounded.boundedData),
     };
-    this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    if (this.readRevisions.get(signal) === this.cacheRevision) {
+      this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    }
     return result;
   }
 
@@ -1246,7 +1251,9 @@ export class PullRequestService {
       staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
       boundedData: strongerBoundedData(remote.boundedData, bounded.boundedData),
     };
-    this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    if (this.readRevisions.get(signal) === this.cacheRevision) {
+      this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    }
     return result;
   }
 
@@ -1297,7 +1304,9 @@ export class PullRequestService {
       fetchedAt: new Date(fetchedAtMs).toISOString(), staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
       boundedData: strongerBoundedData(remote.boundedData, bounded.boundedData),
     };
-    this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    if (this.readRevisions.get(signal) === this.cacheRevision) {
+      this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    }
     return result;
   }
 
@@ -1339,7 +1348,9 @@ export class PullRequestService {
       staleAt: new Date(fetchedAtMs + CACHE_TTL_MS).toISOString(),
       boundedData: scan.boundedData,
     };
-    this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    if (this.readRevisions.get(signal) === this.cacheRevision) {
+      this.writeCachedMutable(cacheKey, pullRequestIdentityKey(request.identity), result, fetchedAtMs + CACHE_TTL_MS);
+    }
     return result;
   }
 
@@ -1602,6 +1613,24 @@ export class PullRequestService {
     this.identitySnapshots.delete(key);
     this.invalidateMutableIdentity(key);
     this.invalidatePatchIdentity(key);
+  }
+
+  /** Invalidate observed lanes for every viewer before publishing replacement reads. */
+  invalidateFromWatch(change: { owner: string; repository: string; number: number; changed: readonly string[] }): void {
+    this.cacheRevision += 1;
+    const key = pullRequestIdentityKey({ provider: "github", ...change });
+    const headChanged = change.changed.includes("head");
+    for (const [cacheKey, cached] of this.mutableCache) {
+      if (cached.identityKey !== key) continue;
+      const lane = "resource" in cached.result ? cached.result.resource
+        : "lane" in cached.result ? "timeline" : "files";
+      if (headChanged || change.changed.includes(lane)) this.deleteCachedMutable(cacheKey, cached);
+    }
+    if (headChanged) {
+      this.identitySnapshots.delete(key);
+      this.invalidatePatchIdentity(key);
+    }
+    this.client.invalidatePullRequestCache?.(change.owner, change.repository, change.number);
   }
 
   private async getViewer(signal: AbortSignal): Promise<PullRequestViewerContext> {
@@ -2026,6 +2055,7 @@ export class PullRequestService {
     }
     connectionOperations.get(operationId)?.abort();
     const controller = new AbortController();
+    this.readRevisions.set(controller.signal, this.cacheRevision);
     connectionOperations.set(operationId, controller);
     try {
       return await run(controller.signal);
