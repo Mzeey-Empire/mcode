@@ -75,9 +75,9 @@ export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
     : { error: describeRefusal(refusal), backupPath: null };
 }
 
-const RETRYABLE_REFUSALS: ReadonlySet<StartupRefusal["kind"]> = new Set(["database-busy"]);
+const RETRYABLE_REFUSALS: ReadonlySet<StartupRefusal["kind"]> = new Set(["database-busy", "disk-full"]);
 
-/** Whether starting again can help: the cause may clear up on its own, as when another Mcode holds the data. */
+/** Whether starting again can help: the cause may clear up on its own, as when another Mcode holds the data, or the user can clear it, as by freeing disk space. */
 export function launchFailureRetryable(failure: LaunchFailure): boolean {
   return failure.kind === "unexpected" || RETRYABLE_REFUSALS.has(failure.refusal.kind);
 }

@@ -28,6 +28,8 @@ export const StartupRefusalSchema = lazySchema(() =>
     z.object({ kind: z.literal("database-unknown-history"), databasePath: z.string(), detail: z.string() }),
     z.object({ kind: z.literal("migration-mismatch"), databasePath: z.string(), tag: z.string() }),
     z.object({ kind: z.literal("ledger-damaged"), databasePath: z.string(), tags: z.array(z.string()) }),
+    /** Too little free disk space to save the copy of the data or to apply the update; the data is as it was. */
+    z.object({ kind: z.literal("disk-full"), databasePath: z.string(), detail: z.string() }),
     z.object({
       kind: z.literal("migration-failed"),
       databasePath: z.string(),
@@ -71,6 +73,8 @@ export function describeRefusal(refusal: StartupRefusal): string {
       return `Migration ${refusal.tag} was recorded in this database from different SQL than this version of Mcode ships (${refusal.databasePath}). The file was left untouched. Install the version that created it, or restore a backup.`;
     case "ledger-damaged":
       return `The update history of this database is damaged (${refusal.databasePath}). Mcode cannot tell whether ${refusal.tags.join(", ")} already ran, so it left the file untouched. Restore a backup, or contact support with this message.`;
+    case "disk-full":
+      return `There is not enough free disk space to update this database (${refusal.databasePath}), so it was left as it was. ${refusal.detail}`;
     case "migration-failed":
       return `Updating the database failed (${refusal.databasePath}): ${refusal.sqliteMessage}. ${describeBackup(refusal)}`;
   }

@@ -23,6 +23,7 @@ export const SQLITE_MESSAGE = "UNIQUE constraint failed: thread_pr_links.thread_
 export const REFUSALS = {
   "database-newer": { kind: "database-newer", databasePath: DATABASE_PATH, raisedBy: "0118_drop_copilot_agent" },
   "database-busy": { kind: "database-busy", databasePath: DATABASE_PATH },
+  "disk-full": { kind: "disk-full", databasePath: DATABASE_PATH, detail: "SQLITE_FULL: database or disk is full" },
   "database-unreadable": { kind: "database-unreadable", databasePath: DATABASE_PATH, detail: "file is not a database" },
   "database-unknown-history": { kind: "database-unknown-history", databasePath: DATABASE_PATH, detail: "no ledger" },
   "migration-mismatch": { kind: "migration-mismatch", databasePath: DATABASE_PATH, tag: "0042_add_thread_pr_links" },
