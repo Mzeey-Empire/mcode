@@ -1000,8 +1000,8 @@ function PullRequestCodeTreePane({ placement, containerWidth, children }: CodeTr
   const preferred = usePullRequestFileTreeWidthStore((state) => state.widths[placement]);
   const setWidth = usePullRequestFileTreeWidthStore((state) => state.setWidth);
   const resetWidth = usePullRequestFileTreeWidthStore((state) => state.resetWidth);
-  const max = pullRequestFileTreeMaxWidth(containerWidth);
-  const width = clampPullRequestFileTreeWidth(preferred, containerWidth);
+  const max = pullRequestFileTreeMaxWidth(containerWidth, placement);
+  const width = clampPullRequestFileTreeWidth(preferred, containerWidth, placement);
   return (
     <aside
       data-testid="pull-request-code-tree"
@@ -1014,7 +1014,7 @@ function PullRequestCodeTreePane({ placement, containerWidth, children }: CodeTr
         width={width}
         min={PULL_REQUEST_FILE_TREE_MIN_WIDTH}
         max={max}
-        onWidthChange={(next) => setWidth(placement, clampPullRequestFileTreeWidth(next, containerWidth))}
+        onWidthChange={(next) => setWidth(placement, clampPullRequestFileTreeWidth(next, containerWidth, placement))}
         onReset={() => resetWidth(placement)}
         testId="pull-request-code-tree-seam"
       />

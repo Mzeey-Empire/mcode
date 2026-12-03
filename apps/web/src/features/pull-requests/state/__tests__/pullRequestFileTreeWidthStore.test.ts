@@ -22,16 +22,21 @@ describe("clampPullRequestFileTreeWidth", () => {
     [100, 1000, 160],
     [300, 1000, 300],
     [900, 1000, 640],
-    [500, 700, 380],
-    [500, 400, 160],
+    [500, 700, 460],
+    [500, 400, 240],
     [Number.NaN, 1000, 160],
-  ])("%s px in a %s px container is %s px", (width, container, expected) => {
-    expect(clampPullRequestFileTreeWidth(width, container)).toBe(expected);
+  ])("%s px in a %s px container on the screen is %s px", (width, container, expected) => {
+    expect(clampPullRequestFileTreeWidth(width, container, "screen")).toBe(expected);
   });
 
-  it("keeps the diff at least 320px wide, and the tree at least 160px", () => {
-    expect(clampPullRequestFileTreeWidth(900, 800)).toBe(480);
-    expect(clampPullRequestFileTreeWidth(900, 300)).toBe(160);
+  it("keeps the diff at least 240px wide beside a widened tree", () => {
+    expect(clampPullRequestFileTreeWidth(900, 800, "screen")).toBe(560);
+  });
+
+  it("never caps the tree below its surface's old fixed width, however narrow the pane", () => {
+    expect(clampPullRequestFileTreeWidth(900, 300, "screen")).toBe(240);
+    expect(clampPullRequestFileTreeWidth(900, 300, "panel")).toBe(200);
+    expect(clampPullRequestFileTreeWidth(100, 300, "panel")).toBe(160);
   });
 });
 

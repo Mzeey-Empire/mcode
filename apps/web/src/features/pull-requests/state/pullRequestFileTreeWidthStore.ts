@@ -6,8 +6,8 @@ import type { PullRequestDetailPlacement } from "../surfaces/PullRequestDetailTo
 export const PULL_REQUEST_FILE_TREE_MIN_WIDTH = 160;
 /** Widest the tree may be in any window; a wider tree reads as a second pane, not a file list. */
 export const PULL_REQUEST_FILE_TREE_MAX_WIDTH = 640;
-/** The diff keeps at least this much beside the tree, so a wide tree never squeezes code out of view. */
-export const PULL_REQUEST_DIFF_MIN_WIDTH = 320;
+/** The diff keeps at least this much beside a widened tree, so dragging never squeezes code out of view. */
+export const PULL_REQUEST_DIFF_MIN_WIDTH = 240;
 
 /** Widths the tree opens at and returns to on a double-click of its seam: the right panel is narrower than the screen. */
 export const PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS: Readonly<Record<PullRequestDetailPlacement, number>> = {
@@ -16,21 +16,27 @@ export const PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS: Readonly<Record<PullRequestD
 };
 
 /**
- * Widest the tree may be when its container is `containerWidth` px wide. An unmeasured container (width 0) leaves
- * only the absolute cap, and a container too narrow for both leaves the tree its minimum.
+ * Widest the tree may be on `placement` when its container is `containerWidth` px wide. An unmeasured container
+ * (width 0) leaves only the absolute cap. The surface's default width is a floor: the tree was fixed at that width
+ * before it could be resized, so a narrow pane must never squeeze it below what it used to show.
  */
-export function pullRequestFileTreeMaxWidth(containerWidth: number): number {
+export function pullRequestFileTreeMaxWidth(containerWidth: number, placement: PullRequestDetailPlacement): number {
   if (containerWidth <= 0) return PULL_REQUEST_FILE_TREE_MAX_WIDTH;
   return Math.max(
-    PULL_REQUEST_FILE_TREE_MIN_WIDTH,
+    PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS[placement],
     Math.min(PULL_REQUEST_FILE_TREE_MAX_WIDTH, containerWidth - PULL_REQUEST_DIFF_MIN_WIDTH),
   );
 }
 
-/** Rounds `width` to a whole pixel between the minimum and the container's maximum; non-finite input becomes the minimum. */
-export function clampPullRequestFileTreeWidth(width: number, containerWidth: number): number {
+/** Rounds `width` to a whole pixel between the minimum and the surface's maximum; non-finite input becomes the minimum. */
+export function clampPullRequestFileTreeWidth(
+  width: number,
+  containerWidth: number,
+  placement: PullRequestDetailPlacement,
+): number {
   if (!Number.isFinite(width)) return PULL_REQUEST_FILE_TREE_MIN_WIDTH;
-  return Math.min(pullRequestFileTreeMaxWidth(containerWidth), Math.max(PULL_REQUEST_FILE_TREE_MIN_WIDTH, Math.round(width)));
+  const max = pullRequestFileTreeMaxWidth(containerWidth, placement);
+  return Math.min(max, Math.max(PULL_REQUEST_FILE_TREE_MIN_WIDTH, Math.round(width)));
 }
 
 type TreeWidths = Record<PullRequestDetailPlacement, number>;
@@ -40,7 +46,7 @@ function readPersistedWidths(persisted: unknown): TreeWidths {
   const stored = typeof persisted === "object" && persisted !== null && "widths" in persisted ? persisted.widths : null;
   const read = (placement: PullRequestDetailPlacement): number => {
     const value = typeof stored === "object" && stored !== null ? (stored as Partial<Record<string, unknown>>)[placement] : undefined;
-    return typeof value === "number" ? clampPullRequestFileTreeWidth(value, 0) : PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS[placement];
+    return typeof value === "number" ? clampPullRequestFileTreeWidth(value, 0, placement) : PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS[placement];
   };
   return { panel: read("panel"), screen: read("screen") };
 }
@@ -64,7 +70,7 @@ export const usePullRequestFileTreeWidthStore = create<PullRequestFileTreeWidthS
     (set) => ({
       widths: { ...PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS },
       setWidth: (placement, width) =>
-        set((state) => ({ widths: { ...state.widths, [placement]: clampPullRequestFileTreeWidth(width, 0) } })),
+        set((state) => ({ widths: { ...state.widths, [placement]: clampPullRequestFileTreeWidth(width, 0, placement) } })),
       resetWidth: (placement) =>
         set((state) => ({ widths: { ...state.widths, [placement]: PULL_REQUEST_FILE_TREE_DEFAULT_WIDTHS[placement] } })),
     }),
