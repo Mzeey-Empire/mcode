@@ -124,13 +124,13 @@ dashboard card.
   The root font size is 62.5%, so `1rem` is 10px when the browser's text size
   is the usual 16px; write rem sizes with that in mind.
 - **Width changes posture, not capability.** As the window narrows, a pane goes
-  from docked to floating to full-surface. It keeps its state, its actions, and
-  its way back. Never swap a capable pane for a weaker picker to save width.
-  Focus stays on the same control when it remains visible. Closing a floating
-  or full-surface pane returns focus to the control that opened it. When the
-  user opens a pane full-surface from another surface, focus moves to the
-  pane's heading or first control. If the opener no longer exists when a pane
-  closes, focus goes to the active thread row, then to the workspace's main
+  from docked to full-surface; it never floats over the conversation. It keeps
+  its state, its actions, and its way back. Never swap a capable pane for a
+  weaker picker to save width. Focus stays on the same control when it remains
+  visible. Closing a full-surface pane returns focus to the control that opened
+  it. When the user opens a pane full-surface from another surface, focus moves
+  to the pane's heading or first control. If the opener no longer exists when a
+  pane closes, focus goes to the active thread row, then to the workspace's main
   heading.
 - **Toolbars stay with what they control.** No detached global toolbar for a
   local action.
