@@ -2,7 +2,7 @@ import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
 import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -165,6 +165,8 @@ describe("PullRequestLinkRow", () => {
     expect(screen.queryByLabelText(/#45, unknown repository/)).not.toBeInTheDocument();
     const freed = await screen.findByRole("option", { name: /#45.*Fix the flaky retry/ });
     expect(freed).not.toHaveAttribute("aria-disabled");
+    // The unlink refreshes the search, and Enter ignores rows until that search settles and highlights one.
+    await waitFor(() => expect(field).toHaveAttribute("aria-activedescendant", freed.id));
     await user.click(field);
     await user.keyboard("{Enter}");
     expect(linkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, "https://github.com/acme/app/pull/45");
