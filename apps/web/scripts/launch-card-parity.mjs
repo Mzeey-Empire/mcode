@@ -19,7 +19,7 @@
  * script writes the built card's two texts into the prototype before reading it and every box, still laid out by the
  * prototype's own CSS, is compared with the same words; and a glyph the prototype draws with a CSS mask
  * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
- * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
+ * A fourth is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
  * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
  * A fourth is kept on purpose: the prototype makes Copy details the primary button and the built card makes Quit
  * primary and keeps Copy details in the Details panel (#2779, #2781). In failed, failed-details and failed-copied only, the
