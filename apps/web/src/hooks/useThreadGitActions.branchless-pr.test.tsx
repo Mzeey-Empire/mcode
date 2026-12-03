@@ -54,7 +54,7 @@ function seedWorkspace(prUrlsByThreadId: Record<string, string> = {}) {
     selector({
       workspaces: [{ id: "ws-1", path: "/repo" }],
       prUrlsByThreadId,
-      checksById: {},
+      linkChecks: {},
     }),
   );
 }

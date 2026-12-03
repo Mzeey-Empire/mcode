@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PullRequestDetailHeader } from "../PullRequestDetailHeader";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function detail(): PullRequestDetail {
   return {
@@ -48,7 +49,7 @@ function detail(): PullRequestDetail {
     defaultMergeMethod: "squash",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     checkCount: 4,
     commentCount: 3,
     reviewThreadCount: 1,
@@ -139,7 +140,7 @@ describe("PullRequestDetailHeader", () => {
 
   it("marks failed checks as failing", () => {
     const failed = detail();
-    failed.checks = { state: "failing" };
+    failed.checks = createMockPullRequestChecks("failing");
 
     const { container } = render(<PullRequestDetailHeader detail={failed} />);
 

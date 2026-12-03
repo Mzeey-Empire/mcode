@@ -20,6 +20,7 @@ import {
   resolvePullRequestCapabilities,
 } from "../pull-request-service.js";
 import { createPullRequestFileLocator } from "../../github/github-pull-request-file-normalizers.js";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function viewer(
   id = "U_viewer",
@@ -74,7 +75,7 @@ function summary(
     },
     baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 4,
     additions: 80,
     deletions: 12,

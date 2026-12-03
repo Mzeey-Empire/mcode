@@ -85,7 +85,7 @@ vi.mock("@/features/projects/state/workspaceStore", () => ({
     selector({
       workspaces: storeWorkspaces,
       threads: [thread],
-      checksById: {},
+      linkChecks: {},
       pendingStartupByThreadId: {},
       setActiveWorkspace: hoisted.setActiveWorkspace,
       setActiveThread: hoisted.setActiveThread,

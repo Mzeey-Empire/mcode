@@ -52,7 +52,7 @@ describe("composer-layout", () => {
   it("keeps the reading rail centred beside the docked Overview until it would reach the card's column", () => {
     const railRight = (canvas: number) => (canvas - overviewCanvasReserve(canvas) + READING_RAIL_WIDTH) / 2;
     expect(overviewCanvasReserve(2000)).toBe(0);
-    for (const canvas of [1232, 1300, 1416]) {
+    for (const canvas of [1232, 1416, 1576]) {
       expect(railRight(canvas), `${canvas}px canvas`).toBe(canvas - OVERVIEW_CANVAS_RESERVE);
     }
     expect(overviewCanvasReserve(OVERVIEW_DOCK_MIN_CANVAS)).toBe(OVERVIEW_CANVAS_RESERVE);

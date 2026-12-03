@@ -22,6 +22,8 @@ interface ChecksPopoverProps {
   open?: boolean;
   /** Called when the local flyout open state should change. */
   onOpenChange?: (open: boolean) => void;
+  /** Sizes the wrapper around the trigger; defaults to the full row width. */
+  className?: string;
 }
 
 interface CheckRunVisual {
@@ -86,6 +88,7 @@ export function ChecksPopover({
   children,
   open,
   onOpenChange,
+  className = "w-full",
 }: ChecksPopoverProps) {
   const triggerRef = useRef<HTMLDivElement | null>(null);
 
@@ -110,7 +113,7 @@ export function ChecksPopover({
 
   return (
     <Popover open={open ?? false} onOpenChange={handleOpenChange}>
-      <div ref={triggerRef} className="w-full">
+      <div ref={triggerRef} className={className}>
         {children}
       </div>
       <PopoverContent

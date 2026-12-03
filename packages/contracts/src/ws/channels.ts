@@ -9,7 +9,7 @@ import { ThreadSchema } from "../models/thread.js";
 import { ProviderIdSchema, SettingsSchema } from "../models/settings.js";
 import { PlanQuestionSchema } from "../models/plan-questions.js";
 import { PlanVersionSchema, PlanCommentSchema, PendingPlanImplementSchema } from "../models/plan.js";
-import { ChecksStatusSchema } from "../github.js";
+import { LinkChecksSchema } from "../github.js";
 import { ApprovalRequestSchema, ApprovalOutcomeSchema } from "../models/approval.js";
 import { ProviderAvailabilitySchema } from "../providers/availability.js";
 import { ProviderStatusSchema } from "../providers/provider-status.js";
@@ -135,8 +135,7 @@ export const WS_CHANNELS = {
   }),
   "thread.checksUpdated": z.object({
     threadId: z.string(),
-    prNumber: z.number().int().positive(),
-    checks: ChecksStatusSchema(),
+    ...LinkChecksSchema().shape,
   }),
   /** Emitted after the thread row's model (and active provider) are persisted for a send. */
   "thread.modelUpdated": z.object({

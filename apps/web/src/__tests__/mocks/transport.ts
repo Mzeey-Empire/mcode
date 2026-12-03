@@ -150,7 +150,7 @@ const transportDefaults: Partial<McodeTransport> = {
   openIn: vi.fn().mockResolvedValue(undefined),
   getBranchPr: vi.fn().mockResolvedValue(null),
   cancelPullRequestOperation: vi.fn().mockResolvedValue({ ok: true, cancelled: false }),
-  checkStatus: vi.fn().mockResolvedValue({ aggregate: "no_checks", runs: [], fetchedAt: 0 }),
+  checkStatus: vi.fn().mockImplementation(async (threadId: string) => ({ threadId, links: [] })),
   getProviderCatalog: vi.fn().mockImplementation(async (request: ProviderCatalogRequest) => ({
     providerId: request.providerId,
     context: request.workspaceId

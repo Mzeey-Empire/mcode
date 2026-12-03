@@ -15,6 +15,7 @@ import {
 import { openPullRequestOnScreen } from "@/features/pull-requests/state/pull-request-screen";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 import type { PullRequestTransport } from "@/transport/pull-requests";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const layout = vi.hoisted(() => ({ width: 420 }));
 const inboxMounts = vi.hoisted(() => ({ count: 0 }));
@@ -104,7 +105,7 @@ function summary(): PullRequestSummary {
     },
     baseIsDefault: true,
     relationships: ["authored"],
-    checks: { state: "pending" },
+    checks: createMockPullRequestChecks("pending"),
     commentCount: 0,
     additions: 12,
     deletions: 3,

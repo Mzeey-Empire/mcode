@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  normalizeGithubChecksSummary,
   normalizeGithubPullRequest,
   normalizeThreadPullRequestState,
   parseGithubBranchPullRequests,
@@ -84,5 +85,50 @@ describe("thread PR normalization", () => {
       { number: 2, state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/2" },
     ]);
     expect(() => parseGithubBranchPullRequests([{ data: { repository: null } }], "o/r")).toThrow();
+  });
+});
+
+describe("pull request check counts", () => {
+  type Counts = Array<{ state: string; count: number }>;
+  const rollup = (state: string, checkRuns: Counts, statusContexts: Counts = []) => ({
+    state,
+    contexts: { checkRunCountsByState: checkRuns, statusContextCountsByState: statusContexts },
+  });
+
+  function checksOfNode(statusCheckRollup: unknown) {
+    const node = parseGithubPullRequestNode(githubSummaryNode({ commits: { nodes: [{ commit: { statusCheckRollup } }] } }));
+    if (!node) throw new Error("fixture node failed to parse");
+    return normalizeGithubPullRequest(node, ["authored"])?.checks;
+  }
+
+  it("counts one failure, three in progress and nine successful runs as failing 1, running 3 and passing 9", () => {
+    expect(checksOfNode(rollup("FAILURE", [
+      { state: "FAILURE", count: 1 },
+      { state: "IN_PROGRESS", count: 3 },
+      { state: "SUCCESS", count: 9 },
+    ]))).toEqual({ state: "failing", failing: 1, running: 3, passing: 9 });
+  });
+
+  it("counts nothing when the commit has no rollup", () => {
+    expect(checksOfNode(null)).toEqual({ state: "unknown", failing: 0, running: 0, passing: 0 });
+    expect(normalizeGithubChecksSummary(null)).toEqual({ state: "unknown", failing: 0, running: 0, passing: 0 });
+  });
+
+  it("groups every check run state the way a linked pull request's own checks do", () => {
+    const states = (names: string[]): Counts => names.map((state) => ({ state, count: 1 }));
+    expect(normalizeGithubChecksSummary(rollup("PENDING", states([
+      "FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE",
+      "IN_PROGRESS", "PENDING", "QUEUED", "WAITING",
+      "SUCCESS",
+      "CANCELLED", "SKIPPED", "NEUTRAL", "COMPLETED",
+    ])))).toMatchObject({ failing: 5, running: 4, passing: 1 });
+  });
+
+  it("adds commit status contexts to the same groups and tolerates a rollup without counts", () => {
+    expect(normalizeGithubChecksSummary(rollup("FAILURE",
+      [{ state: "SUCCESS", count: 2 }],
+      [{ state: "ERROR", count: 1 }, { state: "FAILURE", count: 1 }, { state: "EXPECTED", count: 2 }, { state: "PENDING", count: 1 }, { state: "SUCCESS", count: 4 }],
+    ))).toMatchObject({ failing: 2, running: 3, passing: 6 });
+    expect(checksOfNode({ state: "SUCCESS", contexts: {} })).toEqual({ state: "passing", failing: 0, running: 0, passing: 0 });
   });
 });

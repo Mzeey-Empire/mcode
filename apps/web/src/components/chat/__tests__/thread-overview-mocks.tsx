@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { vi } from "vitest";
 import type { Thread } from "@/transport";
+import type { LinkChecksCache } from "@/features/pull-requests/checks/link-checks";
 import type { ThreadRecord } from "@/stores/thread-record";
 
 // vi.mock factories load this module, so it must not import any module the
@@ -11,7 +12,7 @@ export const mockWorkspaceState = {
   workspaces: [{ id: "ws-1", path: "/repo" }],
   threads: [] as Thread[],
   prUrlsByThreadId: {} as Record<string, string>,
-  checksById: {} as Record<string, unknown>,
+  linkChecks: {} as LinkChecksCache,
   loadWorktrees: vi.fn(async (_workspaceId: string) => {}),
 };
 

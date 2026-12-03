@@ -22,7 +22,7 @@ import type { Thread, RecentThread } from "@mcode/contracts/models/thread";
 import type { PaginatedMessages } from "@mcode/contracts/models/message";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
 import type { GitRefsListParams, GitRefsListResult, BranchComparison, WorktreeInfo, GitRemoteUrl } from "@mcode/contracts/git";
-import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ChecksStatus } from "@mcode/contracts/github";
+import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
 import type { ProviderCatalogRequest, ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
 import type { PermissionMode, InteractionMode, OrchestrationMode, DevinMode } from "@mcode/contracts/models/enums";
 import type { ReasoningLevel, Settings, PartialSettings } from "@mcode/contracts/models/settings";
@@ -565,8 +565,8 @@ export interface McodeTransport {
   ): Promise<PullRequestCancelResult>;
 
   // PR review
-  /** Fetch fresh CI check status for a thread (manual refresh). */
-  checkStatus(threadId: string, force?: boolean): Promise<ChecksStatus>;
+  /** Fetch CI checks for every link of a thread in one payload, each entry keyed by PR number. */
+  checkStatus(threadId: string, force?: boolean): Promise<ThreadChecks>;
 
   // Skills
   /** Return a provider capability catalog for one validated discovery context. */

@@ -10,6 +10,7 @@ import {
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestLifecycleActions } from "../PullRequestLifecycleActions";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const detail: PullRequestDetail = {
   identity: {
@@ -48,7 +49,7 @@ const detail: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "approved",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,

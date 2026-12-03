@@ -68,11 +68,11 @@ describe("ThreadOverview docking", () => {
   });
 
   it("docks only from the minimum canvas width", async () => {
-    const overview = render(<ThreadOverview thread={branchlessThread()} threadPaneWidth={896} />);
+    const overview = render(<ThreadOverview thread={branchlessThread()} threadPaneWidth={976} />);
     await act(async () => {});
     expect(screen.getByTestId("thread-overview-card")).toHaveAttribute("data-presentation", "docked");
 
-    overview.rerender(<ThreadOverview thread={branchlessThread()} threadPaneWidth={895} />);
+    overview.rerender(<ThreadOverview thread={branchlessThread()} threadPaneWidth={975} />);
     expect(screen.queryByTestId("thread-overview-card")).not.toBeInTheDocument();
     expect(screen.getByTestId("header-overview-toggle")).toHaveAttribute("aria-pressed", "false");
   });

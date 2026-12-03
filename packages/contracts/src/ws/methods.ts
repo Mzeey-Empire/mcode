@@ -88,7 +88,7 @@ import {
   GitGenerateCommitMessageParamsSchema,
   GitGenerateCommitMessageResultSchema,
 } from "../git-commit.js";
-import { PrInfoSchema, PrDraftSchema, CreatePrResultSchema, ChecksStatusSchema, PullRequestTargetsListParamsSchema, PullRequestTargetsListResultSchema } from "../github.js";
+import { PrInfoSchema, PrDraftSchema, CreatePrResultSchema, ThreadChecksSchema, PullRequestTargetsListParamsSchema, PullRequestTargetsListResultSchema } from "../github.js";
 import { TurnSnapshotSchema } from "../models/turn-snapshot.js";
 import { TurnRevertScopeSchema, TurnRevertPreviewSchema, TurnRevertResultSchema } from "../models/turn-revert.js";
 import { AgentStopResultSchema, TurnRuntimeSnapshotSchema } from "../models/turn-runtime.js";
@@ -1439,10 +1439,10 @@ export const WS_METHODS = lazySchema(() => ({
   "github.checkStatus": {
     params: z.object({
       threadId: z.string(),
-      /** Bypass the watcher's staleness guard and always perform a live `gh pr checks` fetch. */
+      /** Bypass the watcher's staleness guard and read every link's checks live. */
       force: z.boolean().optional(),
     }),
-    result: ChecksStatusSchema(),
+    result: ThreadChecksSchema(),
   },
   "config.discover": {
     params: z.object({ workspacePath: z.string() }),

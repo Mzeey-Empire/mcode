@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
 import { PullRequestSummary } from "../PullRequestSummary";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const virtualizerProbe = vi.hoisted(() => ({
   options: [] as Array<{
@@ -123,7 +124,7 @@ function detail(): PullRequestDetail {
         submittedAt: null,
       },
     ],
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     checkCount: 4,
     commentCount: 3,
     reviewThreadCount: 1,

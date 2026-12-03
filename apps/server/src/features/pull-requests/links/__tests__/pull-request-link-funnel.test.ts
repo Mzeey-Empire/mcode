@@ -36,22 +36,23 @@ describe("PullRequestLinkFunnel", () => {
       VALUES (?, 42, 'open', 'https://github.com/Owner/Repo/pull/42', 'now', ?)`).run(thread.id, generation);
     database.query("UPDATE pull_request_link_generation SET generation = coalesce(?, 0) WHERE id = 1").run(generation);
     const github = {
-      getCheckRuns: async () => { throw new Error("A linked PR must use its repository"); },
       getPullRequestWatchSnapshots: async (targets: readonly { repository?: string | null }[]) => {
         expect(targets.map((target) => target.repository)).toEqual(["owner/repo"]);
         return [{ threadId: thread.id, prNumber: 42, state: "open" as const, title: "Feature",
           url: "https://github.com/Owner/Repo/pull/42", checks: { aggregate: "passing" as const, runs: [], fetchedAt: 0 } }];
       },
-      cancelCheckRuns: async () => undefined,
+      cancelForRepoPath: async () => undefined,
       cancelAllInFlight: async () => undefined,
     };
     const watcher = new CiWatcherService(github, () => undefined, undefined, async (id) => {
       await repairFunnel.refresh(id, null, null);
     });
     const repairFunnel = new PullRequestLinkFunnel(writer, (id, links) => {
-      for (const link of links) watcher.watch(id, link.number, "feature", "/changed-workspace", {
-        skipInitialFetch: true, repository: link.repository, linkVersion: link.linkVersion,
-      });
+      for (const link of links) {
+        watcher.watch(id, link.number, "/changed-workspace", {
+          repository: link.repository ?? null, linkVersion: link.linkVersion ?? null,
+        }, { skipInitialFetch: true });
+      }
     }, () => undefined);
     try {
       const snapshot = threads.findById(thread.id);
