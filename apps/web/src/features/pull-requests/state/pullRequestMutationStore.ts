@@ -536,7 +536,6 @@ function finishAccepted(
 ): void {
   applyAcceptedResult(identity, request, result, draftSnapshotKey);
   invalidateReadCaches(identity, readTransport);
-  // A stack merge changes every member it took, not only the one the user picked.
   if (result.ok && result.effect === "mergeStack") {
     for (const number of result.members) {
       if (number !== identity.number) invalidateReadCaches({ ...identity, number }, readTransport);

@@ -11,7 +11,6 @@ import {
   stackReadTargets,
 } from "./pull-request-stack-memberships";
 
-/** What one thread last learned from GitHub about its pull requests' stacks. */
 interface ThreadStacks {
   /** The pull requests the read asked about, so an unchanged set is not read again. */
   readonly key: string;
