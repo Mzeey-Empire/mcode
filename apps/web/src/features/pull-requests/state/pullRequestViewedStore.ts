@@ -46,7 +46,10 @@ export interface PullRequestViewedState {
   /** The last failed write per path, shown until the next attempt. */
   writeErrors: Record<string, PullRequestViewedWriteError>;
   activate: (input: ActivatePullRequestViewedInput) => void;
-  /** Read every page of the viewer's marks. Safe to call again after a failure. */
+  /**
+   * Read every page of the viewer's marks. A call made while a read of the same head is running joins it. Safe to
+   * call again after a failure.
+   */
   load: (transport?: PullRequestCommitTransport) => Promise<void>;
   /** Mark or unmark one file. Resolves true only when GitHub confirmed the new state. */
   setViewed: (input: SetPullRequestViewedInput, transport?: PullRequestCommitTransport) => Promise<boolean>;
@@ -62,6 +65,8 @@ let operationSequence = 0;
 let readGeneration = 0;
 /** Paths this session already wrote for the active scope; a read that started earlier must not undo them. */
 let touchedPaths = new Set<string>();
+/** The read now running for a scope, so a second caller joins it instead of sending the same requests again. */
+let runningRead: { key: string; done: Promise<void> } | null = null;
 
 function nextOperationId(): string {
   operationSequence += 1;
@@ -210,19 +215,26 @@ export const usePullRequestViewedStore = create<PullRequestViewedState>((set, ge
     if (get().scope?.key === key) return;
     readGeneration += 1;
     touchedPaths = new Set();
+    // The read of the scope left no longer owns its result, so it cannot be joined.
+    runningRead = null;
     set({ scope: { key, identity: input.identity, headOid: input.headOid }, ...EMPTY });
   },
 
-  load: async (transportOverride) => {
+  load: (transportOverride) => {
     const scope = get().scope;
-    if (!scope) return;
+    if (!scope) return Promise.resolve();
+    if (runningRead?.key === scope.key) return runningRead.done;
     readGeneration += 1;
     const read = { key: scope.key, generation: readGeneration };
-    try {
-      await readAllPages(read, transportOverride ?? getPullRequestCommitTransport());
-    } catch (error) {
-      if (ownsRead(read)) set({ readError: readFailure(error) });
-    }
+    const done = readAllPages(read, transportOverride ?? getPullRequestCommitTransport())
+      .catch((error: unknown) => {
+        if (ownsRead(read)) set({ readError: readFailure(error) });
+      })
+      .finally(() => {
+        if (runningRead?.done === done) runningRead = null;
+      });
+    runningRead = { key: scope.key, done };
+    return done;
   },
 
   setViewed: async (input, transportOverride) => {
@@ -247,6 +259,7 @@ export const usePullRequestViewedStore = create<PullRequestViewedState>((set, ge
   reset: () => {
     readGeneration += 1;
     touchedPaths = new Set();
+    runningRead = null;
     set({ scope: null, ...EMPTY });
   },
 }));
