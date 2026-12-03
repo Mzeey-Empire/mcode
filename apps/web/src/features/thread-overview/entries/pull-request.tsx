@@ -98,6 +98,10 @@ function overviewPrName(entry: OverviewPrLink): string {
   return entry.title?.trim() || `PR #${entry.number}`;
 }
 
+function lineShowsChecks(entry: OverviewPrLink, checks: ChecksStatus | null): checks is ChecksStatus {
+  return entry.state !== "merged" && entry.state !== "closed" && checks !== null;
+}
+
 function PullRequestLine({
   entry,
   threadId,
@@ -121,15 +125,17 @@ function PullRequestLine({
   const { onContextMenu, menu } = useLinkContextMenu(url, threadId);
   const name = overviewPrName(entry);
   const label = <PullRequestLineLabel entry={entry} name={name} />;
+  const showChecks = lineShowsChecks(entry, checks);
+  // Whatever follows the title brings its own padding, so the row's own right padding would only widen the gap the title loses.
+  const trailed = withCreateMenu || showChecks || Boolean(entry.link?.watch);
   const actionProps = {
     "data-testid": "workspace-menu-open-pr",
     "aria-label": `Open pull request, ${name}`,
-    className: cn(OVERVIEW_ROW_CLASS, "min-w-0 flex-1 justify-start font-medium", withCreateMenu && OVERVIEW_SPLIT_MAIN_CLASS),
+    className: cn(OVERVIEW_ROW_CLASS, "min-w-0 flex-1 justify-start font-medium", trailed && "pr-1", withCreateMenu && OVERVIEW_SPLIT_MAIN_CLASS),
   } as const;
   const open = (event?: MouseEvent) => {
     if (url) onOpenPr(url, event);
   };
-  const showChecks = entry.state !== "merged" && entry.state !== "closed" && checks !== null;
   return (
     <div data-testid="thread-overview-pr" data-pr-number={number} className="flex items-center" onContextMenu={onContextMenu}>
       {withCreateMenu ? (
