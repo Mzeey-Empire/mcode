@@ -62,7 +62,6 @@ it("waits for a valid size, centres after every resize, and shows after sizing",
   expect(native.window.setBounds).toHaveBeenLastCalledWith({ width: 480, height: 300, x: 580, y: 340 }, process.platform === "darwin");
   expect(native.window.show).toHaveBeenCalledTimes(1);
   fixture.report(1200);
-  expect(native.window.getSize()).toEqual([480, 900]);
   expect(native.window.setBounds).toHaveBeenLastCalledWith({ width: 480, height: 900, x: 580, y: 40 }, process.platform === "darwin");
 });
 

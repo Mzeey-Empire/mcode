@@ -38,7 +38,10 @@ export class LaunchController {
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
-    if (event.type === "work" && event.work.kind !== "working") this.cancelPendingCard();
+    if (event.type === "work" && event.work.kind !== "working") {
+      this.cancelPendingCard();
+      clearTimeout(this.unansweredTimer);
+    }
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
     this.machine = next;

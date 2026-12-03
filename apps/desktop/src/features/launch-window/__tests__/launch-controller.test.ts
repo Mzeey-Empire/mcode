@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LaunchController } from "../launch-controller.js";
+import { LaunchController, SHOW_UNANSWERED_CARD_MS } from "../launch-controller.js";
 
 afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
@@ -26,7 +26,16 @@ describe("launch controller", () => {
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 1 } });
     vi.advanceTimersByTime(100);
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
+  it("shows no card after a no-work answer while the server connects later", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "no-work" } });
+    vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
     expect(calls).toEqual(["hidden main"]);
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
