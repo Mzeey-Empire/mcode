@@ -83,11 +83,16 @@ export function describeRefusal(refusal: StartupRefusal): string {
   }
 }
 
-function describeNewer(refusal: Extract<StartupRefusal, { kind: "database-newer" }>): string {
+/** Why this version will not open data from a newer one, without the advice on what to do: the launch card has its own, an Install button. */
+export function describeNewerData(refusal: Extract<StartupRefusal, { kind: "database-newer" }>): string {
   const cause = refusal.raisedBy
     ? `a newer version of Mcode changed it in a way this version cannot read (change ${refusal.raisedBy})`
     : "it was saved by a newer version of Mcode that did not say whether this version can read it";
-  return `This version of Mcode will not open this data (${refusal.databasePath}): ${cause}. Update Mcode, or start this version on a different data folder.`;
+  return `This version of Mcode will not open this data (${refusal.databasePath}): ${cause}.`;
+}
+
+function describeNewer(refusal: Extract<StartupRefusal, { kind: "database-newer" }>): string {
+  return `${describeNewerData(refusal)} Update Mcode, or start this version on a different data folder.`;
 }
 
 function describeBackup(refusal: Extract<StartupRefusal, { kind: "migration-failed" }>): string {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeRefusal, StartupRefusalSchema, type StartupRefusal } from "./startup-failure.js";
+import { describeNewerData, describeRefusal, StartupRefusalSchema, type StartupRefusal } from "./startup-failure.js";
 import { lazySchema } from "./utils/lazySchema.js";
 
 /** File name, inside the data directory, in which a starting server reports its database work. */
@@ -86,14 +86,15 @@ export interface LaunchFailureFacts {
 }
 
 /**
- * The facts of a failure. A failed migration shows SQLite's own message and a full disk shows what ran out, because
- * the card's sentence already explains them; every other refusal shows its explanation.
+ * The facts of a failure. A failed migration shows SQLite's own message, a full disk shows what ran out, and newer data shows why
+ * it is unreadable, because the card's sentence already says what to do; every other refusal shows its explanation.
  */
 export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
   if (failure.kind === "unexpected") return { error: failure.message, backupPath: null };
   const { refusal } = failure;
   if (refusal.kind === "migration-failed") return { error: refusal.sqliteMessage, backupPath: refusal.backupPath };
   if (refusal.kind === "disk-full") return { error: refusal.detail, backupPath: null };
+  if (refusal.kind === "database-newer") return { error: describeNewerData(refusal), backupPath: null };
   return { error: describeRefusal(refusal), backupPath: null };
 }
 

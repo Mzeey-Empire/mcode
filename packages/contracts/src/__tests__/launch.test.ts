@@ -16,6 +16,13 @@ describe("launch failure facts", () => {
     expect(launchFailureFacts(failure)).toEqual({ error: "SQLITE_FULL: database or disk is full", backupPath: null });
   });
 
+  it("explains newer data without the advice to update, because the card offers to install", () => {
+    const failure = { kind: "refused", refusal: { kind: "database-newer", databasePath: "/data/mcode.db", raisedBy: "0118_x" } } as const;
+    expect(launchFailureFacts(failure).error).toBe(
+      "This version of Mcode will not open this data (/data/mcode.db): a newer version of Mcode changed it in a way this version cannot read (change 0118_x).",
+    );
+  });
+
   it("explains other refusals in full and copies no backup line when there is none", () => {
     const failure = { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/mcode.db" } } as const;
     expect(launchFailureFacts(failure).backupPath).toBeNull();
