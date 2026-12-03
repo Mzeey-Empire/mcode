@@ -16,6 +16,7 @@ import "./pull-request-detail.css";
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestError, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import { PierreWorkerPool } from "@/components/diff/PierreWorkerPool";
 import { Button } from "@/components/ui/button";
 import { MessageSquare } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -1360,14 +1361,18 @@ export function PullRequestDetailPane(props: PullRequestDetailPaneProps) {
   const onRetry = useRetryDetail(props.identityKey, props.transport);
   const { core } = controller;
   if (!core.exists || !core.lane || !identity) return null;
+  // The diff workers take seconds to start and are shut down when the last pool unmounts, so the pool lives for the
+  // whole pull request: it starts while the viewer reads Summary, and switching to Code and back keeps it.
   return (
-    <PullRequestDetailPaneReady
-      {...props}
-      controller={controller}
-      identity={identity}
-      detailLane={core.lane}
-      checksStatus={checksStatus}
-      onRetry={onRetry}
-    />
+    <PierreWorkerPool>
+      <PullRequestDetailPaneReady
+        {...props}
+        controller={controller}
+        identity={identity}
+        detailLane={core.lane}
+        checksStatus={checksStatus}
+        onRetry={onRetry}
+      />
+    </PierreWorkerPool>
   );
 }

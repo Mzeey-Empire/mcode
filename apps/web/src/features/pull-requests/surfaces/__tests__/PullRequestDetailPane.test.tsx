@@ -477,6 +477,41 @@ describe("PullRequestDetailPane", () => {
     expect(screen.queryByRole("heading", { name: "Persistent summary header" })).not.toBeInTheDocument();
   });
 
+  it("starts the diff workers while Summary is open and keeps them when the viewer opens Code and comes back", async () => {
+    const workers = { started: 0, terminated: 0 };
+    class CountingWorker {
+      constructor() {
+        workers.started += 1;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {
+        workers.terminated += 1;
+      }
+    }
+    vi.stubGlobal("Worker", CountingWorker);
+    try {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+
+      await waitFor(() => expect(workers.started).toBeGreaterThan(0));
+      const startedOnSummary = workers.started;
+
+      await user.click(await screen.findByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+      await user.click(screen.getByRole("tab", { name: "summary" }));
+      await user.click(screen.getByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+
+      expect(workers.started).toBe(startedOnSummary);
+      expect(workers.terminated).toBe(0);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([false, true])("keeps checks alongside the Code review action, narrow=%s", async (isNarrow) => {
     const transport = fakeTransport();
     renderPane(transport, undefined, undefined, isNarrow);

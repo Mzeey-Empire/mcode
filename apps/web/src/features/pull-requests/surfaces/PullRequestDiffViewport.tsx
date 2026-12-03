@@ -9,7 +9,7 @@ import { CodeView, type CodeViewHandle, type CodeViewReactOptions } from "@pierr
 import { MessageSquare } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
-import { PierreWorkerPool, WhileWorkerPoolStarting } from "@/components/diff/PierreWorkerPool";
+import { WhileWorkerPoolStarting } from "@/components/diff/PierreWorkerPool";
 import { DIFF_UNSAFE_CSS, labelExpandButtons } from "@/components/diff/pierre-code-view-shared";
 import { Button } from "@/components/ui/button";
 import { usePullRequestCodeItems } from "@/features/pull-requests/hooks/usePullRequestCodeItems";
@@ -470,60 +470,58 @@ export function PullRequestDiffViewport({
       {built.isEmpty ? (
         <EmptyDiff />
       ) : (
-        <PierreWorkerPool>
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <CodeView
-              ref={handleRef}
-              containerRef={scrollerRef}
-              items={built.items}
-              options={options}
-              className="min-h-0 flex-1 overflow-y-auto"
-              renderCustomHeader={(item) => renderFileHeader(item.id, !item.collapsed)}
-              renderAnnotation={(annotation, item) => {
-                const meta = annotation.metadata;
-                const fileDiff = item.type === "diff" ? item.fileDiff : undefined;
-                return (
-                  <>
-                    {meta?.notice ? <PatchNotice notice={meta.notice} onReloadPatch={reloadPatch} /> : null}
-                    {meta?.conversation ? renderConversation(meta.conversation, fileDiff) : null}
-                  </>
-                );
-              }}
-              renderGutterUtility={
-                commitMode
-                  ? undefined
-                  : (getHoveredLine, item) => (
-                      <button
-                        type="button"
-                        aria-label={`Add comment on line in ${item.id}`}
-                        className="relative z-(--layer-sticky) flex h-5 w-5 items-center justify-center rounded-md bg-ink text-background transition-colors hover:bg-ink/90"
-                        // The library's line-number span overlaps the utility slot, and a press on it would start a line selection.
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onClick={() => createDraft(item.id, getHoveredLine() as HoveredLine)}
-                      >
-                        +
-                      </button>
-                    )
-              }
-              renderCodeViewFooter={() =>
-                built.orphans.length > 0 ? (
-                  <div className="space-y-2 py-2">
-                    {built.orphans.map((conversation) => (
-                      <section key={conversation.path} aria-label={`Outdated conversations on ${conversation.path}`}>
-                        <p className="px-3 font-mono text-caption text-muted">{conversation.path}</p>
-                        {renderConversation(conversation, undefined)}
-                      </section>
-                    ))}
-                  </div>
-                ) : null
-              }
-            />
-            <WhileWorkerPoolStarting>
-              <PullRequestDiffPending items={built.items} renderHeader={renderFileHeader} onReloadPatch={reloadPatch} />
-            </WhileWorkerPoolStarting>
-          </div>
-        </PierreWorkerPool>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <CodeView
+            ref={handleRef}
+            containerRef={scrollerRef}
+            items={built.items}
+            options={options}
+            className="min-h-0 flex-1 overflow-y-auto"
+            renderCustomHeader={(item) => renderFileHeader(item.id, !item.collapsed)}
+            renderAnnotation={(annotation, item) => {
+              const meta = annotation.metadata;
+              const fileDiff = item.type === "diff" ? item.fileDiff : undefined;
+              return (
+                <>
+                  {meta?.notice ? <PatchNotice notice={meta.notice} onReloadPatch={reloadPatch} /> : null}
+                  {meta?.conversation ? renderConversation(meta.conversation, fileDiff) : null}
+                </>
+              );
+            }}
+            renderGutterUtility={
+              commitMode
+                ? undefined
+                : (getHoveredLine, item) => (
+                    <button
+                      type="button"
+                      aria-label={`Add comment on line in ${item.id}`}
+                      className="relative z-(--layer-sticky) flex h-5 w-5 items-center justify-center rounded-md bg-ink text-background transition-colors hover:bg-ink/90"
+                      // The library's line-number span overlaps the utility slot, and a press on it would start a line selection.
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={() => createDraft(item.id, getHoveredLine() as HoveredLine)}
+                    >
+                      +
+                    </button>
+                  )
+            }
+            renderCodeViewFooter={() =>
+              built.orphans.length > 0 ? (
+                <div className="space-y-2 py-2">
+                  {built.orphans.map((conversation) => (
+                    <section key={conversation.path} aria-label={`Outdated conversations on ${conversation.path}`}>
+                      <p className="px-3 font-mono text-caption text-muted">{conversation.path}</p>
+                      {renderConversation(conversation, undefined)}
+                    </section>
+                  ))}
+                </div>
+              ) : null
+            }
+          />
+          <WhileWorkerPoolStarting>
+            <PullRequestDiffPending items={built.items} renderHeader={renderFileHeader} onReloadPatch={reloadPatch} />
+          </WhileWorkerPoolStarting>
+        </div>
       )}
     </section>
   );
