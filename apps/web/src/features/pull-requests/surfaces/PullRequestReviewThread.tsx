@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { formatRelative } from "@/lib/format-relative";
+import { formatRelativeCompact } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
@@ -223,7 +223,7 @@ function ThreadComments({ item }: { item: ReviewThread }) {
             <div className="flex items-center gap-2 text-xs text-muted">
               <ConversationAuthor author={comment.author} />
               <time dateTime={comment.createdAt} className="font-mono tabular-nums">
-                {formatRelative(comment.createdAt)}
+                {formatRelativeCompact(comment.createdAt)}
               </time>
             </div>
             <PullRequestCommentBody
