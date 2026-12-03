@@ -13,14 +13,13 @@ import {
   ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
-import { CodeBlock } from "@/components/chat/CodeBlock";
 import { cn } from "@/lib/utils";
-import { resolveCodeBlockLanguage } from "@/lib/resolve-code-block-language";
 import {
   remarkGitHubAlerts,
   type GitHubAlertKind,
 } from "@/lib/remark-github-alerts";
 import { remarkGitHubDisclosures } from "@/lib/remark-github-disclosures";
+import { RemoteCodeBlock } from "./RemoteCodeBlock";
 import { REMOTE_PROSE_CLASS } from "./remote-prose-class";
 
 interface RemoteMarkdownRendererProps {
@@ -115,28 +114,7 @@ const REMOTE_MARKDOWN_COMPONENTS: Components = {
       );
     }
 
-    const { language, label } = resolveCodeBlockLanguage(rawFence, code);
-    return (
-      <div
-        data-remote-code-block
-        className={[
-          "min-w-0",
-          "[&_[data-code-block]>div]:overflow-x-hidden",
-          "[&_[data-code-block]_pre]:!min-w-0",
-          "[&_[data-code-block]_pre]:!w-full",
-          "[&_[data-code-block]_pre]:!whitespace-pre-wrap",
-          "[&_[data-code-block]_code]:break-words",
-          "[&_[data-code-block]_code]:whitespace-pre-wrap",
-        ].join(" ")}
-      >
-        <CodeBlock
-          code={code}
-          language={language}
-          languageLabel={label}
-          isStreaming={false}
-        />
-      </div>
-    );
+    return <RemoteCodeBlock code={code} fenceLanguage={rawFence} />;
   },
   img() {
     return null;
