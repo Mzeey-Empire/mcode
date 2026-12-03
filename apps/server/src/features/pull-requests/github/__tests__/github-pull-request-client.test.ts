@@ -29,7 +29,12 @@ import {
 
 function targetNode(number: number) {
   return { number, title: `PR ${number}`, headRefName: `feature/${number}`, author: { login: "author" },
-    isCrossRepository: false, url: `https://github.com/owner/repo/pull/${number}` };
+    isCrossRepository: false, url: `https://github.com/owner/repo/pull/${number}`, state: "OPEN", isDraft: false };
+}
+
+function expectedTarget(number: number) {
+  return { number, title: `PR ${number}`, headRefName: `feature/${number}`, author: "author",
+    isCrossRepository: false, url: `https://github.com/owner/repo/pull/${number}`, state: "open" };
 }
 
 function targetRequest() {
@@ -37,6 +42,41 @@ function targetRequest() {
 }
 
 describe("repository pull request targets", () => {
+  it.each(["closed", "merged"] as const)("finds an exact %s PR only when allowed", async (state) => {
+    const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockImplementation(async (args) => ({
+      stdout: JSON.stringify({ data: args.includes("number=42")
+        ? { repository: { pullRequest: { ...targetNode(42), state: state.toUpperCase() } } }
+        : { search: { ...page([]), issueCount: 0 } } }), stderr: "",
+    }));
+    const client = new GithubPullRequestClient({ run });
+    expect((await client.listRepositoryOpenPullRequests({ ...targetRequest(), query: "#42" })).items).toEqual([]);
+    const result = await client.listRepositoryOpenPullRequests({ ...targetRequest(), query: "#42", states: [state] });
+    expect(result.items).toEqual([{ ...expectedTarget(42), state }]);
+    expect(run.mock.calls[3]?.[0]).toContain(`query=repo:owner/repo is:pr ${state === "merged" ? "is:merged" : "is:closed is:unmerged"} #42`);
+  });
+
+  it("keeps open and draft results in the default branch-target page", async () => {
+    const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockResolvedValue({
+      stdout: JSON.stringify({ data: { repository: { pullRequests: {
+        ...page([targetNode(1), { ...targetNode(2), isDraft: true }]), totalCount: 2,
+      } } } }), stderr: "",
+    });
+    const result = await new GithubPullRequestClient({ run }).listRepositoryOpenPullRequests(targetRequest());
+    expect(result).toEqual({ ok: true, items: [expectedTarget(1), { ...expectedTarget(2), state: "draft" }], total: 2, nextCursor: null });
+    expect(run.mock.calls[0]?.[0].filter((arg) => arg.startsWith("states[]="))).toEqual(["states[]=OPEN"]);
+  });
+
+  it("passes all requested lifecycle states to the repository connection", async () => {
+    const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockResolvedValue({
+      stdout: JSON.stringify({ data: { repository: { pullRequests: {
+        ...page([{ ...targetNode(3), state: "CLOSED" }, { ...targetNode(4), state: "MERGED" }]), totalCount: 2,
+      } } } }), stderr: "",
+    });
+    const result = await new GithubPullRequestClient({ run }).listRepositoryOpenPullRequests({ ...targetRequest(), states: ["closed", "merged"] });
+    expect(result.items).toEqual([{ ...expectedTarget(3), state: "closed" }, { ...expectedTarget(4), state: "merged" }]);
+    expect(run.mock.calls[0]?.[0].filter((arg) => arg.startsWith("states[]="))).toEqual(["states[]=CLOSED", "states[]=MERGED"]);
+  });
+
   it("uses the open repository connection and pages past 30 using GitHub totalCount", async () => {
     const run = vi.fn<GithubPullRequestCommandRunner["run"]>()
       .mockResolvedValueOnce({ stdout: JSON.stringify({ data: { repository: { pullRequests: {
@@ -51,11 +91,12 @@ describe("repository pull request targets", () => {
     expect(first.items.map((item) => item.number)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
     expect(second.items.map((item) => item.number)).toEqual([31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]);
     expect([first.total, second.total, first.nextCursor, second.nextCursor]).toEqual([42, 42, "cursor-30", null]);
-    expect(first.items[0]).toEqual({ ...targetNode(1), author: "author" });
+    expect(first.items[0]).toEqual(expectedTarget(1));
     const firstArgs = run.mock.calls[0]?.[0] ?? [];
     const document = firstArgs.find((arg) => arg.startsWith("query=")) ?? "";
     expect(document).toContain("repository(owner: $owner, name: $name)");
-    expect(document).toContain("pullRequests(states: OPEN, first: $first, after: $after");
+    expect(document).toContain("pullRequests(states: $states, first: $first, after: $after");
+    expect(firstArgs).toContain("states[]=OPEN");
     expect(document).toContain("orderBy: {field: UPDATED_AT, direction: DESC}");
     expect(document).toContain("totalCount pageInfo");
     expect(firstArgs).toEqual(expect.arrayContaining(["owner=owner", "name=repo", "first=30", "after=null"]));
@@ -67,7 +108,7 @@ describe("repository pull request targets", () => {
       stdout: JSON.stringify({ data: { search: { ...page([{ ...targetNode(7), author: null }], true, "search-next"), issueCount: 99 } } }), stderr: "",
     });
     const result = await new GithubPullRequestClient({ run }).listRepositoryOpenPullRequests({ ...targetRequest(), query: " Sidebar ", limit: 1, cursor: "search-before" });
-    expect(result).toEqual({ ok: true, items: [{ ...targetNode(7), author: null }], total: 99, nextCursor: "search-next" });
+    expect(result).toEqual({ ok: true, items: [{ ...expectedTarget(7), author: null }], total: 99, nextCursor: "search-next" });
     expect(run.mock.calls[0]?.[0]).toEqual(expect.arrayContaining(["query=repo:owner/repo is:pr is:open Sidebar", "first=1", "after=search-before"]));
     expect(run.mock.calls[0]?.[0].find((arg) => arg.startsWith("query=query"))).toContain("search(query: $query, type: ISSUE");
   });
@@ -147,6 +188,21 @@ describe("GithubService.listPullRequestTargets", () => {
     expect(await service.listPullRequestTargets({ workspaceId: "project" })).toEqual({
       ok: false, error: { code: "remote_not_github", message: "The origin remote is not a GitHub repository." },
     });
+  });
+
+  it("searches the explicit link repository instead of the fork origin", async () => {
+    NodeChildProcess.execFileSync("git", ["-C", targetRepo, "config", "remote.origin.url", "git@github.com:fork/app.git"]);
+    const run = vi.fn<GithubPullRequestCommandRunner["run"]>().mockImplementation(async (args) => {
+      const upstream = args.includes("query=repo:upstream/app is:pr is:open sidebar");
+      return { stdout: JSON.stringify({ data: { search: {
+        ...page([targetNode(upstream ? 19 : 8)]), issueCount: 1,
+      } } }), stderr: "" };
+    });
+    const service = new GithubService({ findById: () => workspace }, { platform: "win32", architecture: "x64", nodeAbi: "127" }, repository, new GithubPullRequestClient({ run }));
+    const origin = await service.listPullRequestTargets({ workspaceId: "project", query: "sidebar" });
+    const linked = await service.listPullRequestTargets({ workspaceId: "project", repository: "upstream/app", query: "sidebar" });
+    expect(origin).toMatchObject({ ok: true, items: [{ number: 8 }] });
+    expect(linked).toMatchObject({ ok: true, items: [{ number: 19 }] });
   });
 
   it("normalizes an SSH origin and exposes client failures through the typed envelope", async () => {

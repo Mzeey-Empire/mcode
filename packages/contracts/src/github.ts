@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "./utils/lazySchema.js";
 import { pagedTargetResultSchema } from "./git.js";
-import { PullRequestErrorSchema } from "./pull-requests.js";
+import { PullRequestErrorSchema, PullRequestStateSchema } from "./pull-requests.js";
 import { ThreadPullRequestStateSchema } from "./models/thread-pull-request.js";
 
 /** PR metadata returned by the server. */
@@ -16,7 +16,7 @@ export const PrInfoSchema = lazySchema(() =>
 /** Basic PR metadata returned by the server. */
 export type PrInfo = z.infer<ReturnType<typeof PrInfoSchema>>;
 
-/** Open pull request available as a new-thread target. */
+/** Pull request available as a branch or link target. */
 export const PullRequestTargetSchema = lazySchema(() => z.object({
   number: z.number().int().positive(),
   title: z.string().max(512),
@@ -24,6 +24,7 @@ export const PullRequestTargetSchema = lazySchema(() => z.object({
   author: z.string().max(100).nullable(),
   isCrossRepository: z.boolean(),
   url: z.string().url().max(2048),
+  state: ThreadPullRequestStateSchema.exclude(["unresolved"]),
 }));
 /** Pull request target row. */
 export type PullRequestTarget = z.infer<ReturnType<typeof PullRequestTargetSchema>>;
@@ -31,6 +32,8 @@ export type PullRequestTarget = z.infer<ReturnType<typeof PullRequestTargetSchem
 /** Repository-scoped pull request target page input. */
 export const PullRequestTargetsListParamsSchema = lazySchema(() => z.object({
   workspaceId: z.string().min(1).max(256),
+  repository: z.string().max(201).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).optional(),
+  states: z.array(PullRequestStateSchema()).min(1).max(3).optional(),
   query: z.string().trim().max(200).optional(),
   cursor: z.string().min(1).max(512).optional(),
   limit: z.number().int().min(1).max(50).default(30),
