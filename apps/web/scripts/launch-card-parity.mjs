@@ -4,13 +4,23 @@
  *
  * It opens docs/prototypes/database-upgrade-screen/launch-window.html (?state=<s>&theme=<t>) and the web dev server's
  * /launch.html page (with a fake window.desktopBridge.launch that returns the matching LaunchState) in the
- * states running and saving, at 1280 and 480 wide, in light and dark. For each pair it reads the computed style of
- * every visible element in the card, plus the page background, pairs the elements by structure, and prints every
- * difference. It then checks the motion tokens, the bar's transition and the card's fade durations, and writes
- * stacked screenshots (prototype above built) to the output folder.
+ * states running, saving, failed, failed-details and failed-copied, at 1280 and 480 wide, in light and dark. For each
+ * pair it reads the computed style of every visible element in the card, plus the page background, pairs the
+ * elements by structure, and prints every difference. It then checks the motion tokens, the transitions of the bar,
+ * the Details panel and the chevron, the card's fade durations and the Details open and close curve against
+ * ?state=play, and writes stacked screenshots (prototype above built) to the output folder.
  *
- *   bun run --cwd apps/web dev --port 5189 --strictPort      # in the background
- *   node apps/web/scripts/launch-card-parity.mjs [--url http://localhost:5189] [--out <folder>] [--only visual|motion]
+ * Two differences are known and reported apart from the failures: the prototype's failed sentence has the clause
+ * "No fix is out yet." that arrives with the update check (#2781), and a glyph the prototype draws with a CSS mask
+ * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
+ * A closed Details panel is compared without its opacity: the prototype fades it only in play mode, which the
+ * motion checks cover.
+ *
+ *   bun run --cwd apps/web dev -- --port 5189 --strictPort      # in the background
+ *   node apps/web/scripts/launch-card-parity.mjs [--url http://localhost:5189] [--out <folder>] [--only visual|motion|capture]
+ *
+ * "capture" (and a full run) also records the prototype's ?state=play "nofix" path and the same sequence in the built
+ * card as videos, and writes the Details open and close curves of both as JSON, to the output folder's motion folder.
  *
  * The prototype's draft chrome (state and theme links, notes, play bar) sits outside the card's page and is not read.
  * Playwright comes from the worktree's .dev/playwright-scratch, as in the Electron live-testing skill.
@@ -26,13 +36,33 @@ import { ensurePlaywright } from "../../../.agents/skills/electorn-live-testing/
 const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../../", import.meta.url)));
 const PROTOTYPE = NodePath.join(REPO_ROOT, "docs/prototypes/database-upgrade-screen/launch-window.html");
 
-const STATES = {
-  running: { kind: "updating", stage: "applying", done: 12, total: 20 },
-  saving: { kind: "updating", stage: "saving", done: 0, total: 20 },
+const DATABASE_PATH = "C:\\Users\\alex\\.mcode\\mcode.db";
+const FAILED = {
+  kind: "failed",
+  failure: {
+    kind: "refused",
+    refusal: {
+      kind: "migration-failed",
+      databasePath: DATABASE_PATH,
+      sqliteMessage: "UNIQUE constraint failed: thread_pr_links.thread_id, thread_pr_links.pr_number",
+      backupPath: "C:\\Users\\alex\\.mcode\\mcode.db.bak-2026-12-03T10-41-07",
+    },
+  },
 };
+const PROGRESS_READY = "[role=progressbar][aria-valuenow]";
+const FAILED_READY = "section[role=alert]";
+/** `press` lists the buttons the built card is clicked on to reach the state the prototype shows from its URL. */
+const STATES = {
+  running: { launch: { kind: "updating", stage: "applying", done: 12, total: 20 }, ready: PROGRESS_READY, press: [] },
+  saving: { launch: { kind: "updating", stage: "saving", done: 0, total: 20 }, ready: PROGRESS_READY, press: [] },
+  failed: { launch: FAILED, ready: FAILED_READY, press: [] },
+  "failed-details": { launch: FAILED, ready: FAILED_READY, press: ["Details"] },
+  "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Copy details"] },
+};
+const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
 const VIEWPORTS = [
   { width: 1280, height: 560 },
-  { width: 480, height: 240 },
+  { width: 480, height: 520 },
 ];
 const THEMES = ["light", "dark"];
 
@@ -49,6 +79,7 @@ const STYLE_PROPS = [
   "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
   "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
   "box-shadow", "opacity", "transform",
+  "overflow-wrap", "user-select", "cursor", "min-width", "flex-grow", "flex-shrink", "grid-template-rows",
 ];
 const FILL_SKIPPED_PROPS = new Set(["transform"]);
 const RECT_TOLERANCE_PX = 0.5;
@@ -74,26 +105,65 @@ const builtUrl = () => new URL("/launch.html", options.url).href;
 function readCard([rootSelector, props, fillSkipped]) {
   const hidden = (cs) => cs.display === "none" || cs.visibility === "hidden";
   const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(" ");
-  function walk(el, parent) {
+  const attributes = ["aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-expanded"];
+  /** A glyph is read as an icon whatever draws it, so a CSS-masked ::before and an <svg> compare by size and colour. */
+  const icon = (width, height, color, inert) => ({
+    tag: "icon", role: null, aria: "", text: "", rect: null, inert,
+    style: { width, height, color }, children: [],
+  });
+  function maskedGlyph(el, inert) {
+    const before = getComputedStyle(el, "::before");
+    const masked = before.getPropertyValue("mask-image") !== "none" || before.getPropertyValue("-webkit-mask-image") !== "none";
+    if (before.content === "none" || before.content === "normal" || before.display === "none" || !masked) return null;
+    const glyph = icon(before.width, before.height, before.backgroundColor, inert);
+    glyph.style.transform = before.transform;
+    return glyph;
+  }
+  function describe(el, parent) {
     const cs = getComputedStyle(el);
     const box = el.getBoundingClientRect();
     const node = {
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute("role"),
-      aria: ["aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow"].map((a) => a + "=" + el.getAttribute(a)).join(" "),
+      aria: attributes.map((a) => a + "=" + el.getAttribute(a)).join(" "),
       text: ownText(el),
       rect: { x: box.x, y: box.y, w: box.width, h: box.height },
+      inert: Boolean(el.closest("[inert]")),
       style: {},
       children: [],
     };
     for (const prop of props) node.style[prop] = cs.getPropertyValue(prop);
-    if (!parent) node.style["background-color"] = "(compared as page background)";
+    if (!parent) {
+      node.style["background-color"] = "(compared as page background)";
+      // The root is the page's own wrapper; its place in the page is compared by box, not by how the page lays it out.
+      for (const prop of ["min-width", "flex-grow", "flex-shrink"]) delete node.style[prop];
+    }
     if (parent?.getAttribute("role") === "progressbar") {
       const track = parent.getBoundingClientRect();
       node.fill = Math.max(0, Math.min(box.right, track.right) - Math.max(box.left, track.left)) / track.width;
       for (const prop of fillSkipped) delete node.style[prop];
     }
-    for (const child of el.children) if (!hidden(getComputedStyle(child))) node.children.push(walk(child, el));
+    return node;
+  }
+  function svgGlyph(svg) {
+    const style = getComputedStyle(svg);
+    const glyph = icon(style.width, style.height, style.color, Boolean(svg.closest("[inert]")));
+    glyph.style.transform = style.transform;
+    return glyph;
+  }
+  function readChildren(el, inert) {
+    const nodes = [];
+    const masked = maskedGlyph(el, inert);
+    if (masked) nodes.push(masked);
+    for (const child of el.children) {
+      if (hidden(getComputedStyle(child))) continue;
+      nodes.push(child instanceof SVGElement && child.tagName.toLowerCase() === "svg" ? svgGlyph(child) : walk(child, el));
+    }
+    return nodes;
+  }
+  function walk(el, parent) {
+    const node = describe(el, parent);
+    node.children = readChildren(el, node.inert);
     return node;
   }
   const root = document.querySelector(rootSelector);
@@ -120,7 +190,7 @@ function paintable(style) {
       delete kept["border-" + side + "-color"];
     }
   }
-  kept["box-shadow"] = paintedShadows(kept["box-shadow"]);
+  if (kept["box-shadow"] !== undefined) kept["box-shadow"] = paintedShadows(kept["box-shadow"]);
   return kept;
 }
 
@@ -131,6 +201,7 @@ function identityDifferences(proto, built, note) {
 }
 
 function boxDifferences(proto, built, note) {
+  if (!proto.rect || !built.rect) return;
   const isFill = proto.fill !== undefined;
   for (const key of ["x", "y", "w", "h"]) {
     if (isFill && (key === "x" || key === "w")) continue;
@@ -142,6 +213,11 @@ function boxDifferences(proto, built, note) {
 function styleDifferences(proto, built, note) {
   const protoStyle = paintable(proto.style);
   const builtStyle = paintable(built.style);
+  // The prototype fades a closed panel only in play mode; the motion checks compare that.
+  if (proto.inert || built.inert) {
+    delete protoStyle.opacity;
+    delete builtStyle.opacity;
+  }
   for (const prop of new Set([...Object.keys(protoStyle), ...Object.keys(builtStyle)])) {
     if (protoStyle[prop] !== builtStyle[prop]) note(prop, protoStyle[prop], builtStyle[prop]);
   }
@@ -173,26 +249,37 @@ async function settled(page) {
   });
 }
 
-async function openBuilt(context, state, theme) {
-  const page = await context.newPage();
-  await page.addInitScript(
-    ({ launchState, themeName }) => {
-      localStorage.setItem("mcode-theme", themeName);
-      const listeners = new Set();
-      window.__pushLaunchState = (next) => listeners.forEach((listener) => listener(next));
-      window.desktopBridge = {
-        launch: {
-          getState: () => Promise.resolve(launchState),
-          onState: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
-          reportContentSize: (height) => { (window.__heights ??= []).push(height); },
-          quit: () => Promise.resolve(),
-        },
-      };
+/** The fake desktop bridge of every built page; `animatesResize` is what a Mac reports, and what the prototype's glide shows. */
+function installBridge({ launchState, themeName, animatesResize }) {
+  localStorage.setItem("mcode-theme", themeName);
+  const listeners = new Set();
+  window.__pushLaunchState = (next) => listeners.forEach((listener) => listener(next));
+  window.__calls = [];
+  window.desktopBridge = {
+    launch: {
+      getState: () => Promise.resolve(launchState),
+      onState: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+      reportContentSize: (height) => { (window.__heights ??= []).push(height); },
+      animatesResize,
+      quit: () => { window.__calls.push("quit"); return Promise.resolve(); },
+      copyDetails: () => { window.__calls.push("copyDetails"); return Promise.resolve(); },
+      openDataFolder: () => { window.__calls.push("openDataFolder"); return Promise.resolve(); },
     },
-    { launchState: STATES[state], themeName: theme },
-  );
+  };
+}
+
+async function openBuilt(context, state, theme, { animatesResize = true } = {}) {
+  const page = await context.newPage();
+  await page.addInitScript(installBridge, { launchState: STATES[state].launch, themeName: theme, animatesResize });
   await page.goto(builtUrl());
-  await page.waitForSelector("[role=progressbar][aria-valuenow]", { timeout: 90_000 });
+  await page.waitForSelector(STATES[state].ready, { timeout: 90_000 });
+  await settled(page);
+  for (const name of STATES[state].press) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await settled(page);
+  }
+  // The prototype's states are drawn without a pointer over them, so a pressed button must not stay hovered.
+  await page.mouse.move(0, 0);
   await settled(page);
   return page;
 }
@@ -215,6 +302,13 @@ async function stack(browser, protoPng, builtPng, file, label) {
   await page.screenshot({ path: file, fullPage: true });
   await page.close();
 }
+
+/** The Details panel's height, the fade of its content and the chevron: prototype selector, then built selector. */
+const FAILED_TRANSITIONS = [
+  ["Details panel height", '.win[data-s="failed"] .collapsible', "section[role=alert] > div:nth-child(2)"],
+  ["Details panel fade", '.win[data-s="failed"] .collapsible > div', "section[role=alert] > div:nth-child(2) > div"],
+  ["chevron", '.win[data-s="failed"] .chev', "section[role=alert] button[aria-expanded] svg"],
+];
 
 const effectiveTransition = (t) => (t.property === "none" ? "none" : t.property + " " + t.duration + " " + t.timing);
 
@@ -250,15 +344,16 @@ async function motionChecks(browser) {
     });
     expect(tag + " tokens", tokens.join(" | "), builtTokens.join(" | "));
     expect(tag + " bar fill transition", effectiveTransition(protoFill), effectiveTransition(await readFillTransition(built, "[role=progressbar] > div")));
+    const failedPage = await openBuilt(context, "failed", "light");
+    for (const [what, protoSelector, builtSelector] of FAILED_TRANSITIONS) {
+      const protoTransition = await readFillTransition(proto, protoSelector);
+      expect(tag + " " + what + " transition", effectiveTransition(protoTransition), effectiveTransition(await readFillTransition(failedPage, builtSelector)));
+    }
     await context.close();
 
     const fresh = await browser.newContext({ viewport: { width: 480, height: 240 }, reducedMotion, colorScheme: "light" });
     const page = await fresh.newPage();
-    await page.addInitScript(() => {
-      const listeners = new Set();
-      window.__pushLaunchState = (next) => listeners.forEach((listener) => listener(next));
-      window.desktopBridge = { launch: { getState: () => Promise.resolve({ kind: "starting" }), onState: (l) => { listeners.add(l); return () => listeners.delete(l); }, reportContentSize() {}, quit: () => Promise.resolve() } };
-    });
+    await page.addInitScript(installBridge, { launchState: { kind: "starting" }, themeName: "light", animatesResize: true });
     await page.goto(builtUrl());
     const enter = await page.waitForFunction(() => {
       const a = document.getAnimations().find((x) => x.animationName === "enter");
@@ -279,6 +374,96 @@ async function motionChecks(browser) {
   return problems;
 }
 
+/** Presses the Details toggle in the page and samples the card's height and the panel's opacity on every frame for 600 ms. */
+function traceDetailsToggle({ card, panel, toggle }) {
+  const cardElement = document.querySelector(card);
+  const panelElement = document.querySelector(panel);
+  const toggleElement = document.querySelector(toggle);
+  return new Promise((resolve) => {
+    const samples = [];
+    const start = performance.now();
+    const sample = () => {
+      const elapsed = performance.now() - start;
+      samples.push({ ms: Math.round(elapsed * 10) / 10, height: cardElement.getBoundingClientRect().height, opacity: Number(getComputedStyle(panelElement).opacity) });
+      if (elapsed < 600) requestAnimationFrame(sample);
+      else resolve(samples);
+    };
+    toggleElement.click();
+    sample();
+  });
+}
+
+/** The first sample from which `pick` stays within `tolerance` of its final value. */
+function settleMs(samples, pick, tolerance) {
+  const final = pick(samples.at(-1));
+  const firstUnsettled = samples.findLastIndex((sample) => Math.abs(pick(sample) - final) > tolerance);
+  return samples[firstUnsettled + 1].ms;
+}
+
+const SETTLE_TOLERANCE_MS = 40;
+
+/** Opens and closes Details in the prototype's play page and in the built card, and compares the two curves. */
+async function detailsCurveChecks(browser) {
+  const problems = [];
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    const tag = "Details curve (" + reducedMotion + ")";
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion, colorScheme: "light" });
+    const proto = await context.newPage();
+    await proto.goto(prototypeUrl("play", "light"));
+    await proto.evaluate(() => { window.craftPlay.start("nofix"); window.craftPlay.jump(4); });
+    await proto.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const built = await openBuilt(context, "failed", "light");
+    const protoSelectors = { card: ".pwin", panel: ".pwin .collapsible > div", toggle: ".pwin .toggle" };
+    const builtSelectors = { card: "section[role=alert]", panel: "section[role=alert] > div:nth-child(2) > div", toggle: "section[role=alert] button[aria-expanded]" };
+    const curves = {};
+    for (const change of ["open", "close"]) {
+      const protoSamples = await proto.evaluate(traceDetailsToggle, protoSelectors);
+      const builtSamples = await built.evaluate(traceDetailsToggle, builtSelectors);
+      curves[change] = { prototype: protoSamples, built: builtSamples };
+      const label = tag + " " + change;
+      const finalHeights = [protoSamples.at(-1).height, builtSamples.at(-1).height];
+      if (Math.abs(finalHeights[0] - finalHeights[1]) > RECT_TOLERANCE_PX) problems.push(label + " final card height: prototype " + finalHeights[0] + ", built " + finalHeights[1]);
+      for (const [what, pick, tolerance] of [["height", (s) => s.height, RECT_TOLERANCE_PX], ["opacity", (s) => s.opacity, 0.01]]) {
+        const protoMs = settleMs(protoSamples, pick, tolerance);
+        const builtMs = settleMs(builtSamples, pick, tolerance);
+        if (Math.abs(protoMs - builtMs) > SETTLE_TOLERANCE_MS) problems.push(label + " " + what + " settles: prototype " + protoMs + " ms, built " + builtMs + " ms");
+      }
+      await proto.waitForTimeout(100);
+    }
+    NodeFS.mkdirSync(NodePath.join(outDir, "motion"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(outDir, "motion", "details-curve-" + reducedMotion + ".json"), JSON.stringify(curves));
+    await context.close();
+  }
+  return problems;
+}
+
+/** Where the window resizes in one step: no height glide on the panel, and a quick fade of the card's contents instead. */
+async function oneStepResizeChecks(browser) {
+  const problems = [];
+  const context = await browser.newContext({ viewport: { width: 480, height: 400 }, colorScheme: "light" });
+  const proto = await context.newPage();
+  await proto.goto(prototypeUrl("play", "light"));
+  const fastMs = toMs(await proto.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--duration-fast")));
+  const built = await openBuilt(context, "failed", "light", { animatesResize: false });
+  const panel = await readFillTransition(built, "section[role=alert] > div:nth-child(2)");
+  if (panel.property !== "none") problems.push("one-step resize: the Details panel still animates " + effectiveTransition(panel));
+  await built.getByRole("button", { name: "Details", exact: true }).click();
+  const fade = await built.waitForFunction(() => {
+    const a = document.getAnimations().find((x) => x.animationName === "enter" && x.effect.target?.parentElement?.tagName === "SECTION");
+    return a ? a.effect.getComputedTiming().duration : false;
+  }, null, { polling: "raf", timeout: 3_000 }).then((handle) => handle.jsonValue(), () => null);
+  if (fade !== fastMs) problems.push("one-step resize: fade of the contents after Details opens: prototype --duration-fast " + fastMs + " ms, built " + JSON.stringify(fade));
+  await context.close();
+  return problems;
+}
+
+/** Takes the clause only the prototype has out of its sentence, so the text compares, and returns it to report apart. */
+function takeKnownSentenceDifference(node) {
+  const taken = node.text.includes(KNOWN_SENTENCE_CLAUSE) ? [node.text] : [];
+  node.text = node.text.replace(KNOWN_SENTENCE_CLAUSE, "");
+  return [...taken, ...node.children.flatMap(takeKnownSentenceDifference)];
+}
+
 async function compareStateCard(browser, state, viewport, theme) {
   const label = state + " " + viewport.width + "w " + theme;
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
@@ -286,6 +471,7 @@ async function compareStateCard(browser, state, viewport, theme) {
   const built = await openBuilt(context, state, theme);
   const protoCard = await proto.evaluate(readCard, ["body > main.desk", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const builtCard = await built.evaluate(readCard, ["#root > main", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
+  const known = takeKnownSentenceDifference(protoCard.tree);
   const found = [];
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
@@ -294,23 +480,78 @@ async function compareStateCard(browser, state, viewport, theme) {
   const heights = await built.evaluate(() => window.__heights ?? []);
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
+  for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
-  await stack(browser, await proto.screenshot(), await built.screenshot(), file, label);
+  await stack(browser, await proto.screenshot({ fullPage: true }), await built.screenshot({ fullPage: true }), file, label);
   await context.close();
   return found.length;
 }
 
+const VIDEO_SIZE = { width: 1280, height: 720 };
+
+/** Records the prototype's play "nofix" path and the same sequence in the built card, so the two can be watched together. */
+async function captureVideos(browser) {
+  const folder = NodePath.join(outDir, "motion");
+  NodeFS.mkdirSync(folder, { recursive: true });
+  const save = async (context, page, name) => {
+    const video = page.video();
+    await context.close();
+    NodeFS.renameSync(await video.path(), NodePath.join(folder, name));
+  };
+
+  const protoContext = await browser.newContext({ viewport: VIDEO_SIZE, colorScheme: "light", recordVideo: { dir: folder, size: VIDEO_SIZE } });
+  const proto = await protoContext.newPage();
+  await proto.goto(prototypeUrl("play", "light"));
+  await proto.evaluate(() => window.craftPlay.start("nofix"));
+  await proto.waitForSelector(".closed-note.on", { timeout: 60_000 });
+  await save(protoContext, proto, "prototype-play-nofix.webm");
+
+  const builtContext = await browser.newContext({ viewport: VIDEO_SIZE, colorScheme: "light", recordVideo: { dir: folder, size: VIDEO_SIZE } });
+  const built = await builtContext.newPage();
+  await built.addInitScript(installBridge, { launchState: { kind: "starting" }, themeName: "light", animatesResize: true });
+  await built.goto(builtUrl());
+  await built.waitForSelector("section");
+  const push = (state) => built.evaluate((next) => window.__pushLaunchState(next), state);
+  await push({ kind: "updating", stage: "saving", done: 0, total: 20 });
+  await built.waitForTimeout(1500);
+  for (let done = 1; done <= 12; done += 1) {
+    await push({ kind: "updating", stage: "applying", done, total: 20 });
+    await built.waitForTimeout(90);
+  }
+  await built.waitForTimeout(1000);
+  await push(FAILED);
+  await built.waitForTimeout(2400);
+  await built.getByRole("button", { name: "Details", exact: true }).click();
+  await built.waitForTimeout(2400);
+  await built.getByRole("button", { name: "Copy details", exact: true }).click();
+  await built.waitForTimeout(1800);
+  await built.getByRole("button", { name: "Quit", exact: true }).click();
+  await built.waitForTimeout(500);
+  await save(builtContext, built, "built-nofix.webm");
+}
+
 const browser = await chromium.launch({ headless: true });
 let failures = 0;
+const report = (name, problems) => {
+  console.log(problems.length ? "FAIL " + name : "ok   " + name);
+  for (const line of problems) console.log("       " + line);
+  failures += problems.length;
+};
 try {
-  const states = options.only === "motion" ? [] : Object.keys(STATES);
-  for (const [state, viewport, theme] of states.flatMap((s) => VIEWPORTS.flatMap((v) => THEMES.map((t) => [s, v, t])))) {
-    failures += await compareStateCard(browser, state, viewport, theme);
+  if (!options.only || options.only === "visual") {
+    for (const [state, viewport, theme] of Object.keys(STATES).flatMap((s) => VIEWPORTS.flatMap((v) => THEMES.map((t) => [s, v, t])))) {
+      failures += await compareStateCard(browser, state, viewport, theme);
+    }
   }
-  const motion = options.only === "visual" ? [] : await motionChecks(browser);
-  console.log(motion.length ? "FAIL motion" : "ok   motion (tokens, bar fill transition, fade-in, fade-out, reduced motion)");
-  for (const line of motion) console.log("       " + line);
-  failures += motion.length;
+  if (!options.only || options.only === "motion") {
+    report("motion (tokens, transitions, fade-in, fade-out, reduced motion)", await motionChecks(browser));
+    report("Details open and close curve against ?state=play", await detailsCurveChecks(browser));
+    report("one-step resize (no height glide, quick fade of the contents)", await oneStepResizeChecks(browser));
+  }
+  if (!options.only || options.only === "capture") {
+    await captureVideos(browser);
+    console.log("ok   motion videos: " + NodePath.join(outDir, "motion"));
+  }
 } finally {
   await browser.close();
 }
