@@ -132,12 +132,28 @@ drizzle-kit does not emit them, so add them by hand before the migration
 ships. SQLite has no `IF NOT EXISTS` for `ADD COLUMN`; the guard's
 `schema-ahead-of-ledger` verdict stops a column add from replaying instead.
 
-### Never edit a shipped SQL file
+### Fixing a shipped SQL file
 
-Installed ledgers store each file's hash. Changing a shipped file, even to fix
-it, makes every database that ran it refuse with `migration-mismatch`. Line
-endings are the one exception: the catalogue accepts the LF and CRLF spellings
-of the same SQL. Fix a shipped mistake with a new migration.
+Fix a shipped mistake with a new migration by default. Only fix SQL in place
+when a shipped migration cannot run at all for some users, so those databases
+would never reach a new migration.
+
+Installed ledgers store each file's hash. When fixing SQL in place, add the old
+file's recorded hash to `apps/server/drizzle/superseded-fingerprints.json`, keyed
+by migration tag, as `{ "hash": "<sha256>", "reason": "<why the SQL was fixed>" }`
+in that tag's array. Include both LF and CRLF hashes when both could have shipped.
+The catalogue accepts these reviewed fingerprints alongside the current SQL's
+LF and CRLF spellings. New installs record the fixed file's hash.
+
+Compute the old LF hash from git with
+`git show <old-commit>:apps/server/drizzle/<tag>.sql | perl -pe 's/\r\n/\n/g' | sha256sum`.
+For CRLF, use
+`git show <old-commit>:apps/server/drizzle/<tag>.sql | perl -pe 's/\r?\n/\r\n/g' | sha256sum`.
+Run these in a byte-preserving shell such as Git Bash.
+
+The fixed SQL must leave the schema in the same end state as the old SQL.
+Databases that ran the old SQL never re-run it, so accepting its fingerprint
+does not apply the fix to them.
 
 ## Parallel branches
 
