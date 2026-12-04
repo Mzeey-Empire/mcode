@@ -340,6 +340,7 @@ describe("ProjectSidebar thread interactions", () => {
     vi.clearAllMocks();
     localStorage.clear();
     useSidebarUiStore.setState({ view: "projects" });
+    useUiStore.setState({ primarySurface: "chat" });
   });
 
   it("starts a new thread from the project row without expanding it", () => {
@@ -942,6 +943,18 @@ describe("ProjectSidebar thread interactions", () => {
     // Navigation must fire on the first click — no debounce.
     expect(setActiveThread).toHaveBeenCalledWith("thread-1");
     expect(setActiveThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the chat when a thread row is clicked while the Pull requests page is open", () => {
+    const setActiveThread = vi.fn();
+    setupStoreMocks({ setActiveThread });
+    useUiStore.setState({ primarySurface: "pullRequests" });
+
+    render(<ProjectSidebar />);
+    fireEvent.click(screen.getByRole("button", { name: /^My Thread/i }));
+
+    expect(setActiveThread).toHaveBeenCalledWith("thread-1");
+    expect(useUiStore.getState().primarySurface).toBe("chat");
   });
 
   it("prefetches on pointerdown before click navigation", () => {
