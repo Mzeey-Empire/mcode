@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeRefusal, StartupRefusalSchema } from "./startup-failure.js";
+import { describeRefusal, StartupRefusalSchema, type StartupRefusal } from "./startup-failure.js";
 import { lazySchema } from "./utils/lazySchema.js";
 
 /** File name, inside the data directory, in which a starting server reports its database work. */
@@ -75,6 +75,13 @@ export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
     : { error: describeRefusal(refusal), backupPath: null };
 }
 
+const RETRYABLE_REFUSALS: ReadonlySet<StartupRefusal["kind"]> = new Set(["database-busy"]);
+
+/** Whether starting again can help: the cause may clear up on its own, as when another Mcode holds the data. */
+export function launchFailureRetryable(failure: LaunchFailure): boolean {
+  return failure.kind === "unexpected" || RETRYABLE_REFUSALS.has(failure.refusal.kind);
+}
+
 /** The text Copy details puts on the clipboard: the error, then the backup location when there is one. */
 export function launchFailureClipboardText(failure: LaunchFailure): string {
   const { error, backupPath } = launchFailureFacts(failure);
@@ -97,5 +104,7 @@ export interface LaunchBridge {
   copyDetails(): Promise<void>;
   /** Opens the folder that holds the database, and the backup beside it, in the system file manager. */
   openDataFolder(): Promise<void>;
+  /** Starts the server again under a new startup ID; the desktop acts only while the failure is retryable. */
+  retry(): Promise<void>;
   quit(): Promise<void>;
 }

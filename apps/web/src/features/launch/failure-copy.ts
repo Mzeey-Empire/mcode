@@ -20,7 +20,7 @@ const FAILURE_COPY = {
   },
   "database-busy": {
     title: "Mcode couldn’t update your data",
-    sentence: "Another Mcode is using your data. Quit it, then start Mcode again.",
+    sentence: "Another Mcode is using your data. Quit it, then try again.",
   },
   "database-unreadable": {
     title: "Mcode cannot read your data",
@@ -40,7 +40,7 @@ const FAILURE_COPY = {
   },
   unexpected: {
     title: "Mcode couldn’t start",
-    sentence: `Something went wrong while starting. ${REPORT_IT}`,
+    sentence: "Something went wrong while starting. Try again, or copy the details and report the problem.",
   },
 } as const satisfies Record<StartupRefusal["kind"] | "unexpected", FailureCopy>;
 

@@ -3,19 +3,19 @@ import type { StartupRefusal } from "@mcode/contracts/startup-failure";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchCard } from "../LaunchCard";
-import { BACKUP_PATH, createControls, refused, SQLITE_MESSAGE } from "./launch-fixtures";
+import { BACKUP_PATH, createControls, refused, REFUSALS, SQLITE_MESSAGE } from "./launch-fixtures";
 
 const UNEXPECTED: LaunchFailure = { kind: "unexpected", message: "The server exited with code 1" };
 
 const COPY_BY_CAUSE: readonly (readonly [StartupRefusal["kind"] | "unexpected", string, string])[] = [
   ["migration-failed", "Mcode couldn’t update your data", "Your data is unchanged. Copy the details and report the problem."],
   ["database-newer", "Mcode cannot open this data", "A newer version of Mcode updated this data. Install it to open your data here."],
-  ["database-busy", "Mcode couldn’t update your data", "Another Mcode is using your data. Quit it, then start Mcode again."],
+  ["database-busy", "Mcode couldn’t update your data", "Another Mcode is using your data. Quit it, then try again."],
   ["database-unreadable", "Mcode cannot read your data", "Your data is unchanged. Copy the details and report the problem."],
   ["database-unknown-history", "Mcode cannot open this data", "Mcode cannot tell which version made this data, so it left it unchanged. Copy the details and report the problem."],
   ["migration-mismatch", "Mcode cannot open this data", "A different build of Mcode updated this data, so it was left unchanged. Copy the details and report the problem."],
   ["ledger-damaged", "Mcode couldn’t update your data", "The record of past updates is damaged, so your data was left unchanged. Copy the details and report the problem."],
-  ["unexpected", "Mcode couldn’t start", "Something went wrong while starting. Copy the details and report the problem."],
+  ["unexpected", "Mcode couldn’t start", "Something went wrong while starting. Try again, or copy the details and report the problem."],
 ];
 
 /** Fake timers hold back user-event, so presses go through fireEvent, inside act so the copy answer is flushed. */
@@ -153,5 +153,55 @@ describe("failure card", () => {
     await press("Details");
     await press("Open data folder");
     expect(controls.openDataFolder).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Try again", () => {
+  it("shows for a retryable failure as the primary button, and calls retry once per press", async () => {
+    const { controls } = drawFailure(refused("database-busy"));
+
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("data-variant", "ink");
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ghost");
+
+    await press("Try again");
+
+    expect(controls.retry).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["an unexpected failure", UNEXPECTED],
+    ["a busy database", refused("database-busy")],
+  ])("is offered for %s", (_cause, failure) => {
+    drawFailure(failure);
+
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it.each(
+    (Object.keys(REFUSALS) as StartupRefusal["kind"][]).filter((kind) => kind !== "database-busy"),
+  )("is not offered for %s, which keeps Quit as the primary button", (kind) => {
+    drawFailure(refused(kind));
+
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Quit" })).toHaveAttribute("data-variant", "ink");
+  });
+
+  it("keeps Copy details and Open data folder in Details", async () => {
+    const { controls } = drawFailure(refused("database-busy"));
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open data folder" })).not.toBeInTheDocument();
+
+    await press("Details");
+    await press("Copy details");
+
+    expect(controls.copyDetails).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open data folder" })).toBeInTheDocument();
+
+    await elapse(2000);
+    expect(screen.getByRole("button", { name: "Copy details" })).toBeInTheDocument();
   });
 });

@@ -43,6 +43,7 @@ function setup() {
     getContents: () => window.webContents, getState: () => state,
     resize: (height) => resizeLaunchWindow(window, height, process.platform), quit,
     dataDir: "data", writeClipboard: vi.fn(), openPath: vi.fn(async () => ""),
+    retry: vi.fn(),
   });
   return { quit, ready: () => { state = { kind: "ready" }; }, fail: () => { state = { kind: "failed", failure: { kind: "unexpected", message: "Server exited" } }; }, report: (height: unknown) => handlers.get("launch:content-size")?.({ sender: window.webContents }, { height }) };
 }

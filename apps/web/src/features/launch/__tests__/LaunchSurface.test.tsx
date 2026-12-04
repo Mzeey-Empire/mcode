@@ -17,6 +17,7 @@ function createFakeBridge(initial: Promise<LaunchState>) {
   const listeners = new Set<(state: LaunchState) => void>();
   const reportContentSize = vi.fn<(height: number) => void>();
   const quit = vi.fn<LaunchBridge["quit"]>(() => Promise.resolve());
+  const retry = vi.fn<LaunchBridge["retry"]>(() => Promise.resolve());
   const bridge: LaunchBridge = {
     getState: () => initial,
     onState: (listener) => {
@@ -28,9 +29,10 @@ function createFakeBridge(initial: Promise<LaunchState>) {
     quit,
     copyDetails: () => Promise.resolve(),
     openDataFolder: () => Promise.resolve(),
+    retry,
   };
   const push = (state: LaunchState) => act(() => listeners.forEach((listener) => listener(state)));
-  return { bridge, push, reportContentSize, quit, listeners };
+  return { bridge, push, reportContentSize, quit, retry, listeners };
 }
 
 let observers: FakeObserver[] = [];
@@ -214,6 +216,30 @@ describe("LaunchSurface", () => {
 
     expect(screen.getByRole("heading", { name: "Mcode cannot open this data" })).toBeInTheDocument();
     expect(fake.quit).toHaveBeenCalledOnce();
+  });
+
+  it("shows clean progress after Try again, with nothing left of the failure, and a second failure starts closed", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "failed", failure: refused("database-busy") }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await userEvent.click(await screen.findByRole("button", { name: "Details" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await fake.push({ kind: "updating", stage: "applying", done: 12, total: 20 });
+
+    expect(fake.retry).toHaveBeenCalledOnce();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "12");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByText("Copied")).not.toBeInTheDocument();
+
+    await fake.push({ kind: "failed", failure: refused("database-busy") });
+
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
   });
 
   it("stops listening to the desktop once it is gone", async () => {

@@ -3,6 +3,17 @@ import { LaunchController, SHOW_UNANSWERED_CARD_MS } from "../launch-controller.
 
 afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
+  it("ignores old work after retry, including completion that would cancel the new timer", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "spawned", startupId: "new" });
+    controller.dispatch({ type: "work", startupId: "new", work: { kind: "working", stage: "saving", done: 0, total: 1 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "checking", done: 9, total: 9 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    vi.advanceTimersByTime(400);
+    expect(controller.getState()).toEqual({ kind: "updating", stage: "saving", done: 0, total: 1 });
+    expect(calls).toEqual(["hidden main", "card"]);
+  });
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
     const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
@@ -98,5 +109,17 @@ describe("launch controller", () => {
     controller.dispatch({ type: "work", startupId: "a", work: { kind } });
     controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Connection failed" } });
     expect(calls).toEqual(["hidden main", "hide", "card"]);
+  });
+  it("reveals main after retry reuses a server, ignoring work from the failed start", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Connection failed" } });
+    controller.dispatch({ type: "retry" });
+    expect(controller.getState()).toEqual({ kind: "starting" });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 4 } });
+    expect(controller.getState()).toEqual({ kind: "starting" });
+    expect(calls).toEqual(["hidden main", "hide", "card"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "hide", "card", "version", "reveal", "close"]);
   });
 });

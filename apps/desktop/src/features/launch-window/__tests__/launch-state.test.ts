@@ -3,6 +3,16 @@ import { reduceLaunch, type LaunchMachine } from "../launch-state.js";
 
 describe("launch progress", () => {
   const start: LaunchMachine = { startupId: "a", state: { kind: "starting" } };
+  it("retries a failure without a spawn and ignores the old process's work", () => {
+    const failed = reduceLaunch(start, { type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    const retry = reduceLaunch(failed, { type: "retry" });
+    expect(retry).toEqual({ startupId: null, state: { kind: "starting" } });
+    for (const kind of ["no-work", "done"] as const) {
+      expect(reduceLaunch(retry, { type: "work", startupId: "a", work: { kind } })).toEqual(retry);
+    }
+    expect(reduceLaunch(retry, { type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 4 } })).toEqual(retry);
+    expect(reduceLaunch(retry, { type: "ready" })).toEqual({ startupId: null, state: { kind: "ready" } });
+  });
   it("keeps failure through late progress and ready, until another spawn", () => {
     const failed = reduceLaunch(start, { type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
     expect(failed.state).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Server exited" } });

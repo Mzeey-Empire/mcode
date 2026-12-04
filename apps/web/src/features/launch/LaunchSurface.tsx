@@ -11,7 +11,13 @@ interface Shown {
 const STARTING: Shown = { card: { kind: "starting" }, leaving: false };
 
 const noBridge = () => Promise.reject(new Error("The launch card has no desktop bridge"));
-const NO_BRIDGE: FailureControls = { animatesResize: false, quit: noBridge, copyDetails: noBridge, openDataFolder: noBridge };
+const NO_BRIDGE: FailureControls = {
+  animatesResize: false,
+  quit: noBridge,
+  copyDetails: noBridge,
+  openDataFolder: noBridge,
+  retry: noBridge,
+};
 
 const FADE_IN = ["animate-in", "fade-in", "fill-mode-backwards", "duration-(--duration-fast)", "ease-(--ease-standard)"] as const;
 

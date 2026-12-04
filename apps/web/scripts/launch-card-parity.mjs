@@ -4,16 +4,22 @@
  *
  * It opens docs/prototypes/database-upgrade-screen/launch-window.html (?state=<s>&theme=<t>) and the web dev server's
  * /launch.html page (with a fake window.desktopBridge.launch that returns the matching LaunchState) in the
- * states running, saving, failed, failed-details and failed-copied, at 1280 and 480 wide, in light and dark. For each
+ * states running, saving, failed, failed-details, failed-copied and failed-disk (a retryable failure, which has Try again
+ * and Copy details in Details), at 1280 and 480 wide, in light and dark. The state retry-running opens Details and
+ * presses Copy details and then Try again on that built card, checks the desktop got copyDetails and one retry, pushes
+ * the desktop's next state (running) and compares the result with the prototype's running state. For each
  * pair it reads the computed style of every visible element in the card, plus the page background, pairs the
  * elements by structure, and prints every difference. It then checks the motion tokens, the transitions of the bar,
  * the Details panel and the chevron, the card's fade durations and the Details open and close curve against
  * ?state=play, and writes stacked screenshots (prototype above built) to the output folder.
  *
- * Two differences are known and reported apart from the failures: the prototype's failed sentence has the clause
- * "No fix is out yet." that arrives with the update check (#2781), and a glyph the prototype draws with a CSS mask
+ * Three differences are known and reported apart from the failures: the prototype's failed sentence has the clause
+ * "No fix is out yet." that arrives with the update check (#2781); the prototype's failed-disk sentence and error say the
+ * disk is full, while the built card is shown a database-busy failure until a disk-full cause exists (#2782), so the
+ * script writes the built card's two texts into the prototype before reading it and every box, still laid out by the
+ * prototype's own CSS, is compared with the same words; and a glyph the prototype draws with a CSS mask
  * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
- * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
+ * A fourth is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
  * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
  * A fourth is kept on purpose: the prototype makes Copy details the primary button and the built card makes Quit
  * primary and keeps Copy details in the Details panel (#2779, #2781). In failed, failed-details and failed-copied only, the
@@ -57,13 +63,29 @@ const FAILED = {
 };
 const PROGRESS_READY = "[role=progressbar][aria-valuenow]";
 const FAILED_READY = "section[role=alert]";
+const RUNNING = { kind: "updating", stage: "applying", done: 12, total: 20 };
+const FAILED_BUSY = {
+  kind: "failed",
+  failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: DATABASE_PATH } },
+};
 const STATES = {
-  running: { launch: { kind: "updating", stage: "applying", done: 12, total: 20 }, ready: PROGRESS_READY, press: [] },
+  running: { launch: RUNNING, ready: PROGRESS_READY, press: [] },
   saving: { launch: { kind: "updating", stage: "saving", done: 0, total: 20 }, ready: PROGRESS_READY, press: [] },
   failed: { launch: FAILED, ready: FAILED_READY, press: [] },
   "failed-details": { launch: FAILED, ready: FAILED_READY, press: ["Details"] },
   // Copy details lives in the Details panel, so the card opens it, copies, and closes it again to match the prototype's closed card.
   "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Details", "Copy details", "Details"] },
+  "failed-disk": { launch: FAILED_BUSY, ready: FAILED_READY, press: [], diskTexts: true },
+  // Everything the failed card could leave behind (open Details, Copied) is pressed in first, then Try again.
+  "retry-running": {
+    launch: FAILED_BUSY,
+    ready: FAILED_READY,
+    press: ["Details", "Copy details", "Try again"],
+    thenPush: RUNNING,
+    thenReady: PROGRESS_READY,
+    calls: ["copyDetails", "retry"],
+    prototypeState: "running",
+  },
 };
 const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
 const BACKUP_FILE_NAME = FAILED.failure.refusal.backupPath.split("\\").pop();
@@ -274,6 +296,7 @@ function installBridge({ launchState, themeName, animatesResize }) {
       quit: () => { window.__calls.push("quit"); return Promise.resolve(); },
       copyDetails: () => { window.__calls.push("copyDetails"); return Promise.resolve(); },
       openDataFolder: () => { window.__calls.push("openDataFolder"); return Promise.resolve(); },
+      retry: () => { window.__calls.push("retry"); return Promise.resolve(); },
     },
   };
 }
@@ -286,6 +309,12 @@ async function openBuilt(context, state, theme, { animatesResize = true } = {}) 
   await settled(page);
   for (const name of STATES[state].press) {
     await page.getByRole("button", { name, exact: true }).click();
+    await settled(page);
+  }
+  if (STATES[state].thenPush) {
+    // The desktop answers Try again with its next state; the script plays that part.
+    await page.evaluate((next) => window.__pushLaunchState(next), STATES[state].thenPush);
+    await page.waitForSelector(STATES[state].thenReady, { timeout: 90_000 });
     await settled(page);
   }
   // The prototype's states are drawn without a pointer over them, so a pressed button must not stay hovered.
@@ -475,9 +504,10 @@ const roundedPx = (value) => Math.round(Number.parseFloat(value)) + "px";
  * Rewrites the prototype's failed card into what the built card draws instead of its primary Copy details button, and
  * drops the built card's Copy details tool, so the two trees pair up. Every other property of the button row and the
  * Details panel's tool row is still compared: Quit must look like the prototype's primary button and sit at the row's end,
- * and Open data folder must sit where the tool before it pushes it. Returns what does not hold.
+ * and Open data folder must sit where the tool before it pushes it. Returns what does not hold, and the note to print.
  */
-function takeKnownPrimaryButton(protoCard, builtCard) {
+function takeKnownPrimaryButton(state, protoCard, builtCard) {
+  if (!KNOWN_PRIMARY_STATES.has(state)) return { problems: [], note: null };
   const rows = (root) => {
     const card = root.children[0];
     const toolRow = card.children[1].children[0].children[0].children.at(-1);
@@ -487,7 +517,9 @@ function takeKnownPrimaryButton(protoCard, builtCard) {
   const built = rows(builtCard);
   const primary = proto.buttons.children.findIndex(isCopyButton);
   const copyTool = built.tools.children.findIndex(isCopyButton);
-  if (primary < 0 || copyTool < 0) return ["could not find the prototype's primary Copy details button or the built Copy details tool"];
+  if (primary < 0 || copyTool < 0) {
+    return { problems: ["could not find the prototype's primary Copy details button or the built Copy details tool"], note: null };
+  }
   const [protoPrimary] = proto.buttons.children.splice(primary, 1);
   const [builtCopy] = built.tools.children.splice(copyTool, 1);
   const [protoDetails, protoQuit] = proto.buttons.children;
@@ -498,7 +530,7 @@ function takeKnownPrimaryButton(protoCard, builtCard) {
   for (const details of [protoDetails, builtDetails]) details.style["margin-right"] = roundedPx(details.style["margin-right"]);
   protoDetails.style["margin-right"] = roundedPx(Number.parseFloat(protoDetails.style["margin-right"]) + protoPrimary.rect.w + Number.parseFloat(proto.buttons.style["column-gap"]));
   proto.tools.children[0].rect.x += builtCopy.rect.w + Number.parseFloat(built.tools.style["column-gap"]);
-  return [];
+  return { problems: [], note: "known button difference (" + KNOWN_PRIMARY_REASON + ")" };
 }
 
 function takeKnownFileNameWrap(node) {
@@ -512,30 +544,64 @@ function takeKnownFileNameWrap(node) {
   return node.children.flatMap(takeKnownFileNameWrap);
 }
 
+/**
+ * Writes the built card's sentence and error into the prototype's failed-disk window, so the two are laid out with the
+ * same words and only the layout is compared. Returns what each text was, as [what, prototype, built].
+ */
+async function writeBuiltDiskTextsIntoPrototype(proto, built) {
+  const builtTexts = await built.evaluate(() => ({
+    sentence: document.querySelector("section[role=alert] h1 + p").textContent,
+    error: document.querySelector("section[role=alert] .font-mono").textContent,
+  }));
+  return proto.evaluate((texts) => {
+    const win = [...document.querySelectorAll(".win")].find((w) => getComputedStyle(w).display !== "none");
+    const sentence = win.querySelector(".sentence");
+    const error = win.querySelector(".facts .value");
+    const before = [["sentence", sentence.textContent, texts.sentence], ["error", error.textContent, texts.error]];
+    sentence.textContent = texts.sentence;
+    error.textContent = texts.error;
+    return before;
+  }, builtTexts);
+}
+
+async function callDifferences(built, expected) {
+  if (!expected) return [];
+  const calls = await built.evaluate(() => window.__calls);
+  return JSON.stringify(calls) === JSON.stringify(expected)
+    ? []
+    : ["desktop calls: expected " + JSON.stringify(expected) + ", got " + JSON.stringify(calls)];
+}
+
 async function compareStateCard(browser, state, viewport, theme) {
   const label = state + " " + viewport.width + "w " + theme;
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
-  const proto = await openPrototype(context, state, theme);
+  const proto = await openPrototype(context, STATES[state].prototypeState ?? state, theme);
   const built = await openBuilt(context, state, theme);
+  // Shot before the disk texts are swapped, so the stacked screenshot shows the prototype as drawn.
+  const protoShot = await proto.screenshot({ fullPage: true });
+  const builtShot = await built.screenshot({ fullPage: true });
+  const diskTexts = STATES[state].diskTexts ? await writeBuiltDiskTextsIntoPrototype(proto, built) : [];
   const protoCard = await proto.evaluate(readCard, ["body > main.desk", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const builtCard = await built.evaluate(readCard, ["#root > main", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
   const known = takeKnownSentenceDifference(protoCard.tree);
   const wrapped = takeKnownFileNameWrap(protoCard.tree);
   const found = [];
-  const primaryKnown = KNOWN_PRIMARY_STATES.has(state);
-  if (primaryKnown) found.push(...takeKnownPrimaryButton(protoCard.tree, builtCard.tree));
+  const primary = takeKnownPrimaryButton(state, protoCard.tree, builtCard.tree);
+  found.push(...primary.problems);
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
   }
   differences(protoCard.tree, builtCard.tree, "desk", found);
+  found.push(...(await callDifferences(built, STATES[state].calls)));
   const heights = await built.evaluate(() => window.__heights ?? []);
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
   for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
-  if (primaryKnown) console.log("       known button difference (" + KNOWN_PRIMARY_REASON + ")");
+  if (primary.note) console.log("       " + primary.note);
+  for (const [what, protoText, builtText] of diskTexts) console.log("       known text difference (#2782 adds a disk-full cause): the prototype's " + what + " is " + JSON.stringify(protoText) + ", the built busy card's is " + JSON.stringify(builtText));
   for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");
-  await stack(browser, await proto.screenshot({ fullPage: true }), await built.screenshot({ fullPage: true }), file, label);
+  await stack(browser, protoShot, builtShot, file, label);
   await context.close();
   return found.length;
 }

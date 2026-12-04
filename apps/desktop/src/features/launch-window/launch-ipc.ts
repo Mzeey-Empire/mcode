@@ -1,4 +1,4 @@
-import { launchFailureClipboardText, type LaunchState } from "@mcode/contracts/launch";
+import { launchFailureClipboardText, launchFailureRetryable, type LaunchState } from "@mcode/contracts/launch";
 import * as NodePath from "node:path";
 
 /** Register launch channels with the card as their sole authorized sender. */
@@ -11,6 +11,7 @@ export function registerLaunchIpc(options: {
   getState(): LaunchState;
   resize(height: number): void;
   quit(): void;
+  retry(): void;
   dataDir: string;
   writeClipboard(text: string): void;
   openPath(path: string): Promise<string>;
@@ -20,6 +21,11 @@ export function registerLaunchIpc(options: {
   };
   options.ipc.handle("launch:get-state", (event) => { authorize(event); return options.getState(); });
   options.ipc.handle("launch:quit", (event) => { authorize(event); options.quit(); });
+  options.ipc.handle("launch:retry", (event) => {
+    authorize(event);
+    const state = options.getState();
+    if (state.kind === "failed" && launchFailureRetryable(state.failure)) options.retry();
+  });
   options.ipc.handle("launch:copy-details", (event) => {
     authorize(event);
     const state = options.getState();

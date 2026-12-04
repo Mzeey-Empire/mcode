@@ -123,6 +123,13 @@ export class ServerManager {
     return this.coalesceStartOperation(() => this.startServer());
   }
 
+  /** Clean up a failed launch before allowing another startup cycle. */
+  retryFailedStart(): Promise<{ port: number; authToken: string }> {
+    this.stopStartingServer();
+    this.startCancelled = false;
+    return this.start();
+  }
+
   /**
    * Share one in-flight lifecycle operation across concurrent callers. Crash and
    * health recovery can request a start or restart at the same time; joining the

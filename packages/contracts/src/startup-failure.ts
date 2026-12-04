@@ -62,7 +62,7 @@ export function describeRefusal(refusal: StartupRefusal): string {
     case "database-newer":
       return describeNewer(refusal);
     case "database-busy":
-      return `Another Mcode process is updating this database (${refusal.databasePath}). Wait a moment and start Mcode again.`;
+      return `Another Mcode process is updating this database (${refusal.databasePath}). Wait a moment and try again.`;
     case "database-unreadable":
       return `Mcode cannot read this database file (${refusal.databasePath}), so it left it untouched. ${refusal.detail}`;
     case "database-unknown-history":

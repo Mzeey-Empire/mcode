@@ -46,6 +46,7 @@ interface ServerRuntimeManager {
   ipcPath: string;
   onUnexpectedExit: ((code: number | null) => void) | null;
   start(): Promise<{ port: number; authToken: string }>;
+  retryFailedStart(): Promise<{ port: number; authToken: string }>;
   isHealthy(): Promise<boolean>;
   restart(): Promise<void>;
   restartPlanned?(): Promise<void>;
@@ -224,6 +225,14 @@ export class ServerRuntime {
     this.start().catch(() => undefined);
   }
 
+  /** Replace the cached failed launch with a clean startup attempt. */
+  retryStart(): void {
+    this.latestStartup = null;
+    this.exitBeforeLifecycle = null;
+    this.serverStart = this.startServer(true);
+    this.serverStart.catch(() => undefined);
+  }
+
   /** Start the server once and return its listening port. Later callers share the first start, including its failure. */
   private start(): Promise<number> {
     this.serverStart ??= this.startServer();
@@ -231,8 +240,8 @@ export class ServerRuntime {
   }
 
   /** Start the server and return its listening port. */
-  private async startServer(): Promise<number> {
-    const { port } = await this.serverManager.start();
+  private async startServer(retry = false): Promise<number> {
+    const { port } = await (retry ? this.serverManager.retryFailedStart() : this.serverManager.start());
     await this.reliabilityHarnessControlPlane?.start();
     return port;
   }

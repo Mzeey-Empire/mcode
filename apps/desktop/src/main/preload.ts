@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     },
     reportContentSize: (height: number) => ipcRenderer.send("launch:content-size", { height }),
     quit: () => ipcRenderer.invoke("launch:quit"),
+    retry: () => ipcRenderer.invoke("launch:retry"),
     copyDetails: () => ipcRenderer.invoke("launch:copy-details"),
     openDataFolder: () => ipcRenderer.invoke("launch:open-data-folder"),
     animatesResize: hostRuntime.platform === "darwin",
