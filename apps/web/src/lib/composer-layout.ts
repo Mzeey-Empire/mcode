@@ -1,5 +1,4 @@
 import { COMPOSER_MIN_WIDTH, PANEL_MIN_WIDTH, PANEL_SPLIT_GAP_PX } from "@/stores/diffStore";
-import { useLayoutStore } from "@/stores/layoutStore";
 import { useSidebarWidthStore } from "@/components/sidebar/sidebarWidthStore";
 
 /** Live measurements from App layout refs; updated by {@link setLayoutMeasurements}. */
@@ -8,7 +7,6 @@ let measuredContentRowWidth = 0;
 /** Publishes the current content-row width for layout decisions outside React render (panel open). */
 export function setLayoutMeasurements(contentRowWidth: number): void {
   measuredContentRowWidth = contentRowWidth;
-  useLayoutStore.getState().setContentRowWidth(contentRowWidth);
 }
 
 /** Width of the chat + right-panel split row, or a conservative fallback before mount. */
@@ -31,29 +29,27 @@ export function preferredSplitPanelWidth(contentRowWidth: number, fraction = 0.5
 }
 
 /**
- * Narrowest content row that still shows the conversation beside a floating panel. Below it, one primary surface
- * shows at a time.
+ * Narrowest content row that still docks the panel beside the conversation. Below it, one primary surface shows at a
+ * time.
  */
 export const RIGHT_PANEL_NARROW_POSTURE_WIDTH = 760;
 
-/** Narrowest content row that docks the panel and still leaves the composer its minimum width. */
-const DOCKED_PANEL_MIN_CONTENT_WIDTH = COMPOSER_MIN_WIDTH + PANEL_SPLIT_GAP_PX + PANEL_MIN_WIDTH;
+/**
+ * Narrowest the conversation column gets while the panel is docked. Between {@link RIGHT_PANEL_NARROW_POSTURE_WIDTH}
+ * and the width that leaves {@link COMPOSER_MIN_WIDTH}, the conversation gives up width rather than the panel
+ * covering it.
+ */
+export const DOCKED_CONVERSATION_MIN_WIDTH = RIGHT_PANEL_NARROW_POSTURE_WIDTH - PANEL_MIN_WIDTH - PANEL_SPLIT_GAP_PX;
 
 /**
- * How the right panel sits beside the conversation. `docked` shares the content row, `floating` overlays the
- * conversation's right edge and leaves its width alone, and `full-surface` replaces the conversation.
+ * How the right panel sits beside the conversation. `docked` shares the content row and `full-surface` replaces the
+ * conversation. The panel never overlays the conversation, so it never hides the composer.
  */
-export type RightPanelPosture = "docked" | "floating" | "full-surface";
+export type RightPanelPosture = "docked" | "full-surface";
 
-/**
- * Picks the panel's posture from the content row's width: dock while the composer and the panel both keep their
- * minimum widths, float rather than squeeze either one, and take the full surface only when the row is too narrow
- * to show both.
- */
+/** Docks the panel while the content row can hold it beside the conversation, and takes the full surface below that. */
 export function rightPanelPosture(contentRowWidth: number): RightPanelPosture {
-  if (contentRowWidth >= DOCKED_PANEL_MIN_CONTENT_WIDTH) return "docked";
-  if (contentRowWidth >= RIGHT_PANEL_NARROW_POSTURE_WIDTH) return "floating";
-  return "full-surface";
+  return contentRowWidth >= RIGHT_PANEL_NARROW_POSTURE_WIDTH ? "docked" : "full-surface";
 }
 
 /** Overview card width, from the Paper board. */

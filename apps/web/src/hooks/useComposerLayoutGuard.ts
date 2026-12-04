@@ -14,7 +14,7 @@ export interface ComposerLayoutGuardOptions {
 
 /**
  * The content row holds both the conversation and the panel, so its width does not depend on the panel's posture.
- * A panel that cannot dock floats over the conversation; only a row too narrow to show both maximizes it.
+ * Only a row too narrow to dock the panel beside the conversation maximizes it.
  */
 function enforceThreadLayout(contentWidth: number, workspaceId: string, threadId: string | null): void {
   const ui = useUiStore.getState();
@@ -37,7 +37,7 @@ function enforceComposerLayout(contentWidth: number, opts: ComposerLayoutGuardOp
 
 /**
  * Composer-first responsive guard: on shrink, maximizes the right panel only when
- * the conversation and a floating panel can no longer share the content row, and
+ * the conversation and the panel can no longer share the content row, and
  * restores it when room returns. The docked project tree is never moved; it only
  * narrows the content row. Publishes the live content-row width for adaptive
  * open paths.
@@ -56,7 +56,7 @@ export function useComposerLayoutGuard(
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const rightPanelMaximized = useUiStore((s) => s.rightPanelMaximized);
   const rightPanelMaximizedByLayout = useUiStore((s) => s.rightPanelMaximizedByLayout);
-  // Opening the panel does not resize the content row, and a floating panel never resizes it, so this reruns the guard.
+  // Opening the panel does not resize the content row, so this reruns the guard.
   const rightPanelVisible = useDiffStore((s) => activeWorkspaceId !== null && s.getRightPanelVisible(activeWorkspaceId, activeThreadId));
 
   useEffect(() => {
