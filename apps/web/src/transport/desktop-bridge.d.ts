@@ -47,6 +47,10 @@ export type CrashDumpsState = {
 interface AppBridge {
   /** Read the running app version (from package.json at build time). */
   getVersion(): Promise<string>;
+  /** True only when this launch is a fresh install: no recorded version and no database. */
+  isFreshInstall(): Promise<boolean>;
+  /** The release notes saved when the running version was downloaded, or null when none were kept (a manual install). */
+  getInstalledReleaseNotes(): Promise<string | null>;
   /** Get the most recent update status without triggering a new check. */
   getUpdateStatus(): Promise<UpdateStatus>;
   /** Manually trigger a check for updates. Resolves with the resulting status. */

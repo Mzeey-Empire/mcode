@@ -234,6 +234,14 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     getVersion(): Promise<string> {
       return ipcRenderer.invoke("app:get-version");
     },
+    /** True only when this launch is a fresh install: no recorded version and no database. */
+    isFreshInstall(): Promise<boolean> {
+      return ipcRenderer.invoke("app:is-fresh-install");
+    },
+    /** The release notes saved when the running version was downloaded, or null when none were kept. */
+    getInstalledReleaseNotes(): Promise<string | null> {
+      return ipcRenderer.invoke("app:get-installed-release-notes");
+    },
     /** Get the most recent update status without triggering a new check. */
     getUpdateStatus(): Promise<unknown> {
       return ipcRenderer.invoke("app:get-update-status");

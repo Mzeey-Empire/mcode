@@ -56,6 +56,11 @@ import {
   type HardwareAccelerationMode,
 } from "./hardware-acceleration.js";
 import type { ApplicationWindowProvider } from "../features/application-updates/state/update-status.js";
+import {
+  keepReleaseNotesForInstall,
+  readInstalledReleaseNotes,
+  registerWhatsNewHandlers,
+} from "../features/application-updates/whats-new.js";
 import { setupSpellcheck } from "./spellcheck.js";
 import { registerVisualPreviewHandlers } from "../features/visual-preview/index.js";
 import {
@@ -676,6 +681,11 @@ app.whenReady().then(async () => {
       getActiveAgentCount: () => serverRuntime.getActiveAgentCount(),
     });
     app.once("will-quit", () => updates.cleanup());
+    keepReleaseNotesForInstall(updates, userData);
+    registerWhatsNewHandlers(ipcMain as unknown as ApplicationUpdateIpc, {
+      isFreshInstall: launchClassification === "fresh",
+      readNotes: () => readInstalledReleaseNotes(userData, app.getVersion()),
+    });
     let fixDriver: LaunchFixDriver | undefined;
     const controller = new LaunchController({
       classification: launchClassification,
