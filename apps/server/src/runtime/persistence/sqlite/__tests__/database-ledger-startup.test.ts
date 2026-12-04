@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -125,6 +126,51 @@ describe("openDatabase ledger guard", () => {
     vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", sourceCatalogue);
     return oldPath;
   }
+
+  it.each(["\n", "\r\n"])("opens a released SQL receipt superseded by fixed SQL with %j line endings", (ending) => {
+    const oldSql = `${NEWER_TABLE_SQL}${ending}`;
+    const oldHash = NodeCrypto.createHash("sha256").update(oldSql).digest("hex");
+    useDatabaseFromNewerBuild(oldSql);
+    const ledgerBefore = ledgerOf(dbPath);
+    const fixed = writeCatalogue(directory, "fixed-build", {
+      extra: { tag: NEWER_TAG, sql: NEWER_TABLE_SQL.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS") },
+    });
+    NodeFS.writeFileSync(NodePath.join(fixed, "superseded-fingerprints.json"), JSON.stringify({
+      [NEWER_TAG]: [{ hash: "a".repeat(64), reason: "Another released fingerprint." }],
+    }));
+    vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", fixed);
+    expect(refusalOf(dbPath).refusal).toEqual({ kind: "migration-mismatch", databasePath: dbPath, tag: NEWER_TAG });
+    NodeFS.writeFileSync(NodePath.join(fixed, "superseded-fingerprints.json"), JSON.stringify({
+      [NEWER_TAG]: [{ hash: oldHash, reason: "Allow replay when the table already exists." }],
+    }));
+
+    const db = openDatabase({ dbPath });
+    try {
+      expect(db.query("SELECT count(*) AS count FROM newer_build_probe").get()).toEqual({ count: 0 });
+    } finally {
+      db.close(true);
+    }
+    expect(ledgerOf(dbPath)).toEqual(ledgerBefore);
+  });
+
+  it("applies the fixed SQL and records its current hash when the migration has never run", () => {
+    const fixedSql = "CREATE TABLE IF NOT EXISTS `newer_build_probe` (`id` integer PRIMARY KEY NOT NULL, `fixed` text DEFAULT 'fixed');";
+    const fixed = writeCatalogue(directory, "fixed-build", { extra: { tag: NEWER_TAG, sql: fixedSql } });
+    NodeFS.writeFileSync(NodePath.join(fixed, "superseded-fingerprints.json"), JSON.stringify({
+      [NEWER_TAG]: [{ hash: "a".repeat(64), reason: "Replace SQL that could not run." }],
+    }));
+    vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", fixed);
+
+    const db = openDatabase({ dbPath });
+    try {
+      db.run("INSERT INTO newer_build_probe (id) VALUES (1)");
+      expect(db.query("SELECT fixed FROM newer_build_probe WHERE id = 1").get()).toEqual({ fixed: "fixed" });
+      expect(db.query("SELECT hash FROM __drizzle_migrations WHERE created_at = ?").get(catalogue.newestWhen + 1))
+        .toEqual({ hash: NodeCrypto.createHash("sha256").update(fixedSql).digest("hex") });
+    } finally {
+      db.close(true);
+    }
+  });
 
   it("refuses the incident, a ledger that lost its newest receipts while their schema exists, before any write", () => {
     removeReceipts(dbPath, "0090_superb_frog_thor", "0091_happy_baron_strucker");

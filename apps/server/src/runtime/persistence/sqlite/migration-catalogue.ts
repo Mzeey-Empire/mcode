@@ -61,6 +61,17 @@ export const journalSchema = lazySchema(() => z.object({
   })),
 }));
 
+/** Reviewed fingerprints of released SQL replaced in place. */
+export const supersededFingerprintsSchema = lazySchema(() => z.record(z.string(), z.array(z.object({
+  hash: z.string().regex(/^[a-f0-9]{64}$/, "use a 64 lowercase hex sha256 hash"),
+  reason: z.string().trim().min(1, "add a reason explaining why the SQL was fixed in place"),
+}))));
+
+function readSupersededText(directory: string): string {
+  const path = NodePath.join(directory, "superseded-fingerprints.json");
+  return NodeFS.existsSync(path) ? NodeFS.readFileSync(path, "utf8") : "{}";
+}
+
 const STATEMENT_BREAKPOINT = "--> statement-breakpoint";
 export const IDENTIFIER = String.raw`(\`[^\`]+\`|"[^"]+"|\[[^\]]+\]|[A-Za-z_][\w$]*)`;
 export const CREATE_TABLE = new RegExp(String.raw`^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${IDENTIFIER}`, "i");
@@ -77,7 +88,8 @@ function sha256(text: string): string {
   return NodeCrypto.createHash("sha256").update(text).digest("hex");
 }
 
-function hashesOf(sql: string): ReadonlySet<string> {
+/** The hashes a ledger may hold for this SQL: the file as written, then its LF and CRLF spellings. */
+export function hashesOf(sql: string): ReadonlySet<string> {
   const lf = sql.replace(/\r\n/g, "\n");
   return new Set([sha256(sql), sha256(lf), sha256(lf.replace(/\n/g, "\r\n"))]);
 }
@@ -168,8 +180,9 @@ function readJournalEntries(directory: string, journalText: string) {
   });
 }
 
-function buildCatalogue(directory: string, journalText: string): MigrationCatalogue {
+function buildCatalogue(directory: string, journalText: string, supersededText: string): MigrationCatalogue {
   const loaded = readJournalEntries(directory, journalText);
+  const superseded = supersededFingerprintsSchema().parse(JSON.parse(supersededText));
   const effects: SchemaEffects = { created: new Map(), removed: new Map(), refs: new Map() };
   let position = 0;
   loaded.forEach(({ statements }, entry) => {
@@ -183,7 +196,7 @@ function buildCatalogue(directory: string, journalText: string): MigrationCatalo
     index: entry.idx,
     when: entry.when,
     hash: sha256(sql),
-    hashes: hashesOf(sql),
+    hashes: new Set([...hashesOf(sql), ...(superseded[entry.tag] ?? []).map(({ hash }) => hash)]),
     statements,
     creates: [...effects.refs]
       .filter(([key]) => effects.created.get(key)?.[0]?.entry === ordinal && isUnambiguous(key, effects))
@@ -204,20 +217,21 @@ function buildCatalogue(directory: string, journalText: string): MigrationCatalo
  */
 export function loadMigrationCatalogue(directory: string): MigrationCatalogue {
   const journalText = NodeFS.readFileSync(NodePath.join(directory, "meta", "_journal.json"), "utf8");
-  return buildCatalogue(directory, journalText);
+  return buildCatalogue(directory, journalText, readSupersededText(directory));
 }
 
-let catalogueMemo: { directory: string; journalText: string; catalogue: MigrationCatalogue } | null = null;
+let catalogueMemo: { directory: string; journalText: string; supersededText: string; catalogue: MigrationCatalogue } | null = null;
 
 /**
- * The catalogue of the migrations folder this build uses. Re-parsed when the folder or its journal
+ * The catalogue of the migrations folder this build uses. Re-parsed when the folder, reviewed fingerprints, or journal
  * changes, so tests and tools that grow a journal in place see the new entries.
  */
 export function getMigrationCatalogue(): MigrationCatalogue {
   const directory = getDrizzleMigrationsDir();
   const journalText = NodeFS.readFileSync(NodePath.join(directory, "meta", "_journal.json"), "utf8");
-  if (catalogueMemo?.directory !== directory || catalogueMemo.journalText !== journalText) {
-    catalogueMemo = { directory, journalText, catalogue: buildCatalogue(directory, journalText) };
+  const supersededText = readSupersededText(directory);
+  if (catalogueMemo?.directory !== directory || catalogueMemo.journalText !== journalText || catalogueMemo.supersededText !== supersededText) {
+    catalogueMemo = { directory, journalText, supersededText, catalogue: buildCatalogue(directory, journalText, supersededText) };
   }
   return catalogueMemo.catalogue;
 }
