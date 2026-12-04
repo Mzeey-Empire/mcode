@@ -20,10 +20,9 @@ export function createLaunchWindow(options: { themeHintPath: string; quit(): voi
 }
 
 /** Reveal the card only once its renderer has supplied a valid content size. */
-export function resizeLaunchWindow(window: BrowserWindow, height: number): void {
+export function resizeLaunchWindow(window: BrowserWindow, height: number, platform: NodeJS.Platform): void {
   const area = screen.getPrimaryDisplay().workArea;
-  window.setContentSize(480, Math.min(height, area.height));
-  const [width, windowHeight] = window.getSize();
-  window.setPosition(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + (area.height - windowHeight) / 2));
+  const windowHeight = Math.min(height, area.height);
+  window.setBounds({ width: 480, height: windowHeight, x: Math.round(area.x + (area.width - 480) / 2), y: Math.round(area.y + (area.height - windowHeight) / 2) }, platform === "darwin");
   if (!window.isVisible()) window.show();
 }

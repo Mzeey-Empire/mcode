@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LaunchController } from "../launch-controller.js";
+import { LaunchController, SHOW_UNANSWERED_CARD_MS } from "../launch-controller.js";
 
 afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
-    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
+    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
     controller.dispatch({ type: "spawned", startupId: "a" });
     return { controller, calls };
   }
@@ -20,6 +20,26 @@ describe("launch controller", () => {
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
+  it("shows no card when the database finishes quickly but the server connects later", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 1 } });
+    vi.advanceTimersByTime(100);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
+  it("shows no card after a no-work answer while the server connects later", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "no-work" } });
+    vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
   it("loads main hidden before work and reveals it only on completion", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();
@@ -29,6 +49,8 @@ describe("launch controller", () => {
     vi.advanceTimersByTime(400);
     expect(calls).toEqual(["hidden main", "card"]);
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
   });
   it("shows the card when the server has not answered after 2 s, and only once", () => {
@@ -56,5 +78,25 @@ describe("launch controller", () => {
     expect(calls).toEqual(["visible main"]);
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["visible main", "version", "close"]);
+  });
+  it.each(["updated", "same", "fresh"] as const)("shows a %s launch failure immediately without recording success", (classification) => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup(classification);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 1 } });
+    controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(calls).toEqual([classification === "updated" ? "hidden main" : "visible main", "hide", "card"]);
+    expect(vi.getTimerCount()).toBe(0);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(3000);
+    expect(calls).not.toContain("version");
+    expect(calls).not.toContain("close");
+    expect(controller.getState()).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+  });
+  it.each(["no-work", "done"] as const)("can fail after database %s but before the server connects", (kind) => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind } });
+    controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Connection failed" } });
+    expect(calls).toEqual(["hidden main", "hide", "card"]);
   });
 });

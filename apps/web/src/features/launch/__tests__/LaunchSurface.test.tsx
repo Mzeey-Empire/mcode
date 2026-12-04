@@ -1,13 +1,22 @@
 import type { LaunchBridge, LaunchState } from "@mcode/contracts/launch";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchSurface } from "../LaunchSurface";
+import { refused } from "./launch-fixtures";
 
 type ResizeCallback = (entries: ResizeObserverEntry[]) => void;
+
+interface FakeObserver {
+  readonly callback: ResizeCallback;
+  /** Each watched element and the height the observer last saw it at. */
+  readonly targets: Map<Element, number | undefined>;
+}
 
 function createFakeBridge(initial: Promise<LaunchState>) {
   const listeners = new Set<(state: LaunchState) => void>();
   const reportContentSize = vi.fn<(height: number) => void>();
+  const quit = vi.fn<LaunchBridge["quit"]>(() => Promise.resolve());
   const bridge: LaunchBridge = {
     getState: () => initial,
     onState: (listener) => {
@@ -15,25 +24,36 @@ function createFakeBridge(initial: Promise<LaunchState>) {
       return () => listeners.delete(listener);
     },
     reportContentSize,
-    quit: () => Promise.resolve(),
+    animatesResize: false,
+    quit,
+    copyDetails: () => Promise.resolve(),
+    openDataFolder: () => Promise.resolve(),
   };
   const push = (state: LaunchState) => act(() => listeners.forEach((listener) => listener(state)));
-  return { bridge, push, reportContentSize, listeners };
+  return { bridge, push, reportContentSize, quit, listeners };
 }
 
-let resizeCallbacks: ResizeCallback[] = [];
+let observers: FakeObserver[] = [];
 
 beforeEach(() => {
-  resizeCallbacks = [];
+  observers = [];
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      private readonly observer: FakeObserver;
       constructor(callback: ResizeCallback) {
-        resizeCallbacks.push(callback);
+        this.observer = { callback, targets: new Map() };
+        observers.push(this.observer);
       }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      observe(target: Element) {
+        this.observer.targets.set(target, undefined);
+      }
+      unobserve(target: Element) {
+        this.observer.targets.delete(target);
+      }
+      disconnect() {
+        this.observer.targets.clear();
+      }
     },
   );
 });
@@ -46,6 +66,27 @@ afterEach(() => {
 
 function installBridge(bridge: LaunchBridge): void {
   window.desktopBridge = { launch: bridge } as unknown as typeof window.desktopBridge;
+}
+
+/** Lays the card out as a browser would: its own height, or the window's while it is held to the window. */
+function layOutCard(card: Element, height: number): void {
+  card.getBoundingClientRect = () => ({ height: card.hasAttribute("data-scrolling") ? Math.min(height, window.innerHeight) : height }) as DOMRect;
+}
+
+/** Runs a layout pass: as in a browser, an observer hears only of a watched element whose height changed since it last saw it. */
+function measure(): void {
+  act(() => {
+    for (const observer of observers) {
+      const changed = [...observer.targets].filter(([target, seen]) => target.getBoundingClientRect().height !== seen);
+      for (const [target] of changed) observer.targets.set(target, target.getBoundingClientRect().height);
+      if (changed.length > 0) observer.callback([]);
+    }
+  });
+}
+
+function resizeWindow(height: number): void {
+  vi.stubGlobal("innerHeight", height);
+  act(() => window.dispatchEvent(new Event("resize")));
 }
 
 describe("LaunchSurface", () => {
@@ -93,9 +134,86 @@ describe("LaunchSurface", () => {
     render(<LaunchSurface />);
     await screen.findByText("Starting");
 
-    act(() => resizeCallbacks.forEach((callback) => callback([{ borderBoxSize: [{ blockSize: 114.4 }] } as unknown as ResizeObserverEntry])));
+    layOutCard(screen.getByLabelText("Mcode launch window"), 114.4);
+    measure();
 
     expect(fake.reportContentSize).toHaveBeenCalledExactlyOnceWith(115);
+  });
+
+  it("reports a failure card's whole height and holds the card to the window only until the window grows to fit it", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    // The window still has the progress card's height when the failure arrives.
+    vi.stubGlobal("innerHeight", 114);
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    layOutCard(card, 200);
+
+    measure();
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(200);
+    expect(card).toHaveAttribute("data-scrolling");
+
+    // The desktop grows the window; the held card is back at the size it reported, so only the window's resize says so.
+    resizeWindow(200);
+
+    expect(card).not.toHaveAttribute("data-scrolling");
+  });
+
+  it("reports a failure card that arrives as the window shrinks to the progress card, though the observer never sees it grow", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    vi.stubGlobal("innerHeight", 160);
+    layOutCard(screen.getByLabelText("Mcode launch window"), 114);
+    measure();
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(114);
+
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    layOutCard(card, 161);
+    // The window shrinks to the progress card before the observer runs; held to 114 px, the card looks unchanged to it.
+    resizeWindow(114);
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(161);
+  });
+
+  it("keeps a card taller than the work area held to the window, and still reports its whole height", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+    vi.stubGlobal("innerHeight", 185);
+    await fake.push({ kind: "failed", failure: { kind: "unexpected", message: "boom" } });
+    const card = screen.getByRole("alert");
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    layOutCard(card, 1468);
+
+    measure();
+    // The work area stops the window at 768 px.
+    resizeWindow(768);
+    measure();
+
+    expect(fake.reportContentSize).toHaveBeenLastCalledWith(1468);
+    expect(card).toHaveAttribute("data-scrolling");
+  });
+
+  it("draws the failure the desktop pushes, and Quit reaches the desktop", async () => {
+    const fake = createFakeBridge(Promise.resolve({ kind: "starting" }));
+    installBridge(fake.bridge);
+    render(<LaunchSurface />);
+    await screen.findByText("Starting");
+
+    await fake.push({ kind: "failed", failure: refused("database-newer") });
+    await userEvent.click(screen.getByRole("button", { name: "Quit" }));
+
+    expect(screen.getByRole("heading", { name: "Mcode cannot open this data" })).toBeInTheDocument();
+    expect(fake.quit).toHaveBeenCalledOnce();
   });
 
   it("stops listening to the desktop once it is gone", async () => {

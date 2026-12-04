@@ -13,6 +13,7 @@ export interface LaunchControllerOptions {
   classification: "same" | "updated" | "fresh";
   createMain(show: boolean): void;
   revealMain(): void;
+  hideMain(): void;
   writeVersion(): void;
   showCard(): void;
   closeCard(): void;
@@ -37,7 +38,13 @@ export class LaunchController {
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
-    this.machine = reduceLaunch(this.machine, event);
+    if (event.type === "work" && event.work.kind !== "working") {
+      this.cancelPendingCard();
+      clearTimeout(this.unansweredTimer);
+    }
+    const next = reduceLaunch(this.machine, event);
+    if (next === this.machine) return;
+    this.machine = next;
     this.options.publish(this.machine.state);
     if (this.machine.state.kind === "ready") {
       this.completed = true;
@@ -46,11 +53,21 @@ export class LaunchController {
       this.options.writeVersion();
       if (this.options.classification === "updated") this.options.revealMain();
       this.options.closeCard();
-    } else if (this.machine.state.kind === "updating" && this.timer === undefined && this.options.classification === "updated") {
-      this.timer = setTimeout(() => {
-        if (this.machine.state.kind === "updating") this.showCardOnce();
-      }, SHOW_CARD_DELAY_MS);
-    }
+    } else if (this.machine.state.kind === "failed") {
+      clearTimeout(this.timer);
+      clearTimeout(this.unansweredTimer);
+      this.options.hideMain();
+      this.showCardOnce();
+    } else if (this.machine.state.kind === "updating") this.scheduleCard();
+  }
+  private cancelPendingCard(): void {
+    clearTimeout(this.timer);
+  }
+  private scheduleCard(): void {
+    if (this.timer !== undefined || this.options.classification !== "updated") return;
+    this.timer = setTimeout(() => {
+      if (this.machine.state.kind === "updating") this.showCardOnce();
+    }, SHOW_CARD_DELAY_MS);
   }
   private showCardOnce(): void {
     if (this.completed || this.cardShown) return;

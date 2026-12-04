@@ -2,6 +2,7 @@ import type { LaunchState } from "@mcode/contracts/launch";
 import type { CSSProperties, Ref } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { FailureView, type FailureControls } from "./LaunchFailure";
 
 /** A launch state the card can show. "ready" has no content of its own: the card holds its last content and leaves. */
 export type LaunchCardState = Exclude<LaunchState, { kind: "ready" }>;
@@ -18,32 +19,19 @@ function fillFraction(done: number, total: number): number {
 
 interface LaunchCardProps {
   readonly state: LaunchCardState;
+  readonly controls: FailureControls;
   /** True once the desktop reports ready: the card fades out before its window closes. */
   readonly leaving?: boolean;
   /** The card's own element, so the surface can measure it for the window. */
   readonly ref?: Ref<HTMLElement>;
 }
 
-/**
- * Draws the launch state the desktop sends: the stage label, the count and the bar.
- */
-export function LaunchCard({ state, leaving = false, ref }: LaunchCardProps) {
+function ProgressView({ state }: { readonly state: Exclude<LaunchCardState, { kind: "failed" }> }) {
   const updating = state.kind === "updating";
   const done = updating ? state.done : 0;
   const total = updating ? state.total : 0;
   return (
-    <section
-      ref={ref}
-      aria-label="Mcode launch window"
-      className={cn(
-        "flex w-[48rem] max-w-full flex-col rounded-lg border border-border bg-panel p-5 text-ink shadow-dialog [-webkit-app-region:drag]",
-        "max-[520px]:w-full max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:shadow-none",
-        "transition-opacity duration-(--duration-fast) ease-(--ease-standard)",
-        leaving
-          ? "opacity-0"
-          : "animate-in fade-in fill-mode-backwards duration-(--duration-overlay) ease-(--ease-standard) motion-reduce:duration-(--duration-fast)",
-      )}
-    >
+    <>
       <h1 className="text-lg font-semibold">Mcode is updating your data</h1>
       <div className="mt-4 flex flex-col gap-2">
         <div
@@ -69,6 +57,31 @@ export function LaunchCard({ state, leaving = false, ref }: LaunchCardProps) {
           )}
         </p>
       </div>
+    </>
+  );
+}
+
+/**
+ * Draws the launch state the desktop sends: the stage label, the count and the bar while it starts or updates, and
+ * the failure card when it could not start.
+ */
+export function LaunchCard({ state, controls, leaving = false, ref }: LaunchCardProps) {
+  return (
+    <section
+      ref={ref}
+      aria-label="Mcode launch window"
+      role={state.kind === "failed" ? "alert" : undefined}
+      className={cn(
+        "flex w-[48rem] max-w-full flex-col rounded-lg border border-border bg-panel p-5 text-ink shadow-dialog [-webkit-app-region:drag]",
+        "max-[520px]:w-full max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:shadow-none",
+        "data-[scrolling]:max-h-screen",
+        "transition-opacity duration-(--duration-fast) ease-(--ease-standard)",
+        leaving
+          ? "opacity-0"
+          : "animate-in fade-in fill-mode-backwards duration-(--duration-overlay) ease-(--ease-standard) motion-reduce:duration-(--duration-fast)",
+      )}
+    >
+      {state.kind === "failed" ? <FailureView failure={state.failure} controls={controls} /> : <ProgressView state={state} />}
     </section>
   );
 }
