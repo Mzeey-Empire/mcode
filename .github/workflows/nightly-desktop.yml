@@ -41,6 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           last_tag=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName,isDraft,isPrerelease --jq '[.[] | select(.isDraft == false and .isPrerelease == true and (.tagName | test("^v.*-nightly\\.")))][0].tagName // ""')
+          echo "previous_tag=$last_tag" >> "$GITHUB_OUTPUT"
           if [ -z "$last_tag" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -88,11 +89,15 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot-token.outputs.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.check.outputs.previous_tag }}
         shell: bash
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$TAG" --draft --prerelease --title "Mcode Nightly ${{ steps.tag.outputs.version }}" --notes "Automated nightly build from ${{ github.sha }}." --target "${{ github.sha }}" --repo "${{ github.repository }}"
+          # The first nightly after a stable release has no published nightly before it, so it lists the changes since that stable release.
+          from="${PREVIOUS_TAG:-mcode-v$(jq -r '."."' .release-please-manifest.json)}"
+          bun apps/desktop/scripts/nightly-release-notes.mjs --repo "${{ github.repository }}" --from "$from" --to "${{ github.sha }}" --tag "$TAG" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" --draft --prerelease --title "Mcode Nightly ${{ steps.tag.outputs.version }}" --notes-file "$RUNNER_TEMP/release-notes.md" --target "${{ github.sha }}" --repo "${{ github.repository }}"
 
   package:
     needs: setup
