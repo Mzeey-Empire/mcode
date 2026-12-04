@@ -4,19 +4,24 @@
  *
  * It opens docs/prototypes/database-upgrade-screen/launch-window.html (?state=<s>&theme=<t>) and the web dev server's
  * /launch.html page (with a fake window.desktopBridge.launch that returns the matching LaunchState) in the
- * states running, saving, failed, failed-details, failed-copied and failed-disk (a retryable failure, which has Try again
- * and Copy details in Details), at 1280 and 480 wide, in light and dark. The state retry-running opens Details and
+ * states running, saving, failed (a failed update with no fix out), failed-details, failed-copied, failed-checking and
+ * failed-fix (the newer-version check under way, and a newer version found), refused (data from a newer Mcode, with
+ * Install latest version) and failed-disk (a retryable failure, which has Try again and Copy details in Details), at
+ * 1280 and 480 wide, in light and dark. The state retry-running opens Details and
  * presses Copy details and then Try again on that built card, checks the desktop got copyDetails and one retry, pushes
- * the desktop's next state (running) and compares the result with the prototype's running state. For each
+ * the desktop's next state (running) and compares the result with the prototype's running state. The states
+ * install-fix and install-latest press Install 0.14.1 or Install latest version, check the desktop got one installUpdate,
+ * push its installing state and compare it with the screens the prototype builds in ?state=play (the "fix" path after
+ * step 5, the "newer" path after step 2); the play window wraps its content in .pc and .rt, which the built card does
+ * not have, so the prototype's tree is read through them. For each
  * pair it reads the computed style of every visible element in the card, plus the page background, pairs the
  * elements by structure, and prints every difference. It then checks the motion tokens, the transitions of the bar,
  * the Details panel and the chevron, the card's fade durations and the Details open and close curve against
  * ?state=play, and writes stacked screenshots (prototype above built) to the output folder.
  *
- * Two differences are known and reported apart from the failures: the prototype's failed sentence has the clause
- * "No fix is out yet." that arrives with the update check (#2781); and a glyph the prototype draws with a CSS mask
- * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour.
- * A third is kept on purpose: the prototype never wraps the backup's file name, but a real one (a timestamp and an id)
+ * Two differences are known and reported apart from the failures: a glyph the prototype draws with a CSS mask
+ * on ::before is a real <svg> in the built card, so both are read as an "icon" of the same size and colour; and the
+ * prototype never wraps the backup's file name, but a real one (a timestamp and an id)
  * is wider than the 480 px window, so the built card moves it to a line of its own and lets it break there.
  * A fourth is kept on purpose: the prototype makes Copy details the primary button and the built card makes Quit
  * primary and keeps Copy details in the Details panel (#2779, #2781). In failed, failed-details and failed-copied only, the
@@ -46,28 +51,32 @@ const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../../", im
 const PROTOTYPE = NodePath.join(REPO_ROOT, "docs/prototypes/database-upgrade-screen/launch-window.html");
 
 const DATABASE_PATH = "C:\\Users\\alex\\.mcode\\mcode.db";
-const FAILED = {
-  kind: "failed",
-  failure: {
-    kind: "refused",
-    refusal: {
-      kind: "migration-failed",
-      databasePath: DATABASE_PATH,
-      sqliteMessage: "UNIQUE constraint failed: thread_pr_links.thread_id, thread_pr_links.pr_number",
-      backupPath: "C:\\Users\\alex\\.mcode\\mcode.db.bak-2026-12-03T10-41-07",
-    },
+const MIGRATION_FAILED = {
+  kind: "refused",
+  refusal: {
+    kind: "migration-failed",
+    databasePath: DATABASE_PATH,
+    sqliteMessage: "UNIQUE constraint failed: thread_pr_links.thread_id, thread_pr_links.pr_number",
+    backupPath: "C:\\Users\\alex\\.mcode\\mcode.db.bak-2026-12-03T10-41-07",
   },
 };
+const FIX_VERSION = "0.14.1";
+const failedWith = (failure, fix) => ({ kind: "failed", failure, fix });
+const FAILED = failedWith(MIGRATION_FAILED, { kind: "none" });
 const PROGRESS_READY = "[role=progressbar][aria-valuenow]";
 const FAILED_READY = "section[role=alert]";
 const RUNNING = { kind: "updating", stage: "applying", done: 12, total: 20 };
-const FAILED_DISK = {
-  kind: "failed",
-  failure: {
-    kind: "refused",
-    refusal: { kind: "disk-full", databasePath: DATABASE_PATH, detail: "SQLITE_FULL: database or disk is full" },
-  },
-};
+const FAILED_DISK = failedWith(
+  { kind: "refused", refusal: { kind: "disk-full", databasePath: DATABASE_PATH, detail: "SQLITE_FULL: database or disk is full" } },
+  null,
+);
+const FAILED_CHECKING = failedWith(MIGRATION_FAILED, { kind: "checking" });
+const FAILED_FIX = failedWith(MIGRATION_FAILED, { kind: "found", version: FIX_VERSION });
+const REFUSED = failedWith(
+  { kind: "refused", refusal: { kind: "database-newer", databasePath: DATABASE_PATH, raisedBy: "0118_drop_copilot_agent" } },
+  { kind: "latest" },
+);
+const SPINNER_READY = "section[role=alert] [role=status]";
 const STATES = {
   running: { launch: RUNNING, ready: PROGRESS_READY, press: [] },
   saving: { launch: { kind: "updating", stage: "saving", done: 0, total: 20 }, ready: PROGRESS_READY, press: [] },
@@ -76,6 +85,27 @@ const STATES = {
   // Copy details lives in the Details panel, so the card opens it, copies, and closes it again to match the prototype's closed card.
   "failed-copied": { launch: FAILED, ready: FAILED_READY, press: ["Details", "Copy details", "Details"] },
   "failed-disk": { launch: FAILED_DISK, ready: FAILED_READY, press: [] },
+  "failed-checking": { launch: FAILED_CHECKING, ready: SPINNER_READY, press: [] },
+  "failed-fix": { launch: FAILED_FIX, ready: FAILED_READY, press: [] },
+  refused: { launch: REFUSED, ready: FAILED_READY, press: [] },
+  "install-fix": {
+    launch: FAILED_FIX,
+    ready: FAILED_READY,
+    press: [`Install ${FIX_VERSION}`],
+    thenPush: failedWith(MIGRATION_FAILED, { kind: "installing", version: FIX_VERSION }),
+    thenReady: SPINNER_READY,
+    calls: ["installUpdate"],
+    prototype: { state: "play", path: "fix", step: 5 },
+  },
+  "install-latest": {
+    launch: REFUSED,
+    ready: FAILED_READY,
+    press: ["Install latest version"],
+    thenPush: failedWith(REFUSED.failure, { kind: "installing", version: null }),
+    thenReady: SPINNER_READY,
+    calls: ["installUpdate"],
+    prototype: { state: "play", path: "newer", step: 2 },
+  },
   // Everything the failed card could leave behind (open Details, Copied) is pressed in first, then Try again.
   "retry-running": {
     launch: FAILED_DISK,
@@ -84,10 +114,9 @@ const STATES = {
     thenPush: RUNNING,
     thenReady: PROGRESS_READY,
     calls: ["copyDetails", "retry"],
-    prototypeState: "running",
+    prototype: { state: "running" },
   },
 };
-const KNOWN_SENTENCE_CLAUSE = "No fix is out yet. ";
 const BACKUP_FILE_NAME = FAILED.failure.refusal.backupPath.split("\\").pop();
 const KNOWN_PRIMARY_STATES = new Set(["failed", "failed-details", "failed-copied"]);
 const KNOWN_PRIMARY_REASON =
@@ -113,8 +142,12 @@ const STYLE_PROPS = [
   "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
   "box-shadow", "opacity", "transform",
   "overflow-wrap", "user-select", "cursor", "min-width", "flex-grow", "flex-shrink", "grid-template-rows",
+  "mask-image",
 ];
 const FILL_SKIPPED_PROPS = new Set(["transform"]);
+/** A spinner turns, so its transform is whatever frame the screenshot caught; what must match is the animation that turns it. */
+const SPINNER_PROPS = ["animation-name", "animation-duration", "animation-timing-function", "animation-iteration-count"];
+const PLAY_WRAPPERS = ".pc, .rt";
 const RECT_TOLERANCE_PX = 0.5;
 
 const { values: options } = NodeUtil.parseArgs({
@@ -135,7 +168,7 @@ const { chromium } = scratchRequire("playwright");
 const prototypeUrl = (state, theme) => NodeURL.pathToFileURL(PROTOTYPE).href + "?state=" + state + "&theme=" + theme;
 const builtUrl = () => new URL("/launch.html", options.url).href;
 
-function readCard([rootSelector, props, fillSkipped]) {
+function readCard([rootSelector, props, fillSkipped, spinnerProps, wrappers]) {
   const hidden = (cs) => cs.display === "none" || cs.visibility === "hidden";
   const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(" ");
   const attributes = ["aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-expanded"];
@@ -166,6 +199,13 @@ function readCard([rootSelector, props, fillSkipped]) {
       children: [],
     };
     for (const prop of props) node.style[prop] = cs.getPropertyValue(prop);
+    if (el.classList.contains("spinner") || el.dataset.slot === "spinner") {
+      for (const prop of spinnerProps) node.style[prop] = cs.getPropertyValue(prop);
+      delete node.style.transform;
+      // A turning box's bounding rect grows and shrinks with the frame; its centre and its own size do not.
+      const [width, height] = [parseFloat(cs.width), parseFloat(cs.height)];
+      node.rect = { x: box.x + box.width / 2 - width / 2, y: box.y + box.height / 2 - height / 2, w: width, h: height };
+    }
     if (!parent) {
       node.style["background-color"] = "(compared as page background)";
       // The root is the page's own wrapper; its place in the page is compared by box, not by how the page lays it out.
@@ -190,7 +230,8 @@ function readCard([rootSelector, props, fillSkipped]) {
     if (masked) nodes.push(masked);
     for (const child of el.children) {
       if (hidden(getComputedStyle(child))) continue;
-      nodes.push(child instanceof SVGElement && child.tagName.toLowerCase() === "svg" ? svgGlyph(child) : walk(child, el));
+      if (wrappers && child.matches(wrappers)) nodes.push(...readChildren(child, inert));
+      else nodes.push(child instanceof SVGElement && child.tagName.toLowerCase() === "svg" ? svgGlyph(child) : walk(child, el));
     }
     return nodes;
   }
@@ -297,6 +338,7 @@ function installBridge({ launchState, themeName, animatesResize }) {
       copyDetails: () => { window.__calls.push("copyDetails"); return Promise.resolve(); },
       openDataFolder: () => { window.__calls.push("openDataFolder"); return Promise.resolve(); },
       retry: () => { window.__calls.push("retry"); return Promise.resolve(); },
+      installUpdate: () => { window.__calls.push("installUpdate"); return Promise.resolve(); },
     },
   };
 }
@@ -323,10 +365,16 @@ async function openBuilt(context, state, theme, { animatesResize = true } = {}) 
   return page;
 }
 
-async function openPrototype(context, state, theme) {
+async function openPrototype(context, { state, path, step }, theme) {
   const page = await context.newPage();
   await page.goto(prototypeUrl(state, theme));
-  await page.addStyleTag({ content: ".chrome { display: none !important; }" });
+  await page.addStyleTag({ content: ".chrome, .pbar { display: none !important; }" });
+  if (state === "play") {
+    await page.evaluate(([id, n]) => { window.craftPlay.start(id); window.craftPlay.jump(n); }, [path, step]);
+    // The play window is a polite live region the player rewrites; the card it stands for is role=alert, so it is read as one.
+    await page.evaluate(() => document.querySelector(".pwin").setAttribute("role", "alert"));
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
   await settled(page);
   return page;
 }
@@ -357,6 +405,18 @@ async function readFillTransition(page, selector) {
   }, selector);
 }
 
+async function readSpinnerMotion(page, selector) {
+  return page.evaluate((sel) => {
+    const spinner = document.querySelector(sel);
+    const cs = getComputedStyle(spinner);
+    // Read from the stylesheets, because the prototype's spinner sits in a screen that is not displayed, so nothing plays on it.
+    const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]);
+    const turning = rules.filter((rule) => rule instanceof CSSKeyframesRule && rule.name === cs.animationName);
+    const properties = [...new Set(turning.flatMap((rule) => [...rule.cssRules].flatMap((frame) => [...frame.style])))].sort();
+    return JSON.stringify({ name: cs.animationName, duration: cs.animationDuration, timing: cs.animationTimingFunction, iterations: cs.animationIterationCount, properties });
+  }, selector);
+}
+
 const toMs = (token) => (token.trim().endsWith("ms") ? parseFloat(token) : parseFloat(token) * 1000);
 
 async function motionChecks(browser) {
@@ -382,6 +442,12 @@ async function motionChecks(browser) {
     });
     expect(tag + " tokens", tokens.join(" | "), builtTokens.join(" | "));
     expect(tag + " bar fill transition", effectiveTransition(protoFill), effectiveTransition(await readFillTransition(built, "[role=progressbar] > div")));
+    const checkingPage = await openBuilt(context, "failed-checking", "light");
+    expect(
+      tag + " spinner animation",
+      await readSpinnerMotion(proto, '.win[data-s="failed-checking"] .spinner'),
+      await readSpinnerMotion(checkingPage, "[role=status]"),
+    );
     const failedPage = await openBuilt(context, "failed", "light");
     for (const [what, protoSelector, builtSelector] of FAILED_TRANSITIONS) {
       const protoTransition = await readFillTransition(proto, protoSelector);
@@ -491,12 +557,6 @@ async function oneStepResizeChecks(browser) {
   return problems;
 }
 
-function takeKnownSentenceDifference(node) {
-  const taken = node.text.includes(KNOWN_SENTENCE_CLAUSE) ? [node.text] : [];
-  node.text = node.text.replace(KNOWN_SENTENCE_CLAUSE, "");
-  return [...taken, ...node.children.flatMap(takeKnownSentenceDifference)];
-}
-
 const isCopyButton = (node) => node.tag === "button" && [node, ...node.children].some((part) => part.text === "Copy details" || part.text === "Copied");
 const roundedPx = (value) => Math.round(Number.parseFloat(value)) + "px";
 
@@ -552,16 +612,26 @@ async function callDifferences(built, expected) {
     : ["desktop calls: expected " + JSON.stringify(expected) + ", got " + JSON.stringify(calls)];
 }
 
+function cardReads(state) {
+  const play = STATES[state].prototype?.state === "play";
+  const common = [STYLE_PROPS, [...FILL_SKIPPED_PROPS], SPINNER_PROPS];
+  return {
+    path: play ? "win" : "desk",
+    proto: [play ? ".pwin" : "main.desk", ...common, play ? PLAY_WRAPPERS : null],
+    built: [play ? "section[role=alert]" : "#root > main", ...common, null],
+  };
+}
+
 async function compareStateCard(browser, state, viewport, theme) {
   const label = state + " " + viewport.width + "w " + theme;
   const context = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: 1 });
-  const proto = await openPrototype(context, STATES[state].prototypeState ?? state, theme);
+  const proto = await openPrototype(context, STATES[state].prototype ?? { state }, theme);
   const built = await openBuilt(context, state, theme);
   const protoShot = await proto.screenshot({ fullPage: true });
   const builtShot = await built.screenshot({ fullPage: true });
-  const protoCard = await proto.evaluate(readCard, ["body > main.desk", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
-  const builtCard = await built.evaluate(readCard, ["#root > main", STYLE_PROPS, [...FILL_SKIPPED_PROPS]]);
-  const known = takeKnownSentenceDifference(protoCard.tree);
+  const reads = cardReads(state);
+  const protoCard = await proto.evaluate(readCard, reads.proto);
+  const builtCard = await built.evaluate(readCard, reads.built);
   const wrapped = takeKnownFileNameWrap(protoCard.tree);
   const found = [];
   const primary = takeKnownPrimaryButton(state, protoCard.tree, builtCard.tree);
@@ -569,12 +639,11 @@ async function compareStateCard(browser, state, viewport, theme) {
   if (protoCard.background !== builtCard.background) {
     found.push("page background: prototype " + protoCard.background + ", built " + builtCard.background);
   }
-  differences(protoCard.tree, builtCard.tree, "desk", found);
+  differences(protoCard.tree, builtCard.tree, reads.path, found);
   found.push(...(await callDifferences(built, STATES[state].calls)));
   const heights = await built.evaluate(() => window.__heights ?? []);
   console.log((found.length ? "FAIL " : "ok   ") + label + " (" + countNodes(protoCard.tree) + " elements, window height reports " + JSON.stringify(heights) + ")");
   for (const line of found) console.log("       " + line);
-  for (const text of known) console.log("       known text difference (#2781's update check adds it): prototype " + JSON.stringify(text) + " has the clause " + JSON.stringify(KNOWN_SENTENCE_CLAUSE.trim()));
   if (primary.note) console.log("       " + primary.note);
   for (const text of wrapped) console.log("       known wrap difference (a real backup name is wider than the window): the prototype keeps " + JSON.stringify(text) + " on one line");
   const file = NodePath.join(outDir, state + "-" + viewport.width + "-" + theme + ".png");

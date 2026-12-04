@@ -101,7 +101,7 @@ describe("launch controller", () => {
     vi.advanceTimersByTime(3000);
     expect(calls).not.toContain("version");
     expect(calls).not.toContain("close");
-    expect(controller.getState()).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(controller.getState()).toEqual({ kind: "failed", fix: null, failure: { kind: "unexpected", message: "Server exited" } });
   });
   it.each(["no-work", "done"] as const)("can fail after database %s but before the server connects", (kind) => {
     vi.useFakeTimers();

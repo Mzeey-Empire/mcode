@@ -1,4 +1,4 @@
-import type { LaunchFailure } from "@mcode/contracts/launch";
+import type { LaunchFailure, LaunchFix, LaunchState } from "@mcode/contracts/launch";
 import type { StartupRefusal } from "@mcode/contracts/startup-failure";
 import { vi } from "vitest";
 import type { FailureControls } from "../LaunchFailure";
@@ -11,6 +11,7 @@ export function createControls(overrides: Partial<FailureControls> = {}) {
     copyDetails: vi.fn<FailureControls["copyDetails"]>(() => Promise.resolve()),
     openDataFolder: vi.fn<FailureControls["openDataFolder"]>(() => Promise.resolve()),
     retry: vi.fn<FailureControls["retry"]>(() => Promise.resolve()),
+    installUpdate: vi.fn<FailureControls["installUpdate"]>(() => Promise.resolve()),
     ...overrides,
   } satisfies FailureControls;
 }
@@ -32,3 +33,10 @@ export const REFUSALS = {
 } as const satisfies Record<StartupRefusal["kind"], StartupRefusal>;
 
 export const refused = (kind: StartupRefusal["kind"]): LaunchFailure => ({ kind: "refused", refusal: REFUSALS[kind] });
+
+/** The state the desktop sends for a failed launch, with the fix it offers (none by default). */
+export const failedState = (failure: LaunchFailure, fix: LaunchFix | null = null): Extract<LaunchState, { kind: "failed" }> => ({
+  kind: "failed",
+  failure,
+  fix,
+});

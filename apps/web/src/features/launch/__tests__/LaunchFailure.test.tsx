@@ -1,9 +1,9 @@
-import type { LaunchFailure } from "@mcode/contracts/launch";
+import type { LaunchFailure, LaunchFix } from "@mcode/contracts/launch";
 import type { StartupRefusal } from "@mcode/contracts/startup-failure";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchCard } from "../LaunchCard";
-import { BACKUP_PATH, createControls, refused, REFUSALS, SQLITE_MESSAGE } from "./launch-fixtures";
+import { BACKUP_PATH, createControls, failedState, refused, REFUSALS, SQLITE_MESSAGE } from "./launch-fixtures";
 
 const UNEXPECTED: LaunchFailure = { kind: "unexpected", message: "The server exited with code 1" };
 
@@ -32,8 +32,8 @@ async function elapse(ms: number): Promise<void> {
   });
 }
 
-function drawFailure(failure: LaunchFailure, controls = createControls()) {
-  render(<LaunchCard state={{ kind: "failed", failure }} controls={controls} />);
+function drawFailure(failure: LaunchFailure, controls = createControls(), fix: LaunchFix | null = null) {
+  render(<LaunchCard state={failedState(failure, fix)} controls={controls} />);
   return { controls };
 }
 
@@ -213,5 +213,103 @@ describe("Try again", () => {
 
     await elapse(2000);
     expect(screen.getByRole("button", { name: "Copy details" })).toBeInTheDocument();
+  });
+});
+
+/** The buttons drawn as primary, which is how the card shows what it leads with. */
+const PRIMARY_BUTTONS = () =>
+  screen
+    .getAllByRole("button")
+    .filter((button) => button.getAttribute("data-variant") === "ink")
+    .map((button) => button.textContent);
+
+const WHY_CHECKED = "Your data is unchanged. Looking for a newer version that fixes this…";
+
+type FixCase = readonly [label: string, cause: StartupRefusal["kind"], fix: LaunchFix, sentence: string, primary: string | null, spinner: string | null];
+
+const FIX_STATES: readonly FixCase[] = [
+  ["checking", "migration-failed", { kind: "checking" }, WHY_CHECKED, null, "Checking for a newer version"],
+  ["found", "migration-failed", { kind: "found", version: "0.14.1" }, "Your data is unchanged. Mcode 0.14.1 is out and may fix this.", "Install 0.14.1", null],
+  ["none", "migration-failed", { kind: "none" }, "Your data is unchanged. No fix is out yet. Copy the details and report the problem.", "Quit", null],
+  ["check-failed", "migration-failed", { kind: "check-failed" }, "Your data is unchanged. Mcode couldn’t check for a newer version. Copy the details and report the problem.", "Quit", null],
+  ["installing", "migration-failed", { kind: "installing", version: "0.14.1" }, "Your data is unchanged. Installing 0.14.1…", null, "Installing 0.14.1"],
+  ["install-failed", "migration-failed", { kind: "install-failed" }, "Your data is unchanged. Mcode couldn’t install the newer version. Copy the details and report the problem.", "Quit", null],
+  ["latest", "database-newer", { kind: "latest" }, "A newer version of Mcode updated this data. Install it to open your data here.", "Install latest version", null],
+  ["installing", "database-newer", { kind: "installing", version: null }, "Installing the latest version…", null, "Installing the latest version"],
+  ["install-failed", "database-newer", { kind: "install-failed" }, "Mcode couldn’t install the latest version. Install it yourself to open your data here.", "Quit", null],
+];
+
+describe("newer-version fix", () => {
+  it.each(FIX_STATES)("%s (%s): says the sentence, leads with the right button, names the spinner", (_fix, cause, fix, sentence, primary, spinner) => {
+    drawFailure(refused(cause), createControls(), fix);
+
+    expect(screen.getByText(sentence, { exact: false })).toBeInTheDocument();
+    expect(PRIMARY_BUTTONS()).toEqual(primary ? [primary] : []);
+    expect(screen.getAllByRole("button", { name: "Quit" })).toHaveLength(1);
+    if (spinner) expect(screen.getByRole("status", { name: spinner })).toBeInTheDocument();
+    else expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("installs the offered version once per press", async () => {
+    const { controls } = drawFailure(refused("migration-failed"), createControls(), { kind: "found", version: "0.14.1" });
+
+    await press("Install 0.14.1");
+
+    expect(controls.installUpdate).toHaveBeenCalledOnce();
+    expect(controls.retry).not.toHaveBeenCalled();
+  });
+
+  it("installs the latest version for data from a newer Mcode", async () => {
+    const { controls } = drawFailure(refused("database-newer"), createControls(), { kind: "latest" });
+
+    await press("Install latest version");
+
+    expect(controls.installUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Quit working while it checks and while it installs", async () => {
+    const { controls } = drawFailure(refused("migration-failed"), createControls(), { kind: "installing", version: "0.14.1" });
+
+    await press("Quit");
+
+    expect(controls.quit).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, LaunchFix]>([
+    ["is checking", { kind: "checking" }],
+    ["has a fix", { kind: "found", version: "0.14.1" }],
+    ["is installing", { kind: "installing", version: "0.14.1" }],
+  ])("keeps Copy details in Details while it %s", async (_when, fix) => {
+    const { controls } = drawFailure(refused("migration-failed"), createControls(), fix);
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+
+    await press("Details");
+    await press("Copy details");
+
+    expect(controls.copyDetails).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Open data folder" })).toBeInTheDocument();
+  });
+
+  it.each<[string, LaunchFix]>([
+    ["no fix is out", { kind: "none" }],
+    ["the check failed", { kind: "check-failed" }],
+    ["the install failed", { kind: "install-failed" }],
+  ])("keeps Quit as the primary button, with Copy details only in Details, when %s", async (_when, fix) => {
+    drawFailure(refused("migration-failed"), createControls(), fix);
+    expect(PRIMARY_BUTTONS()).toEqual(["Quit"]);
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+
+    await press("Details");
+
+    expect(screen.getAllByRole("button", { name: "Copy details" })).toHaveLength(1);
+    expect(PRIMARY_BUTTONS()).toEqual(["Quit"]);
+    expect(screen.getByRole("button", { name: "Open data folder" })).toBeInTheDocument();
+  });
+
+  it("offers no fix to a failure a newer version cannot fix", () => {
+    drawFailure(refused("database-unreadable"));
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(PRIMARY_BUTTONS()).toEqual(["Quit"]);
   });
 });

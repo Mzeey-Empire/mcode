@@ -24,6 +24,7 @@ export interface UpdaterClient {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   forceDevUpdateConfig: boolean;
+  setFeedURL?(options: { provider: "generic"; url: string }): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeAllListeners(): void;
   checkForUpdates(): Promise<unknown>;
@@ -109,11 +110,24 @@ export function createUpdaterLifecycle(
   let inFlightReleaseLineSwitch: Promise<UpdateStatus> | null = null;
   let generation = 0;
 
+  // electron-updater's channel setter turns allowDowngrade on, which would offer an older build
+  // as an update. Only a release-line switch that asks for a downgrade may allow one.
+  const applyReleaseLine = (releaseLine: ReleaseLine): void => {
+    const allowDowngrade = updater.allowDowngrade;
+    applyChannelConfig(updater, releaseLine);
+    updater.allowDowngrade = allowDowngrade;
+  };
+
   const applyUpdaterChannelFromSettings = (
     updaterSettings: UpdaterSettings,
   ): void => {
-    applyChannelConfig(updater, updaterSettings.releaseLine);
+    applyReleaseLine(updaterSettings.releaseLine);
   };
+
+  // A dev build shares electron-updater's download cache with the installed Mcode, and an
+  // installer it ran on quit would replace that installed app.
+  const installsOnQuit = (updaterSettings: UpdaterSettings): boolean =>
+    application.isPackaged && updaterSettings.autoInstallOnQuit;
 
   const focusMainWindow = (): void => {
     const win = windows.getFocusedWindow() ?? windows.getAllWindows()[0];
@@ -157,7 +171,7 @@ export function createUpdaterLifecycle(
         const updaterSettings = settings();
         applyUpdaterChannelFromSettings(updaterSettings);
         updater.autoDownload = updaterSettings.autoDownload;
-        updater.autoInstallOnAppQuit = updaterSettings.autoInstallOnQuit;
+        updater.autoInstallOnAppQuit = installsOnQuit(updaterSettings);
 
         status.publish({ state: "checking" });
         await updater.checkForUpdates();
@@ -180,7 +194,7 @@ export function createUpdaterLifecycle(
   ): Promise<UpdateStatus> => {
     const operationGeneration = generation;
     const runSwitch = async () => {
-      applyChannelConfig(updater, releaseLine);
+      applyReleaseLine(releaseLine);
       const previousAllowDowngrade = updater.allowDowngrade;
       if (options.allowDowngrade) updater.allowDowngrade = true;
       try {
@@ -230,13 +244,17 @@ export function createUpdaterLifecycle(
     status.initialize();
     installation.register();
 
-    if (!application.isPackaged) updater.forceDevUpdateConfig = true;
+    if (!application.isPackaged) {
+      updater.forceDevUpdateConfig = true;
+      const feedUrl = process.env.MCODE_DEV_UPDATE_FEED_URL;
+      if (feedUrl) updater.setFeedURL?.({ provider: "generic", url: feedUrl });
+    }
     updater.allowDowngrade = false;
 
     const updaterSettings = settings();
     applyUpdaterChannelFromSettings(updaterSettings);
     updater.autoDownload = updaterSettings.autoDownload;
-    updater.autoInstallOnAppQuit = updaterSettings.autoInstallOnQuit;
+    updater.autoInstallOnAppQuit = installsOnQuit(updaterSettings);
 
     updater.on("checking-for-update", () => {
       status.publish({ state: "checking" });

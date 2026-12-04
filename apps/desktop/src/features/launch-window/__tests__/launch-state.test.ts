@@ -15,7 +15,7 @@ describe("launch progress", () => {
   });
   it("keeps failure through late progress and ready, until another spawn", () => {
     const failed = reduceLaunch(start, { type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
-    expect(failed.state).toEqual({ kind: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(failed.state).toEqual({ kind: "failed", fix: null, failure: { kind: "unexpected", message: "Server exited" } });
     expect(reduceLaunch(failed, { type: "ready" })).toEqual(failed);
     for (const kind of ["no-work", "done"] as const) expect(reduceLaunch(failed, { type: "work", startupId: "a", work: { kind } })).toEqual(failed);
     expect(reduceLaunch(failed, { type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 1, total: 3 } })).toEqual(failed);
