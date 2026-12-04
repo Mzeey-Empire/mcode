@@ -22,6 +22,10 @@ const FAILURE_COPY = {
     title: "Mcode couldn’t update your data",
     sentence: "Another Mcode is using your data. Quit it, then try again.",
   },
+  "disk-full": {
+    title: "Mcode couldn’t update your data",
+    sentence: "Your disk is full. Free some space, then try again.",
+  },
   "database-unreadable": {
     title: "Mcode cannot read your data",
     sentence: `Your data is unchanged. ${REPORT_IT}`,

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { LaunchConnection } from "../launch-connection.js";
 import { LaunchController } from "../launch-controller.js";
+import { ServerStartupRefusedError } from "../../server-runtime/process/startup-failure.js";
 
 it.each(["same", "fresh", "updated"] as const)("retries %s failures repeatedly and completes the launch once", async (classification) => {
   const calls: string[] = [];
@@ -15,11 +16,13 @@ it.each(["same", "fresh", "updated"] as const)("retries %s failures repeatedly a
   const connection = new LaunchConnection({
     connect: () => new Promise<number>((resolve, reject) => { starts++; succeed = resolve; fail = reject; }),
     retryStart: () => controller.dispatch({ type: "spawned", startupId: String(starts) }),
-    failed: (error) => controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: String(error) } }),
+    failed: (error) => controller.dispatch({ type: "failed", failure: error instanceof ServerStartupRefusedError
+      ? { kind: "refused", refusal: error.refusal } : { kind: "unexpected", message: String(error) } }),
   });
   const connected = connection.connect().then(() => controller.dispatch({ type: "ready" }));
-  fail(new Error("first"));
-  await vi.waitFor(() => expect(controller.getState().kind).toBe("failed"));
+  const refusal = { kind: "disk-full", databasePath: "/data/db", detail: "SQLITE_FULL: database or disk is full" } as const;
+  fail(new ServerStartupRefusedError(refusal));
+  await vi.waitFor(() => expect(controller.getState()).toEqual({ kind: "failed", failure: { kind: "refused", refusal } }));
   connection.retry(); connection.retry();
   await vi.waitFor(() => expect(starts).toBe(2));
   expect(controller.getState()).toEqual({ kind: "starting" });

@@ -21,7 +21,8 @@ it("retries only a retryable failure", () => {
   expect(retry).not.toHaveBeenCalled();
   state = { kind: "failed", failure: { kind: "unexpected", message: "exited" } }; press();
   state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "database-busy", databasePath: "/data/db" } } }; press();
-  expect(retry).toHaveBeenCalledTimes(2);
+  state = { kind: "failed", failure: { kind: "refused", refusal: { kind: "disk-full", databasePath: "/data/db", detail: "SQLITE_FULL: database or disk is full" } } }; press();
+  expect(retry).toHaveBeenCalledTimes(3);
 });
 it("rejects other senders on every launch channel and validates card height", async () => {
   const handlers = new Map<string, (event: { sender: unknown }, value?: unknown) => unknown>();

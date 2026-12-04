@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describeRefusal, STARTUP_FAILURE_FILE_MAX_BYTES, STARTUP_FAILURE_FILE_NAME, StartupFailureFileSchema, type StartupRefusal } from "@mcode/contracts/startup-failure";
+import { getDatabasePath } from "@mcode/shared/paths";
 
 /** The server started, found it must not open the user's data, and said why. */
 export class ServerStartupRefusedError extends Error {
@@ -9,6 +10,16 @@ export class ServerStartupRefusedError extends Error {
   constructor(readonly refusal: StartupRefusal) {
     super(describeRefusal(refusal));
   }
+}
+
+/** The disk-full refusal for a start that failed on a full disk before the server could record it. */
+export function diskFullRefusalError(detail: string): ServerStartupRefusedError {
+  return new ServerStartupRefusedError({ kind: "disk-full", databasePath: getDatabasePath(), detail });
+}
+
+/** True for a filesystem error raised because the disk is full. */
+export function isDiskFullError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && "code" in error && error.code === "ENOSPC";
 }
 
 /** The file is read only when its size is within the limit, so a huge file never reaches memory. */

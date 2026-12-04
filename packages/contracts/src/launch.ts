@@ -66,18 +66,21 @@ export interface LaunchFailureFacts {
   readonly backupPath: string | null;
 }
 
-/** The facts of a failure. A failed migration shows SQLite's own message; every other refusal shows its explanation. */
+/**
+ * The facts of a failure. A failed migration shows SQLite's own message and a full disk shows what ran out, because
+ * the card's sentence already explains them; every other refusal shows its explanation.
+ */
 export function launchFailureFacts(failure: LaunchFailure): LaunchFailureFacts {
   if (failure.kind === "unexpected") return { error: failure.message, backupPath: null };
   const { refusal } = failure;
-  return refusal.kind === "migration-failed"
-    ? { error: refusal.sqliteMessage, backupPath: refusal.backupPath }
-    : { error: describeRefusal(refusal), backupPath: null };
+  if (refusal.kind === "migration-failed") return { error: refusal.sqliteMessage, backupPath: refusal.backupPath };
+  if (refusal.kind === "disk-full") return { error: refusal.detail, backupPath: null };
+  return { error: describeRefusal(refusal), backupPath: null };
 }
 
-const RETRYABLE_REFUSALS: ReadonlySet<StartupRefusal["kind"]> = new Set(["database-busy"]);
+const RETRYABLE_REFUSALS: ReadonlySet<StartupRefusal["kind"]> = new Set(["database-busy", "disk-full"]);
 
-/** Whether starting again can help: the cause may clear up on its own, as when another Mcode holds the data. */
+/** Whether starting again can help: the cause may clear up on its own, as when another Mcode holds the data, or the user can clear it, as by freeing disk space. */
 export function launchFailureRetryable(failure: LaunchFailure): boolean {
   return failure.kind === "unexpected" || RETRYABLE_REFUSALS.has(failure.refusal.kind);
 }

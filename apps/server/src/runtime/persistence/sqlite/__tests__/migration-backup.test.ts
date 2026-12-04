@@ -61,7 +61,8 @@ describe("migration-backup", () => {
         availableBytes: size * 5n - 1n,
         retainedGenerations: 5,
       }),
-    ).toThrow(new RegExp(`requires ${size * 5n} bytes.*${size * 5n - 1n} bytes available`));
+    ).toThrow(expect.objectContaining({ refusal: expect.objectContaining({ kind: "disk-full", databasePath: dbPath,
+      detail: expect.stringMatching(/Saving a copy of your data needs .* free, and the disk has /) }) }));
 
     expect(NodeFS.readdirSync(dir)).toEqual(["mcode.db"]);
   });

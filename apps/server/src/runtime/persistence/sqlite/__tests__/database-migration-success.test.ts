@@ -149,7 +149,7 @@ describe("successful database migration recovery", () => {
     const before = NodeFS.readFileSync(databasePath);
 
     expect(() => openDatabase({ dbPath: databasePath, migrationBackupSpace: { availableBytes: 0n, retainedGenerations: 5 } }))
-      .toThrow(expect.objectContaining({ name: "Error", message: expect.stringMatching(/requires \d+ bytes/) }));
+      .toThrow(expect.objectContaining({ refusal: expect.objectContaining({ kind: "disk-full", databasePath }) }));
     expect(NodeFS.readFileSync(databasePath).equals(before)).toBe(true);
   });
 

@@ -11,6 +11,7 @@ const COPY_BY_CAUSE: readonly (readonly [StartupRefusal["kind"] | "unexpected", 
   ["migration-failed", "Mcode couldn’t update your data", "Your data is unchanged. Copy the details and report the problem."],
   ["database-newer", "Mcode cannot open this data", "A newer version of Mcode updated this data. Install it to open your data here."],
   ["database-busy", "Mcode couldn’t update your data", "Another Mcode is using your data. Quit it, then try again."],
+  ["disk-full", "Mcode couldn’t update your data", "Your disk is full. Free some space, then try again."],
   ["database-unreadable", "Mcode cannot read your data", "Your data is unchanged. Copy the details and report the problem."],
   ["database-unknown-history", "Mcode cannot open this data", "Mcode cannot tell which version made this data, so it left it unchanged. Copy the details and report the problem."],
   ["migration-mismatch", "Mcode cannot open this data", "A different build of Mcode updated this data, so it was left unchanged. Copy the details and report the problem."],
@@ -81,6 +82,14 @@ describe("failure card", () => {
 
     expect(screen.queryByText("Backup")).not.toBeInTheDocument();
     expect(screen.getByText(/Another Mcode process is updating this database/)).toBeInTheDocument();
+  });
+
+  it("shows what ran out on a full disk as the error", async () => {
+    drawFailure(refused("disk-full"));
+
+    await press("Details");
+
+    expect(screen.getByText("SQLITE_FULL: database or disk is full")).toBeInTheDocument();
   });
 
   it("shows the message of an unexpected failure as the error", async () => {
@@ -173,6 +182,7 @@ describe("Try again", () => {
   it.each([
     ["an unexpected failure", UNEXPECTED],
     ["a busy database", refused("database-busy")],
+    ["a full disk", refused("disk-full")],
   ])("is offered for %s", (_cause, failure) => {
     drawFailure(failure);
 
@@ -180,7 +190,7 @@ describe("Try again", () => {
   });
 
   it.each(
-    (Object.keys(REFUSALS) as StartupRefusal["kind"][]).filter((kind) => kind !== "database-busy"),
+    (Object.keys(REFUSALS) as StartupRefusal["kind"][]).filter((kind) => kind !== "database-busy" && kind !== "disk-full"),
   )("is not offered for %s, which keeps Quit as the primary button", (kind) => {
     drawFailure(refused(kind));
 

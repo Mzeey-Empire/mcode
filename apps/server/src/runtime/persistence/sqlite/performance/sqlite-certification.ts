@@ -198,11 +198,7 @@ function runInsufficientDiskScenario(
         },
       }).close(true);
     } catch (error) {
-      if (
-        !(error instanceof Error)
-        || !error.message.includes("Database migration requires")
-        || !error.message.includes("with 0 bytes available")
-      ) {
+      if (!(error instanceof DatabaseStartupRefusal) || error.refusal.kind !== "disk-full") {
         throw error;
       }
       rejected = true;

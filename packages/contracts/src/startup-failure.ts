@@ -7,6 +7,9 @@ export const STARTUP_FAILURE_FILE_NAME = "startup-failure.json";
 /** Process exit code the server uses when startup failed and `startup-failure.json` explains it (EX_CONFIG). */
 export const STARTUP_FAILURE_EXIT_CODE = 78;
 
+/** Server exit code for a full-disk refusal, so the desktop can show the disk-full card even when the full disk prevented writing startup-failure.json. */
+export const STARTUP_DISK_FULL_EXIT_CODE = 79;
+
 /** Largest `startup-failure.json` the desktop reads. The file is written by a process it does not fully trust. */
 export const STARTUP_FAILURE_FILE_MAX_BYTES = 64 * 1024;
 
@@ -28,6 +31,8 @@ export const StartupRefusalSchema = lazySchema(() =>
     z.object({ kind: z.literal("database-unknown-history"), databasePath: z.string(), detail: z.string() }),
     z.object({ kind: z.literal("migration-mismatch"), databasePath: z.string(), tag: z.string() }),
     z.object({ kind: z.literal("ledger-damaged"), databasePath: z.string(), tags: z.array(z.string()) }),
+    /** Too little free disk space to save the copy of the data or to apply the update; the data is as it was. */
+    z.object({ kind: z.literal("disk-full"), databasePath: z.string(), detail: z.string() }),
     z.object({
       kind: z.literal("migration-failed"),
       databasePath: z.string(),
@@ -71,6 +76,8 @@ export function describeRefusal(refusal: StartupRefusal): string {
       return `Migration ${refusal.tag} was recorded in this database from different SQL than this version of Mcode ships (${refusal.databasePath}). The file was left untouched. Install the version that created it, or restore a backup.`;
     case "ledger-damaged":
       return `The update history of this database is damaged (${refusal.databasePath}). Mcode cannot tell whether ${refusal.tags.join(", ")} already ran, so it left the file untouched. Restore a backup, or contact support with this message.`;
+    case "disk-full":
+      return `There is not enough free disk space to update this database (${refusal.databasePath}), so it was left as it was. ${refusal.detail}`;
     case "migration-failed":
       return `Updating the database failed (${refusal.databasePath}): ${refusal.sqliteMessage}. ${describeBackup(refusal)}`;
   }
