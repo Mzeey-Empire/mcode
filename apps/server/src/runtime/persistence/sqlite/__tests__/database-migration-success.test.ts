@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { openDatabase, type DatabaseLaunchObservations } from "../database.js";
+import type { StartupWork } from "@mcode/contracts/launch";
 
 const MIGRATIONS_THROUGH_0041 = "0041_index_completed_thread_cleanup";
 const SUBAGENT_IDENTITY_MIGRATION = "0042_supreme_terrax";
@@ -104,6 +105,52 @@ describe("successful database migration recovery", () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-migration-success-"));
     databasePath = NodePath.join(directory, "mcode.db");
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = NodePath.join(process.cwd(), "drizzle");
+  });
+
+  it("reports each pending migration, saving only an existing database, and no work on reopening", () => {
+    const current = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR ?? "";
+    const journal = readJournal(current);
+    const previous = NodePath.join(directory, "previous");
+    const previousEntry = journal.entries.at(-2);
+    if (!previousEntry) throw new Error("Expected at least two migration entries");
+    copyMigrationsThrough(current, previous, previousEntry.tag);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    const fresh: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => fresh.push(work) }).close(true);
+    const total = journal.entries.length - 1;
+    expect(fresh).toEqual([
+      { kind: "working", stage: "applying", done: 0, total },
+      ...Array.from({ length: total }, (_, index) => ({ kind: "working", stage: "applying", done: index + 1, total })),
+      { kind: "working", stage: "checking", done: total, total }, { kind: "done" },
+    ]);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const upgrade: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => upgrade.push(work) }).close(true);
+    expect(upgrade).toEqual([
+      { kind: "working", stage: "saving", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 1, total: 1 },
+      { kind: "working", stage: "checking", done: 1, total: 1 }, { kind: "done" },
+    ]);
+    const unchanged: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => unchanged.push(work) }).close(true);
+    expect(unchanged).toEqual([{ kind: "no-work" }]);
+  });
+
+  it("reports a backup that cannot fit as itself and leaves the ledger as it was", () => {
+    const current = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR ?? "";
+    const previousEntry = readJournal(current).entries.at(-2);
+    if (!previousEntry) throw new Error("Expected at least two migration entries");
+    const previous = NodePath.join(directory, "previous");
+    copyMigrationsThrough(current, previous, previousEntry.tag);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    openDatabase({ dbPath: databasePath }).close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const before = NodeFS.readFileSync(databasePath);
+
+    expect(() => openDatabase({ dbPath: databasePath, migrationBackupSpace: { availableBytes: 0n, retainedGenerations: 5 } }))
+      .toThrow(expect.objectContaining({ name: "Error", message: expect.stringMatching(/requires \d+ bytes/) }));
+    expect(NodeFS.readFileSync(databasePath).equals(before)).toBe(true);
   });
 
   it("keeps old startup failures seen when upgrading through 0110", () => {

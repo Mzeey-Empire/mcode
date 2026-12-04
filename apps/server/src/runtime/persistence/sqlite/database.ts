@@ -3,6 +3,8 @@
  */
 
 import { Database } from "bun:sqlite";
+import { sleepSync } from "bun";
+import type { StartupWork } from "@mcode/contracts/launch";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { getMcodeDir, logger } from "@mcode/shared";
@@ -138,6 +140,7 @@ export type DatabaseLaunchObservations = { migrated: boolean; marks: LaunchMark[
 
 /** Options for a file-backed application database connection. */
 export interface OpenDatabaseOptions {
+  onWork?: (work: StartupWork) => void;
   dbPath?: string;
   /** Filled while opening, then returned to the worker host. */
   launchTelemetry?: DatabaseLaunchObservations;
@@ -153,28 +156,42 @@ export interface OpenDatabaseOptions {
 
 type ExecutablePlan = Exclude<MigrationPlan, { kind: "refuse" }>;
 
+function pendingMigrations(db: Database, migrationsDir: string) {
+  db.exec('CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)');
+  const last = db.prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1')
+    .get() as { created_at: number } | null;
+  const watermark = last ? Number(last.created_at) : 0;
+  return readMigrationFiles({ migrationsFolder: migrationsFolderForDrizzle(migrationsDir) })
+    .filter((migration) => watermark < migration.folderMillis);
+}
+
+function migrationsPendingBeforeRepair(inspection: PresentInspection, plan: ExecutablePlan, catalogue: MigrationCatalogue): number {
+  const baselineWhen = plan.kind === "migrate" && plan.baseline ? catalogue.entries[0]?.when ?? 0 : 0;
+  const watermark = inspection.receipts.reduce((latest, receipt) => Math.max(latest, receipt.createdAt ?? 0), baselineWhen);
+  return catalogue.entries.filter((entry) => watermark < entry.when).length;
+}
+
 /**
  * Applies the migrations newer than the ledger's watermark exactly as Drizzle's own migrator does
  * (same table, same watermark rule, same statements), but without the migrator's private
  * BEGIN/COMMIT. That lets the caller put the repair, the migrations and the final checks in one
  * transaction, which the migrator cannot join.
  */
-function applyPendingMigrations(db: Database, migrationsDir: string): void {
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS \"__drizzle_migrations\" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)",
-  );
-  const last = db.prepare("SELECT created_at FROM \"__drizzle_migrations\" ORDER BY created_at DESC LIMIT 1")
-    .get() as { created_at: number } | null;
+function applyPendingMigrations(db: Database, migrations: ReturnType<typeof pendingMigrations>, onWork?: (work: StartupWork) => void): void {
   const record = db.prepare("INSERT INTO \"__drizzle_migrations\" (\"hash\", \"created_at\") VALUES (?, ?)");
-  for (const migration of readMigrationFiles({ migrationsFolder: migrationsFolderForDrizzle(migrationsDir) })) {
-    if (last && Number(last.created_at) >= migration.folderMillis) continue;
+  let done = 0;
+  onWork?.({ kind: "working", stage: "applying", done, total: migrations.length });
+  for (const migration of migrations) {
     for (const statement of migration.sql) db.prepare(statement).run();
     record.run(migration.hash, migration.folderMillis);
+    const delay = Number(process.env.MCODE_DEV_MIGRATION_DELAY_MS);
+    if (Number.isFinite(delay) && delay > 0) sleepSync(delay);
+    onWork?.({ kind: "working", stage: "applying", done: ++done, total: migrations.length });
   }
 }
 
 /** The steps of a plan. The caller supplies the transaction: nothing restores the file, so a failure at any step must leave the ledger as it was. */
-function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations): void {
+function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations, onWork?: (work: StartupWork) => void): void {
   const dir = catalogue.directory;
   if (plan.kind === "migrate") {
     if (plan.baseline) bootstrapDrizzle(db, dir);
@@ -182,7 +199,9 @@ function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: Migration
       applyRepair(db, plan.repair, catalogue, databasePath);
       assertLedgerMigratable(db, catalogue, databasePath);
     }
-    applyPendingMigrations(db, dir);
+    const pending = pendingMigrations(db, dir);
+    applyPendingMigrations(db, pending, onWork);
+    onWork?.({ kind: "working", stage: "checking", done: pending.length, total: pending.length });
     telemetry?.marks.push({ name: "migrations applied", at: Date.now() });
   }
   applySchemaPatches(db, dir);
@@ -220,6 +239,20 @@ function hasApplicationTables(inspection: PresentInspection): boolean {
   return inspection.schema.tables.size > 0;
 }
 
+function backUpBeforeMigrating(
+  inspection: PresentInspection,
+  plan: ExecutablePlan,
+  catalogue: MigrationCatalogue,
+  databasePath: string,
+  opts: OpenDatabaseOptions | undefined,
+): string | null {
+  if (plan.kind !== "migrate" || !hasApplicationTables(inspection)) return null;
+  opts?.onWork?.({ kind: "working", stage: "saving", done: 0, total: migrationsPendingBeforeRepair(inspection, plan, catalogue) });
+  const backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
+  opts?.launchTelemetry?.marks.push({ name: "migration backup created", at: Date.now() });
+  return backupPath;
+}
+
 /**
  * Runs inside the write transaction. SQLite's own write lock is the only cross-process lock: the
  * inspection is repeated here because the earlier read-only one may be stale by the time the lock
@@ -242,13 +275,11 @@ function applyUnderWriteLock(
   const plan = planFor(inspection, catalogue, databasePath);
   const telemetry = opts?.launchTelemetry;
   telemetry?.marks.push({ name: "migration plan read", at: Date.now() });
-  if (plan.kind === "migrate" && hasApplicationTables(inspection)) {
-    progress.backupPath = createMigrationBackup(databasePath, opts?.migrationBackupSpace);
-    telemetry?.marks.push({ name: "migration backup created", at: Date.now() });
-  }
+  progress.backupPath = backUpBeforeMigrating(inspection, plan, catalogue, databasePath, opts);
   progress.migrating = plan.kind === "migrate";
   if (telemetry) telemetry.migrated = progress.migrating;
-  applyPlanSteps(db, plan, catalogue, databasePath, telemetry);
+  if (!progress.migrating) opts?.onWork?.({ kind: "no-work" });
+  applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork);
 }
 
 /** Only a failure of the migration itself is `migration-failed`: the file is as it was, and the backup is the way back. */
@@ -284,6 +315,7 @@ function migrateUnderWriteLock(
   db.run(`PRAGMA busy_timeout = ${opts?.writeLockWaitMs ?? WRITE_LOCK_WAIT_MS}`);
   try {
     db.transaction(() => applyUnderWriteLock(db, catalogue, databasePath, opts, progress)).immediate();
+    if (progress.migrating) opts?.onWork?.({ kind: "done" });
   } catch (error) {
     throw writeTransactionFailure(error, progress, databasePath);
   }

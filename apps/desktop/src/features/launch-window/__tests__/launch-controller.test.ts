@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LaunchController } from "../launch-controller.js";
+
+afterEach(() => vi.useRealTimers());
+describe("launch controller", () => {
+  function setup(classification: "updated" | "same" | "fresh" = "updated") {
+    const calls: string[] = [];
+    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
+    controller.dispatch({ type: "spawned", startupId: "a" });
+    return { controller, calls };
+  }
+  it("never flashes a card for a quick update and writes only when ready", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 1 } });
+    vi.advanceTimersByTime(399);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(1000);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
+  it("loads main hidden before work and reveals it only on completion", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "saving", done: 0, total: 2 } });
+    vi.advanceTimersByTime(400);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done" } });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
+  it("shows the card when the server has not answered after 2 s, and only once", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    vi.advanceTimersByTime(1999);
+    expect(calls).toEqual(["hidden main"]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 3 } });
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual(["hidden main", "card"]);
+  });
+  it("does not show a second card when work already showed one", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "applying", done: 0, total: 3 } });
+    vi.advanceTimersByTime(3000);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
+  it.each(["same", "fresh"] as const)("opens %s immediately without recording success", (classification) => {
+    const { calls, controller } = setup(classification);
+    expect(calls).toEqual(["visible main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["visible main", "version", "close"]);
+  });
+});

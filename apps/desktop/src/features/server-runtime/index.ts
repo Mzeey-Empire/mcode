@@ -1,4 +1,5 @@
 import { logger as fileLogger } from "@mcode/shared";
+import { reduceLaunch, type LaunchEvent, type LaunchMachine } from "../launch-window/launch-state.js";
 import * as NodeHTTP from "node:http";
 import { installServerAuthCookie } from "./connection/auth-cookie.js";
 import { registerServerConnectionHandlers } from "./connection/handlers.js";
@@ -38,6 +39,7 @@ interface ServerRuntimeWindow extends ServerRuntimeRecoveryWindow {
 }
 
 interface ServerRuntimeManager {
+  onStartupEvent?: ((event: LaunchEvent) => void) | null;
   port: number;
   authToken: string;
   ipcPath: string;
@@ -115,6 +117,20 @@ interface ServerRuntimeDependencies {
 
 /** Owns server process, connection, recovery, power, and window-transport behavior. */
 export class ServerRuntime {
+  private launchMachine: LaunchMachine = { startupId: null, state: { kind: "starting" } };
+  private readonly startupObservers = new Set<(event: LaunchEvent) => void>();
+
+  /** Subscribe with a snapshot so work begun before Electron readiness is not lost. */
+  observeStartup(observer: (event: LaunchEvent) => void): () => void {
+    this.startupObservers.add(observer);
+    const { startupId, state } = this.launchMachine;
+    if (startupId) {
+      observer({ type: "spawned", startupId });
+      if (state.kind === "updating") observer({ type: "work", startupId, work: { ...state, kind: "working" } });
+      if (state.kind === "ready") observer({ type: "ready" });
+    }
+    return () => this.startupObservers.delete(observer);
+  }
   private readonly serverManager: ServerRuntimeManager;
   private readonly serverNotifications: ServerNotifications;
   private readonly serverCrashRecovery: ServerCrashRecovery;
@@ -135,6 +151,10 @@ export class ServerRuntime {
   constructor(dependencies: ServerRuntimeDependencies) {
     this.dependencies = dependencies;
     this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch);
+    this.serverManager.onStartupEvent = (event) => {
+      this.launchMachine = reduceLaunch(this.launchMachine, event);
+      for (const observer of this.startupObservers) observer(event);
+    };
     this.relayStarter = dependencies.relayStarter ?? startIpcRelay;
     const capabilityPath = dependencies.reliabilityHarnessCapabilityPath;
     const capability = capabilityPath ? readReliabilityHarnessCapability(capabilityPath) : null;

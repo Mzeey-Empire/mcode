@@ -123,6 +123,7 @@ function createServerEnvironment(paths: ServerPaths, port: number, platform: Nod
     MCODE_LAUNCH_ID: launchId,
   };
   if (app.isPackaged) {
+    delete env.MCODE_DEV_MIGRATION_DELAY_MS;
     env.MCODE_PACKAGED_RESOURCES_ROOT = process.resourcesPath;
     env.MCODE_DRIZZLE_MIGRATIONS_DIR = NodePath.join(paths.cwd, "drizzle");
     env.NODE_PATH = [
