@@ -99,6 +99,7 @@ function resetReviewThreadPagination(
 }
 
 function beginReviewThreadPagination(
+  identityKey: string,
   run: ReviewThreadPaginationRun,
   comments: PullRequestCodeComments,
   stalled: boolean,
@@ -111,7 +112,7 @@ function beginReviewThreadPagination(
   run.pendingAppend = null;
   run.successfulAppendCursors.clear();
   if (stalled) setStalled(false);
-  void usePullRequestDetailStore.getState().loadComments({ transport });
+  void usePullRequestDetailStore.getState().loadComments(identityKey, { transport });
   return true;
 }
 
@@ -143,6 +144,7 @@ function reconcileReviewThreadPagination(
 }
 
 function loadNextReviewThreadPage(
+  identityKey: string,
   run: ReviewThreadPaginationRun,
   comments: PullRequestCodeComments,
   stalled: boolean,
@@ -165,7 +167,7 @@ function loadNextReviewThreadPage(
   run.pendingAppend = { cursor: comments.nextCursor, generation };
   void usePullRequestDetailStore
     .getState()
-    .loadComments({ append: true, transport });
+    .loadComments(identityKey, { append: true, transport });
 }
 
 function useReviewThreadPagination(
@@ -189,13 +191,13 @@ function useReviewThreadPagination(
   useEffect(() => {
     const run = runRef.current;
     if (
-      beginReviewThreadPagination(run, comments, stalled, setStalled, transport)
+      beginReviewThreadPagination(identityKey, run, comments, stalled, setStalled, transport)
     ) {
       return;
     }
     reconcileReviewThreadPagination(run, comments, stalled, setStalled);
-    loadNextReviewThreadPage(run, comments, stalled, setStalled, transport);
-  }, [comments, stalled, transport]);
+    loadNextReviewThreadPage(identityKey, run, comments, stalled, setStalled, transport);
+  }, [comments, identityKey, stalled, transport]);
 
   return stalled;
 }

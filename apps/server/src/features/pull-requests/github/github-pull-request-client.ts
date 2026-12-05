@@ -1022,6 +1022,7 @@ export function buildGithubPullRequestQuery(
     headRepository { name owner { login } }
     baseRefName
     baseRefOid
+    baseRepository { defaultBranchRef { name } }
     comments { totalCount }
     commits(last: 1) {
       nodes { commit { statusCheckRollup { state } } }

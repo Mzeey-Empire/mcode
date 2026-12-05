@@ -54,6 +54,7 @@ function summary(number = 1) {
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships: ["authored" as const],
     checks: { state: "passing" as const },
     commentCount: 2,

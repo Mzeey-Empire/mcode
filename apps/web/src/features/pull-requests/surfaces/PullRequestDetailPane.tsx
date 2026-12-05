@@ -23,6 +23,7 @@ import {
   selectPullRequestTimelineResources,
 } from "@/features/pull-requests/state/pull-request-detail-selectors";
 import {
+  isPullRequestKeyShown,
   usePullRequestDetailStore,
   type PullRequestDetailLaneState,
 } from "@/features/pull-requests/state/pullRequestDetailStore";
@@ -161,12 +162,12 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
               if (checksLane.error) {
                 void usePullRequestDetailStore
                   .getState()
-                  .loadChecks({ transport });
+                  .loadChecks(identityKey, { transport });
               }
               if (commentsLane.error) {
                 void usePullRequestDetailStore
                   .getState()
-                  .loadComments({ transport });
+                  .loadComments(identityKey, { transport });
               }
             }}
           >
@@ -196,7 +197,9 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
           const current =
             usePullRequestDetailStore.getState().entries[identityKey];
           if (current?.lanes.checks.fetchedAt === null) {
-            void usePullRequestDetailStore.getState().loadChecks({ transport });
+            void usePullRequestDetailStore
+              .getState()
+              .loadChecks(identityKey, { transport });
           }
         }}
         onCommentsFirstOpen={() => {
@@ -205,18 +208,18 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
           if (current?.lanes.comments.fetchedAt === null) {
             void usePullRequestDetailStore
               .getState()
-              .loadComments({ transport });
+              .loadComments(identityKey, { transport });
           }
         }}
         onLoadMoreChecks={() =>
           void usePullRequestDetailStore
             .getState()
-            .loadChecks({ append: true, transport })
+            .loadChecks(identityKey, { append: true, transport })
         }
         onLoadMoreComments={() =>
           void usePullRequestDetailStore
             .getState()
-            .loadComments({ append: true, transport })
+            .loadComments(identityKey, { append: true, transport })
         }
       />
     </ScrollArea>
@@ -272,11 +275,11 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
               if (current?.lanes.timelineInitial.fetchedAt === null) {
                 void usePullRequestDetailStore
                   .getState()
-                  .loadTimeline(transport);
+                  .loadTimeline(identityKey, transport);
               } else {
                 void usePullRequestDetailStore
                   .getState()
-                  .catchUpTimeline(transport);
+                  .catchUpTimeline(identityKey, transport);
               }
             }}
           >
@@ -295,10 +298,14 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
         loadingOlder={laneBusy(olderLane)}
         loadingNewer={laneBusy(newerLane)}
         onLoadOlder={() =>
-          usePullRequestDetailStore.getState().loadOlderTimeline(transport)
+          usePullRequestDetailStore
+            .getState()
+            .loadOlderTimeline(identityKey, transport)
         }
         onLoadNewer={() =>
-          void usePullRequestDetailStore.getState().catchUpTimeline(transport)
+          void usePullRequestDetailStore
+            .getState()
+            .catchUpTimeline(identityKey, transport)
         }
       />
       <PullRequestIssueCommentComposer
@@ -356,7 +363,7 @@ function refreshSucceeded(
   previousGeneration: number,
 ): boolean {
   const lane = state.entries[identityKey]?.lanes.detail;
-  if (state.activeKey !== identityKey || !lane) return false;
+  if (!isPullRequestKeyShown(state.surfaces, identityKey) || !lane) return false;
   if (lane.generation <= previousGeneration || lane.operationId !== null)
     return false;
   if (lane.status !== "ready" || lane.error !== null) return false;
@@ -472,6 +479,7 @@ function PullRequestReviewAction({
 }
 
 interface PullRequestDetailLoadingContentProps {
+  identityKey: string;
   detailLane: PullRequestDetailLaneState;
   model: PullRequestSummaryRecord | null;
   isNarrow: boolean;
@@ -479,6 +487,7 @@ interface PullRequestDetailLoadingContentProps {
 }
 
 function PullRequestDetailLoadingContent({
+  identityKey,
   detailLane,
   model,
   isNarrow,
@@ -509,7 +518,9 @@ function PullRequestDetailLoadingContent({
               variant="outline"
               size="compact"
               onClick={() =>
-                void usePullRequestDetailStore.getState().loadDetail(transport)
+                void usePullRequestDetailStore
+                  .getState()
+                  .loadDetail(identityKey, transport)
               }
             >
               Retry
@@ -666,7 +677,9 @@ function PullRequestDetailLoadedContent({
             variant="ghost"
             size="compact"
             onClick={() =>
-              void usePullRequestDetailStore.getState().loadDetail(transport)
+              void usePullRequestDetailStore
+                .getState()
+                .loadDetail(identityKey, transport)
             }
           >
             Retry
@@ -788,6 +801,7 @@ function PullRequestDetailPaneContent({
         />
       ) : (
         <PullRequestDetailLoadingContent
+          identityKey={identityKey}
           detailLane={detailLane}
           model={summaryFallback}
           isNarrow={isNarrow}
@@ -988,7 +1002,7 @@ function usePullRequestDetailPaneController({
     const beforeState = usePullRequestDetailStore.getState();
     const before = beforeState.entries[identityKey]?.lanes.detail;
     if (!before || before.operationId) return false;
-    await beforeState.refreshActive({ force: true, transport });
+    await beforeState.refreshEntry(identityKey, { force: true, transport });
     return refreshSucceeded(
       usePullRequestDetailStore.getState(),
       identityKey,
@@ -1015,15 +1029,14 @@ function usePullRequestDetailPaneController({
     const current = usePullRequestDetailStore.getState().entries[identityKey];
     if (!current) return;
     if (current.lanes.detail.fetchedAt === null) {
-      void usePullRequestDetailStore.getState().loadDetail(transport);
+      void usePullRequestDetailStore.getState().loadDetail(identityKey, transport);
     } else {
-      void usePullRequestDetailStore.getState().refreshActive({ transport });
-    }
-    return () => {
       void usePullRequestDetailStore
         .getState()
-        .cancelEntry(identityKey, transport);
-    };
+        .refreshEntry(identityKey, { transport });
+    }
+    // No cleanup cancel: another surface may show this pull request, so the store
+    // cancels its reads when the last surface closes or switches away.
   }, [identityKey, transport]);
 
   useEffect(() => {
@@ -1031,10 +1044,12 @@ function usePullRequestDetailPaneController({
     const current = usePullRequestDetailStore.getState().entries[identityKey];
     if (!current || current.lanes.timelineInitial.operationId) return;
     if (current.lanes.timelineInitial.fetchedAt === null) {
-      void usePullRequestDetailStore.getState().loadTimeline(transport);
+      void usePullRequestDetailStore.getState().loadTimeline(identityKey, transport);
       return;
     }
-    void usePullRequestDetailStore.getState().refreshActive({ transport });
+    void usePullRequestDetailStore
+      .getState()
+      .refreshEntry(identityKey, { transport });
   }, [activeHeadOid, activeTab, identityKey, transport]);
 
   useEffect(() => {
@@ -1051,7 +1066,7 @@ function usePullRequestDetailPaneController({
         if (isDocumentActive()) {
           void usePullRequestDetailStore
             .getState()
-            .refreshActive({ transport });
+            .refreshEntry(identityKey, { transport });
         }
       }, DETAIL_POLL_INTERVAL_MS);
     };
@@ -1067,7 +1082,9 @@ function usePullRequestDetailPaneController({
         return;
       }
       armPolling();
-      void usePullRequestDetailStore.getState().refreshActive({ transport });
+      void usePullRequestDetailStore
+        .getState()
+        .refreshEntry(identityKey, { transport });
     };
     if (active) armPolling();
     window.addEventListener("focus", handleActivityChange);

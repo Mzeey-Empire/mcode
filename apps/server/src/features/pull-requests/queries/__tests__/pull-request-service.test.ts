@@ -72,6 +72,7 @@ function summary(
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships,
     checks: { state: "passing" },
     commentCount: 4,

@@ -1,4 +1,13 @@
-import type { PullRequestDetailStoreState } from "./pullRequestDetailStore";
+import type {
+  PullRequestDetailStoreState,
+  PullRequestSurfaceId,
+} from "./pullRequestDetailStore";
+
+/** Select the pull request entry key one surface shows, or null when it shows none. */
+export function selectSurfacePullRequestKey(surface: PullRequestSurfaceId) {
+  return (state: PullRequestDetailStoreState): string | null =>
+    state.surfaces[surface] ?? null;
+}
 
 function detailEntry(state: PullRequestDetailStoreState, key: string) {
   return state.entries[key];

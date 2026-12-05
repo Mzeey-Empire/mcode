@@ -66,6 +66,7 @@ function summaryFallback(): PullRequestSummaryRecord {
     readiness: value.readiness,
     head: value.head,
     base: value.base,
+    baseIsDefault: true,
     relationships: ["authored"],
     checks: value.checks,
     commentCount: value.commentCount,
