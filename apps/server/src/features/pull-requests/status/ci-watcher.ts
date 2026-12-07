@@ -4,6 +4,7 @@ import type { ChecksStatus, LinkChecks } from "@mcode/contracts/github";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { launchTelemetry } from "../../../runtime/diagnostics/launch-telemetry.js";
+import type { WatchChange } from "./pull-request-changes.js";
 
 /**
  * Internal tracking entry for one thread and linked PR. `repository` and `linkVersion` are null on a link an
@@ -16,6 +17,7 @@ export interface WatchEntry {
   cache: ChecksStatus | null;
   repository: string | null;
   linkVersion: string | null;
+  snapshot?: Pick<PullRequestWatchSnapshot, "state" | "title">;
 }
 
 /** The identity a check read is keyed and fenced by. */
@@ -59,6 +61,7 @@ export class CiWatcherService {
     private readonly onPullRequestStateChange?: PullRequestStateChangeFn,
     private readonly beforePoll?: (threadId: string) => Promise<void>,
     private readonly pollDurableWatches?: (entries: readonly WatchEntry[]) => Promise<void>,
+    private readonly onChanged?: (changes: WatchChange[]) => void,
   ) {}
 
   /**
@@ -303,12 +306,15 @@ export class CiWatcherService {
         threadId: entry.threadId, prNumber: entry.prNumber, repoPath: entry.repoPath, repository: entry.repository,
       })));
       const requested = new Map(entries.map((entry) => [watchKey(entry.threadId, entry.prNumber), entry]));
+      const changes: WatchChange[] = [];
       for (const snapshot of snapshots) {
         const entry = requested.get(watchKey(snapshot.threadId, snapshot.prNumber));
         if (entry?.linkVersion != null && this.getEntry(entry.threadId, entry.prNumber) === entry) {
-          await this.applyWatchSnapshot(entry, entry.linkVersion, snapshot);
+          const change = await this.applyWatchSnapshot(entry, entry.linkVersion, snapshot);
+          if (change) changes.push(change);
         }
       }
+      if (changes.length > 0) this.onChanged?.(changes);
     } catch (error) {
       logger.debug("CiWatcher batch tick failed", { error: String(error) });
     }
@@ -323,16 +329,29 @@ export class CiWatcherService {
     }).finally(() => { this.durablePolling = false; });
   }
 
-  private async applyWatchSnapshot(entry: WatchEntry, linkVersion: string, snapshot: PullRequestWatchSnapshot): Promise<void> {
+  private snapshotChanges(entry: WatchEntry, snapshot: PullRequestWatchSnapshot): WatchChange | undefined {
+    const changed: WatchChange["changed"] = [];
+    if (entry.cache && this.hasChanged(entry.cache, snapshot.checks)) changed.push("checks", "detail");
+    if (entry.snapshot && (entry.snapshot.state !== snapshot.state || entry.snapshot.title !== snapshot.title)) changed.push("detail", "timeline");
+    if (!entry.repository || changed.length === 0) return;
+    return { repository: entry.repository, number: entry.prNumber, changed };
+  }
+
+  private async applyWatchSnapshot(entry: WatchEntry, linkVersion: string, snapshot: PullRequestWatchSnapshot): Promise<WatchChange | undefined> {
+    const change = this.snapshotChanges(entry, snapshot);
     const current = await this.onPullRequestStateChange?.({
       threadId: entry.threadId, prNumber: entry.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url, linkVersion,
     });
     // A false answer means the link was unlinked or relinked while this read was in flight; its checks belong to no link now.
-    if (current === false || this.getEntry(entry.threadId, entry.prNumber) !== entry) return;
-    if (snapshot.state === "closed" || snapshot.state === "merged") {
-      this.unwatch(entry.threadId, entry.prNumber);
-      return;
+    if (current === false) return;
+    const terminal = snapshot.state === "closed" || snapshot.state === "merged";
+    if (this.getEntry(entry.threadId, entry.prNumber) !== entry && !terminal) return;
+    entry.snapshot = { state: snapshot.state, title: snapshot.title };
+    if (terminal) {
+      if (this.getEntry(entry.threadId, entry.prNumber) === entry) this.unwatch(entry.threadId, entry.prNumber);
+      return change;
     }
     this.refresh(entry.threadId, entry.prNumber, linkVersion, snapshot.checks);
+    return change;
   }
 }

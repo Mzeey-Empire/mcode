@@ -9,6 +9,7 @@ import { threadAttentionStore } from "@/features/thread-attention/thread-attenti
 import { startThreadAttentionTracking } from "@/features/thread-attention/thread-attention-tracking";
 import { startThreadEventDetector } from "@/features/thread-attention/thread-event-detector";
 import { startThreadChecksSync } from "@/features/pull-requests/checks/thread-checks-sync";
+import { applyPullRequestChange } from "@/features/pull-requests/state/pullRequestChanges";
 import { pushEmitter } from "./ws-transport";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useCompletionStore } from "@/features/projects/sidebar/completion-store";
@@ -377,6 +378,10 @@ export function startPushListeners(): void {
   );
 
   // thread.checksUpdated: CI check status polled for a thread's PR
+  unsubs.push(pushEmitter.on("pullRequest.changed", (data) => {
+    const parsed = WS_CHANNELS["pullRequest.changed"].safeParse(data);
+    if (parsed.success) applyPullRequestChange(parsed.data);
+  }));
   unsubs.push(
     pushEmitter.on("thread.checksUpdated", (data) => {
       const parsed = WS_CHANNELS["thread.checksUpdated"].safeParse(data);

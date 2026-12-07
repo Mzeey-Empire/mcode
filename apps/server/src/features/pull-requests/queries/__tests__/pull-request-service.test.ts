@@ -21,6 +21,30 @@ import {
 } from "../pull-request-service.js";
 import { createPullRequestFileLocator } from "../../github/github-pull-request-file-normalizers.js";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
+import { PullRequestChangePublisher } from "../../status/pull-request-changes.js";
+
+it("invalidates detail and Code reads before publishing one combined head change", async () => {
+  const fake = fakeClient();
+  const service = new PullRequestService(fake.client);
+  await service.get(getRequest());
+  await service.files(filesRequest());
+  const order: string[] = [];
+  const events: unknown[] = [];
+  const publisher = new PullRequestChangePublisher((event) => {
+    service.invalidateFromWatch(event);
+    order.push("invalidate");
+  }, (event) => { order.push("publish"); events.push(event); });
+  publisher.publishSweep([{ repository: "Mzeey-Empire/mcode", number: 10, changed: ["head"] },
+    { repository: "Mzeey-Empire/mcode", number: 10, changed: ["checks"] }]);
+  await service.get(getRequest());
+  await service.files(filesRequest());
+  expect(order).toEqual(["invalidate", "publish"]);
+  expect(events).toEqual([{ owner: "Mzeey-Empire", repository: "mcode", number: 10, revision: 1, changed: ["head", "checks"] }]);
+  expect(fake.getDetail).toHaveBeenCalledTimes(2);
+  expect(fake.listFiles).toHaveBeenCalledTimes(2);
+  publisher.publishSweep([]);
+  expect(events).toHaveLength(1);
+});
 
 function viewer(
   id = "U_viewer",
