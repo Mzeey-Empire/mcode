@@ -301,9 +301,7 @@ export class CanonicalParentTurnWrite {
     return this.canonical.startParentTurn({
       ...input,
       projectUserMessage: () => {
-        if (input.userMessage.kind === "create" && input.userMessage.pullRequestWake) {
-          assertPullRequestWakeAdmission(this.db, input.thread.id, input.userMessage.messageId ?? "", input.userMessage.pullRequestWake);
-        }
+        this.admitPullRequestWake(input.thread.id, input.userMessage);
         // Claimed before the insert: a second window's copy carries the same replacement id and
         // would otherwise fail on the messages primary key instead of reporting the closed resend.
         this.claimSteerResend(input.resendOfSteerId, input.userMessage.messageId);
@@ -326,6 +324,12 @@ export class CanonicalParentTurnWrite {
         return message;
       },
     });
+  }
+
+  /** Admit a pull request wake once, in the same transaction as its message. */
+  private admitPullRequestWake(threadId: string, userMessage: ParentUserMessageWrite): void {
+    if (userMessage.kind !== "create" || !userMessage.pullRequestWake) return;
+    assertPullRequestWakeAdmission(this.db, threadId, userMessage.messageId ?? "", userMessage.pullRequestWake);
   }
 
   /** Admit a Send again resend once; any other window's copy fails here and starts no turn. */
