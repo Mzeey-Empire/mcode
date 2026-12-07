@@ -43,7 +43,7 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 ### Renderer
 
 - [UI component registry](internals/renderer/ui-components.md): component rules and live verification
-- [Shiki in the web worker](internals/renderer/shiki-worker.md)
+- [Shiki dependency check](../apps/web/src/__tests__/shiki-optimize-deps.test.ts)
 
 ### Runtime
 
