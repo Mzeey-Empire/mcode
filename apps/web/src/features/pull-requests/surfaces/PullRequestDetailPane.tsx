@@ -16,6 +16,7 @@ import "./pull-request-detail.css";
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestError, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import { PierreWorkerPool } from "@/components/diff/PierreWorkerPool";
 import { Button } from "@/components/ui/button";
 import { MessageSquare } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -72,6 +73,7 @@ import {
 } from "./PullRequestMutationError";
 import { PullRequestDetailStackChip } from "./PullRequestDetailStackChip";
 import { PullRequestMergeBar } from "./PullRequestMergeBar";
+import { usePullRequestTabPrefetch } from "@/features/pull-requests/hooks/usePullRequestTabPrefetch";
 import { PullRequestSubmitReviewDialog } from "./PullRequestSubmitReviewDialog";
 
 const DETAIL_POLL_INTERVAL_MS = 30_000;
@@ -1058,9 +1060,14 @@ function usePullRequestDetailPaneController({
     useShallow(selectPullRequestDetailCore(identityKey)),
   );
   const activeHeadOid = core.detail?.head.oid ?? null;
+  usePullRequestTabPrefetch(identityKey, core.detail, transport);
   const [localActiveTab, setLocalActiveTab] =
     useState<PullRequestDetailTab>("summary");
   const activeTab = controlledActiveTab ?? localActiveTab;
+  // The poll's interval outlives a tab change, so it reads the tab through a ref. Timeline is only worth the
+  // GitHub requests of a refresh while it is on screen; the effect below catches it up when it opens.
+  const timelineShownRef = useRef(false);
+  timelineShownRef.current = activeTab === "timeline";
   const [submitReviewOpen, setSubmitReviewOpen] = useState(false);
   const [forkMode, setForkMode] = useState<PullRequestForkMode | null>(null);
   const [forkPrompt, setForkPrompt] = useState<string | null>(null);
@@ -1128,7 +1135,7 @@ function usePullRequestDetailPaneController({
     } else {
       void usePullRequestDetailStore
         .getState()
-        .refreshEntry(identityKey, { transport });
+        .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
     }
     // No cleanup cancel: another surface may show this pull request, so the store
     // cancels its reads when the last surface closes or switches away.
@@ -1161,7 +1168,7 @@ function usePullRequestDetailPaneController({
         if (isDocumentActive()) {
           void usePullRequestDetailStore
             .getState()
-            .refreshEntry(identityKey, { transport });
+            .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
         }
       }, DETAIL_POLL_INTERVAL_MS);
     };
@@ -1179,7 +1186,7 @@ function usePullRequestDetailPaneController({
       armPolling();
       void usePullRequestDetailStore
         .getState()
-        .refreshEntry(identityKey, { transport });
+        .refreshEntry(identityKey, { transport, includeTimeline: timelineShownRef.current });
     };
     if (active) armPolling();
     window.addEventListener("focus", handleActivityChange);
@@ -1360,14 +1367,18 @@ export function PullRequestDetailPane(props: PullRequestDetailPaneProps) {
   const onRetry = useRetryDetail(props.identityKey, props.transport);
   const { core } = controller;
   if (!core.exists || !core.lane || !identity) return null;
+  // The diff workers take seconds to start and are shut down when the last pool unmounts, so the pool lives for the
+  // whole pull request: it starts while the viewer reads Summary, and switching to Code and back keeps it.
   return (
-    <PullRequestDetailPaneReady
-      {...props}
-      controller={controller}
-      identity={identity}
-      detailLane={core.lane}
-      checksStatus={checksStatus}
-      onRetry={onRetry}
-    />
+    <PierreWorkerPool>
+      <PullRequestDetailPaneReady
+        {...props}
+        controller={controller}
+        identity={identity}
+        detailLane={core.lane}
+        checksStatus={checksStatus}
+        onRetry={onRetry}
+      />
+    </PierreWorkerPool>
   );
 }

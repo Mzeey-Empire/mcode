@@ -1355,6 +1355,8 @@ export class PullRequestService {
         viewer,
         identity: request.identity,
         page: state.page,
+        baseOid: request.baseOid,
+        headOid: request.headOid,
         signal,
         ...fixedComparisonScope(request),
       });

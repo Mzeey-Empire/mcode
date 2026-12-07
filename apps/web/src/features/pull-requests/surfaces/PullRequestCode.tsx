@@ -765,6 +765,16 @@ function comparisonView(
 }
 
 /**
+ * The identity of the pull request `identityKey` names, kept as one object while a refresh hands Code an equal copy.
+ * Effects that start reads key on it, so a new copy would read the Viewed marks and the commit list again.
+ */
+function useStablePullRequestIdentity(identity: PullRequestIdentity, identityKey: string): PullRequestIdentity {
+  const held = useRef({ identityKey, identity: { ...identity } });
+  if (held.current.identityKey !== identityKey) held.current = { identityKey, identity: { ...identity } };
+  return held.current.identity;
+}
+
+/**
  * Keep the Viewed marks and the commit list pointed at this pull request's head, and read them. Viewed marks belong to
  * the head whatever comparison is on screen.
  */
@@ -1064,10 +1074,7 @@ export function PullRequestCode({
 }: PullRequestCodeProps) {
   const viewer = usePullRequestStore((state) => state.viewer);
   const viewerNodeId = viewer.status === "ready" ? viewer.viewer.providerNodeId : null;
-  const snapshotIdentity = useMemo<PullRequestIdentity>(
-    () => ({ ...identity }),
-    [identity],
-  );
+  const snapshotIdentity = useStablePullRequestIdentity(identity, identityKey);
   const code = usePullRequestCodeStore(useShallow(selectPullRequestCodeCore));
   const view = usePullRequestCodeStore(useShallow(selectPullRequestCodeView));
   const comments = usePullRequestDetailStore(

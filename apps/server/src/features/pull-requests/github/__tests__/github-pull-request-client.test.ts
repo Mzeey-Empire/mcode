@@ -2543,6 +2543,8 @@ describe("GithubPullRequestClient", () => {
       viewer: viewer(),
       identity: identity(),
       page: 1,
+      baseOid: "b".repeat(40),
+      headOid: "a".repeat(40),
       signal: new AbortController().signal,
     });
 
@@ -2554,26 +2556,31 @@ describe("GithubPullRequestClient", () => {
       providerLimitReached: false,
       items: [{ globalPosition: 0, path: "src/renamed.ts", changeType: "renamed" }],
     });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(calls[0]).not.toContain("graphql");
+    expect(calls[1]).toContain("graphql");
     const restArgs = calls.find((args) => !args.includes("graphql"))!;
     expect(restArgs).toContain("--jq");
     expect(restArgs.join(" ")).toContain("has_patch");
     expect(restArgs.join(" ")).not.toContain("patch:(.patch");
   });
 
-  it("rejects changed-file metadata when the comparison changes during REST loading", async () => {
+  it("hands back the snapshot it read after REST when the comparison changed during loading, so the service sees the push", async () => {
     let snapshotReadCount = 0;
+    let filesLoaded = false;
     const run = vi.fn(async (args: readonly string[]) => {
       if (args.includes("graphql")) {
         snapshotReadCount += 1;
         return {
           stdout: JSON.stringify({ data: { repositoryNode: repositoryNode({
             number: 42,
-            baseRefOid: (snapshotReadCount === 1 ? "b" : "d").repeat(40),
-            headRefOid: (snapshotReadCount === 1 ? "a" : "e").repeat(40),
+            baseRefOid: (filesLoaded ? "d" : "b").repeat(40),
+            headRefOid: (filesLoaded ? "e" : "a").repeat(40),
           }) } }),
           stderr: "",
         };
       }
+      filesLoaded = true;
       return {
         stdout: JSON.stringify([{
           sha: "c".repeat(40),
@@ -2588,13 +2595,17 @@ describe("GithubPullRequestClient", () => {
       };
     });
 
-    await expect(new GithubPullRequestClient({ run }).listFiles({
+    const page = await new GithubPullRequestClient({ run }).listFiles({
       viewer: viewer(),
       identity: identity(),
       page: 1,
+      baseOid: "b".repeat(40),
+      headOid: "a".repeat(40),
       signal: new AbortController().signal,
-    })).rejects.toMatchObject({ code: "conflict" });
-    expect(snapshotReadCount).toBe(2);
+    });
+
+    expect(page).toMatchObject({ baseOid: "d".repeat(40), headOid: "e".repeat(40) });
+    expect(snapshotReadCount).toBe(1);
   });
 
   it("validates a global-position patch and uses immutable attributes for generated state", async () => {

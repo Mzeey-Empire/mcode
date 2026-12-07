@@ -253,6 +253,31 @@ describe("PullRequestCode comparison, tree and reveal", () => {
     });
   });
 
+  describe("viewed marks reads", () => {
+    it("reads them once, and not again when a refresh hands Code an equal pull request identity", async () => {
+      const { transport } = serve();
+      const view = renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(mockTransport.getPullRequestViewedFiles).toHaveBeenCalledTimes(1);
+
+      view.rerender(
+        <PullRequestCode
+          identity={{ ...FIXTURE_IDENTITY }}
+          identityKey={IDENTITY_KEY}
+          baseOid={BASE_OID}
+          headOid={HEAD_OID}
+          isNarrow={false}
+          transport={transport}
+          detail={DETAIL}
+          placement="screen"
+        />,
+      );
+      await act(async () => {});
+
+      expect(mockTransport.getPullRequestViewedFiles).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("commit comparison", () => {
     it("shows each commit's own files, then the full diff again on All commits", async () => {
       const { transport, files } = serve();
