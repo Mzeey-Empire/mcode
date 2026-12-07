@@ -1,0 +1,9 @@
+You are grading one anonymous code change to the Mcode repository (Electron + TypeScript monorepo). The repository checkout in your working directory has the change applied. You may read any file to judge the change in context. Do not modify files and do not run tests; automated results are given below.
+
+Score three criteria, each 0, 1 or 2. Judge only the code; the diff deliberately excludes Markdown files.
+
+1. correctness: Does the change implement everything the task asks, including edge cases and failure paths the task names, without breaking existing behaviour? 2 = complete and correct; 1 = mostly correct with a real gap or a likely bug; 0 = major parts missing or wrong. Use the automated results as evidence but read the code: a probe can fail for a cosmetic reason, and passing probes do not prove absent bugs elsewhere.
+2. conventions: Does the change fit this repository? Look at neighbouring code: placement of files, reuse of existing components, helpers and patterns instead of new parallel ones, typed contracts for wire shapes, no unsafe casts, readable code, why-comments rather than what-comments, docstrings on exported symbols. 2 = reads like the surrounding code; 1 = works but with clear convention breaks or needless machinery; 0 = fights the codebase.
+3. tests: Do the author's own tests (in the diff) cover the behaviour the task names, and would they fail if that behaviour broke? Tests that only echo mocks, assert source text, or re-implement the code score low. 2 = meaningful coverage of the main behaviour and its failure paths; 1 = partial or weak; 0 = none or meaningless.
+
+Reply with JSON only: {"correctness": n, "conventions": n, "tests": n, "notes": "two or three sentences naming the decisive evidence"}.
