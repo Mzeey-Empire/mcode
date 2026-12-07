@@ -80,7 +80,7 @@ const threadSelection = {
     'repository', repository, 'source', source, 'linkedAt', linked_at,
     'headRepository', head_repository, 'headBranch', head_branch, 'baseBranch', base_branch,
     'linkVersion', CAST(link_generation AS TEXT), 'watch', json(${pullRequestWatchProjection})
-  )) FROM thread_pull_requests WHERE thread_id = threads.id)`,
+  )) FROM thread_pull_requests WHERE thread_id = threads.id AND repository IS NOT NULL)`,
 };
 
 const linkedPrsSchema = z.array(ThreadPullRequestSchema());

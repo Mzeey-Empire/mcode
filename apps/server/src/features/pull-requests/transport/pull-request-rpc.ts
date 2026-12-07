@@ -390,7 +390,7 @@ type ReadableLink = { number: number; repository: string; linkVersion: string };
 function readableLinks(links: readonly ThreadPullRequest[]): ReadableLink[] {
   return links.flatMap((link) => {
     const live = link.state === "open" || link.state === "draft" || link.state === "unresolved";
-    return live && link.repository && link.linkVersion
+    return live
       ? [{ number: link.number, repository: link.repository, linkVersion: link.linkVersion }]
       : [];
   });

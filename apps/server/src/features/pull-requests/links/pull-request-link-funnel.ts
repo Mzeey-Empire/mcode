@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
@@ -110,7 +110,7 @@ export function readLinks(db: Database, threadId: string): ThreadPullRequest[] {
   const thread = orm.select({ id: threads.id }).from(threads).where(eq(threads.id, threadId)).get();
   if (!thread) throw new Error(`Thread ${threadId} not found`);
   const rows = orm.select({ ...getTableColumns(threadPullRequests), watchJson: pullRequestWatchProjection }).from(threadPullRequests)
-    .where(eq(threadPullRequests.threadId, threadId)).all();
+    .where(and(eq(threadPullRequests.threadId, threadId), isNotNull(threadPullRequests.repository))).all();
   return rankPullRequests(rows.map((row) => ThreadPullRequestSchema().parse({
     number: row.number, state: row.state, title: row.title, url: row.url, repository: row.repository,
     source: row.source, linkedAt: row.linkedAt, headRepository: row.headRepository, headBranch: row.headBranch,

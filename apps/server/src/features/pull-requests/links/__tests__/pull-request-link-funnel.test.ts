@@ -46,6 +46,18 @@ describe("PullRequestLinkFunnel", () => {
     expect(database.query("SELECT count(*) AS count FROM thread_pull_requests WHERE thread_id = ?").get(thread.id)).toEqual({ count: 0 });
   });
 
+  it("hides unrepaired links from observation while retaining them for retry", async () => {
+    const { funnel, thread, database } = await setup();
+    await funnel.link(thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "manual");
+    await funnel.link(thread.id, createMockPullRequestObservation({ number: 43, url: "https://github.com/o/r/pull/43" }), "manual");
+    // Retained rows predate the trigger that rejects new links without an identity.
+    database.query("UPDATE thread_pull_requests SET repository = NULL WHERE thread_id = ? AND number = 43").run(thread.id);
+
+    expect(readLinks(database, thread.id).map((link) => link.number)).toEqual([42]);
+    expect(database.query("SELECT number FROM thread_pull_requests WHERE repository IS NULL").all())
+      .toEqual([{ number: 43 }]);
+  });
+
   it("links and refreshes individual rows without deleting existing links", async () => {
     const { funnel, thread, threads, database } = await setup();
     const pr = createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" });
