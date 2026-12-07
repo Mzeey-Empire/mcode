@@ -126,7 +126,7 @@ describe("useThreadGitActions PR title", () => {
   it("has no title for a PR this client created before the next poll", () => {
     seedWorkspace({ "thread-1": "https://github.com/acme/app/pull/13" });
     const { result } = renderHook(() =>
-      useThreadGitActions(makeThread({ branch: "feat/sidebar", pull_requests: [createMockThreadPullRequest({ number: 13, state: "open" })] })),
+      useThreadGitActions(makeThread({ branch: "feat/sidebar", pull_requests: [createMockThreadPullRequest({ number: 13, state: "open", url: "https://github.com/acme/app/pull/13", repository: "acme/app" })] })),
     );
 
     expect(result.current.pr).toEqual({ number: 13, url: "https://github.com/acme/app/pull/13", state: "open" });
