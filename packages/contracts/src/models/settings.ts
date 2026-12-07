@@ -139,7 +139,13 @@ const OpenCodeServeUrlSchema = z
 // Settings schema
 // ---------------------------------------------------------------------------
 
-/** Schema for the full user settings object. Every field has a default. */
+/**
+ * Schema for the full user settings object. Every field has a default.
+ *
+ * Categories group related preferences. Nest shared qualifiers rather than repeating
+ * prefixes, even for a single qualified setting, so siblings can be added coherently.
+ * Missing settings use defaults so older settings files remain valid.
+ */
 export const SettingsSchema = lazySchema(() =>
   z.object({
     /** Persisted settings document metadata. */

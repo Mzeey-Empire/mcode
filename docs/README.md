@@ -68,7 +68,7 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 ### Persistence and settings
 
 - [Database migrations](internals/persistence/db-migrations.md)
-- [Settings schema conventions](internals/persistence/settings-schema.md)
+- [Settings schema](../packages/contracts/src/models/settings.ts)
 
 ## Architecture decision records
 
@@ -133,7 +133,7 @@ adding pages.
 
 ## References and working material
 
-- [Settings reference](settings/reference.md): per-setting reference for `settings.json`
+- [Settings schema](../packages/contracts/src/models/settings.ts): configurable settings and defaults
 - `design/`, `performance/`, `plans/`, `research/`, and
   `security/` hold point-in-time working material. They are not maintained
   documentation; move durable knowledge into `docs/internals/` or an ADR.

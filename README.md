@@ -51,7 +51,7 @@ bun run dev:desktop
 
 - **[Architecture](ARCHITECTURE.md)** - System design, data model, IPC flow, and diagrams
 - **[Provider architecture](docs/internals/providers/provider-architecture.md)** - How providers are wired up
-- **[Settings reference](docs/settings/reference.md)** - All configurable settings
+- **[Settings schema](packages/contracts/src/models/settings.ts)** - All configurable settings
 
 ## Tech Stack
 
