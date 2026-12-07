@@ -1,4 +1,4 @@
-import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -19,6 +19,7 @@ import type { PullRequestLinkFunnel } from "../links/pull-request-link-funnel.js
 import type { PrDraftService } from "../drafts/pr-draft-service.js";
 import type { GithubService } from "../github/github-service.js";
 import type { PullRequestMutationService } from "../mutations/pull-request-mutation-service.js";
+import type { PullRequestCandidateService } from "../queries/pull-request-candidate-service.js";
 import type { PullRequestService } from "../queries/pull-request-service.js";
 import type { ReviewWorktreeService } from "../reviews/review-worktree-service.js";
 import type { CiWatcherService } from "../status/ci-watcher.js";
@@ -56,7 +57,13 @@ type PullRequestOperationMethod =
   | "pullRequest.replyToThread"
   | "pullRequest.merge"
   | "pullRequest.enableAutoMerge"
-  | "pullRequest.disableAutoMerge";
+  | "pullRequest.disableAutoMerge"
+  | "pullRequest.reviewerCandidates"
+  | "pullRequest.labelCandidates"
+  | "pullRequest.requestReview"
+  | "pullRequest.removeReviewRequest"
+  | "pullRequest.addLabel"
+  | "pullRequest.removeLabel";
 
 type PullRequestRpcMethod = GithubPullRequestMethod | PullRequestOperationMethod;
 
@@ -98,6 +105,12 @@ type PullRequestOperationParams = {
   "pullRequest.merge": PullRequestMergeRequest;
   "pullRequest.enableAutoMerge": PullRequestEnableAutoMergeRequest;
   "pullRequest.disableAutoMerge": PullRequestDisableAutoMergeRequest;
+  "pullRequest.reviewerCandidates": PullRequestCandidatesRequest;
+  "pullRequest.labelCandidates": PullRequestCandidatesRequest;
+  "pullRequest.requestReview": PullRequestRequestReviewRequest;
+  "pullRequest.removeReviewRequest": PullRequestRemoveReviewRequestRequest;
+  "pullRequest.addLabel": PullRequestAddLabelRequest;
+  "pullRequest.removeLabel": PullRequestRemoveLabelRequest;
 };
 
 type PullRequestOperationHandler = (
@@ -186,6 +199,18 @@ const pullRequestOperationHandlers = {
     deps.pullRequestMutationService.enableAutoMerge(operationParams<"pullRequest.enableAutoMerge">(params)),
   "pullRequest.disableAutoMerge": (deps, params) =>
     deps.pullRequestMutationService.disableAutoMerge(operationParams<"pullRequest.disableAutoMerge">(params)),
+  "pullRequest.reviewerCandidates": (deps, params) =>
+    deps.pullRequestCandidateService.reviewerCandidates(operationParams<"pullRequest.reviewerCandidates">(params)),
+  "pullRequest.labelCandidates": (deps, params) =>
+    deps.pullRequestCandidateService.labelCandidates(operationParams<"pullRequest.labelCandidates">(params)),
+  "pullRequest.requestReview": (deps, params) =>
+    deps.pullRequestMutationService.requestReview(operationParams<"pullRequest.requestReview">(params)),
+  "pullRequest.removeReviewRequest": (deps, params) =>
+    deps.pullRequestMutationService.removeReviewRequest(operationParams<"pullRequest.removeReviewRequest">(params)),
+  "pullRequest.addLabel": (deps, params) =>
+    deps.pullRequestMutationService.addLabel(operationParams<"pullRequest.addLabel">(params)),
+  "pullRequest.removeLabel": (deps, params) =>
+    deps.pullRequestMutationService.removeLabel(operationParams<"pullRequest.removeLabel">(params)),
 } satisfies Record<PullRequestOperationMethod, PullRequestOperationHandler>;
 
 /** Reopen on GitHub, then show the reopened state on the thread's stored link without waiting for a poll. */
@@ -225,6 +250,7 @@ export interface PullRequestRouterDeps {
   githubService: GithubService;
   pullRequestService: PullRequestService;
   pullRequestMutationService: PullRequestMutationService;
+  pullRequestCandidateService: PullRequestCandidateService;
   reviewWorktreeService: ReviewWorktreeService;
   prDraftService: PrDraftService;
   ciWatcherService: CiWatcherService;

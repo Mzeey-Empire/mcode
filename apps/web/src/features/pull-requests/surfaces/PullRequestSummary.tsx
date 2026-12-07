@@ -50,6 +50,7 @@ import { ConversationAuthor } from "./ConversationAuthor";
 import { PullRequestCommentBody } from "./PullRequestCommentBody";
 import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
 import { buildPullRequestMutationExpected } from "./PullRequestMutationError";
+import { PullRequestLabels } from "./PullRequestLabels";
 import { PullRequestReviewers } from "./PullRequestReviewers";
 import { PullRequestReviewThread } from "./PullRequestReviewThread";
 import { RemoteMarkdown } from "./RemoteMarkdown";
@@ -1198,7 +1199,22 @@ function PullRequestSummaryContent({
       aria-label="Pull request summary"
       className="mx-auto min-w-0 w-full max-w-5xl space-y-10 px-4 pb-12 sm:px-6"
     >
-      <PullRequestReviewers detail={detail} />
+      <dl className="m-0 grid grid-cols-[10.4rem_minmax(0,1fr)] gap-y-1.5 text-caption">
+        <PullRequestReviewers
+          detail={detail}
+          expected={expected}
+          mutationTransport={mutationTransport}
+          readTransport={readTransport}
+          onRefresh={onRefresh}
+        />
+        <PullRequestLabels
+          detail={detail}
+          expected={expected}
+          mutationTransport={mutationTransport}
+          readTransport={readTransport}
+          onRefresh={onRefresh}
+        />
+      </dl>
       <SummaryDescription body={detail.body} boundedData={detailBoundedData} />
       <PullRequestResourceSection
         label="Checks"

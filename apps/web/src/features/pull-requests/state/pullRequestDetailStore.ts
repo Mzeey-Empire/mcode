@@ -131,6 +131,14 @@ export interface PullRequestDetailStoreState {
     identity: PullRequestIdentity,
     thread: { providerNodeId: string; isResolved: boolean; resolvedBy: PullRequestActor | null },
   ) => void;
+  /**
+   * Show a confirmed change to the cached detail core at once, before the forced detail refresh lands. Does
+   * nothing when the detail is not loaded.
+   */
+  patchDetail: (
+    identity: PullRequestIdentity,
+    update: (detail: PullRequestDetail) => PullRequestDetail,
+  ) => void;
   /** Cancel every active lane owned by one cached identity, for every surface that shows it. */
   cancelEntry: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Clear the bounded detail cache and cancel its active operations. */
@@ -1230,6 +1238,18 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
               ? { ...item, isResolved: thread.isResolved, resolvedBy: thread.resolvedBy }
               : item),
         },
+      },
+    }));
+  },
+  patchDetail: (identity, update) => {
+    const key = getPullRequestDetailKey(identity);
+    const entry = get().entries[key];
+    if (!entry?.detail) return;
+    const detail = update(entry.detail);
+    set((state) => ({
+      entries: {
+        ...state.entries,
+        [key]: withByteSizes({ ...entry, detail }, { detail: estimateValueBytes(detail) }),
       },
     }));
   },

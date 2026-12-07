@@ -126,6 +126,10 @@ function mutationTransport(overrides: Partial<PullRequestMutationTransport> = {}
     merge: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    removeReviewRequest: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
     ...overrides,
   };
 }
@@ -418,7 +422,8 @@ describe("PullRequestSummary comment list controls", () => {
     settled.unmount();
 
     renderSummary([], { defaultCommentsOpen: false });
-    expect(screen.getByText("None")).toBeVisible();
+    // The Reviewers row also says None when nobody was asked, so look inside the Comments header.
+    expect(within(screen.getByRole("button", { name: /^Comments, / })).getByText("None")).toBeVisible();
   });
 
   it("hides the count and the controls when there are no comments", () => {

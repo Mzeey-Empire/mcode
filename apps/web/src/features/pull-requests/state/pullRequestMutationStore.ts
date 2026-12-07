@@ -1,4 +1,4 @@
-import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_LABELS_MAX, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEWERS_MAX, type PullRequestDetail, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult, type PullRequestRequestReviewRequest, type PullRequestRequestReviewResult, type PullRequestRemoveReviewRequestRequest, type PullRequestRemoveReviewRequestResult, type PullRequestAddLabelRequest, type PullRequestAddLabelResult, type PullRequestRemoveLabelRequest, type PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestMutationTransport,
@@ -24,7 +24,11 @@ export type PullRequestMutationEffect =
   | "threadReply"
   | "merge"
   | "enableAutoMerge"
-  | "disableAutoMerge";
+  | "disableAutoMerge"
+  | "requestReview"
+  | "removeReviewRequest"
+  | "addLabel"
+  | "removeLabel";
 
 /** Lifecycle of one explicit, non-cancellable remote mutation. */
 export type PullRequestMutationStatus = "idle" | "submitting" | "error" | "accepted";
@@ -39,7 +43,11 @@ type PullRequestMutationRequest =
   | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest
   | PullRequestEnableAutoMergeRequest
-  | PullRequestDisableAutoMergeRequest;
+  | PullRequestDisableAutoMergeRequest
+  | PullRequestRequestReviewRequest
+  | PullRequestRemoveReviewRequestRequest
+  | PullRequestAddLabelRequest
+  | PullRequestRemoveLabelRequest;
 
 /** Result union returned by the explicit mutation methods. */
 export type PullRequestMutationResult =
@@ -52,7 +60,11 @@ export type PullRequestMutationResult =
   | PullRequestReplyToThreadResult
   | PullRequestMergeResult
   | PullRequestEnableAutoMergeResult
-  | PullRequestDisableAutoMergeResult;
+  | PullRequestDisableAutoMergeResult
+  | PullRequestRequestReviewResult
+  | PullRequestRemoveReviewRequestResult
+  | PullRequestAddLabelResult
+  | PullRequestRemoveLabelResult;
 
 /** One identity-and-effect lane retained for safe same-key retries. */
 export interface PullRequestMutationLane {
@@ -123,7 +135,26 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestDisableAutoMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestDisableAutoMergeResult>;
-  /** Resend a lane's last request with its original key; thread effects pass the thread as `scope`. */
+  requestReview: (
+    request: Omit<PullRequestRequestReviewRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRequestReviewResult>;
+  removeReviewRequest: (
+    request: Omit<PullRequestRemoveReviewRequestRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRemoveReviewRequestResult>;
+  addLabel: (
+    request: Omit<PullRequestAddLabelRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestAddLabelResult>;
+  removeLabel: (
+    request: Omit<PullRequestRemoveLabelRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRemoveLabelResult>;
+  /**
+   * Resend a lane's last request with its original key. Thread effects pass the thread as `scope`, and the
+   * reviewer and label effects pass the reviewer's or the label's node id.
+   */
   retry: (
     identity: PullRequestIdentity,
     effect: PullRequestMutationEffect,
@@ -152,8 +183,20 @@ export function getPullRequestMutationLaneKey(
   return `${getPullRequestDetailKey(identity)}:${effect}${scope ? `:${scope}` : ""}`;
 }
 
+/** The node id of whoever a reviewer target names, which scopes a review request to its own lane. */
+export function getPullRequestReviewerNodeId(reviewer: PullRequestRequestReviewRequest["reviewer"]): string {
+  return reviewer.kind === "user" ? reviewer.actor.providerNodeId : reviewer.providerNodeId;
+}
+
+/**
+ * Effects that act on one of many targets get a lane per target, so a second pick is not swallowed as a
+ * duplicate of the first one still in flight.
+ */
 function requestScope(request: PullRequestMutationRequest): string | undefined {
-  return "threadProviderNodeId" in request ? request.threadProviderNodeId : undefined;
+  if ("threadProviderNodeId" in request) return request.threadProviderNodeId;
+  if ("reviewer" in request) return getPullRequestReviewerNodeId(request.reviewer);
+  if ("label" in request) return request.label.providerNodeId;
+  return undefined;
 }
 
 /** Return the stable identity key used by mutation-owned session drafts. */
@@ -234,6 +277,11 @@ const MUTATION_CALLS: Record<PullRequestMutationEffect, PullRequestMutationCall>
     transport.enableAutoMerge(request as PullRequestEnableAutoMergeRequest),
   disableAutoMerge: (transport, request) =>
     transport.disableAutoMerge(request as PullRequestDisableAutoMergeRequest),
+  requestReview: (transport, request) => transport.requestReview(request as PullRequestRequestReviewRequest),
+  removeReviewRequest: (transport, request) =>
+    transport.removeReviewRequest(request as PullRequestRemoveReviewRequestRequest),
+  addLabel: (transport, request) => transport.addLabel(request as PullRequestAddLabelRequest),
+  removeLabel: (transport, request) => transport.removeLabel(request as PullRequestRemoveLabelRequest),
 };
 
 function callMutation(
@@ -277,6 +325,36 @@ function clearSubmittedReviewDrafts(
   drafts.clearSummaryDraft(draftSnapshotKey, summaryBody);
 }
 
+/** The detail with this reviewer asked to review, replacing any earlier review of theirs, as GitHub does. */
+function withRequestedReviewer(detail: PullRequestDetail, target: PullRequestReviewerTarget): PullRequestDetail {
+  const id = getPullRequestReviewerNodeId(target);
+  const others = detail.reviewers.filter((reviewer) => getPullRequestReviewerNodeId(reviewer.target) !== id);
+  // A detail already at the reviewer cap cannot show one more; the refetch that follows has the truth.
+  if (others.length >= PULL_REQUEST_REVIEWERS_MAX) return detail;
+  return { ...detail, reviewers: [...others, { target, state: "requested", submittedAt: null }] };
+}
+
+/** The detail without this reviewer's pending request; a reviewer who already reviewed keeps their row. */
+function withoutRequestedReviewer(detail: PullRequestDetail, target: PullRequestReviewerTarget): PullRequestDetail {
+  const id = getPullRequestReviewerNodeId(target);
+  return {
+    ...detail,
+    reviewers: detail.reviewers.filter(
+      (reviewer) => !(reviewer.state === "requested" && getPullRequestReviewerNodeId(reviewer.target) === id),
+    ),
+  };
+}
+
+function withLabel(detail: PullRequestDetail, label: PullRequestLabel): PullRequestDetail {
+  const labels = detail.labels ?? [];
+  if (labels.some((existing) => existing.providerNodeId === label.providerNodeId)) return detail;
+  return labels.length >= PULL_REQUEST_LABELS_MAX ? detail : { ...detail, labels: [...labels, label] };
+}
+
+function withoutLabel(detail: PullRequestDetail, label: PullRequestLabel): PullRequestDetail {
+  if (!detail.labels) return detail;
+  return { ...detail, labels: detail.labels.filter((existing) => existing.providerNodeId !== label.providerNodeId) };
+}
 
 function applyAcceptedResult(
   identity: PullRequestIdentity,
@@ -301,8 +379,27 @@ function applyAcceptedResult(
     case "threadResolution":
       usePullRequestDetailStore.getState().patchThreadResolution(identity, result.thread);
       break;
+    default: {
+      const patch = targetWritePatch(result);
+      if (patch) usePullRequestDetailStore.getState().patchDetail(identity, patch);
+    }
+  }
+}
+
+function targetWritePatch(
+  result: Extract<PullRequestMutationResult, { ok: true }>,
+): ((detail: PullRequestDetail) => PullRequestDetail) | null {
+  switch (result.effect) {
+    case "requestReview":
+      return (detail) => withRequestedReviewer(detail, result.reviewer);
+    case "removeReviewRequest":
+      return (detail) => withoutRequestedReviewer(detail, result.reviewer);
+    case "addLabel":
+      return (detail) => withLabel(detail, result.label);
+    case "removeLabel":
+      return (detail) => withoutLabel(detail, result.label);
     default:
-      break;
+      return null;
   }
 }
 
@@ -516,6 +613,42 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         null,
         dependencies,
       ) as Promise<PullRequestDisableAutoMergeResult>,
+
+    requestReview: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "requestReview",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRequestReviewResult>,
+
+    removeReviewRequest: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "removeReviewRequest",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRemoveReviewRequestResult>,
+
+    addLabel: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "addLabel",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestAddLabelResult>,
+
+    removeLabel: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "removeLabel",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRemoveLabelResult>,
 
     retry: (identity, effect, dependencies, scope) => {
       const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect, scope)];
