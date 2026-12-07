@@ -1,4 +1,4 @@
-import { createElement, memo, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/chat/ImageAttachmentLightbox";
@@ -6,7 +6,8 @@ import type { CommentHtmlNode } from "../lib/sanitize-comment-html";
 
 const VOID_TAGS: ReadonlySet<string> = new Set(["br", "hr", "input", "source"]);
 const REACT_ATTRIBUTE_NAMES: Readonly<Record<string, string>> = { colspan: "colSpan", rowspan: "rowSpan" };
-const MEDIA_CLASS = "max-h-80 max-w-full rounded-md border border-border";
+// object-contain: a picture sized by attributes and taller than max-h-80 shrinks inside its box instead of squashing.
+const MEDIA_CLASS = "h-auto max-h-80 max-w-full object-contain rounded-md border border-border";
 
 type ElementNode = Extract<CommentHtmlNode, { kind: "element" }>;
 
@@ -22,6 +23,22 @@ function reactProps(attrs: ElementNode["attrs"]): Record<string, unknown> {
   return props;
 }
 
+/**
+ * The size GitHub gives a picture with `width` and `height` attributes. Without them an image drawn at
+ * 129x28 renders at its natural size, which for a retina asset is several times larger. `h-auto` in
+ * {@link MEDIA_CLASS} keeps the aspect ratio when `max-w-full` shrinks it. That same `h-auto` overrides the
+ * `height` attribute, so a picture given a height alone also carries it as an inline style (which beats the
+ * class) with `width: auto`, and its width follows the aspect ratio.
+ */
+function sizeProps(node: ElementNode): { width?: string; height?: string; style?: CSSProperties } {
+  const { width, height } = node.attrs;
+  return {
+    ...(typeof width === "string" ? { width } : {}),
+    ...(typeof height === "string" ? { height } : {}),
+    ...(typeof height === "string" && typeof width !== "string" ? { style: { height: `${height}px`, width: "auto" } } : {}),
+  };
+}
+
 function renderImage(node: ElementNode, key: number, context: RenderContext): ReactNode {
   const src = String(node.attrs.src);
   const alt = String(node.attrs.alt ?? "");
@@ -32,6 +49,7 @@ function renderImage(node: ElementNode, key: number, context: RenderContext): Re
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
+      {...sizeProps(node)}
       className={`${MEDIA_CLASS} ${context.inLink ? "" : "cursor-zoom-in"}`}
     />
   );
@@ -57,6 +75,7 @@ function renderMedia(node: ElementNode, key: number, children: ReactNode): React
     preload: "metadata",
     className: node.tag === "video" ? MEDIA_CLASS : "w-full max-w-md",
     ...(typeof node.attrs.src === "string" ? { src: node.attrs.src } : {}),
+    ...(node.tag === "video" ? sizeProps(node) : {}),
   };
   return createElement(node.tag, props, children);
 }
