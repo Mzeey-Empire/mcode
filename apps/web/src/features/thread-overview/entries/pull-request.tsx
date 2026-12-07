@@ -22,10 +22,15 @@ import {
   type ThreadPullRequest,
   type ThreadPullRequestState,
 } from "@mcode/contracts/models/thread-pull-request";
-import { GitPullRequest, Plus } from "lucide-react";
+import { CircleDashed, Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
-import { OverviewRowIcon } from "@/features/thread-overview/overview-row";
+import { PullRequestStateIcon } from "@/features/pull-requests/tokens/PullRequestStateIcon";
+import {
+  OVERVIEW_ROW_CLASS,
+  OVERVIEW_SPLIT_MAIN_CLASS,
+  OverviewRowIcon,
+} from "@/features/thread-overview/overview-row";
 
 /** Shared ThreadOverviewPr used by the overview entries. */
 export type ThreadOverviewPr = { number: number; url: string; state: string } | null;
@@ -75,6 +80,27 @@ function LineChecksButton({
   );
 }
 
+function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: string }) {
+  return (
+    <>
+      <OverviewRowIcon>
+        {entry.link?.repository === null ? <CircleDashed size={16} aria-hidden /> : <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />}
+      </OverviewRowIcon>
+      <span className="shrink-0 font-mono text-caption font-normal tabular-nums text-muted">#{entry.number}</span>
+      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && entry.link?.repository !== null && "sr-only")}>{name}</span>
+    </>
+  );
+}
+
+function overviewPrName(entry: OverviewPrLink): string {
+  if (entry.link?.repository === null) return "Unknown repository";
+  return entry.title?.trim() || `PR #${entry.number}`;
+}
+
+function lineShowsChecks(entry: OverviewPrLink, checks: ChecksStatus | null): checks is ChecksStatus {
+  return entry.state !== "merged" && entry.state !== "closed" && checks !== null;
+}
+
 function PullRequestLine({
   entry,
   threadId,
@@ -94,33 +120,27 @@ function PullRequestLine({
   onCreatePr: () => void;
   onOpenPr: (url: string, event?: MouseEvent) => void;
 }) {
-  const { url, title, number } = entry;
+  const { url, number } = entry;
   const { onContextMenu, menu } = useLinkContextMenu(url, threadId);
-  const name = title?.trim() || `PR #${number}`;
-  const label = (
-    <>
-      <OverviewRowIcon>
-        <GitPullRequest />
-      </OverviewRowIcon>
-      <span className="shrink-0 font-mono text-caption tabular-nums text-muted">#{number}</span>
-      <span className={cn("text-fade min-w-0 flex-1", !title?.trim() && "sr-only")}>{name}</span>
-    </>
-  );
+  const name = overviewPrName(entry);
+  const label = <PullRequestLineLabel entry={entry} name={name} />;
+  const showChecks = lineShowsChecks(entry, checks);
+  // Whatever follows the title brings its own padding, so the row's own right padding would only widen the gap the title loses.
+  const trailed = withCreateMenu || showChecks || Boolean(entry.link?.watch);
   const actionProps = {
     "data-testid": "workspace-menu-open-pr",
     "aria-label": `Open pull request, ${name}`,
-    className: "min-w-0 flex-1 justify-start gap-2 px-3 text-body-small",
+    className: cn(OVERVIEW_ROW_CLASS, "min-w-0 flex-1 justify-start font-medium", trailed && "pr-1", withCreateMenu && OVERVIEW_SPLIT_MAIN_CLASS),
   } as const;
   const open = (event?: MouseEvent) => {
     if (url) onOpenPr(url, event);
   };
-  const showChecks = entry.state !== "merged" && entry.state !== "closed" && checks !== null;
   return (
     <div data-testid="thread-overview-pr" data-pr-number={number} className="flex items-center" onContextMenu={onContextMenu}>
       {withCreateMenu ? (
         <SplitButton
           variant="ghost"
-          size="default"
+          size="compact"
           className="min-w-0 flex-1"
           menuLabel="More pull request actions"
           menuBeside="left"
@@ -136,7 +156,7 @@ function PullRequestLine({
         <Button
           type="button"
           variant="ghost"
-          size="default"
+          size="compact"
           disabled={!url}
           onClick={open}
           {...actionProps}

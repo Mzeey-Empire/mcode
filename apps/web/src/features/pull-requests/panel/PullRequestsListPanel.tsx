@@ -94,10 +94,10 @@ function PullRequestRow({
         variant="ghost"
         data-pull-request-row={entryId}
         onClick={() => onOpen(entryId)}
-        style={row.depth > 0 ? { paddingInlineStart: `calc(var(--spacing) * 2.5 + ${row.depth * 2}rem)` } : undefined}
-        className="h-auto min-h-13 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 py-2 text-left"
+        style={row.depth > 0 ? { paddingInlineStart: `calc(var(--spacing) * 1 + ${row.depth * 2}rem)` } : undefined}
+        className="h-auto min-h-13 w-full min-w-0 justify-start gap-1.5 rounded-lg border-0 py-1.5 pr-2.5 pl-1 text-left font-normal"
       >
-        <span className="grid size-5 shrink-0 place-items-center self-start">
+        <span className="grid h-5 w-7 shrink-0 place-items-center self-start">
           <Icon aria-hidden className={cn("size-4", color)} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
@@ -122,9 +122,9 @@ function NumberOnlyRow({ number, onUnlink }: { number: number; onUnlink: (number
     <li>
       <div
         aria-label={`#${number}, unknown repository, linked by number only`}
-        className="group/row flex min-h-13 items-center gap-2.5 rounded-lg px-2.5 py-2 text-muted hover:bg-hover"
+        className="group/row flex min-h-13 items-center gap-1.5 rounded-lg py-1.5 pr-2.5 pl-1 text-muted hover:bg-hover"
       >
-        <span className="grid size-5 shrink-0 place-items-center self-start">
+        <span className="grid h-5 w-7 shrink-0 place-items-center self-start">
           <CircleDashed aria-hidden className="size-4" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
@@ -227,11 +227,6 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
       {loading ? <ListSkeleton /> : null}
       {!loading ? (
         <ScrollArea className="min-h-0 flex-1">
-          {rows.length === 0 ? (
-            <p data-testid="pull-requests-empty" className="px-4 pt-6 pb-2 text-body-small text-muted">
-              No pull requests are linked to this thread.
-            </p>
-          ) : null}
           <ul className="flex flex-col gap-0.5 px-2 pt-1 pb-2">
             {rows.map((row) => (
               <PullRequestRow
