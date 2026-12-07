@@ -16,7 +16,6 @@ const LINKS = [
   createMockThreadPullRequest({ number: 412, repository: "acme/app", title: "Link pull requests to threads", state: "open" }),
   createMockThreadPullRequest({ number: 398, repository: "Acme/App", title: "Move links into their own table", state: "merged" }),
   createMockThreadPullRequest({ number: 88, repository: "acme/infra", title: "Raise the search rate limit", state: "open" }),
-  createMockThreadPullRequest({ number: 57, repository: null, title: null, state: "unresolved" }),
 ];
 
 function view(query: string, search: Parameters<typeof pullRequestMenuView>[0]["search"], repository: string | null = "acme/app") {
@@ -43,7 +42,7 @@ describe("readPullRequestMenuTrigger", () => {
 });
 
 describe("pullRequestMenuView", () => {
-  it("lists only this repository's links first, in the thread's order, and leaves out number-only links", () => {
+  it("lists only this repository's links first, in the thread's order", () => {
     const result = view("", { kind: "ready", targets: [] });
     expect(result.kind === "list" && result.linked.map((item) => item.number)).toEqual([412, 398]);
   });

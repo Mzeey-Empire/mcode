@@ -6,7 +6,7 @@ import { getTransport } from "@/transport";
 import { paintedChecksFor } from "./link-checks";
 
 function isPollable(link: ThreadPullRequest): boolean {
-  return link.linkVersion != null && (link.state === "open" || link.state === "draft");
+  return link.state === "open" || link.state === "draft";
 }
 
 function attemptKey(threadId: string, link: ThreadPullRequest): string {

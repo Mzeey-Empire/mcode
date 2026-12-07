@@ -472,7 +472,7 @@ describe("ws-events thread.checkoutChanged", () => {
 });
 
 describe("ws-events thread.checksUpdated", () => {
-  const linkedThread = (versions: Array<[number, string | null]>) => makeThread({
+  const linkedThread = (versions: Array<[number, string]>) => makeThread({
     pull_requests: versions.map(([number, linkVersion]) => createMockThreadPullRequest({ number, linkVersion })),
   });
   const push = (linkChecks: ReturnType<typeof createMockLinkChecks>) =>
@@ -521,19 +521,6 @@ describe("ws-events thread.checksUpdated", () => {
       createMockThreadPullRequest({ number: 20, linkVersion: "g3" }),
     ] });
     expect(useWorkspaceStore.getState().linkChecks["thread-1"]).toBeUndefined();
-  });
-
-  it("holds no checks for a link without a generation, and paints once a repair assigns one", () => {
-    useWorkspaceStore.setState({ threads: [linkedThread([[10, null]])] });
-    push(createMockLinkChecks({ prNumber: 10, linkVersion: null }));
-    expect(useWorkspaceStore.getState().linkChecks["thread-1"]).toBeUndefined();
-
-    pushEmitter.emit("thread.pullRequests", { threadId: "thread-1", pullRequests: [
-      createMockThreadPullRequest({ number: 10, linkVersion: "g7" }),
-    ] });
-    push(createMockLinkChecks({ prNumber: 10, linkVersion: "g7", checks: createMockChecksStatus({ passing: 2 }) }));
-
-    expect(useWorkspaceStore.getState().linkChecks["thread-1"]?.[10]?.checks.aggregate).toBe("passing");
   });
 
   it("keeps the newer read when an older one of the same generation arrives late", () => {

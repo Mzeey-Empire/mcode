@@ -1,5 +1,5 @@
 import { logger } from "@mcode/shared";
-import type { PullRequestPick, ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
+import type { PullRequestObservation, PullRequestPick } from "@mcode/contracts/models/thread-pull-request";
 import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import type { GithubPullRequestClient } from "../../pull-requests/github/github-pull-request-client.js";
 import type { PullRequestLinkFunnel } from "../../pull-requests/links/pull-request-link-funnel.js";
@@ -27,7 +27,7 @@ export interface VerifiedPullRequestPick {
   /** Where to fetch the pull request head from, read once with the repository check. */
   readonly remoteUrl: string;
   /** The link written before the first turn. */
-  readonly link: ThreadPullRequest;
+  readonly link: PullRequestObservation;
 }
 
 /**
@@ -61,7 +61,6 @@ export async function verifyPullRequestPick(
       state: target.state,
       title: target.title,
       url: `https://github.com/${repository}/pull/${pick.number}`,
-      repository,
       headBranch: target.headRefName,
     },
   };

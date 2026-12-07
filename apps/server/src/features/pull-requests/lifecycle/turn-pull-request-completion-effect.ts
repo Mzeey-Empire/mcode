@@ -28,10 +28,11 @@ export class TurnPullRequestCompletionEffect {
     const target = this.target(threadId);
     if (!target) return;
     const snapshots = await this.github.getPullRequestWatchSnapshots(target.links.flatMap((link) =>
-      link.repository && (link.state === "open" || link.state === "draft" || (link.state === "unresolved" && link.linkVersion))
+      link.state === "open" || link.state === "draft" || link.state === "unresolved"
         ? [{ threadId, prNumber: link.number, repository: link.repository, repoPath: target.workspacePath }] : []));
     for (const snapshot of snapshots) {
-      const version = target.links.find((link) => link.number === snapshot.prNumber)?.linkVersion ?? null;
+      const version = target.links.find((link) => link.number === snapshot.prNumber)?.linkVersion;
+      if (!version) continue;
       await this.funnel.refresh(threadId, {
         number: snapshot.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url,
       }, version);

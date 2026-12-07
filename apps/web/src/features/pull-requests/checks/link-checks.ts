@@ -12,15 +12,15 @@ export function threadLinkChecks(cache: LinkChecksCache, threadId: string): Read
 }
 
 /**
- * Checks that may be shown for a link: only when the link and the cached result both carry a
- * generation and the two are equal. A result read for an earlier link with the same number never paints.
+ * Checks that may be shown for a link: only when the cached result carries a
+ * generation and it equals the link's. A result read for an earlier link with the same number never paints.
  */
 export function paintedChecks(
   link: Pick<ThreadPullRequest, "linkVersion"> | undefined,
   entry: LinkChecks | undefined,
 ): ChecksStatus | null {
   if (!link || !entry) return null;
-  if (link.linkVersion == null || entry.linkVersion == null) return null;
+  if (entry.linkVersion == null) return null;
   return link.linkVersion === entry.linkVersion ? entry.checks : null;
 }
 

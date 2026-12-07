@@ -23,14 +23,14 @@ export const PullRequestPickSchema = lazySchema(() => z.object({
 export type PullRequestPick = z.infer<ReturnType<typeof PullRequestPickSchema>>;
 
 /**
- * Origin of an explicit thread link. Null sources remain legacy links. `imported` marks a link a later release
- * converts from an older build's record; this build must already read it, because builds share the database.
+ * Origin of an explicit thread link. `imported` marks a link a later release converts from an older build's
+ * record; this build must already read it, because builds share the database.
  */
 export const ThreadPullRequestSourceSchema = z.enum(["created", "review", "agent", "manual", "shell", "imported"]);
 /** Origin recorded on an explicit link. */
 export type ThreadPullRequestSource = z.infer<typeof ThreadPullRequestSourceSchema>;
 
-/** Normalized lifecycle of a linked PR, including unverified legacy links. */
+/** Normalized lifecycle of a linked PR; `unresolved` is a link whose GitHub reads are failing. */
 export const ThreadPullRequestStateSchema = z.enum(["open", "draft", "merged", "closed", "unresolved"]);
 /** Lifecycle shown for a linked pull request. */
 export type ThreadPullRequestState = z.infer<typeof ThreadPullRequestStateSchema>;
@@ -39,14 +39,14 @@ const threadPullRequestSchema = lazySchema(() => z.object({
   number: z.number().int().positive(),
   state: ThreadPullRequestStateSchema,
   title: z.string().max(512).nullable(),
-  url: z.string().url().nullable(),
-  repository: z.string().nullable().optional(),
-  source: ThreadPullRequestSourceSchema.nullable().optional(),
+  url: z.string().url(),
+  repository: z.string(),
+  source: ThreadPullRequestSourceSchema,
   linkedAt: z.string().nullable().optional(),
   headRepository: z.string().nullable().optional(),
   headBranch: z.string().nullable().optional(),
   baseBranch: z.string().nullable().optional(),
-  linkVersion: z.string().nullable().optional(),
+  linkVersion: z.string(),
   watch: z.object({
     until: z.enum(["checks", "merged"]),
     startedAt: z.string(),
@@ -54,8 +54,27 @@ const threadPullRequestSchema = lazySchema(() => z.object({
     terminalNoticePending: z.boolean(),
   }).nullable().optional(),
 }).strict());
-/** Persisted or legacy pull-request link exposed to clients. */
+/** Stored pull-request link exposed to clients; always names its repository, URL, source and link version. */
 export type ThreadPullRequest = z.infer<ReturnType<typeof threadPullRequestSchema>>;
+
+const pullRequestObservationSchema = lazySchema(() => z.object({
+  number: z.number().int().positive(),
+  state: ThreadPullRequestStateSchema,
+  title: z.string().max(512).nullable(),
+  url: z.string().url(),
+  headRepository: z.string().nullable().optional(),
+  headBranch: z.string().nullable().optional(),
+  baseBranch: z.string().nullable().optional(),
+}).strict());
+/**
+ * What one GitHub read says about a pull request. It is not a stored link: the server merges it into the link
+ * that already holds the repository, source and link version, or into the identity a new link takes from the URL.
+ */
+export type PullRequestObservation = z.infer<ReturnType<typeof pullRequestObservationSchema>>;
+
+/** Validate a GitHub observation of a pull request for the link write path. */
+export const PullRequestObservationSchema: () => z.ZodType<PullRequestObservation> = pullRequestObservationSchema;
+
 /** Current watch and pending terminal-delivery state shown on a link. */
 export type ThreadPullRequestWatch = NonNullable<ThreadPullRequest["watch"]>;
 

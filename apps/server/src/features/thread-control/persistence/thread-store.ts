@@ -80,7 +80,7 @@ const threadSelection = {
     'repository', repository, 'source', source, 'linkedAt', linked_at,
     'headRepository', head_repository, 'headBranch', head_branch, 'baseBranch', base_branch,
     'linkVersion', CAST(link_generation AS TEXT), 'watch', json(${pullRequestWatchProjection})
-  )) FROM thread_pull_requests WHERE thread_id = threads.id)`,
+  )) FROM thread_pull_requests WHERE thread_id = threads.id AND repository IS NOT NULL)`,
 };
 
 const linkedPrsSchema = z.array(ThreadPullRequestSchema());
@@ -576,6 +576,11 @@ export class ThreadStore {
   /** Whether an undelivered PR notice still owns work for this thread. */
   hasPendingPullRequestNotices(id: string): boolean {
     return this.db.query("SELECT 1 FROM pull_request_watches WHERE thread_id = ? AND (pending_notices <> '[]' OR notice_claim IS NOT NULL) LIMIT 1").get(id) !== null;
+  }
+
+  /** Whether a link kept for launch repair still blocks automatic completion. */
+  hasUnrepairedPullRequestLinks(id: string): boolean {
+    return this.db.query("SELECT 1 FROM thread_pull_requests WHERE thread_id = ? AND repository IS NULL LIMIT 1").get(id) !== null;
   }
 
   /** List every non-deleted independent thread across workspaces without a cap. */

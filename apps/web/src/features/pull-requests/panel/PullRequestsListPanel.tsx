@@ -1,4 +1,4 @@
-import { ArrowRight, CircleDashed, GitPullRequest, Unlink } from "lucide-react";
+import { ArrowRight, GitPullRequest } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { PanelHeaderSlot, PanelTitle } from "@/components/panels/shell/PanelHeader";
@@ -25,7 +25,6 @@ import {
 import { PullRequestLinkRow } from "./PullRequestLinkRow";
 import { linkTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
-import { unlinkPullRequestFromThread } from "./thread-link-actions";
 
 /** Props for {@link PullRequestsListPanel}. */
 export interface PullRequestsListPanelProps {
@@ -75,18 +74,15 @@ function PullRequestRow({
   threadBaseBranch,
   watchTooltip,
   onOpen,
-  onUnlink,
 }: {
   row: PullRequestListRow;
   threadBaseBranch: string | null;
   watchTooltip: TooltipHandle<string>;
   onOpen: (entryId: string) => void;
-  onUnlink: (number: number) => void;
 }) {
   const { link, checks } = row.entry;
   const entryId = linkTabEntryId(link);
   const { Icon, color } = getPullRequestStateVisual(link.state);
-  if (entryId === null) return <NumberOnlyRow number={link.number} onUnlink={onUnlink} />;
   return (
     <li>
       <Button
@@ -109,43 +105,6 @@ function PullRequestRow({
         </span>
         {checks ? <PullRequestCheckSummary summary={summaryFromChecks(checks)} lifecycle={link.state} /> : null}
       </Button>
-    </li>
-  );
-}
-
-/**
- * A link made by number alone names no repository, so nothing can be looked up or opened for it. Unlink is the
- * only thing it offers, and it shows with the pointer or keyboard focus on the row.
- */
-function NumberOnlyRow({ number, onUnlink }: { number: number; onUnlink: (number: number) => void }) {
-  return (
-    <li>
-      <div
-        aria-label={`#${number}, unknown repository, linked by number only`}
-        className="group/row flex min-h-13 items-center gap-1.5 rounded-lg py-1.5 pr-2.5 pl-1 text-muted hover:bg-hover"
-      >
-        <span className="grid h-5 w-7 shrink-0 place-items-center self-start">
-          <CircleDashed aria-hidden className="size-4" />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-baseline gap-1.5 text-body-small">
-            <span className="shrink-0 font-mono text-caption">#{number}</span>
-            <span className="text-fade min-w-0">Unknown repository</span>
-          </span>
-          <span className="text-caption">Linked by number only</span>
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="compact"
-          aria-label={`Unlink #${number}`}
-          onClick={() => onUnlink(number)}
-          className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) ease-(--ease-standard) group-hover/row:opacity-100 group-focus-within/row:opacity-100"
-        >
-          <Unlink aria-hidden className="size-3" />
-          Unlink
-        </Button>
-      </div>
     </li>
   );
 }
@@ -235,7 +194,6 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
                 threadBaseBranch={threadBaseBranch}
                 watchTooltip={watchTooltip}
                 onOpen={open}
-                onUnlink={(number) => void unlinkPullRequestFromThread(threadId, number)}
               />
             ))}
             <PullRequestLinkRow workspaceId={workspaceId} threadId={threadId} links={links} ownRepository={ownRepository} />

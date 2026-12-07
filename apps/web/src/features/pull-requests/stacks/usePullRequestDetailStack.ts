@@ -8,6 +8,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import type { PullRequestDetail } from "@mcode/contracts/pull-requests";
 import { useMemo } from "react";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import type { StackReadLink } from "./pull-request-stack-memberships";
 import { usePullRequestStackMemberships } from "./pullRequestStackStore";
 
 const NO_LINKS: readonly ThreadPullRequest[] = [];
@@ -29,13 +30,11 @@ function candidateOf(detail: PullRequestDetail): StackCandidate {
   };
 }
 
-function ownLinkOf(detail: PullRequestDetail): ThreadPullRequest[] {
+function ownLinkOf(detail: PullRequestDetail): StackReadLink[] {
   if (detail.state !== "open") return [];
   return [{
     number: detail.identity.number,
     state: detail.readiness === "draft" ? "draft" : "open",
-    title: null,
-    url: null,
     repository: repositoryOf(detail),
   }];
 }
@@ -61,7 +60,7 @@ export function usePullRequestDetailStack(detail: PullRequestDetail | null, thre
     if (!detail) return null;
     const own = candidateOf(detail);
     const repository = repositoryOf(detail).toLowerCase();
-    const siblings = threadLinks.filter((link) => link.repository?.toLowerCase() === repository && link.number !== own.number);
+    const siblings = threadLinks.filter((link) => link.repository.toLowerCase() === repository && link.number !== own.number);
     const memberships = new Map([...fromThread, ...fromOwn]);
     return stackContaining(deriveStacks([...siblings, own], memberships), own.number);
   }, [detail, fromOwn, fromThread, threadLinks]);

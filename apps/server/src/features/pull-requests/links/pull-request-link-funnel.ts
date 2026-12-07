@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
-import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
-import { rankPullRequests, ThreadPullRequestSchema, ThreadPullRequestStateSchema, type ThreadPullRequest, type ThreadPullRequestSource } from "@mcode/contracts/models/thread-pull-request";
+import { rankPullRequests, ThreadPullRequestSchema, ThreadPullRequestStateSchema, type PullRequestObservation, type ThreadPullRequest, type ThreadPullRequestSource, type ThreadPullRequestState } from "@mcode/contracts/models/thread-pull-request";
 import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { databaseWriteHandler } from "../../../runtime/persistence/sqlite/database-write-operation.js";
 import { threadPullRequests, threads, pullRequestWatches } from "../../../runtime/persistence/sqlite/schema.js";
@@ -29,27 +29,21 @@ export const pullRequestWatchProjection = sql<string | null>`(SELECT json_object
 ) FROM pull_request_watches w WHERE w.thread_id = thread_pull_requests.thread_id
 AND w.number = thread_pull_requests.number ORDER BY (w.ended_reason IS NULL) DESC, w.started_at DESC, w.rowid DESC LIMIT 1)`;
 
-function linkIdentity(pr: ThreadPullRequest) {
-  return pr.url === null ? null : parsePullRequestUrl(pr.url);
-}
-
-function mergeObservation(previous: ThreadPullRequest | undefined, observation: ThreadPullRequest): ThreadPullRequest {
+function mergeObservation(previous: ThreadPullRequest, observation: PullRequestObservation): ThreadPullRequest {
   return {
     ...previous,
     ...observation,
-    state: previous?.state === "merged" ? "merged" : observation.state,
-    title: observation.title ?? previous?.title ?? null,
-    url: observation.url ?? previous?.url ?? null,
+    state: previous.state === "merged" ? "merged" : observation.state,
+    title: observation.title ?? previous.title,
   };
 }
 
-function mergeObservations(current: ThreadPullRequest[], observations: readonly ThreadPullRequest[]): ThreadPullRequest[] {
-  const byNumber = new Map(current.map((pr) => [pr.number, pr]));
-  for (const observation of observations) {
-    const previous = byNumber.get(observation.number);
-    byNumber.set(observation.number, mergeObservation(previous, observation));
-  }
-  return rankPullRequests([...byNumber.values()]);
+/**
+ * The observation that moves a stored link to `state`. Callers must not pass `{ ...link, state }`: the write
+ * operation rejects stored-link fields such as the repository and link version.
+ */
+export function observeLinkAs(link: ThreadPullRequest, state: ThreadPullRequestState): PullRequestObservation {
+  return { number: link.number, state, title: link.title, url: link.url };
 }
 
 function writeLinks(db: Database, threadId: string, next: ThreadPullRequest[]): void {
@@ -116,7 +110,7 @@ export function readLinks(db: Database, threadId: string): ThreadPullRequest[] {
   const thread = orm.select({ id: threads.id }).from(threads).where(eq(threads.id, threadId)).get();
   if (!thread) throw new Error(`Thread ${threadId} not found`);
   const rows = orm.select({ ...getTableColumns(threadPullRequests), watchJson: pullRequestWatchProjection }).from(threadPullRequests)
-    .where(eq(threadPullRequests.threadId, threadId)).all();
+    .where(and(eq(threadPullRequests.threadId, threadId), isNotNull(threadPullRequests.repository))).all();
   return rankPullRequests(rows.map((row) => ThreadPullRequestSchema().parse({
     number: row.number, state: row.state, title: row.title, url: row.url, repository: row.repository,
     source: row.source, linkedAt: row.linkedAt, headRepository: row.headRepository, headBranch: row.headBranch,
@@ -143,12 +137,12 @@ function settleWatchTransition(db: Database, threadId: string, pr: ThreadPullReq
 }
 
 /** Insert or promote one explicit link without rewriting its source or generation. */
-export function linkThreadPullRequest(db: Database, threadId: string, pr: ThreadPullRequest, source: ThreadPullRequestSource) {
+export function linkThreadPullRequest(db: Database, threadId: string, pr: PullRequestObservation, source: ThreadPullRequestSource) {
   return db.transaction(() => {
     const current = readLinks(db, threadId);
-    const identity = linkIdentity(pr);
+    const identity = parsePullRequestUrl(pr.url);
     if (!identity || identity.number !== pr.number) return { outcome: "invalid" as const, links: current };
-    const previous = current.find((link) => link.number === pr.number && link.repository !== null);
+    const previous = current.find((link) => link.number === pr.number);
     if (previous && previous.repository !== identity.repository) return { outcome: "numberTaken" as const, links: current };
     if (previous?.source) return { outcome: "alreadyLinked" as const, links: current };
     const hold = resolveHoldSnapshot(db, threadId, current);
@@ -171,17 +165,15 @@ export function linkThreadPullRequest(db: Database, threadId: string, pr: Thread
 }
 
 /** Apply only the snapshot read for this generation; merge and watch settlement commit together. */
-export function refreshThreadPullRequest(db: Database, threadId: string, pr: ThreadPullRequest, version: string | null): ThreadPullRequest[] | null {
+export function refreshThreadPullRequest(db: Database, threadId: string, pr: PullRequestObservation, version: string): ThreadPullRequest[] | null {
   return db.transaction(() => {
     const current = readLinks(db, threadId);
     const previous = current.find((link) => link.number === pr.number);
-    if (!version) return current;
-    if (previous?.linkVersion !== version) return null;
+    if (!previous || previous.linkVersion !== version) return null;
     const hold = resolveHoldSnapshot(db, threadId, current);
-    const next = mergeObservations(current, [pr]);
-    writeLinks(db, threadId, next.filter((link) => link.number === pr.number));
-    const refreshed = next.find((link) => link.number === pr.number);
-    if (refreshed) settleWatchTransition(db, threadId, refreshed, previous.state);
+    const refreshed = mergeObservation(previous, pr);
+    writeLinks(db, threadId, [refreshed]);
+    settleWatchTransition(db, threadId, refreshed, previous.state);
     const links = readLinks(db, threadId);
     releaseHoldOnPullRequestChange(db, threadId, hold, links);
     return links;
@@ -228,7 +220,7 @@ export class PullRequestLinkFunnel {
   }
 
   /** Link one explicit PR and publish only after its write commits. */
-  async link(threadId: string, pr: ThreadPullRequest, source: ThreadPullRequestSource) {
+  async link(threadId: string, pr: PullRequestObservation, source: ThreadPullRequestSource) {
     const result = await this.writer.execute(threadPullRequestWriteOperations.link, [threadId, pr, source]);
     if (result.outcome === "linked") this.publishCommitted(threadId, result.links);
     return result;
@@ -239,7 +231,7 @@ export class PullRequestLinkFunnel {
    * Resolves to false when the link no longer carries `version`, so a caller holding data read for that
    * generation drops it instead of publishing it for a link that was unlinked or relinked meanwhile.
    */
-  async refresh(threadId: string, pr: ThreadPullRequest, version: string | null): Promise<boolean> {
+  async refresh(threadId: string, pr: PullRequestObservation, version: string): Promise<boolean> {
     const changed = await this.writer.execute(threadPullRequestWriteOperations.refresh, [threadId, pr, version]);
     if (changed) this.publishCommitted(threadId, changed);
     return changed !== null;

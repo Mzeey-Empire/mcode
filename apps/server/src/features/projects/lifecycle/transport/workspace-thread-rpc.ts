@@ -372,7 +372,7 @@ async function syncWorkspacePullRequests(
 ): Promise<void> {
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const targets = threads.flatMap((thread) => thread.pull_requests
-    .filter((pr) => pr.repository !== null && (pr.state === "open" || pr.state === "draft" || (pr.state === "unresolved" && pr.linkVersion !== null)))
+    .filter((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "unresolved")
     .map((pr) => ({ threadId: thread.id, prNumber: pr.number, repoPath, repository: pr.repository })));
   const snapshots = targets.length > 0 ? await deps.githubService.getPullRequestWatchSnapshots(targets) : [];
   for (const snapshot of snapshots) {
@@ -380,11 +380,12 @@ async function syncWorkspacePullRequests(
     if (!previous) continue;
     const current = unchangedCheckout(deps, previous);
     if (!current?.pull_requests.some((pr) => pr.number === snapshot.prNumber)) continue;
-    const linkVersion = previous.pull_requests.find((pr) => pr.number === snapshot.prNumber)?.linkVersion ?? null;
+    const linkVersion = previous.pull_requests.find((pr) => pr.number === snapshot.prNumber)?.linkVersion;
+    if (!linkVersion) continue;
     const stillCurrent = await deps.pullRequestLinkFunnel.refresh(current.id, {
       number: snapshot.prNumber, state: snapshot.state, title: snapshot.title, url: snapshot.url,
     }, linkVersion);
-    if (stillCurrent && linkVersion) deps.ciWatcherService.refresh(current.id, snapshot.prNumber, linkVersion, snapshot.checks);
+    if (stillCurrent) deps.ciWatcherService.refresh(current.id, snapshot.prNumber, linkVersion, snapshot.checks);
   }
 }
 

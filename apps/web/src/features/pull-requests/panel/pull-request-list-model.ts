@@ -9,12 +9,10 @@ export interface PullRequestListEntry {
 }
 
 /**
- * How soon a link needs the user: failing checks first, then running ones, then everything else. A link made by
- * number alone is unresolved and has no repository, so nothing can be read or opened for it and it closes the list.
+ * How soon a link needs the user: failing checks first, then running ones, then everything else.
  */
 function attentionRank(entry: PullRequestListEntry): number {
   const { link, checks } = entry;
-  if (link.state === "unresolved" && !link.repository) return 3;
   if (link.state !== "open" && link.state !== "draft") return 2;
   if (checks?.aggregate === "failing") return 0;
   return checks?.aggregate === "pending" ? 1 : 2;

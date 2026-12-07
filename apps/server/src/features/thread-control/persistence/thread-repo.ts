@@ -57,6 +57,11 @@ export class ThreadRepo {
     return this.reader.hasPendingPullRequestNotices(id);
   }
 
+  /** Keep links awaiting launch repair in the automatic completion decision. */
+  hasUnrepairedPullRequestLinks(id: string): boolean {
+    return this.reader.hasUnrepairedPullRequestLinks(id);
+  }
+
   findById(id: Parameters<ThreadStore["findById"]>[0], options: Parameters<ThreadStore["findById"]>[1] = {}): ReturnType<ThreadStore["findById"]> {
     return this.reader.findById(id, options);
   }

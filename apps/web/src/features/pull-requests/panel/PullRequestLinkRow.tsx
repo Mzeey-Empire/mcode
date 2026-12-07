@@ -86,19 +86,14 @@ function Notice({ children, role = "status", busy = false }: { children: ReactNo
   );
 }
 
-function optionTail(block: SuggestionBlock, number: number): ReactNode {
-  if (block === "linked") {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-muted">
-        <Check aria-hidden className="size-3" />
-        Linked
-      </span>
-    );
-  }
-  if (block === "number-only") {
-    return <span className="shrink-0 whitespace-nowrap text-caption text-muted">Unlink the number-only #{number} first</span>;
-  }
-  return null;
+function optionTail(block: SuggestionBlock): ReactNode {
+  if (block !== "linked") return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-muted">
+      <Check aria-hidden className="size-3" />
+      Linked
+    </span>
+  );
 }
 
 function SuggestionOption({
@@ -137,7 +132,7 @@ function SuggestionOption({
       <Icon aria-hidden className={cn("size-4 shrink-0", color)} />
       <span className="shrink-0 font-mono text-caption text-muted">#{target.number}</span>
       <span className={cn("text-fade min-w-0 flex-1", blocked ? "text-muted" : "text-ink")}>{target.title}</span>
-      {optionTail(block, target.number)}
+      {optionTail(block)}
     </button>
   );
 }

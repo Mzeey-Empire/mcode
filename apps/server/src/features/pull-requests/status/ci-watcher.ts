@@ -33,7 +33,7 @@ const PASSIVE_INTERVAL_MS = 20_000;
 const POST_PUSH_BUMP_DELAYS_MS = [3_000, 8_000, 20_000];
 
 function linkIdentity(link: ThreadPullRequest): WatchedLink {
-  return { repository: link.repository ?? null, linkVersion: link.linkVersion ?? null };
+  return { repository: link.repository, linkVersion: link.linkVersion };
 }
 
 function watchKey(threadId: string, prNumber: number): string {
@@ -83,7 +83,7 @@ export class CiWatcherService {
     }
     for (const number of numbers) {
       const link = links.find((pr) => pr.number === number);
-      this.watch(threadId, number, repoPath, link ? linkIdentity(link) : { repository: null, linkVersion: null });
+      if (link) this.watch(threadId, number, repoPath, linkIdentity(link));
     }
   }
 
@@ -217,7 +217,6 @@ export class CiWatcherService {
   private seedThread(thread: Pick<Thread, "id" | "pull_requests">, repoPath: string, entries: WatchEntry[]): void {
     for (const pr of thread.pull_requests) {
       if (pr.state !== "open" && pr.state !== "draft" && pr.state !== "unresolved") continue;
-      if (pr.state === "unresolved" && (!pr.repository || !pr.linkVersion)) continue;
       this.watch(thread.id, pr.number, repoPath, linkIdentity(pr), { skipInitialFetch: true });
       const entry = this.getEntry(thread.id, pr.number);
       if (entry) entries.push(entry);
@@ -283,13 +282,8 @@ export class CiWatcherService {
       });
   }
 
-  private async preparePollEntries(entries: WatchEntry[]): Promise<WatchEntry[]> {
-    return entries.filter((entry) => entry.repository !== null && entry.linkVersion !== null);
-  }
-
   private async poll(entries: WatchEntry[]): Promise<void> {
     try {
-      entries = await this.preparePollEntries(entries);
       if (entries.length === 0) return;
       this.startDurablePoll([...this.active.values(), ...this.passive.values()]);
       const snapshots = await this.githubService.getPullRequestWatchSnapshots(entries.map((entry) => ({

@@ -35,7 +35,6 @@ const LINKS: ThreadPullRequest[] = [
   link({ number: 42, title: "Cache the lookup", headBranch: "feat/cache" }),
   link({ number: 43, title: "Hotfix the build", headBranch: "hotfix/build", baseBranch: "release/2.0" }),
   link({ number: 44, state: "merged", title: "Older change", headBranch: "feat/old" }),
-  link({ number: 45, state: "unresolved", title: null, repository: null, linkVersion: null, baseBranch: null }),
 ];
 
 function answerWithChecks(): void {
@@ -128,17 +127,6 @@ describe("PullRequestsListPanel", () => {
 
     const panel = useDiffStore.getState().rightPanelByThread[THREAD_ID];
     expect(panel?.activeTabId).toBe("pull-request:acme/app#42");
-  });
-
-  it("shows a link made by number alone as Unknown repository and opens nothing from it", async () => {
-    const user = userEvent.setup();
-    renderList();
-    await act(async () => {});
-
-    const row = screen.getByLabelText("#45, unknown repository, linked by number only");
-    expect(within(row).getByText("Unknown repository")).toBeVisible();
-    await user.click(row);
-    expect(useDiffStore.getState().rightPanelByThread[THREAD_ID]).toBeUndefined();
   });
 
   it("shows Loading on the first read only, then the rows", async () => {

@@ -301,11 +301,14 @@ describe("migration history integrity", () => {
         INSERT INTO threads (id, workspace_id, title, branch, created_at, updated_at, pr_number)
         VALUES ('empty', 'ws', 'Empty', 'feature', 'now', 'now', 10),
           ('linked', 'ws', 'Linked', 'feature', 'now', 'now', 99);
-        INSERT INTO thread_pull_requests (thread_id, number, state, observed_at)
-        VALUES ('linked', 20, 'open', 'now'), ('linked', 30, 'merged', 'now');`);
+        INSERT INTO thread_pull_requests (thread_id, number, state, url, observed_at)
+        VALUES ('linked', 20, 'open', 'https://github.com/o/r/pull/20', 'now'),
+          ('linked', 30, 'merged', 'https://github.com/o/r/pull/30', 'now');`);
     });
     withDatabase({ dbPath: databasePath, catalogue: sourceCatalogue }, (db) => {
-      expect(readLinks(db, "empty")).toMatchObject([{ number: 10, state: "unresolved", repository: null }]);
+      // The launch repair resolves or removes this row; until then it has no identity, so read it raw.
+      expect(db.query("SELECT number, state, repository FROM thread_pull_requests WHERE thread_id = 'empty'").all())
+        .toEqual([{ number: 10, state: "unresolved", repository: null }]);
       const links = readLinks(db, "linked");
       expect(links.map((link) => link.number).sort()).toEqual([20, 30]);
       db.exec(`DELETE FROM thread_pull_requests WHERE thread_id = 'linked';

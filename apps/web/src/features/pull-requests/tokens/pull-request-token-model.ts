@@ -33,12 +33,12 @@ export function sameRepository(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-/** The thread's link for this pull request, or undefined when the thread does not link it. A number-only link names no repository, so it matches none. */
+/** The thread's link for this pull request, or undefined when the thread does not link it. */
 export function linkOfTarget(
   links: readonly ThreadPullRequest[] | undefined,
   target: PullRequestUrlTarget,
 ): ThreadPullRequest | undefined {
-  return links?.find((link) => link.number === target.number && link.repository != null && sameRepository(link.repository, target.repository));
+  return links?.find((link) => link.number === target.number && sameRepository(link.repository, target.repository));
 }
 
 /**
@@ -88,7 +88,7 @@ export function pullRequestTokenAriaLabel(label: string, known: KnownPullRequest
 
 /**
  * Whether the context menu offers Link to this thread: only for a pull request in the workspace's own repository
- * that the thread does not hold under any link, since a number-only link of the same number would refuse it.
+ * that the thread does not hold under any link, since a link of the same number in another repository would refuse it.
  */
 export function canLinkToThread(input: {
   readonly target: PullRequestUrlTarget;

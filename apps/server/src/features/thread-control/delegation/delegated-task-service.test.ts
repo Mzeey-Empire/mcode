@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { PullRequestLinkFunnel, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
 import { PullRequestWatchService } from "../../pull-requests/status/pull-request-watch-service.js";
@@ -345,7 +345,7 @@ async function wakeHarness(f: Fixture) {
 
 describe("Coordinator task notices", { timeout: 30_000 }, () => {
   async function pendingPr(f: Fixture, w: Awaited<ReturnType<typeof wakeHarness>>, number: number) {
-    await w.funnel.link(f.coordinator.id, createMockThreadPullRequest({ number, url: `https://github.com/o/r/pull/${number}` }), "agent");
+    await w.funnel.link(f.coordinator.id, createMockPullRequestObservation({ number, url: `https://github.com/o/r/pull/${number}` }), "agent");
     let observation: WatchObservation = { state: "open", head: "head", conflicted: false, viewer: "me", checks: "pending", checkFingerprint: "pending", failedNames: [], remarks: [] };
     const watches = new PullRequestWatchService(f.runtime.reader, f.runtime.writer, { getWatchObservation: async () => observation }, w.funnel);
     await watches.watch(f.coordinator.id, { number });

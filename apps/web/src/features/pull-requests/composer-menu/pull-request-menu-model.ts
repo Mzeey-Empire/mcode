@@ -44,8 +44,7 @@ function linkedMatches(link: ThreadPullRequest, query: string): boolean {
 }
 
 /**
- * The thread's links in the workspace repository that match the query, in the thread's order. A number-only link
- * names no repository, so it cannot be told apart from another repository's number and never matches. Digits match
+ * The thread's links in the workspace repository that match the query, in the thread's order. Digits match
  * the start of a number, since this list is short and local; a word matches inside a title.
  */
 export function linkedMenuItems(
@@ -54,7 +53,7 @@ export function linkedMenuItems(
   query: string,
 ): PullRequestMenuItem[] {
   return links.flatMap((link) => {
-    if (link.repository == null || !sameRepository(link.repository, repository) || !linkedMatches(link, query)) return [];
+    if (!sameRepository(link.repository, repository) || !linkedMatches(link, query)) return [];
     const state = link.state === "unresolved" ? null : link.state;
     return [{ number: link.number, state, title: link.title, url: githubUrl(link.repository, link.number) }];
   });

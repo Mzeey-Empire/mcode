@@ -2,7 +2,7 @@ import type { ApprovalRequest } from "./models/approval.js";
 import type { Workspace } from "./models/workspace.js";
 import type { Thread } from "./models/thread.js";
 import type { Message } from "./models/message.js";
-import type { ThreadPullRequest } from "./models/thread-pull-request.js";
+import type { PullRequestObservation, ThreadPullRequest } from "./models/thread-pull-request.js";
 import type { ThreadAttention } from "./models/thread-attention.js";
 import type { ThreadStartup } from "./thread-startup.js";
 import type { BackgroundCommand } from "./models/tool-call-record.js";
@@ -50,7 +50,15 @@ export function createMockGitReviewState(
 
 /** Build a linked PR with valid defaults for contract consumers' tests. */
 export function createMockThreadPullRequest(overrides: Partial<ThreadPullRequest> = {}): ThreadPullRequest {
-  return { number: 42, state: "open", title: null, url: null, ...overrides };
+  return {
+    number: 42, state: "open", title: null, url: "https://github.com/o/r/pull/42",
+    repository: "o/r", source: "manual", linkVersion: "1", ...overrides,
+  };
+}
+
+/** Build what one GitHub read says about a pull request, the input of a link write. */
+export function createMockPullRequestObservation(overrides: Partial<PullRequestObservation> = {}): PullRequestObservation {
+  return { number: 42, state: "open", title: null, url: "https://github.com/o/r/pull/42", ...overrides };
 }
 
 /**

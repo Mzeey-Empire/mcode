@@ -524,12 +524,12 @@ describe("CiWatcherService", () => {
 
     it("drops a read that was in flight when the same number was relinked under a new generation", async () => {
       let finishRead!: (snapshots: PullRequestWatchSnapshot[]) => void;
-      mockGithubService.getPullRequestWatchSnapshots.mockReturnValue(new Promise((resolve) => { finishRead = resolve; }));
+      mockGithubService.getPullRequestWatchSnapshots.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
       watcher.watch("t1", 41, "/repo", { repository: "o/r", linkVersion: "old" }, { skipInitialFetch: true });
       await vi.advanceTimersByTimeAsync(20_000);
 
-      watcher.setWatchSet("t1", [41], "/repo", [createMockThreadPullRequest({ number: 41, state: "open", repository: "o/r", linkVersion: "new" })]);
       mockGithubService.getPullRequestWatchSnapshots.mockResolvedValue([]);
+      watcher.setWatchSet("t1", [41], "/repo", [createMockThreadPullRequest({ number: 41, state: "open", repository: "o/r", linkVersion: "new" })]);
       finishRead([snapshotFor(41, makeChecks("failing"))]);
       await vi.advanceTimersByTimeAsync(0);
 
@@ -547,12 +547,12 @@ describe("CiWatcherService", () => {
       expect(watcher.getEntry("t1", 41)?.cache).toBeNull();
     });
 
-    it("never reads a link whose generation is still null", async () => {
-      watcher.setWatchSet("t1", [41], "/repo", [createMockThreadPullRequest({ number: 41, state: "open", repository: "o/r", linkVersion: null })]);
+    it("never reads a number without a stored link identity", async () => {
+      watcher.setWatchSet("t1", [41], "/repo", []);
 
       await vi.advanceTimersByTimeAsync(60_000);
 
-      expect(watcher.isWatching("t1", 41)).toBe(true);
+      expect(watcher.isWatching("t1", 41)).toBe(false);
       expect(mockGithubService.getPullRequestWatchSnapshots).not.toHaveBeenCalled();
       expect(mockBroadcast).not.toHaveBeenCalled();
     });

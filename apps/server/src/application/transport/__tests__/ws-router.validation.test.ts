@@ -1863,11 +1863,10 @@ describe("routeMessage github.checkStatus", () => {
     expect(watcherRefresh).not.toHaveBeenCalled();
   });
 
-  it("returns no checks for a link with no generation, a merged link, or an unresolved number-only link", async () => {
+  it("returns no checks for a merged or closed link", async () => {
     const { deps, getPullRequestWatchSnapshots } = makeDeps([
-      link(41, { linkVersion: null }),
       link(42, { state: "merged" }),
-      link(43, { state: "unresolved", repository: null, linkVersion: null }),
+      link(43, { state: "closed" }),
     ]);
 
     const result = await checkStatus(deps);

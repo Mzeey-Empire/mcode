@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 let persistenceRuntime: ReturnType<typeof createThreadPersistenceTestRuntime>;
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -347,7 +348,7 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     const order: string[] = [];
     pullRequests.links.link.mockImplementation(async (_threadId, pr) => {
       order.push("link");
-      return { outcome: "linked", links: [pr] };
+      return { outcome: "linked", links: [createMockThreadPullRequest({ ...pr, repository: "acme/widgets" })] };
     });
     admissions.admitInitialAutomaticTurn.mockImplementation(async () => {
       order.push("admit");
@@ -358,7 +359,7 @@ describe("ThreadCreationCoordinator startup lifecycle", () => {
     expect(order).toEqual(["link", "admit"]);
     expect(pullRequests.links.link).toHaveBeenCalledExactlyOnceWith(created.thread.id, {
       number: 42, state: "open", title: "Fix the login race", headBranch: "feature/pr",
-      url: "https://github.com/acme/widgets/pull/42", repository: "acme/widgets",
+      url: "https://github.com/acme/widgets/pull/42",
     }, "manual");
     expect(created.thread.pull_requests).toEqual([expect.objectContaining({ number: 42, repository: "acme/widgets" })]);
   });
