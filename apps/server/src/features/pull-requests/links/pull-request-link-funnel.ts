@@ -148,7 +148,7 @@ export function linkThreadPullRequest(db: Database, threadId: string, pr: Thread
     const current = readLinks(db, threadId);
     const identity = linkIdentity(pr);
     if (!identity || identity.number !== pr.number) return { outcome: "invalid" as const, links: current };
-    const previous = current.find((link) => link.number === pr.number);
+    const previous = current.find((link) => link.number === pr.number && link.repository !== null);
     if (previous && previous.repository !== identity.repository) return { outcome: "numberTaken" as const, links: current };
     if (previous?.source) return { outcome: "alreadyLinked" as const, links: current };
     const hold = resolveHoldSnapshot(db, threadId, current);
@@ -157,6 +157,9 @@ export function linkThreadPullRequest(db: Database, threadId: string, pr: Thread
       orm.update(threadPullRequests).set({ source, linkedAt: new Date().toISOString() })
         .where(and(eq(threadPullRequests.threadId, threadId), eq(threadPullRequests.number, pr.number))).run();
     } else {
+      const kept = and(eq(threadPullRequests.threadId, threadId), eq(threadPullRequests.number, pr.number), isNull(threadPullRequests.repository));
+      orm.update(threadPullRequests).set({ unlinking: 1 }).where(kept).run();
+      orm.delete(threadPullRequests).where(kept).run();
       orm.insert(threadPullRequests).values({ threadId, number: pr.number, state: pr.state, title: pr.title, url: pr.url,
         repository: identity.repository, source, linkedAt: new Date().toISOString(), observedAt: new Date().toISOString(),
         headRepository: pr.headRepository, headBranch: pr.headBranch, baseBranch: pr.baseBranch, linkGeneration: nextGeneration(db) }).run();

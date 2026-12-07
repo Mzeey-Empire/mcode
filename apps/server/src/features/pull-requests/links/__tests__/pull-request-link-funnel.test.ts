@@ -24,6 +24,27 @@ async function setup() {
 }
 
 describe("PullRequestLinkFunnel", () => {
+  it("replaces a row kept for repair with an explicit link and a fresh generation", async () => {
+    const { funnel, thread, threads, database } = await setup();
+    database.exec("DROP TRIGGER pr_links_ignore_unresolved_insert");
+    database.query(`INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at, link_generation)
+      VALUES (?, 42, 'unresolved', 'imported', 'now', 7)`).run(thread.id);
+    database.exec("UPDATE pull_request_link_generation SET generation = 7 WHERE id = 1");
+    const result = await funnel.link(thread.id, createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" }), "manual");
+    expect(result.outcome).toBe("linked");
+    expect(threads.findById(thread.id)?.pull_requests).toMatchObject([{ number: 42, repository: "o/r", linkVersion: "8" }]);
+    expect(database.query("SELECT count(*) AS count FROM thread_pull_requests WHERE thread_id = ? AND repository IS NULL").get(thread.id)).toEqual({ count: 0 });
+  });
+
+  it("unlinks a row kept for repair", async () => {
+    const { funnel, thread, database } = await setup();
+    database.exec("DROP TRIGGER pr_links_ignore_unresolved_insert");
+    database.query(`INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at)
+      VALUES (?, 42, 'unresolved', 'imported', 'now')`).run(thread.id);
+    await funnel.unlink(thread.id, 42);
+    expect(readLinks(database, thread.id)).toEqual([]);
+    expect(database.query("SELECT count(*) AS count FROM thread_pull_requests WHERE thread_id = ?").get(thread.id)).toEqual({ count: 0 });
+  });
 
   it("links and refreshes individual rows without deleting existing links", async () => {
     const { funnel, thread, threads, database } = await setup();
