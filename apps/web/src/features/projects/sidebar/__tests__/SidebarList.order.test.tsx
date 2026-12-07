@@ -1,4 +1,4 @@
-import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { createMockChecksStatus, createMockLinkChecks, createMockThread, createMockThreadPullRequest, createMockWorkspace } from "@mcode/contracts/testing";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { cleanup, act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,13 +166,14 @@ describe("SidebarList order", () => {
   });
 
   it("re-renders no thread row when one thread's CI checks change", () => {
-    seed([threadAt("first", 1), threadAt("second", 2)]);
+    seed([threadAt("first", 1), threadAt("second", 2, { pull_requests: [createMockThreadPullRequest({ number: 42, linkVersion: "g1" })] })]);
     render(<Harness />);
     const before = new Map(checkoutLabelCalls);
 
-    act(() => useWorkspaceStore.setState((state) => ({
-      checksById: { ...state.checksById, second: { aggregate: "failing", fetchedAt: NOW, runs: [] } },
+    act(() => useWorkspaceStore.getState().applyLinkChecks("second", createMockLinkChecks({
+      checks: createMockChecksStatus({ failing: 1 }, NOW),
     })));
+    expect(useWorkspaceStore.getState().linkChecks.second?.[42]?.checks.aggregate).toBe("failing");
 
     expect(checkoutLabelCalls.get("first")).toBe(before.get("first"));
     expect(checkoutLabelCalls.get("second")).toBe(before.get("second"));

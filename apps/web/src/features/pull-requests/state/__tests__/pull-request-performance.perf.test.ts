@@ -12,6 +12,7 @@ import {
   usePullRequestDetailStore,
 } from "../pullRequestDetailStore";
 import { getPullRequestKey, usePullRequestStore } from "../pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const PERFORMANCE_P95_MAX_MS = 2;
 const SAMPLE_COUNT = 400;
@@ -51,7 +52,7 @@ function makeSummary(index: number): PullRequestSummary {
     },
     baseIsDefault: true,
     relationships: [index % 2 === 0 ? "direct_review_requested" : "reviewed"],
-    checks: { state: index % 3 === 0 ? "pending" : "passing" },
+    checks: createMockPullRequestChecks(index % 3 === 0 ? "pending" : "passing"),
     commentCount: index % 7,
     additions: index + 1,
     deletions: index % 11,

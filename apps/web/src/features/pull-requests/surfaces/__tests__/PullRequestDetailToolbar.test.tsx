@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PullRequestDetailToolbar } from "../PullRequestDetailToolbar";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function detail(
   url = "https://github.com/Mzeey-Empire/mcode/pull/42",
@@ -45,7 +46,7 @@ function detail(
     defaultMergeMethod: "merge",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     checkCount: 1,
     commentCount: 0,
     reviewThreadCount: 0,

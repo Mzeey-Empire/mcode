@@ -21,6 +21,7 @@ import {
   timelineBoundedData,
 } from "./github-pull-request-detail-normalizers.js";
 import {
+  githubCheckCountsSchema,
   normalizeGithubPullRequest,
   normalizeGithubPullRequestState,
   normalizeGithubRequestedRelationships,
@@ -257,7 +258,7 @@ const githubTimelinePageSchema = z.object({
             statusCheckRollup: z
               .object({
                 state: z.string().max(64),
-                contexts: z.object({ totalCount: z.number().int().nonnegative() }),
+                contexts: githubCheckCountsSchema.extend({ totalCount: z.number().int().nonnegative() }),
               })
               .nullable(),
           }),
@@ -266,6 +267,9 @@ const githubTimelinePageSchema = z.object({
       .max(1),
   }),
 });
+
+/** The per-state counts of a rollup's contexts, read without loading any context. */
+const GITHUB_CHECK_COUNTS_SELECTION = "checkRunCountsByState { state count } statusContextCountsByState { state count }";
 
 const GITHUB_ACTOR_FIELDS = `fragment PullRequestActorFields on Actor {
   login
@@ -379,7 +383,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
               oid
               statusCheckRollup {
                 state
-                contexts(first: 1) { totalCount }
+                contexts(first: 1) { totalCount ${GITHUB_CHECK_COUNTS_SELECTION} }
               }
             }
           }
@@ -598,7 +602,7 @@ function timelineQuery(direction: "backward" | "forward"): string {
                 committedDate
                 statusCheckRollup {
                   state
-                  contexts(first: 1) { totalCount }
+                  contexts(first: 1) { totalCount ${GITHUB_CHECK_COUNTS_SELECTION} }
                 }
               }
             }
@@ -1043,7 +1047,7 @@ export function buildGithubPullRequestQuery(
     baseRepository { defaultBranchRef { name } }
     comments { totalCount }
     commits(last: 1) {
-      nodes { commit { statusCheckRollup { state } } }
+      nodes { commit { statusCheckRollup { state contexts(first: 0) { ${GITHUB_CHECK_COUNTS_SELECTION} } } } }
     }
     reviewRequests(first: 50) {
       nodes {
@@ -1677,7 +1681,7 @@ function appendGithubChecksTimelineItem(
   if (!latestCommit) return;
   const checks = normalizeGithubSyntheticChecks({
     pullRequestUrl: page.url, headOid: latestCommit.oid, committedDate: latestCommit.committedDate,
-    rollupState: latestCommit.statusCheckRollup?.state ?? null,
+    rollup: latestCommit.statusCheckRollup,
     totalCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
   });
   if (!checks) return;

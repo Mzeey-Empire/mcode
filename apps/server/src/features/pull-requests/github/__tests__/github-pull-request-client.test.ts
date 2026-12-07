@@ -282,7 +282,21 @@ function githubNode(overrides: Record<string, unknown> = {}) {
     baseRepository: { defaultBranchRef: { name: "main" } },
     comments: { totalCount: 5 },
     commits: {
-      nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }],
+      nodes: [{
+        commit: {
+          statusCheckRollup: {
+            state: "FAILURE",
+            contexts: {
+              checkRunCountsByState: [
+                { state: "FAILURE", count: 1 },
+                { state: "IN_PROGRESS", count: 3 },
+                { state: "SUCCESS", count: 9 },
+              ],
+              statusContextCountsByState: [],
+            },
+          },
+        },
+      }],
     },
     reviewRequests: {
       nodes: [
@@ -941,10 +955,12 @@ describe("GithubPullRequestClient", () => {
       "team_review_requested",
     ]);
     expect(result.buckets.authored?.items[0]).not.toHaveProperty("accessToken");
+    expect(result.buckets.authored?.items[0].checks).toEqual({ state: "failing", failing: 1, running: 3, passing: 9 });
     expect(result.buckets.authored?.items[0].author).not.toHaveProperty("email");
     const args = run.mock.calls[0][0];
     expect(args.slice(0, 2)).toEqual(["api", "graphql"]);
     expect(args.join(" ")).toContain("... on Node { id }");
+    expect(args.join(" ")).toContain("contexts(first: 0) { checkRunCountsByState { state count } statusContextCountsByState { state count } }");
   });
 
   it.each([

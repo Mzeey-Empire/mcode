@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-review-task";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const { workspaceState, draftState } = vi.hoisted(() => ({
   workspaceState: {
@@ -119,7 +120,7 @@ const detail: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "approved",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,

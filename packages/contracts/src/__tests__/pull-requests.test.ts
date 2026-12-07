@@ -35,6 +35,7 @@ describe("github.pullRequestTargets.list", () => {
 });
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function summary(number = 1) {
   return {
@@ -69,7 +70,7 @@ function summary(number = 1) {
     },
     baseIsDefault: true,
     relationships: ["authored" as const],
-    checks: { state: "passing" as const },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 2,
     additions: 24,
     deletions: 5,
@@ -762,7 +763,7 @@ describe("pull request contracts", () => {
         kind: "checks",
         providerNodeId: "ROLLUP_1",
         synthetic: true,
-        checks: { state: "passing" },
+        checks: createMockPullRequestChecks("passing"),
         totalCount: 3,
         headOid: "d".repeat(40),
       },

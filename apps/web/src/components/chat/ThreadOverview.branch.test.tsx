@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockLinkChecks, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -152,9 +152,9 @@ describe("ThreadOverview branch create and commit", () => {
       "thread-1": "https://example.test/pr/42",
       other: "https://example.test/pr/7",
     };
-    mockWorkspaceState.checksById = {
-      "thread-1": { aggregate: "passing", runs: [], fetchedAt: 1 },
-      other: { aggregate: "no_checks", runs: [], fetchedAt: 2 },
+    mockWorkspaceState.linkChecks = {
+      "thread-1": { 42: createMockLinkChecks({ prNumber: 42 }) },
+      other: { 7: createMockLinkChecks({ prNumber: 7 }) },
     };
     render(<ThreadOverview thread={mockWorkspaceState.threads[0]} threadPaneWidth={1400} />);
     await act(async () => {});
@@ -176,8 +176,8 @@ describe("ThreadOverview branch create and commit", () => {
     expect(mockWorkspaceState.prUrlsByThreadId).toEqual({
       other: "https://example.test/pr/7",
     });
-    expect(mockWorkspaceState.checksById).toEqual({
-      other: { aggregate: "no_checks", runs: [], fetchedAt: 2 },
+    expect(mockWorkspaceState.linkChecks).toEqual({
+      other: { 7: createMockLinkChecks({ prNumber: 7 }) },
     });
   });
 

@@ -30,8 +30,6 @@ async function fixture() {
     listBranchPrs: vi.fn().mockResolvedValue([]),
     getPullRequestWatchSnapshots: vi.fn<(targets: PullRequestWatchTarget[]) => Promise<PullRequestWatchSnapshot[]>>()
       .mockResolvedValue([]),
-    getCheckRuns: vi.fn().mockResolvedValue(checks),
-    cancelCheckRuns: vi.fn().mockResolvedValue(undefined),
     cancelAllInFlight: vi.fn().mockResolvedValue(undefined),
   };
   const watcher = new CiWatcherService(github, broadcast);
