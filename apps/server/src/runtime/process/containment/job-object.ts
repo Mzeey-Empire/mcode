@@ -3,9 +3,10 @@
  *
  * On Windows: creates a kernel Job Object with KILL_ON_JOB_CLOSE so every
  * descendant process dies atomically when the server exits (graceful or
- * crash). Job membership inherits through normal CreateProcess semantics;
- * `assign()` exists for spawns that opt out of inheritance (notably
- * node-pty/ConPTY).
+ * crash). The server joins the job itself (`containCurrentProcess()`), so
+ * every process it starts afterwards inherits membership through normal
+ * CreateProcess semantics; `assign()` exists for spawns that opt out of
+ * inheritance (notably node-pty/ConPTY).
  *
  * On non-Windows: every method is a no-op. Unix already has process groups
  * and the existing process-kill.ts handles that path.
@@ -75,7 +76,24 @@ export class JobObject {
     return this.assignWindows(pid);
   }
 
-  /** Close the job handle, terminating all assigned processes (Windows). */
+  /**
+   * Put the current process in the job, so every process it starts from now on
+   * belongs to the job from creation and ends when this process does.
+   * A library that spawns its own children, such as the Copilot SDK, gives Mcode
+   * no chance to `assign()` them before they start children of their own.
+   */
+  containCurrentProcess(): void {
+    if (!this.initialized) return;
+    if (!this.assignWindows(process.pid)) {
+      logger.warn("JobObject: the server could not join its own job; only attached child processes end with it");
+    }
+  }
+
+  /**
+   * Close the job handle, terminating all assigned processes (Windows).
+   * After `containCurrentProcess()` this also ends the current process, so a
+   * contained server leaves the handle for the OS to close when it exits.
+   */
   close(): void {
     if (!this.initialized) return;
     this.closeWindows();
