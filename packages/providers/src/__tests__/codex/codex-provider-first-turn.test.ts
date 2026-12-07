@@ -767,7 +767,7 @@ describe("CodexProvider first turn on new session", () => {
       'plugins."browser@openai-bundled".enabled=false',
     ]);
     expect(server.options.instructionSections?.map((section) => section.key)).toEqual([
-      "mcode_identity", "mcode_provider_subagents", "mcode_thread_control", "mcode_browser", "mcode_visuals", "mcode_repository_search",
+      "mcode_identity", "mcode_provider_subagents", "mcode_thread_control", "mcode_pull_requests", "mcode_browser", "mcode_visuals", "mcode_repository_search",
     ]);
     expect(server.options.instructionSections).toEqual(buildMcodeInstructionSections({ toolkits: mcodeAttachment().toolkits }));
     expect(server.spawnedEnv?.MCODE_MCP_TOKEN).toBe("session-token-fixture");

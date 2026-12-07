@@ -1,3 +1,4 @@
+import type { LaunchBridge } from "@mcode/contracts/launch";
 import type { RendererLaunchMark } from "@mcode/contracts/launch-telemetry";
 import type { AttachmentMeta, OpenInApp } from "./types";
 import type { BrowserAutomationControllerState, BrowserAutomationHostDispatch, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
@@ -46,6 +47,10 @@ export type CrashDumpsState = {
 interface AppBridge {
   /** Read the running app version (from package.json at build time). */
   getVersion(): Promise<string>;
+  /** True only when this launch is a fresh install: no recorded version and no database. */
+  isFreshInstall(): Promise<boolean>;
+  /** The release notes saved when the running version was downloaded, or null when none were kept (a manual install). */
+  getInstalledReleaseNotes(): Promise<string | null>;
   /** Get the most recent update status without triggering a new check. */
   getUpdateStatus(): Promise<UpdateStatus>;
   /** Manually trigger a check for updates. Resolves with the resulting status. */
@@ -478,6 +483,8 @@ interface DesktopBridge {
   getServerUrl(): Promise<{ url: string; ipcPath: string }>;
   /** Report a renderer launch milestone to the desktop host. */
   reportLaunchMark(name: RendererLaunchMark, at: number): void;
+  /** The launch card's link to the desktop. Every window's preload exposes it, but the desktop answers only the launch card window. */
+  launch?: LaunchBridge;
   /**
    * Report the theme preference so the window background matches.
    * Optional: older desktop builds do not expose it.

@@ -2,11 +2,14 @@ import type { ApprovalRequest } from "./models/approval.js";
 import type { Workspace } from "./models/workspace.js";
 import type { Thread } from "./models/thread.js";
 import type { Message } from "./models/message.js";
-import type { ThreadPullRequest } from "./models/thread-pull-request.js";
+import type { PullRequestObservation, ThreadPullRequest } from "./models/thread-pull-request.js";
 import type { ThreadAttention } from "./models/thread-attention.js";
 import type { ThreadStartup } from "./thread-startup.js";
 import type { BackgroundCommand } from "./models/tool-call-record.js";
 import type { ReviewState } from "./models/review-comparison.js";
+import type { CheckRun, ChecksStatus, LinkChecks } from "./github.js";
+import type { PullRequestStackMembership } from "./models/pull-request-stack.js";
+import type { PullRequestChecksSummary } from "./pull-requests.js";
 
 const DEFAULT_TIMESTAMP = "2026-01-01T00:00:00.000Z";
 
@@ -47,7 +50,73 @@ export function createMockGitReviewState(
 
 /** Build a linked PR with valid defaults for contract consumers' tests. */
 export function createMockThreadPullRequest(overrides: Partial<ThreadPullRequest> = {}): ThreadPullRequest {
-  return { number: 42, state: "open", title: null, url: null, ...overrides };
+  return {
+    number: 42, state: "open", title: null, url: "https://github.com/o/r/pull/42",
+    repository: "o/r", source: "manual", linkVersion: "1", ...overrides,
+  };
+}
+
+/** Build what one GitHub read says about a pull request, the input of a link write. */
+export function createMockPullRequestObservation(overrides: Partial<PullRequestObservation> = {}): PullRequestObservation {
+  return { number: 42, state: "open", title: null, url: "https://github.com/o/r/pull/42", ...overrides };
+}
+
+/**
+ * Build the stack GitHub reports for pull requests given bottom first. Every member is open and ready until
+ * `overrides` says otherwise.
+ */
+export function createMockPullRequestStackMembership(
+  numbers: readonly number[],
+  overrides: Partial<PullRequestStackMembership> = {},
+): PullRequestStackMembership {
+  return {
+    number: 1,
+    baseRefName: "main",
+    members: numbers.map((number) => ({ number, state: "open", draft: false, readiness: "ready" })),
+    ...overrides,
+  };
+}
+
+/**
+ * Build the checks of one link. `counts` expands to that many failing, running and passing runs, and the
+ * aggregate follows them the way the server computes it (failing first, then running).
+ */
+export function createMockChecksStatus(
+  counts: { failing?: number; running?: number; passing?: number } = {},
+  fetchedAt = 1,
+): ChecksStatus {
+  const { failing = 0, running = 0, passing = 0 } = counts;
+  const run = (name: string, status: CheckRun["status"], conclusion: CheckRun["conclusion"]): CheckRun =>
+    ({ name, status, conclusion, durationMs: null, startedAt: null });
+  const runs = [
+    ...Array.from({ length: failing }, (_, index) => run(`failing-${index}`, "completed", "failure")),
+    ...Array.from({ length: running }, (_, index) => run(`running-${index}`, "in_progress", null)),
+    ...Array.from({ length: passing }, (_, index) => run(`passing-${index}`, "completed", "success")),
+  ];
+  const aggregate = failing > 0 ? "failing" : running > 0 ? "pending" : passing > 0 ? "passing" : "no_checks";
+  return { aggregate, runs, fetchedAt };
+}
+
+/**
+ * Build the checks summary of a Pull requests screen row. The counts default to one run in the group the
+ * state names (neutral and unknown have none) and `counts` overrides them.
+ */
+export function createMockPullRequestChecks(
+  state: PullRequestChecksSummary["state"] = "passing",
+  counts: Partial<Pick<PullRequestChecksSummary, "failing" | "running" | "passing">> = {},
+): PullRequestChecksSummary {
+  return {
+    state,
+    failing: state === "failing" ? 1 : 0,
+    running: state === "pending" ? 1 : 0,
+    passing: state === "passing" ? 1 : 0,
+    ...counts,
+  };
+}
+
+/** Build one link's checks read at generation `g1` unless a test names another. */
+export function createMockLinkChecks(overrides: Partial<LinkChecks> = {}): LinkChecks {
+  return { prNumber: 42, linkVersion: "g1", checks: createMockChecksStatus(), ...overrides };
 }
 
 /** Build quiet thread attention: no wait, no settled turn, nothing running after the turn. */

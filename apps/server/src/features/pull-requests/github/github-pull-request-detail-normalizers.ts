@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestChecksSummary, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import {
-  normalizeGithubCheckState,
+  githubCheckCountsSchema,
+  normalizeGithubChecksSummary,
   normalizeGithubPullRequestState,
 } from "./github-pull-request-normalizers.js";
 
@@ -42,6 +43,7 @@ const githubDetailSchema = z.object({
   url: z.string().max(4_096),
   title: z.string().max(65_536),
   body: z.string().max(4 * PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+  bodyHTML: z.string().nullable().optional(),
   state: z.enum(["OPEN", "CLOSED", "MERGED"]),
   isDraft: z.boolean(),
   additions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -49,8 +51,26 @@ const githubDetailSchema = z.object({
   changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
+  closedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  mergedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  mergeCommit: z
+    .object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i), url: z.string().max(4_096) })
+    .nullable()
+    .optional(),
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
+  mergeStateStatus: z
+    .enum(["CLEAN", "HAS_HOOKS", "UNSTABLE", "BLOCKED", "BEHIND", "DIRTY", "UNKNOWN"])
+    .optional()
+    .default("UNKNOWN"),
   viewerCanMergeAsAdmin: z.boolean().optional().default(false),
+  viewerCanEnableAutoMerge: z.boolean().optional().default(false),
+  viewerCanDisableAutoMerge: z.boolean().optional().default(false),
+  isMergeQueueEnabled: z.boolean().optional().default(false),
+  autoMergeRequest: z
+    .object({ mergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]) })
+    .nullable()
+    .optional()
+    .default(null),
   reviewDecision: z
     .enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"])
     .nullable(),
@@ -59,6 +79,12 @@ const githubDetailSchema = z.object({
     squashMergeAllowed: z.boolean(),
     rebaseMergeAllowed: z.boolean(),
     viewerDefaultMergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]),
+    viewerPermission: z
+      .enum(["READ", "TRIAGE", "WRITE", "MAINTAIN", "ADMIN"])
+      .nullable()
+      .optional()
+      .default(null),
+    autoMergeAllowed: z.boolean().optional().default(false),
   }),
   author: githubActorSchema.nullable(),
   headRefName: z.string().min(1).max(1_024),
@@ -79,6 +105,10 @@ const githubDetailSchema = z.object({
       .array(z.object({ requestedReviewer: githubReviewerTargetSchema.nullable() }))
       .max(50),
   }),
+  labels: z
+    .object({ nodes: z.array(z.object({ id: z.string().min(1).max(256), name: z.string().min(1).max(1_024) })).max(100) })
+    .optional()
+    .default({ nodes: [] }),
   latestReviews: z.object({
     nodes: z
       .array(
@@ -99,7 +129,7 @@ const githubDetailSchema = z.object({
             statusCheckRollup: z
               .object({
                 state: z.string().max(64),
-                contexts: z.object({ totalCount: z.number().int().nonnegative() }),
+                contexts: githubCheckCountsSchema.extend({ totalCount: z.number().int().nonnegative() }),
               })
               .nullable(),
           }),
@@ -138,6 +168,10 @@ const githubCommentSchema = z.object({
   id: z.string().min(1).max(256),
   author: githubActorSchema.nullable(),
   body: z.string().max(4 * PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+  // Not length-capped here: an over-long rendering is dropped by boundedBodyHtml so the comment still parses.
+  bodyHTML: z.string().nullable().optional(),
+  isMinimized: z.boolean().optional(),
+  minimizedReason: z.string().max(256).nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
   url: z.string().max(4_096).nullable(),
@@ -156,6 +190,10 @@ const githubReviewThreadSchema = z.object({
   originalStartLine: z.number().int().positive().nullable(),
   subjectType: z.enum(["FILE", "LINE"]),
   isResolved: z.boolean(),
+  resolvedBy: githubActorSchema.nullable().optional(),
+  viewerCanResolve: z.boolean().optional(),
+  viewerCanUnresolve: z.boolean().optional(),
+  viewerCanReply: z.boolean().optional(),
   isOutdated: z.boolean(),
   comments: z.object({
     totalCount: z.number().int().nonnegative(),
@@ -163,10 +201,20 @@ const githubReviewThreadSchema = z.object({
   }),
 });
 
+/** One commit's check rollup as the Timeline reads it: its first 100 checks, each parsed on its own. */
+export const githubCommitChecksRollupSchema = z.object({
+  state: z.string().max(64),
+  contexts: z.object({
+    totalCount: z.number().int().nonnegative(),
+    nodes: z.array(z.unknown()).max(100),
+  }),
+});
+
 const githubCommitTimelineSchema = z.object({ commit: z.object({
   id: z.string().min(1).max(256), oid: z.string().regex(/^[0-9a-f]{40,64}$/i),
   messageHeadline: z.string().max(65_536), committedDate: z.string().datetime({ offset: true }),
   url: z.string().max(4_096).nullable().optional(), author: z.object({ user: githubActorSchema.nullable() }).nullable(),
+  statusCheckRollup: githubCommitChecksRollupSchema.nullable().optional(),
 }) });
 
 const githubReviewTimelineSchema = z.object({
@@ -315,12 +363,38 @@ function normalizeDetailMergeability(
   return mergeable === "CONFLICTING" ? "conflicting" : "unknown";
 }
 
+const WRITE_PERMISSIONS: ReadonlySet<string | null> = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
+/** What GitHub says about merging now, and what the viewer may do about it. */
+function normalizeDetailMergeState(node: GithubPullRequestDetailNode): NonNullable<PullRequestDetail["mergeState"]> {
+  return {
+    status: node.mergeStateStatus.toLowerCase() as NonNullable<PullRequestDetail["mergeState"]>["status"],
+    viewerCanMerge: WRITE_PERMISSIONS.has(node.repository.viewerPermission) || node.viewerCanMergeAsAdmin,
+    viewerCanEnableAutoMerge: node.viewerCanEnableAutoMerge,
+    viewerCanDisableAutoMerge: node.viewerCanDisableAutoMerge,
+    autoMergeAllowed: node.repository.autoMergeAllowed,
+    autoMerge: node.autoMergeRequest
+      ? { method: node.autoMergeRequest.mergeMethod.toLowerCase() as PullRequestMergeMethod }
+      : null,
+    queueRequired: node.isMergeQueueEnabled,
+  };
+}
+
 function normalizeDetailReviewDecision(
   reviewDecision: GithubPullRequestDetailNode["reviewDecision"],
 ): PullRequestDetail["reviewDecision"] {
   if (reviewDecision === "APPROVED") return "approved";
   if (reviewDecision === "CHANGES_REQUESTED") return "changes_requested";
   return reviewDecision === "REVIEW_REQUIRED" ? "review_required" : "unknown";
+}
+
+function githubLifecycleTimes(node: GithubPullRequestDetailNode) {
+  const url = normalizeGithubHttpUrl(node.mergeCommit?.url);
+  return {
+    closedAt: node.closedAt ?? null,
+    mergedAt: node.mergedAt ?? null,
+    mergeCommit: node.mergeCommit && url ? { oid: node.mergeCommit.oid, url } : null,
+  };
 }
 
 function githubPullRequestDetailCandidate(
@@ -337,6 +411,7 @@ function githubPullRequestDetailCandidate(
     url,
     title: node.title.slice(0, 512),
     body: node.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    bodyHtml: boundedBodyHtml(node),
     author: normalizeGithubActor(node.author),
     state: normalizeGithubPullRequestState(node.state),
     readiness: node.isDraft ? "draft" as const : "ready" as const,
@@ -357,13 +432,16 @@ function githubPullRequestDetailCandidate(
     changedFiles: node.changedFiles,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
+    ...githubLifecycleTimes(node),
     mergeability: normalizeDetailMergeability(node.mergeable),
     mergeMethods,
     defaultMergeMethod: selectedMergeMethod,
     viewerCanBypassMergeRequirements: node.viewerCanMergeAsAdmin,
+    mergeState: normalizeDetailMergeState(node),
     reviewDecision: normalizeDetailReviewDecision(node.reviewDecision),
     reviewers: normalizeCurrentReviewers(node),
-    checks: { state: normalizeGithubCheckState(latestCommit.statusCheckRollup?.state) },
+    labels: node.labels.nodes.map((label) => ({ providerNodeId: label.id, name: label.name.slice(0, 100) })),
+    checks: normalizeGithubChecksSummary(latestCommit.statusCheckRollup),
     checkCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
     commentCount: node.comments.totalCount,
     reviewThreadCount: node.reviewThreads.totalCount,
@@ -374,10 +452,11 @@ function githubPullRequestDetailCandidate(
 export function normalizeGithubPullRequestDetail(
   node: GithubPullRequestDetailNode,
   identity: PullRequestIdentity,
-): { item: PullRequestDetail; headRepositoryNodeId: string; snapshotMarker: string; boundedData: PullRequestBoundedDataMarker | null } | null {
+): { item: PullRequestDetail; headRepositoryNodeId: string | null; snapshotMarker: string; boundedData: PullRequestBoundedDataMarker | null } | null {
   const url = normalizeGithubHttpUrl(node.url);
   const latestCommit = node.commits.nodes.at(0)?.commit;
-  if (!url || !latestCommit || !node.headRepository) return null;
+  // GitHub nulls the head repository once a fork is deleted; a merged pull request must stay readable.
+  if (!url || !latestCommit) return null;
   const bodyWasBounded = node.body.length > PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH;
   const mergeMethods = availableMergeMethods(node);
   const selectedMergeMethod = defaultMergeMethod(node, mergeMethods);
@@ -394,7 +473,7 @@ export function normalizeGithubPullRequestDetail(
   return validated.success
     ? {
         item: validated.data,
-        headRepositoryNodeId: node.headRepository.id,
+        headRepositoryNodeId: node.headRepository?.id ?? null,
         snapshotMarker: latestCommit.oid,
         boundedData: bodyWasBounded ? { reason: "byte_limit" } : null,
       }
@@ -479,11 +558,36 @@ export function normalizeGithubIssueComment(input: unknown): PullRequestConversa
     providerNodeId: comment.id,
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    bodyHtml: boundedBodyHtml(comment),
+    ...githubMinimization(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
   });
   return validated.success ? validated.data : null;
+}
+
+/**
+ * GitHub's hidden flag and reason. A reason without the flag is dropped, and an empty reason reads as none,
+ * so a view never shows "hidden as" for a comment that is not hidden.
+ */
+function githubMinimization(comment: { isMinimized?: boolean; minimizedReason?: string | null }): {
+  isMinimized: boolean;
+  minimizedReason: string | null;
+} {
+  const isMinimized = comment.isMinimized === true;
+  const reason = comment.minimizedReason?.trim().slice(0, 64) ?? "";
+  return { isMinimized, minimizedReason: isMinimized && reason ? reason : null };
+}
+
+/**
+ * Keep GitHub's rendered HTML only when it matches a body that was not itself cut short, so a reader never
+ * sees a rendering of different text than the Markdown beside it, and only when it fits the contract bound.
+ */
+function boundedBodyHtml(comment: { body: string; bodyHTML?: string | null }): string | null {
+  const html = comment.bodyHTML;
+  if (!html || comment.body.length > PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH) return null;
+  return html.length <= PULL_REQUEST_COMMENT_HTML_MAX_LENGTH ? html : null;
 }
 
 /** Normalize one bounded GitHub review thread and its embedded comment preview. */
@@ -511,6 +615,8 @@ function normalizeGithubReviewThreadComments(
     providerNodeId: comment.id,
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    bodyHtml: boundedBodyHtml(comment),
+    ...githubMinimization(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
@@ -547,6 +653,10 @@ function githubReviewThreadCandidate(
     commitOid: githubReviewThreadCommitOid(thread),
     headOid,
     isResolved: thread.isResolved,
+    resolvedBy: thread.isResolved ? normalizeGithubActor(thread.resolvedBy) : null,
+    viewerCanResolve: thread.viewerCanResolve,
+    viewerCanUnresolve: thread.viewerCanUnresolve,
+    viewerCanReply: thread.viewerCanReply,
     isOutdated: thread.isOutdated,
     createdAt: firstComment.createdAt,
     updatedAt: latestGithubReviewThreadCommentUpdate(comments, firstComment),
@@ -631,6 +741,10 @@ const timelineNodeNormalizers: Partial<Record<
   ReopenedEvent: (node) => normalizeGithubTimelineLifecycle(node, "ReopenedEvent"),
   ReviewRequestedEvent: (node) => normalizeGithubTimelineReviewRequest(node, "ReviewRequestedEvent"),
   ReviewRequestRemovedEvent: (node) => normalizeGithubTimelineReviewRequest(node, "ReviewRequestRemovedEvent"),
+  HeadRefForcePushedEvent: normalizeGithubTimelineRewrite,
+  LabeledEvent: (node) => normalizeGithubTimelineLabel(node, "labeled"),
+  UnlabeledEvent: (node) => normalizeGithubTimelineLabel(node, "unlabeled"),
+  RenamedTitleEvent: normalizeGithubTimelineRename,
   MergedEvent: normalizeGithubTimelineMerge,
 };
 
@@ -659,7 +773,8 @@ function normalizeGithubTimelineIssueComment(node: Record<string, unknown>): unk
   if (!parsed.success) return null;
   return { kind: "issue_comment", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
     actor: normalizeGithubActor(parsed.data.author), url: normalizeGithubHttpUrl(parsed.data.url),
-    body: parsed.data.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH), updatedAt: parsed.data.updatedAt };
+    body: parsed.data.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH), bodyHtml: boundedBodyHtml(parsed.data),
+    ...githubMinimization(parsed.data), updatedAt: parsed.data.updatedAt };
 }
 
 function normalizeGithubTimelineReviewThread(
@@ -723,29 +838,115 @@ function normalizeGithubTimelineMerge(node: Record<string, unknown>): unknown | 
     commitOid: parsed.data.commit?.oid ?? null, refName: parsed.data.mergeRefName?.slice(0, 255) ?? null };
 }
 
-/** Create the stable synthetic Timeline snapshot for current check state. */
-export function normalizeGithubSyntheticChecks(input: {
+const githubRewriteTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(),
+  beforeCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i) }).nullable().optional(),
+  afterCommit: z.object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i) }).nullable().optional(),
+});
+
+function normalizeGithubTimelineRewrite(node: Record<string, unknown>): unknown | null {
+  const parsed = githubRewriteTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  // Either commit can be missing once GitHub can no longer name it; the row then shows no hashes.
+  return { kind: "force_push", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null,
+    beforeOid: parsed.data.beforeCommit?.oid ?? null, afterOid: parsed.data.afterCommit?.oid ?? null };
+}
+
+const githubLabelTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(), label: z.object({ name: z.string().min(1).max(1_024) }),
+});
+
+function normalizeGithubTimelineLabel(
+  node: Record<string, unknown>,
+  kind: "labeled" | "unlabeled",
+): unknown | null {
+  const parsed = githubLabelTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  return { kind, providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null, label: parsed.data.label.name.slice(0, 256) };
+}
+
+const githubRenameTimelineSchema = z.object({
+  id: z.string().min(1).max(256), createdAt: z.string().datetime({ offset: true }),
+  actor: githubActorSchema.nullable(), previousTitle: z.string().max(65_536), currentTitle: z.string().max(65_536),
+});
+
+function normalizeGithubTimelineRename(node: Record<string, unknown>): unknown | null {
+  const parsed = githubRenameTimelineSchema.safeParse(node);
+  if (!parsed.success) return null;
+  return { kind: "renamed", providerNodeId: parsed.data.id, occurredAt: parsed.data.createdAt,
+    actor: normalizeGithubActor(parsed.data.actor), url: null,
+    previousTitle: parsed.data.previousTitle.slice(0, 512), currentTitle: parsed.data.currentTitle.slice(0, 512) };
+}
+
+function latestInstant(values: readonly string[]): string | null {
+  let latest: string | null = null;
+  for (const value of values) if (latest === null || Date.parse(value) > Date.parse(latest)) latest = value;
+  return latest;
+}
+
+/** True when a commit's rollup holds more checks than the Timeline read, so its row may miss a failure. */
+export function githubCommitChecksTruncated(
+  rollup: z.infer<typeof githubCommitChecksRollupSchema> | null | undefined,
+): boolean {
+  return rollup ? rollup.contexts.totalCount > rollup.contexts.nodes.length : false;
+}
+
+/**
+ * The one checks row a commit gets: failed at the latest failure's completion, else started at the latest
+ * start of a check still running. A commit whose checks all finished without failing has no row, and the
+ * commit date is never used as a time, so a failure hours after a push lands where it happened.
+ */
+export function normalizeGithubCommitChecks(input: {
   pullRequestUrl: string;
-  headOid: string;
-  committedDate: string;
-  rollupState: string | null;
-  totalCount: number;
+  commitOid: string;
+  rollup: z.infer<typeof githubCommitChecksRollupSchema> | null | undefined;
+  fallbackAt: string;
 }): PullRequestTimelineItem | null {
-  const checks: PullRequestChecksSummary = {
-    state: normalizeGithubCheckState(input.rollupState),
-  };
+  if (!input.rollup) return null;
+  const checks = input.rollup.contexts.nodes.flatMap((node) => {
+    const check = normalizeGithubCheck(node, input.fallbackAt);
+    return check ? [check] : [];
+  });
+  const failing = checks.filter((check) => check.state === "failing");
+  const outcome = failing.length > 0 ? "failed" : "started";
+  const counted = outcome === "failed" ? failing : checks.filter((check) => check.state === "pending");
+  const occurredAt = latestInstant(
+    counted.flatMap((check) => {
+      const at = outcome === "failed" ? (check.completedAt ?? check.updatedAt) : check.startedAt;
+      return at ? [at] : [];
+    }),
+  );
+  if (counted.length === 0 || !occurredAt) return null;
   const validated = PullRequestTimelineItemSchema().safeParse({
     kind: "checks",
-    providerNodeId: `checks:${input.headOid}`,
-    occurredAt: input.committedDate,
+    providerNodeId: `checks:${input.commitOid}`,
+    occurredAt,
     actor: null,
-    url: normalizeGithubHttpUrl(input.pullRequestUrl),
-    synthetic: true,
-    checks,
-    totalCount: input.totalCount,
-    headOid: input.headOid,
+    url: normalizeGithubHttpUrl(`${input.pullRequestUrl}/checks?sha=${input.commitOid}`),
+    commitOid: input.commitOid,
+    outcome,
+    count: counted.length,
+    name: counted.length === 1 ? (counted[0]?.name ?? null) : null,
   });
   return validated.success ? validated.data : null;
+}
+
+/** The checks row of one Timeline commit node, and whether its rollup held more checks than were read. */
+export function normalizeGithubTimelineCommitChecks(
+  node: unknown,
+  context: { pullRequestUrl: string; fallbackAt: string },
+): { item: PullRequestTimelineItem | null; truncated: boolean } {
+  const parsed = githubCommitTimelineSchema.safeParse(node);
+  if (!parsed.success) return { item: null, truncated: false };
+  const { commit } = parsed.data;
+  return {
+    item: normalizeGithubCommitChecks({ ...context, commitOid: commit.oid, rollup: commit.statusCheckRollup }),
+    truncated: githubCommitChecksTruncated(commit.statusCheckRollup),
+  };
 }
 
 /** Sort Timeline events deterministically by provider timestamp and stable provider ID. */

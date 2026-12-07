@@ -4,6 +4,7 @@ import {
   GithubPullRequestClient,
   GithubService,
   PrDraftService,
+  PullRequestCandidateService,
   PullRequestMutationService,
   PullRequestService,
   ReviewWorktreeService,
@@ -20,6 +21,7 @@ export function registerPullRequestServices(container: DependencyContainer): voi
   const pullRequestService = new PullRequestService(githubPullRequestClient);
   container.registerInstance(GithubPullRequestClient, githubPullRequestClient);
   container.registerInstance(PullRequestService, pullRequestService);
+  container.registerInstance(PullRequestCandidateService, new PullRequestCandidateService(githubPullRequestClient));
   container.registerInstance(
     PullRequestMutationService,
     new PullRequestMutationService(githubPullRequestClient, pullRequestService),

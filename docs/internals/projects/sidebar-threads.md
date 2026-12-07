@@ -64,7 +64,7 @@ source of PR state calls `observe` and does nothing else.
 - Moving the checkout to another branch clears the links.
 - [`rankPullRequests` and `pullRequestsSettledMerged`](../../../packages/contracts/src/models/thread-pull-request.ts)
   live in contracts so the server's auto-complete and the web chip agree on
-  order and on what "all merged" means.
+  order and on which links block settlement.
 
 ## Completion is held by the server
 
@@ -106,9 +106,17 @@ evaluates these states in order:
 | `inactive` | The thread is deleted or already closed. |
 | `off` | The effective setting disables automatic completion. |
 | `held` | Reopening holds automatic completion. |
-| `waiting-for-merge` | No PR is linked, or at least one PR is not merged. |
+| `waiting-for-merge` | No PR merged, or a link is open, draft, or unresolved. |
+| `waiting-for-notice` | A PR notice is pending or claimed, unless the wake service holds after a user stop. |
 | `waiting-for-user` | Attention is unknown or something needs the user. |
-| `ready` | Every linked PR is merged and nothing needs the user. |
+| `ready` | Every link is merged or closed, at least one merged, and no notice or user attention blocks completion. |
+
+Before closing a set containing closed links, re-read them in their stored
+repositories. Failed reads retry after 1, 2, 5, then every 15 minutes. The
+completion reservation rechecks readiness and link generations after the reads.
+The restart sweep includes delegated and child threads. Closing clears PR
+notices and ends watches atomically without unlinking PRs; refused closes retain
+their notices. A merge clears only its own notices in the snapshot transaction.
 
 Reopening by hand or sending a message to a closed thread enters held.
 The hold snapshot records which hold it belongs to and the PR numbers and states

@@ -9,7 +9,7 @@ import { ThreadSchema } from "../models/thread.js";
 import { ProviderIdSchema, SettingsSchema } from "../models/settings.js";
 import { PlanQuestionSchema } from "../models/plan-questions.js";
 import { PlanVersionSchema, PlanCommentSchema, PendingPlanImplementSchema } from "../models/plan.js";
-import { ChecksStatusSchema } from "../github.js";
+import { LinkChecksSchema } from "../github.js";
 import { ApprovalRequestSchema, ApprovalOutcomeSchema } from "../models/approval.js";
 import { ProviderAvailabilitySchema } from "../providers/availability.js";
 import { ProviderStatusSchema } from "../providers/provider-status.js";
@@ -137,9 +137,14 @@ export const WS_CHANNELS = {
   }),
   "thread.checksUpdated": z.object({
     threadId: z.string(),
-    prNumber: z.number().int().positive(),
-    checks: ChecksStatusSchema(),
+    ...LinkChecksSchema().shape,
   }),
+  /** Identity-wide invalidation from an existing pull request watcher observation. */
+  "pullRequest.changed": lazySchema(() => z.object({
+    owner: z.string().min(1), repository: z.string().min(1), repositoryNodeId: z.string().optional(),
+    number: z.number().int().positive(), revision: z.number().int().nonnegative(),
+    changed: z.array(z.enum(["detail", "checks", "comments", "timeline", "head"])),
+  }))(),
   /** Emitted after the thread row's model (and active provider) are persisted for a send. */
   "thread.modelUpdated": z.object({
     threadId: z.string(),
@@ -275,3 +280,6 @@ export const WS_CHANNELS = {
 
 /** Union of all push channel names. */
 export type WsChannelName = keyof typeof WS_CHANNELS;
+
+/** Identity-wide invalidation emitted by existing pull request watchers. */
+export type PullRequestChanged = z.infer<typeof WS_CHANNELS["pullRequest.changed"]>;

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";
 import { GitPushService } from "../../../projects/git/git-push-service.js";
+import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
 
 type PushDeps = ConstructorParameters<typeof GitPushService>;
 
@@ -31,6 +32,18 @@ function pushRouterDeps(deps: {
 }
 
 describe("pull request WebSocket routing", () => {
+  it("returns checks for a repaired unresolved link", async () => {
+    const checks = { aggregate: "passing", runs: [], fetchedAt: 1 };
+    const deps = {
+      threadRepo: { findById: () => createMockThread({ id: "t1", workspace_id: "ws", pull_requests: [createMockThreadPullRequest({ number: 41, state: "unresolved", repository: "acme/app", linkVersion: "g41" })] }) },
+      workspaceRepo: { findById: () => ({ id: "ws", path: "/fixture" }) },
+      ciWatcherService: { getFreshCache: () => null, refresh: vi.fn() },
+      githubService: { getPullRequestWatchSnapshots: async () => [{ threadId: "t1", prNumber: 41, state: "open", title: "PR", url: "https://github.com/acme/app/pull/41", checks }] },
+      pullRequestLinkFunnel: { refresh: async () => true },
+    } as unknown as RouterDeps;
+    const response = await routeMessage(JSON.stringify({ id: "checks", method: "github.checkStatus", params: { threadId: "t1" } }), deps);
+    expect(response.result).toEqual({ threadId: "t1", links: [{ prNumber: 41, linkVersion: "g41", checks }] });
+  });
   it("routes legacy pull-request lookups and draft generation", async () => {
     const getBranchPr = vi.fn().mockResolvedValue(null);
     const generateDraft = vi.fn().mockResolvedValue({ title: "Draft", body: "Body" });
@@ -369,6 +382,378 @@ describe("pull request WebSocket routing", () => {
     expect(close).toHaveBeenCalledWith(expect.objectContaining({ identity }));
     expect(merge).toHaveBeenCalledWith(expect.objectContaining({ method: "squash" }));
     expect(postComment.mock.calls[0]).toHaveLength(1);
+  });
+
+  describe("review thread tools", () => {
+    const threadParams = {
+      identity: {
+        provider: "github",
+        repositoryNodeId: "R_repo",
+        owner: "Mzeey-Empire",
+        repository: "mcode",
+        number: 42,
+      },
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_thread",
+    };
+
+    it("routes resolve and reply to the mutation service", async () => {
+      const setThreadResolved = vi.fn().mockResolvedValue({ ok: true, effect: "threadResolution" });
+      const replyToThread = vi.fn().mockResolvedValue({ ok: true, effect: "threadReply" });
+      const deps = { pullRequestMutationService: { setThreadResolved, replyToThread } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "resolve-thread",
+        method: "pullRequest.setThreadResolved",
+        params: { ...threadParams, resolved: true },
+      }), deps, { client: {} as WebSocket });
+      await routeMessage(JSON.stringify({
+        id: "reply-thread",
+        method: "pullRequest.replyToThread",
+        params: { ...threadParams, body: "Fixed." },
+      }), deps, { client: {} as WebSocket });
+
+      expect(setThreadResolved).toHaveBeenCalledWith(expect.objectContaining({
+        threadProviderNodeId: "PRRT_thread",
+        resolved: true,
+      }));
+      expect(replyToThread).toHaveBeenCalledWith(expect.objectContaining({ body: "Fixed." }));
+    });
+
+    it("routes the commit list, Viewed read, and Viewed write to their services", async () => {
+      const connection = {} as WebSocket;
+      const commits = vi.fn().mockResolvedValue({ ok: true });
+      const viewedFiles = vi.fn().mockResolvedValue({ ok: true });
+      const setFileViewed = vi.fn().mockResolvedValue({ ok: true, effect: "fileViewed" });
+      const deps = {
+        pullRequestService: { commits, viewedFiles },
+        pullRequestMutationService: { setFileViewed },
+      } as unknown as RouterDeps;
+      const { identity } = threadParams;
+
+      await routeMessage(JSON.stringify({
+        id: "commits",
+        method: "pullRequest.commits",
+        params: { operationId: "commits-1", identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+      await routeMessage(JSON.stringify({
+        id: "viewed",
+        method: "pullRequest.viewedFiles",
+        params: { operationId: "viewed-1", identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+      await routeMessage(JSON.stringify({
+        id: "set-viewed",
+        method: "pullRequest.setFileViewed",
+        params: { ...threadParams, path: "src/a.ts", viewed: true },
+      }), deps, { client: connection });
+
+      expect(commits).toHaveBeenCalledWith(expect.objectContaining({ operationId: "commits-1", limit: 30 }), connection);
+      expect(viewedFiles).toHaveBeenCalledWith(expect.objectContaining({ operationId: "viewed-1" }), connection);
+      expect(setFileViewed).toHaveBeenCalledWith(expect.objectContaining({ path: "src/a.ts", viewed: true }));
+    });
+
+    it("routes the Since your last review read to its service", async () => {
+      const connection = {} as WebSocket;
+      const sinceReview = vi.fn().mockResolvedValue({ ok: true });
+      const deps = { pullRequestService: { sinceReview } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "since",
+        method: "pullRequest.sinceReview",
+        params: { operationId: "since-1", identity: threadParams.identity, headOid: "a".repeat(40) },
+      }), deps, { client: connection });
+
+      expect(sinceReview).toHaveBeenCalledWith(expect.objectContaining({ operationId: "since-1" }), connection);
+    });
+
+    it("rejects a blank reply before it reaches GitHub", async () => {
+      const replyToThread = vi.fn();
+      const deps = { pullRequestMutationService: { replyToThread } } as unknown as RouterDeps;
+
+      const response = await routeMessage(JSON.stringify({
+        id: "reply-thread",
+        method: "pullRequest.replyToThread",
+        params: { ...threadParams, body: "" },
+      }), deps, { client: {} as WebSocket });
+
+      expect(replyToThread).not.toHaveBeenCalled();
+      expect(response).toHaveProperty("error");
+    });
+  });
+
+  it("routes enable and cancel auto-merge to the mutation service", async () => {
+    const identity = {
+      provider: "github",
+      repositoryNodeId: "R_repo",
+      owner: "Mzeey-Empire",
+      repository: "mcode",
+      number: 42,
+    };
+    const expected = {
+      providerNodeId: "PR_node",
+      state: "open",
+      readiness: "ready",
+      baseOid: "b".repeat(40),
+      headOid: "a".repeat(40),
+    };
+    const idempotencyKey = "11111111-1111-4111-8111-111111111111";
+    const enableAutoMerge = vi.fn().mockResolvedValue({
+      ok: true,
+      effect: "enableAutoMerge",
+      idempotencyKey,
+      method: "squash",
+    });
+    const disableAutoMerge = vi.fn().mockResolvedValue({
+      ok: true,
+      effect: "disableAutoMerge",
+      idempotencyKey,
+    });
+    const deps = {
+      pullRequestMutationService: { enableAutoMerge, disableAutoMerge },
+    } as unknown as RouterDeps;
+    const common = { identity, expected, idempotencyKey };
+
+    await routeMessage(JSON.stringify({
+      id: "enable",
+      method: "pullRequest.enableAutoMerge",
+      params: { ...common, method: "squash" },
+    }), deps, { client: {} as WebSocket });
+    await routeMessage(JSON.stringify({
+      id: "disable",
+      method: "pullRequest.disableAutoMerge",
+      params: common,
+    }), deps, { client: {} as WebSocket });
+
+    expect(enableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({ method: "squash" }));
+    expect(disableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({ identity }));
+  });
+
+  it("routes the reviewer and label writes and candidate reads to their services", async () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+    const expected = {
+      providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40),
+    };
+    const idempotencyKey = "11111111-1111-4111-8111-111111111111";
+    const common = { identity, expected, idempotencyKey };
+    const label = { providerNodeId: "LA_ui", name: "ui" };
+    const reviewer = { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core" };
+    const requestReview = vi.fn().mockResolvedValue({ ok: true, effect: "requestReview", idempotencyKey, reviewer });
+    const removeReviewRequest = vi.fn().mockResolvedValue({ ok: true, effect: "removeReviewRequest", idempotencyKey, reviewer });
+    const addLabel = vi.fn().mockResolvedValue({ ok: true, effect: "addLabel", idempotencyKey, label });
+    const removeLabel = vi.fn().mockResolvedValue({ ok: true, effect: "removeLabel", idempotencyKey, label });
+    const reviewerCandidates = vi.fn().mockResolvedValue({ ok: true, candidates: [], teamsOmitted: false, fetchedAt: "2026-07-12T12:00:00.000Z" });
+    const labelCandidates = vi.fn().mockResolvedValue({ ok: true, labels: [label], fetchedAt: "2026-07-12T12:00:00.000Z" });
+    const deps = {
+      pullRequestMutationService: { requestReview, removeReviewRequest, addLabel, removeLabel },
+      pullRequestCandidateService: { reviewerCandidates, labelCandidates },
+    } as unknown as RouterDeps;
+    const send = (method: string, params: unknown) =>
+      routeMessage(JSON.stringify({ id: method, method, params }), deps, { client: {} as WebSocket });
+
+    await send("pullRequest.requestReview", { ...common, reviewer });
+    await send("pullRequest.removeReviewRequest", { ...common, reviewer });
+    await send("pullRequest.addLabel", { ...common, label });
+    await send("pullRequest.removeLabel", { ...common, label });
+    const labelsResponse = await send("pullRequest.labelCandidates", { identity });
+    await send("pullRequest.reviewerCandidates", { identity });
+
+    expect(requestReview).toHaveBeenCalledWith(expect.objectContaining({ reviewer }));
+    expect(removeReviewRequest).toHaveBeenCalledWith(expect.objectContaining({ reviewer }));
+    expect(addLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
+    expect(removeLabel).toHaveBeenCalledWith(expect.objectContaining({ label }));
+    expect(labelCandidates).toHaveBeenCalledWith({ identity });
+    expect(reviewerCandidates).toHaveBeenCalledWith({ identity });
+    expect(labelsResponse).toMatchObject({ result: { ok: true, labels: [label] } });
+  });
+
+  it("rejects a withdrawal whose login or slug breaks GitHub's character rules before any service runs", async () => {
+    const removeReviewRequest = vi.fn();
+    const deps = { pullRequestMutationService: { removeReviewRequest } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "bad",
+      method: "pullRequest.removeReviewRequest",
+      params: {
+        identity: { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+        reviewer: { kind: "team", providerNodeId: "T_core", organization: "acme", slug: "core/../admin" },
+      },
+    }), deps, { client: {} as WebSocket });
+
+    expect(removeReviewRequest).not.toHaveBeenCalled();
+    expect(response).toHaveProperty("error");
+  });
+
+  it("rejects a review request that names neither a user nor a team before any service runs", async () => {
+    const requestReview = vi.fn();
+    const deps = { pullRequestMutationService: { requestReview } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "bad",
+      method: "pullRequest.requestReview",
+      params: {
+        identity: { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      },
+    }), deps, { client: {} as WebSocket });
+
+    expect(requestReview).not.toHaveBeenCalled();
+    expect(response).toHaveProperty("error");
+  });
+
+  it("routes resolve through the requesting connection and returns the failed lookup as data", async () => {
+    const connection = {} as WebSocket;
+    const resolve = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: "not_found", message: "The pull request was not found." },
+    });
+    const deps = { pullRequestService: { resolve } } as unknown as RouterDeps;
+
+    const response = await routeMessage(JSON.stringify({
+      id: "resolve",
+      method: "pullRequest.resolve",
+      params: { operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+    }), deps, { client: connection });
+
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ number: 42 }), connection);
+    expect(response).toMatchObject({ result: { ok: false, error: { code: "not_found" } } });
+  });
+
+  describe("reopen", () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+    const params = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "closed", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadId: "thread-1",
+    };
+    const closedLink = { number: 42, state: "closed", repository: "mzeey-empire/mcode", linkVersion: "7", title: "Inbox", url: "https://github.com/Mzeey-Empire/mcode/pull/42" };
+
+    function reopenDeps(reopen: ReturnType<typeof vi.fn>, refresh: ReturnType<typeof vi.fn>) {
+      return {
+        pullRequestMutationService: { reopen },
+        pullRequestLinkFunnel: { refresh },
+        threadRepo: { findById: vi.fn().mockReturnValue({ pull_requests: [closedLink] }) },
+      } as unknown as RouterDeps;
+    }
+
+    it("shows the reopened state on the thread's link at once, without a poll", async () => {
+      const reopen = vi.fn().mockResolvedValue({ ok: true, effect: "reopen", idempotencyKey: params.idempotencyKey, state: "open" });
+      const refresh = vi.fn().mockResolvedValue(true);
+
+      await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(refresh).toHaveBeenCalledWith("thread-1", expect.objectContaining({ number: 42, state: "open" }), "7");
+    });
+
+    it("leaves the link alone when GitHub refuses the reopen", async () => {
+      const reopen = vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "conflict", message: "Only closed pull requests can be reopened.", conflictReason: "state_changed" },
+      });
+      const refresh = vi.fn();
+
+      const response = await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(response).toMatchObject({ result: { ok: false } });
+    });
+
+    it("still reports success when the link write fails after GitHub reopened the pull request", async () => {
+      const reopen = vi.fn().mockResolvedValue({ ok: true, effect: "reopen", idempotencyKey: params.idempotencyKey, state: "open" });
+      const refresh = vi.fn().mockRejectedValue(new Error("database is locked"));
+
+      const response = await routeMessage(JSON.stringify({ id: "reopen", method: "pullRequest.reopen", params }), reopenDeps(reopen, refresh), { client: {} as WebSocket });
+
+      expect(response).toMatchObject({ result: { ok: true, state: "open" } });
+    });
+  });
+
+  describe("mergeStack", () => {
+    const identity = { provider: "github", repositoryNodeId: "R_repo", owner: "Mzeey-Empire", repository: "mcode", number: 417 };
+    const params = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_node", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      method: "squash",
+      members: [412, 417],
+      threadId: "thread-1",
+    };
+    const links = [412, 417, 500].map((number) => ({
+      number, state: "open", repository: "mzeey-empire/mcode", linkVersion: String(number), title: null, url: null,
+    }));
+
+    function stackDeps(mergeStack: ReturnType<typeof vi.fn>, refresh: ReturnType<typeof vi.fn>) {
+      return {
+        pullRequestMutationService: { mergeStack },
+        pullRequestLinkFunnel: { refresh },
+        threadRepo: { findById: vi.fn().mockReturnValue({ pull_requests: links }) },
+      } as unknown as RouterDeps;
+    }
+
+    const merged = { ok: true, effect: "mergeStack", idempotencyKey: params.idempotencyKey, outcome: "merged", members: [412, 417] };
+
+    it("shows every merged member on the thread's links, and only the members that merged", async () => {
+      const mergeStack = vi.fn().mockResolvedValue(merged);
+      const refresh = vi.fn().mockResolvedValue(true);
+
+      await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh.mock.calls.map((call) => [call[1].number, call[1].state, call[2]])).toEqual([
+        [412, "merged", "412"],
+        [417, "merged", "417"],
+      ]);
+    });
+
+    it("leaves the links alone while GitHub's merge queue still holds the group", async () => {
+      const mergeStack = vi.fn().mockResolvedValue({ ...merged, outcome: "enqueued" });
+      const refresh = vi.fn();
+
+      await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("leaves the links alone when the stack did not merge", async () => {
+      const mergeStack = vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "conflict", message: "GitHub did not merge the stack.", conflictReason: "merge_blocked" },
+        blockingNumber: 412,
+      });
+      const refresh = vi.fn();
+
+      const response = await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(response).toMatchObject({ result: { ok: false, blockingNumber: 412 } });
+    });
+
+    it("still reports the merge when one link write fails, and refreshes the rest", async () => {
+      const mergeStack = vi.fn().mockResolvedValue(merged);
+      const refresh = vi.fn().mockRejectedValueOnce(new Error("database is locked")).mockResolvedValue(true);
+
+      const response = await routeMessage(JSON.stringify({ id: "stack", method: "pullRequest.mergeStack", params }), stackDeps(mergeStack, refresh), { client: {} as WebSocket });
+
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(response).toMatchObject({ result: { ok: true, outcome: "merged" } });
+    });
+
+    it("routes the stacks read through the requesting connection", async () => {
+      const connection = {} as WebSocket;
+      const stacks = vi.fn().mockResolvedValue({ ok: true, stacks: [] });
+      const deps = { pullRequestService: { stacks } } as unknown as RouterDeps;
+
+      await routeMessage(JSON.stringify({
+        id: "stacks",
+        method: "pullRequest.stacks",
+        params: { operationId: "stacks-1", provider: "github", pullRequests: [{ owner: "Mzeey-Empire", repository: "mcode", number: 417 }] },
+      }), deps, { client: connection });
+
+      expect(stacks).toHaveBeenCalledWith(expect.objectContaining({ operationId: "stacks-1" }), connection);
+    });
   });
 
   it("routes linked Review pushes through the persisted explicit target", async () => {

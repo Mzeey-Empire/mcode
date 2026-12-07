@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestInbox } from "../PullRequestInbox";
 import { selectPullRequestByKey } from "@/features/pull-requests/state/pull-request-selectors";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const virtualizerSpies = vi.hoisted(() => ({
   measureElement: vi.fn(),
@@ -86,8 +88,9 @@ function summary(
       name: "main",
       oid: null,
     },
+    baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 0,
     additions: number,
     deletions: 1,
@@ -167,6 +170,29 @@ function seedRows(count: number): void {
 }
 
 describe("PullRequestInbox", () => {
+  it("nests a stacked pull request with its parent number", () => {
+    const parent = summary(412);
+    const child = summary(415);
+    child.base = { ...parent.head };
+    child.baseIsDefault = false;
+    seedItems([parent, child]);
+    render(<PullRequestInbox autoLoad={false} />);
+    const row = screen.getByRole("option", { name: /Pull request 415,/ });
+    expect(row).toHaveAttribute("aria-level", "2");
+    expect(row).toHaveTextContent("feature-415 → #412");
+    expect(screen.getByRole("option", { name: /Pull request 412,/ })).toHaveAttribute("aria-level", "1");
+  });
+  it("names a stacked pull request's parent without indenting it under an unrelated row", () => {
+    const parent = summary(412);
+    const child = summary(415);
+    child.base = { ...parent.head };
+    child.baseIsDefault = false;
+    seedItems([parent, summary(500), child]);
+    render(<PullRequestInbox autoLoad={false} />);
+    const row = screen.getByRole("option", { name: /Pull request 415,/ });
+    expect(row).toHaveAttribute("aria-level", "1");
+    expect(row).toHaveTextContent("feature-415 → #412");
+  });
   beforeEach(() => {
     virtualizerSpies.measureElement.mockClear();
     usePullRequestStore.getState().reset();
@@ -212,10 +238,13 @@ describe("PullRequestInbox", () => {
     seedRows(1);
     usePullRequestStore.setState({
       viewer: {
-        providerNodeId: "viewer-node",
-        login: "mcode-reviewer",
-        avatarUrl: null,
-        profileUrl: null,
+        status: "ready",
+        viewer: {
+          providerNodeId: "viewer-node",
+          login: "mcode-reviewer",
+          avatarUrl: null,
+          profileUrl: null,
+        },
       },
     });
 
@@ -238,6 +267,31 @@ describe("PullRequestInbox", () => {
     expect(screen.getByText("−2")).toBeVisible();
     expect(screen.queryByText("+0")).toBeNull();
     expect(screen.queryByText("−0")).toBeNull();
+  });
+
+  it("draws each row's checks with the shared summary, and none for a merged or closed pull request", () => {
+    seedItems([
+      { ...summary(1), checks: createMockPullRequestChecks("failing") },
+      { ...summary(2), checks: createMockPullRequestChecks("passing") },
+      { ...summary(3), state: "merged", checks: createMockPullRequestChecks("failing") },
+      { ...summary(4), state: "closed", checks: createMockPullRequestChecks("pending") },
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    expect(screen.getAllByTestId("pull-request-check-summary").map((node) => node.getAttribute("aria-label")))
+      .toEqual(["1 failing", "1 passing"]);
+  });
+
+  it("shows a row's failing and running checks as bare counts with the full words in the accessible name", () => {
+    seedItems([{ ...summary(1), checks: createMockPullRequestChecks("failing", { failing: 1, running: 3, passing: 9 }) }]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const checks = screen.getByRole("img", { name: "1 failing · 3 running · 9 passing" });
+    expect(checks.querySelector("[data-check-group='failing']")).toHaveTextContent(/^1$/);
+    expect(checks.querySelector("[data-check-group='running']")).toHaveTextContent(/^3$/);
+    expect(checks).toHaveTextContent(/^13$/);
   });
 
   it("shows the pull request number in each row", () => {
@@ -595,7 +649,7 @@ describe("PullRequestInbox", () => {
     expect(transport.list).not.toHaveBeenCalled();
     expect(usePullRequestStore.getState()).toMatchObject({
       capabilities: null,
-      viewer: null,
+      viewer: { status: "loading" },
       error: null,
       status: "idle",
     });
@@ -718,6 +772,75 @@ describe("PullRequestInbox", () => {
         .querySelector("[data-pull-request-state]")
         ?.getAttribute("data-pull-request-state");
     expect([1, 2, 3, 4].map(stateOf)).toEqual(["open", "draft", "closed", "merged"]);
+  });
+
+  it("omits the author under Authored and names it in every other section", () => {
+    seedItems([
+      summary(1, ["direct_review_requested"]),
+      summary(2, ["authored"]),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("reviewer")).toBeInTheDocument();
+    expect(within(rowOf(2)).queryByText("reviewer")).toBeNull();
+  });
+
+  it("omits the author on the Authored tab", () => {
+    seedItems([summary(2, ["authored"])]);
+    usePullRequestStore.setState({ relationship: "authored" });
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    expect(
+      within(screen.getByRole("option", { name: /pull request #2,/ })).queryByText("reviewer"),
+    ).toBeNull();
+  });
+
+  it("hides the base only when the server marks it the repository default", () => {
+    const onBase = (
+      number: number,
+      name: string,
+      baseIsDefault: boolean,
+    ): PullRequestSummary => ({
+      ...summary(number),
+      base: { ...summary(number).base, name },
+      baseIsDefault,
+    });
+    seedItems([
+      onBase(1, "develop", true),
+      onBase(2, "main", false),
+      onBase(3, "release/2.0", false),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).queryByText("develop")).toBeNull();
+    expect(within(rowOf(2)).getByText("main")).toBeInTheDocument();
+    expect(within(rowOf(3)).getByText("release/2.0")).toBeInTheDocument();
+    expect(within(rowOf(1)).getByText("feature-1")).toBeInTheDocument();
+  });
+
+  it("shows each pull request's repository on its row, including under Authored", () => {
+    const inRepository = (number: number, repository: string, relationship: PullRequestRelationship) => {
+      const item = summary(number, [relationship]);
+      return { ...item, identity: { ...item.identity, repository } };
+    };
+    seedItems([
+      inRepository(1, "mcode", "direct_review_requested"),
+      inRepository(2, "docs-site", "authored"),
+    ]);
+
+    render(<PullRequestInbox autoLoad={false} />);
+
+    const rowOf = (number: number) =>
+      screen.getByRole("option", { name: new RegExp(`pull request #${number},`) });
+    expect(within(rowOf(1)).getByText("Mzeey-Empire/mcode")).toBeVisible();
+    expect(within(rowOf(2)).getByText("Mzeey-Empire/docs-site")).toBeVisible();
   });
 
   it("keeps unrelated row renders isolated", () => {

@@ -1,7 +1,8 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { Search } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/file-type-icon";
 import { cn } from "@/lib/utils";
+import { HighlightedPath } from "./HighlightedPath";
 import { rankFilePaths, type RankedFilePath } from "./rank-file-path";
 
 export interface GoToFilePopoverProps {
@@ -114,28 +115,14 @@ function ResultRow({
       <FileTypeIcon filePath={result.path} size={14} className="shrink-0" />
       <span className="min-w-0 flex-1">
         <span className="text-fade block text-sm leading-5 text-ink/75">
-          <Highlighted text={result.path} from={nameStart} to={result.path.length} matches={result.matches} />
+          <HighlightedPath text={result.path} from={nameStart} to={result.path.length} matches={result.matches} />
         </span>
         {folder ? (
           <span className="text-fade block text-xs leading-4 text-muted">
-            <Highlighted text={result.path} from={0} to={folder.length} matches={result.matches} />
+            <HighlightedPath text={result.path} from={0} to={folder.length} matches={result.matches} />
           </span>
         ) : null}
       </span>
     </li>
   );
-}
-
-function Highlighted({ text, from, to, matches }: { readonly text: string; readonly from: number; readonly to: number; readonly matches: readonly number[] }) {
-  const matched = new Set(matches);
-  const parts: ReactNode[] = [];
-  let runStart = from;
-  for (let index = from; index <= to; index += 1) {
-    const boundary = index === to || matched.has(index) !== matched.has(runStart);
-    if (!boundary) continue;
-    const slice = text.slice(runStart, index);
-    parts.push(matched.has(runStart) ? <mark key={runStart} className="bg-transparent font-medium text-ink">{slice}</mark> : slice);
-    runStart = index;
-  }
-  return <>{parts}</>;
 }

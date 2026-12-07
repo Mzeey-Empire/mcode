@@ -5,19 +5,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type {
+  PullRequestDiffConversation,
   PullRequestDiffDraftLike,
-  PullRequestDiffInlineRow,
-} from "@/features/pull-requests/lib/pull-request-diff-row-model";
+} from "@/features/pull-requests/lib/pull-request-code-items";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { RemoteMarkdown } from "./RemoteMarkdown";
+import { PullRequestReviewThread as PullRequestReviewThreadView } from "./PullRequestReviewThread";
+import { usePullRequestCodeThreadContext } from "./pullRequestCodeThreadContext";
 
-/** Props for one measured inline review-thread row. */
+/** Props for the remote threads and local drafts that share one place in a diff. */
 export interface PullRequestInlineThreadProps {
-  row: PullRequestDiffInlineRow;
-  onCreateReply?: (thread: PullRequestReviewThread, originLineKey: string | null) => void;
+  conversation: PullRequestDiffConversation;
+  /** The lines a thread's suggested change would replace, or null when the diff does not hold them. */
+  getRemovedLines: (thread: PullRequestReviewThread) => readonly string[] | null;
   onUpdateDraft: (localId: string, body: string) => boolean;
   onRemoveDraft: (localId: string) => void;
-  onRestoreFocus: (lineKey: string | null) => void;
 }
 
 function coordinateLabel(
@@ -32,49 +33,30 @@ function coordinateLabel(
   return `Comment on line ${side === "left" ? "L" : "R"}${targetLine}`;
 }
 
-function rowTargetLabel(row: PullRequestDiffInlineRow): string {
-  if (!row.coordinate) return `Comment on ${row.path}`;
+function draftTargetLabel(draft: PullRequestDiffDraftLike): string {
+  const { coordinate } = draft;
+  if (!coordinate) return `Comment on ${draft.path}`;
   return coordinateLabel(
-    row.coordinate.subjectType,
-    row.coordinate.side ?? row.coordinate.originalSide,
-    row.coordinate.line,
-    row.coordinate.originalLine,
-  );
-}
-
-function threadTargetLabel(thread: PullRequestReviewThread): string {
-  return coordinateLabel(
-    thread.subjectType,
-    thread.side,
-    thread.line,
-    thread.originalLine,
+    coordinate.subjectType,
+    coordinate.side ?? coordinate.originalSide,
+    coordinate.line,
+    coordinate.originalLine,
   );
 }
 
 function DraftEditor({
   draft,
-  targetLabel,
-  originLineKey,
   onUpdateDraft,
   onRemoveDraft,
-  onRestoreFocus,
 }: {
   draft: PullRequestDiffDraftLike;
-  targetLabel: string;
-  originLineKey: string | null;
   onUpdateDraft: (localId: string, body: string) => boolean;
   onRemoveDraft: (localId: string) => void;
-  onRestoreFocus: (lineKey: string | null) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const body = usePullRequestReviewDraftStore(
     (state) => state.drafts[draft.localId]?.body ?? "",
   );
-
-  const removeAndRestore = (): void => {
-    onRemoveDraft(draft.localId);
-    requestAnimationFrame(() => onRestoreFocus(originLineKey));
-  };
 
   return (
     <div
@@ -95,7 +77,7 @@ function DraftEditor({
           </Badge>
         ) : null}
         <span className="ml-auto min-w-0 text-fade font-mono text-xs text-muted">
-          {targetLabel}
+          {draftTargetLabel(draft)}
         </span>
       </div>
       <Textarea
@@ -114,7 +96,7 @@ function DraftEditor({
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();
-          removeAndRestore();
+          onRemoveDraft(draft.localId);
         }}
       />
       {error && (
@@ -128,7 +110,7 @@ function DraftEditor({
           variant="ghost"
           size="compact"
           className="text-xs text-muted"
-          onClick={removeAndRestore}
+          onClick={() => onRemoveDraft(draft.localId)}
         >
           Discard
         </Button>
@@ -137,7 +119,8 @@ function DraftEditor({
           variant="secondary"
           size="compact"
           className="text-xs"
-          onClick={() => onRestoreFocus(originLineKey)}
+          // The draft saves as it is typed, so Done only leaves the field.
+          onClick={(event) => event.currentTarget.closest<HTMLElement>("[data-draft-id]")?.querySelector("textarea")?.blur()}
         >
           Done
         </Button>
@@ -147,100 +130,45 @@ function DraftEditor({
 }
 
 function PullRequestInlineThreadComponent({
-  row,
-  onCreateReply,
+  conversation,
+  getRemovedLines,
   onUpdateDraft,
   onRemoveDraft,
-  onRestoreFocus,
 }: PullRequestInlineThreadProps) {
+  const context = usePullRequestCodeThreadContext();
   return (
     <section
       aria-label="Inline review comments"
-      className="py-3 pl-12 pr-3"
-      data-inline-placement={row.placement}
+      // The library draws annotations inside its code block, so they inherit its monospace face. Only code is meant to be mono.
+      className="mx-3 my-2 min-w-0 max-w-4xl space-y-3 font-sans"
     >
-      <div className="max-w-4xl space-y-3">
-        {row.threads.map((thread) => (
-          <article
-            key={thread.providerNodeId}
-            data-provider-node-id={thread.providerNodeId}
-            className="overflow-hidden rounded-lg bg-hover/45 ring-1 ring-inset ring-border/60"
-          >
-            <div className="flex min-w-0 items-center gap-2 px-3 py-2.5">
-              <MessageCircle
-                aria-hidden
-                className="size-4 shrink-0 text-muted"
-              />
-              <span className="text-sm font-medium text-ink">
-                Review thread
-              </span>
-              <Badge variant="ghost" size="compact">
-                {thread.isResolved ? "Resolved" : "Open"}
-              </Badge>
-              {thread.isOutdated && (
-                <Badge variant="ghost" size="compact">
-                  Outdated
-                </Badge>
-              )}
-              <span className="ml-auto min-w-0 text-fade font-mono text-xs text-muted">
-                {threadTargetLabel(thread)}
-              </span>
-            </div>
-            <div className="divide-y divide-border/40 border-t border-border/40">
-              {thread.comments.map((comment) => (
-                <div className="px-3 py-3" key={comment.providerNodeId}>
-                  <div className="flex items-center gap-2 text-xs text-muted">
-                    <span className="font-medium text-ink/80">
-                      {comment.author?.login ?? "Unknown actor"}
-                    </span>
-                    <time
-                      dateTime={comment.createdAt}
-                      className="font-mono tabular-nums"
-                    >
-                      {new Date(comment.createdAt).toLocaleString()}
-                    </time>
-                  </div>
-                  <RemoteMarkdown content={comment.body} className="mt-1" />
-                </div>
-              ))}
-            </div>
-            {thread.totalCount > thread.comments.length && (
-              <p className="border-t border-border/40 px-3 py-2 text-xs text-muted">
-                Showing {thread.comments.length} of {thread.totalCount} comments.
-              </p>
-            )}
-            {!thread.isResolved && onCreateReply && (
-              <div className="flex justify-end border-t border-border/40 px-2 py-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="compact"
-                  className="text-xs text-muted"
-                  onClick={() => onCreateReply(thread, row.anchorLineKey)}
-                >
-                  Draft reply
-                </Button>
-              </div>
-            )}
-          </article>
-        ))}
-        {row.drafts.map((draft) => (
-          <DraftEditor
-            key={draft.localId}
-            draft={draft}
-            targetLabel={rowTargetLabel(row)}
-            originLineKey={row.anchorLineKey}
-            onUpdateDraft={onUpdateDraft}
-            onRemoveDraft={onRemoveDraft}
-            onRestoreFocus={onRestoreFocus}
-          />
-        ))}
-      </div>
+      {conversation.threads.map((thread) => (
+        <PullRequestReviewThreadView
+          key={thread.providerNodeId}
+          item={thread}
+          identity={context.identity}
+          expected={context.expected}
+          mutationTransport={context.mutationTransport}
+          readTransport={context.readTransport}
+          onRefresh={context.onRefresh}
+          onSendToAgent={context.onSendToAgent}
+          suggestions={{ removedLines: getRemovedLines(thread) }}
+          boxed
+        />
+      ))}
+      {conversation.drafts.map((draft) => (
+        <DraftEditor
+          key={draft.localId}
+          draft={draft}
+          onUpdateDraft={onUpdateDraft}
+          onRemoveDraft={onRemoveDraft}
+        />
+      ))}
     </section>
   );
 }
 
-/** Measured inline remote conversation and session-local review-draft editor. */
+/** Remote conversation and session-local review-draft editors drawn under one diff line. */
 export const PullRequestInlineThread = memo(PullRequestInlineThreadComponent);
 
 PullRequestInlineThread.displayName = "PullRequestInlineThread";

@@ -25,8 +25,8 @@ vi.mock("@/features/projects/state/workspaceStore", () => {
   return { useWorkspaceStore: store };
 });
 
-vi.mock("@/features/preview/navigation/open-url-in-preview", () => ({
-  openGitHubUrl: vi.fn(),
+vi.mock("@/features/links/open-link", () => ({
+  openLink: vi.fn(),
 }));
 
 import { useThreadGitActions } from "./useThreadGitActions";
@@ -54,7 +54,7 @@ function seedWorkspace(prUrlsByThreadId: Record<string, string> = {}) {
     selector({
       workspaces: [{ id: "ws-1", path: "/repo" }],
       prUrlsByThreadId,
-      checksById: {},
+      linkChecks: {},
     }),
   );
 }
@@ -126,7 +126,7 @@ describe("useThreadGitActions PR title", () => {
   it("has no title for a PR this client created before the next poll", () => {
     seedWorkspace({ "thread-1": "https://github.com/acme/app/pull/13" });
     const { result } = renderHook(() =>
-      useThreadGitActions(makeThread({ branch: "feat/sidebar", pull_requests: [createMockThreadPullRequest({ number: 13, state: "open" })] })),
+      useThreadGitActions(makeThread({ branch: "feat/sidebar", pull_requests: [createMockThreadPullRequest({ number: 13, state: "open", url: "https://github.com/acme/app/pull/13", repository: "acme/app" })] })),
     );
 
     expect(result.current.pr).toEqual({ number: 13, url: "https://github.com/acme/app/pull/13", state: "open" });

@@ -6,11 +6,14 @@ const activeTransport = {
   setPullRequestReadiness: vi.fn(),
   closePullRequest: vi.fn(),
   mergePullRequest: vi.fn(),
+  setPullRequestThreadResolved: vi.fn(),
+  replyToPullRequestThread: vi.fn(),
+  stagePullRequestAttachment: vi.fn(),
 };
 
 vi.mock("../index", () => ({ getTransport: () => activeTransport }));
 
-import { getPullRequestMutationTransport } from "../pull-request-mutations";
+import { getPullRequestAttachmentTransport, getPullRequestMutationTransport } from "../pull-request-mutations";
 
 const identity = {
   provider: "github" as const,
@@ -49,5 +52,26 @@ describe("pull request mutation transport", () => {
       .resolves.toEqual({ ok: false, source: "closePullRequest" });
     await expect(transport.merge({ ...common, method: "squash" }))
       .resolves.toEqual({ ok: false, source: "mergePullRequest" });
+    await expect(transport.setThreadResolved({ ...common, threadProviderNodeId: "PRRT_1", resolved: true }))
+      .resolves.toEqual({ ok: false, source: "setPullRequestThreadResolved" });
+    await expect(transport.replyToThread({ ...common, threadProviderNodeId: "PRRT_1", body: "Fixed." }))
+      .resolves.toEqual({ ok: false, source: "replyToPullRequestThread" });
+  });
+
+  it("sends an attachment frame and its bytes to the connection's binary upload method", async () => {
+    const transport = getPullRequestAttachmentTransport();
+    const bytes = new TextEncoder().encode("frame").buffer;
+    const header = {
+      uploadId: crypto.randomUUID(),
+      owner: "Mzeey-Empire",
+      fileName: "shot.png",
+      sizeBytes: 5,
+      index: 0,
+      count: 1,
+    };
+
+    await expect(transport.stage(header, bytes)).resolves.toEqual({ ok: false, source: "stagePullRequestAttachment" });
+
+    expect(activeTransport.stagePullRequestAttachment).toHaveBeenCalledWith(header, bytes);
   });
 });

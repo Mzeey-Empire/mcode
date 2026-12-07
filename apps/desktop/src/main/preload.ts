@@ -6,6 +6,7 @@
  */
 
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
+import type { LaunchBridge, LaunchState } from "@mcode/contracts/launch";
 import type { RendererLaunchMark } from "@mcode/contracts/launch-telemetry";
 import type { VisualPreviewOutcome, VisualPreviewRequest } from "@mcode/contracts/ws/visual-preview";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
@@ -30,6 +31,21 @@ ipcRenderer.on("window:full-screen", (_event, fullScreen: unknown) => {
 });
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  launch: {
+    getState: () => ipcRenderer.invoke("launch:get-state"),
+    onState: (listener: (state: LaunchState) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: LaunchState) => listener(state);
+      ipcRenderer.on("launch:state", handler);
+      return () => ipcRenderer.removeListener("launch:state", handler);
+    },
+    reportContentSize: (height: number) => ipcRenderer.send("launch:content-size", { height }),
+    quit: () => ipcRenderer.invoke("launch:quit"),
+    retry: () => ipcRenderer.invoke("launch:retry"),
+    installUpdate: () => ipcRenderer.invoke("launch:install-update"),
+    copyDetails: () => ipcRenderer.invoke("launch:copy-details"),
+    openDataFolder: () => ipcRenderer.invoke("launch:open-data-folder"),
+    animatesResize: hostRuntime.platform === "darwin",
+  } satisfies LaunchBridge,
   renderVisualPreview(request: VisualPreviewRequest): Promise<VisualPreviewOutcome> {
     return ipcRenderer.invoke("visual-preview:render", request);
   },
@@ -217,6 +233,14 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     /** Read the running app version (from package.json at build time). */
     getVersion(): Promise<string> {
       return ipcRenderer.invoke("app:get-version");
+    },
+    /** True only when this launch is a fresh install: no recorded version and no database. */
+    isFreshInstall(): Promise<boolean> {
+      return ipcRenderer.invoke("app:is-fresh-install");
+    },
+    /** The release notes saved when the running version was downloaded, or null when none were kept. */
+    getInstalledReleaseNotes(): Promise<string | null> {
+      return ipcRenderer.invoke("app:get-installed-release-notes");
     },
     /** Get the most recent update status without triggering a new check. */
     getUpdateStatus(): Promise<unknown> {

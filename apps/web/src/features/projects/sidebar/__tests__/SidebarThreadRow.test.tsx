@@ -30,6 +30,9 @@ import { SIDEBAR_STATUS_WORD_WIDTH } from "../sidebar-label-tooltip";
 import { FakeVirtualViewport } from "./fake-virtual-viewport";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { useThreadStore } from "@/stores/threadStore";
+import { useDiffStore } from "@/stores/diffStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { useComposerDraftStore, type ComposerDraft } from "@/stores/composerDraftStore";
 import { useThreadDraftStore, type ThreadDraft } from "@/stores/threadDraftStore";
 import { useSidebarWidthStore } from "@/components/sidebar/sidebarWidthStore";
@@ -64,6 +67,8 @@ function finished(threadId: string): ThreadAttention {
   });
 }
 
+const REAL_SET_ACTIVE_THREAD = useWorkspaceStore.getState().setActiveThread;
+
 // Width is module state that persists across tests; each test starts at the app's default.
 const INITIAL_SIDEBAR_WIDTH = useSidebarWidthStore.getState().width;
 
@@ -86,6 +91,10 @@ describe("SidebarThreadRow", () => {
     Reflect.deleteProperty(window, "desktopBridge");
     useSidebarWidthStore.setState({ width: INITIAL_SIDEBAR_WIDTH });
     useWorkspaceStore.setState({ workspaces: [], threads: [], activeThreadId: null, activeWorkspaceId: null });
+    // Tests above swap the selection actions for spies; the next test starts on the real ones.
+    useWorkspaceStore.setState({ setActiveThread: REAL_SET_ACTIVE_THREAD });
+    useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+    useSettingsStore.setState({ settings: getDefaultSettings() });
   });
 
   it("keeps the status icon and drops its label while the row actions show", () => {
@@ -355,7 +364,7 @@ describe("SidebarThreadRow", () => {
         createMockThreadPullRequest({ number: 12, state: "closed", url: PR_URL(12) }),
       ],
     });
-    const chip = screen.getByRole("button", { name: "3 pull requests" });
+    const chip = screen.getByRole("button", { name: "3 pull requests, open list" });
     expect(chip).toHaveTextContent(/^11\s*\+2$/);
     expect(chip.querySelector("svg")).toHaveClass("text-success");
   });
@@ -366,7 +375,7 @@ describe("SidebarThreadRow", () => {
   });
 
   it("shows an unresolved PR's number with no state colour", () => {
-    renderThread({ pull_requests: [createMockThreadPullRequest({ number: 7, state: "unresolved", url: null })] });
+    renderThread({ pull_requests: [createMockThreadPullRequest({ number: 7, state: "unresolved", url: PR_URL(7) })] });
     const chip = screen.getByRole("button", { name: "PR #7, unresolved" });
     expect(chip).toHaveTextContent(/^7$/);
     expect(chip.querySelector("svg")?.getAttribute("class")).not.toMatch(/text-(success|pr-merged|error|muted)/);
@@ -396,7 +405,7 @@ describe("SidebarThreadRow", () => {
       renderThread({ pull_requests: TWO_PRS });
       expect(prList()).toBeNull();
 
-      await hover(screen.getByRole("button", { name: "2 pull requests" }));
+      await hover(screen.getByRole("button", { name: "2 pull requests, open list" }));
 
       const items = within(openList()).getAllByRole("menuitem");
       expect(items.map((item) => item.textContent)).toEqual(["#11Open change", "#10Merged change"]);
@@ -410,7 +419,7 @@ describe("SidebarThreadRow", () => {
       const second = createMockThread({ id: "t2", workspace_id: "ws-1", title: "Second", provider: "claude", mode: "worktree", last_activity_at: now });
       useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [first, second], activeWorkspaceId: "ws-1", activeThreadId: null });
       render(<Harness />);
-      const chip = screen.getByRole("button", { name: "2 pull requests" });
+      const chip = screen.getByRole("button", { name: "2 pull requests, open list" });
       await hover(chip);
       expect(prList()).not.toBeNull();
 
@@ -431,31 +440,12 @@ describe("SidebarThreadRow", () => {
       expect(screen.queryByTestId("thread-preview-t2")).toBeNull();
     });
 
-    it("opens the list from the keyboard and returns focus to the chip on Escape", async () => {
+    it("opens the list from the keyboard with Arrow Down and returns focus to the chip on Escape", async () => {
       renderThread({ pull_requests: TWO_PRS });
-      const chip = screen.getByRole("button", { name: "2 pull requests" });
+      const chip = screen.getByRole("button", { name: "2 pull requests, open list" });
       expect(chip).toHaveAttribute("aria-haspopup", "menu");
       act(() => chip.focus());
-      fireEvent.click(chip);
-      await act(() => vi.advanceTimersByTimeAsync(500));
-      expect(prList()).not.toBeNull();
-
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      await act(() => vi.advanceTimersByTimeAsync(500));
-      expect(prList()).toBeNull();
-      expect(chip).toHaveFocus();
-    });
-
-    it("reaches the chip from the row with Right Arrow, opens on Enter at the first PR, and returns on Escape", async () => {
-      const row = renderThread({ pull_requests: TWO_PRS });
-      const chip = screen.getByRole("button", { name: "2 pull requests" });
-      act(() => row.focus());
-
-      fireEvent.keyDown(row, { key: "ArrowRight" });
-      expect(chip).toHaveFocus();
-
-      fireEvent.keyDown(chip, { key: "Enter" });
-      fireEvent.click(chip, { detail: 0 });
+      fireEvent.keyDown(chip, { key: "ArrowDown" });
       await act(() => vi.advanceTimersByTimeAsync(500));
       expect(within(openList()).getAllByRole("menuitem")[0]).toHaveFocus();
 
@@ -465,7 +455,19 @@ describe("SidebarThreadRow", () => {
       expect(chip).toHaveFocus();
     });
 
-    it("opens a PR in the system browser on click and in the in-app browser on Ctrl+click", async () => {
+    it("reaches the chip from the row with Right Arrow", () => {
+      const row = renderThread({ pull_requests: TWO_PRS });
+      act(() => row.focus());
+
+      fireEvent.keyDown(row, { key: "ArrowRight" });
+
+      expect(screen.getByRole("button", { name: "2 pull requests, open list" })).toHaveFocus();
+    });
+
+    const openedTab = () => useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId;
+    const TAB_42 = "pull-request:acme/app#42";
+
+    it("opens a listed PR's tab on click and on GitHub in the in-app browser on Ctrl+click, selecting its thread first", async () => {
       const setActiveThread = vi.fn();
       useWorkspaceStore.setState({ setActiveThread });
       renderThread({ pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", url: PR_URL(42), title: "Only change" })] });
@@ -474,16 +476,34 @@ describe("SidebarThreadRow", () => {
       const link = within(openList()).getByRole("menuitem", { name: "#42Only change" });
 
       fireEvent.click(link);
-      expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+      expect(openedTab()).toBe(TAB_42);
+      expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t1")).toBe(true);
+      expect(setActiveThread).toHaveBeenCalledWith("t1");
+      expect(openExternalUrl).not.toHaveBeenCalled();
       expect(resolveNavigation).not.toHaveBeenCalled();
 
-      openExternalUrl.mockClear();
+      useDiffStore.setState({ rightPanelByThread: {} });
       await hover(chip);
       fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }), { ctrlKey: true });
       act(() => vi.runOnlyPendingTimers());
       expect(resolveNavigation).toHaveBeenCalledWith(PR_URL(42), expect.anything());
+      expect(openedTab()).not.toBe(TAB_42);
       expect(openExternalUrl).not.toHaveBeenCalled();
-      expect(setActiveThread).not.toHaveBeenCalled();
+    });
+
+    it("follows the Links settings for a listed PR", async () => {
+      useSettingsStore.setState({ settings: { ...getDefaultSettings(), links: { ...getDefaultSettings().links, pullRequest: { click: "system", modifiedClick: "panel" } } } });
+      renderThread({ pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", url: PR_URL(42), title: "Only change" })] });
+      const chip = screen.getByRole("button", { name: "PR #42, open" });
+      await hover(chip);
+
+      fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }));
+      expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+      expect(openedTab()).not.toBe(TAB_42);
+
+      await hover(chip);
+      fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }), { ctrlKey: true });
+      expect(openedTab()).toBe(TAB_42);
     });
 
     describe("with one PR", () => {
@@ -496,16 +516,30 @@ describe("SidebarThreadRow", () => {
         await act(() => vi.advanceTimersByTimeAsync(500));
       };
 
-      it("opens the PR on click without showing the list or selecting the row", async () => {
+      it("opens the PR's tab on click without showing the list, selecting the chip's thread first", async () => {
         const setActiveThread = vi.fn();
         useWorkspaceStore.setState({ setActiveThread });
         renderThread({ pull_requests: ONE_PR });
 
         await press(screen.getByRole("button", { name: "PR #42, open" }));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
+        expect(openExternalUrl).not.toHaveBeenCalled();
         expect(prList()).toBeNull();
-        expect(setActiveThread).not.toHaveBeenCalled();
+        expect(setActiveThread).toHaveBeenCalledWith("t1");
+      });
+
+      it("opens the chip's own thread, not the open one, when another thread is showing", async () => {
+        const other = createMockThread({ id: "t2", workspace_id: "ws-1", title: "Other", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString() });
+        const mine = createMockThread({ id: "t1", workspace_id: "ws-1", title: "Row title", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString(), pull_requests: ONE_PR });
+        useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [mine, other], activeWorkspaceId: "ws-1", activeThreadId: "t2" });
+        render(<Harness />);
+
+        await press(screen.getByRole("button", { name: "PR #42, open" }));
+
+        expect(useWorkspaceStore.getState().activeThreadId).toBe("t1");
+        expect(useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId).toBe(TAB_42);
+        expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t2")).toBe(false);
       });
 
       it("still lists the PR on hover, and a click then opens it and closes the list", async () => {
@@ -516,7 +550,7 @@ describe("SidebarThreadRow", () => {
 
         await press(chip);
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
@@ -529,7 +563,7 @@ describe("SidebarThreadRow", () => {
 
         await press(chip);
         await act(() => vi.advanceTimersByTimeAsync(1000));
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
 
         fireEvent.mouseLeave(chip, { clientX: 40, clientY: 300 });
@@ -547,7 +581,7 @@ describe("SidebarThreadRow", () => {
         fireEvent.click(chip, { detail: 0 });
         await act(() => vi.advanceTimersByTimeAsync(500));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
@@ -573,7 +607,7 @@ describe("SidebarThreadRow", () => {
         fireEvent.click(chip, { detail: 0 });
         await act(() => vi.advanceTimersByTimeAsync(1000));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
@@ -588,31 +622,76 @@ describe("SidebarThreadRow", () => {
         await hover(chip);
         expect(prList()).not.toBeNull();
       });
+    });
 
-      it("opens nothing on click when the PR has no link, and still lists it on hover", async () => {
-        renderThread({ pull_requests: [createMockThreadPullRequest({ number: 7, state: "unresolved", url: null })] });
-        const chip = screen.getByRole("button", { name: "PR #7, unresolved" });
+    describe("with several PRs", () => {
+      const SEVERAL_PRS_NAME = "2 pull requests, open list";
+      const press = async (chip: HTMLElement) => {
+        fireEvent.pointerDown(chip, { pointerType: "mouse", button: 0 });
+        fireEvent.mouseDown(chip, { button: 0 });
+        fireEvent.mouseUp(chip, { button: 0 });
+        fireEvent.click(chip, { button: 0 });
+        await act(() => vi.advanceTimersByTimeAsync(500));
+      };
+      const panelOf = (threadId: string) => useDiffStore.getState().getRightPanel("ws-1", threadId);
+
+      it("opens the thread's pull request list in the right panel on click, selecting its thread first", async () => {
+        const other = createMockThread({ id: "t2", workspace_id: "ws-1", title: "Other", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString() });
+        const mine = createMockThread({ id: "t1", workspace_id: "ws-1", title: "Row title", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString(), pull_requests: TWO_PRS });
+        useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [mine, other], activeWorkspaceId: "ws-1", activeThreadId: "t2" });
+        render(<Harness />);
+
+        await press(screen.getByRole("button", { name: SEVERAL_PRS_NAME }));
+
+        expect(useWorkspaceStore.getState().activeThreadId).toBe("t1");
+        expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t1")).toBe(true);
+        expect(panelOf("t1").activeTabId).toBe("singleton:pull-requests");
+        expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t2")).toBe(false);
+        expect(openExternalUrl).not.toHaveBeenCalled();
+      });
+
+      it("closes the hover list the click found open", async () => {
+        renderThread({ pull_requests: TWO_PRS });
+        const chip = screen.getByRole("button", { name: SEVERAL_PRS_NAME });
+        await hover(chip);
+        expect(prList()).not.toBeNull();
 
         await press(chip);
-        expect(prList()).toBeNull();
-        expect(openExternalUrl).not.toHaveBeenCalled();
 
+        expect(prList()).toBeNull();
+        expect(panelOf("t1").activeTabId).toBe("singleton:pull-requests");
+      });
+
+      it("keeps the list shut after a click that beats the hover delay, until the pointer leaves and returns", async () => {
+        renderThread({ pull_requests: TWO_PRS });
+        const chip = screen.getByRole("button", { name: SEVERAL_PRS_NAME });
+        fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+        fireEvent.mouseEnter(chip, { clientX: 200, clientY: 40 });
+        fireEvent.mouseMove(chip, { clientX: 201, clientY: 40 });
+
+        await press(chip);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(panelOf("t1").activeTabId).toBe("singleton:pull-requests");
+        expect(prList()).toBeNull();
+
+        fireEvent.mouseLeave(chip, { clientX: 40, clientY: 300 });
+        await act(() => vi.advanceTimersByTimeAsync(1000));
         await hover(chip);
         expect(prList()).not.toBeNull();
       });
-    });
 
-    it("shows the list on click when several PRs are linked", async () => {
-      renderThread({ pull_requests: TWO_PRS });
-      const chip = screen.getByRole("button", { name: "2 pull requests" });
-      fireEvent.pointerDown(chip, { pointerType: "mouse", button: 0 });
-      fireEvent.mouseDown(chip, { button: 0 });
-      fireEvent.mouseUp(chip, { button: 0 });
-      fireEvent.click(chip, { button: 0 });
-      await act(() => vi.advanceTimersByTimeAsync(500));
+      it("opens the panel list on Enter instead of the hover list", async () => {
+        renderThread({ pull_requests: TWO_PRS });
+        const chip = screen.getByRole("button", { name: SEVERAL_PRS_NAME });
+        act(() => chip.focus());
 
-      expect(within(openList()).getAllByRole("menuitem")).toHaveLength(2);
-      expect(openExternalUrl).not.toHaveBeenCalled();
+        fireEvent.keyDown(chip, { key: "Enter" });
+        fireEvent.click(chip, { detail: 0 });
+        await act(() => vi.advanceTimersByTimeAsync(500));
+
+        expect(panelOf("t1").activeTabId).toBe("singleton:pull-requests");
+        expect(prList()).toBeNull();
+      });
     });
   });
 

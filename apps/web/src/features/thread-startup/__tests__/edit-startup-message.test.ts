@@ -21,9 +21,17 @@ describe("startupRetryTarget", () => {
     });
   });
 
-  it("keeps the pull request a startup fetched", () => {
-    expect(startupRetryTarget(managed, withFetch({ phase: "fetch", ref: "pull/1804/head", branch: "feat/trail", pullRequestNumber: 1804 }))).toEqual({
-      mode: "worktree", branch: "feat/trail", branchSource: "pr", pullRequestNumber: 1804, branchRemote: null, startFromOrigin: false, selectedWorktree: null,
+  it("keeps the pull request a startup fetched with its repository", () => {
+    const fetch = { phase: "fetch", ref: "pull/1804/head", branch: "feat/trail", pullRequestNumber: 1804, pullRequestRepository: "acme/widgets" } as const;
+    expect(startupRetryTarget(managed, withFetch(fetch))).toEqual({
+      mode: "worktree", branch: "feat/trail", branchSource: "pr", pullRequestNumber: 1804, pullRequestRepository: "acme/widgets",
+      branchRemote: null, startFromOrigin: false, selectedWorktree: null,
     });
+  });
+
+  it("reopens a startup recorded without a repository with the number alone, so the composer asks for a re-pick", () => {
+    const target = startupRetryTarget(managed, withFetch({ phase: "fetch", ref: "pull/1804/head", branch: "feat/trail", pullRequestNumber: 1804 }));
+    expect(target).toMatchObject({ branchSource: "pr", pullRequestNumber: 1804 });
+    expect(target.pullRequestRepository).toBeUndefined();
   });
 });

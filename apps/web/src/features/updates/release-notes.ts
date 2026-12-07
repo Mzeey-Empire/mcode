@@ -2,14 +2,17 @@ import { stripInlineMarkdown } from "@/lib/inline-markdown";
 
 /** Release notes reduced to plain text the update card can render safely. */
 export interface ParsedReleaseNotes {
-  /** Up to {@link MAX_RELEASE_NOTE_ITEMS} list items, as plain text. */
+  /** Up to the requested number of list items, as plain text. */
   readonly items: string[];
   /** The first paragraph when the notes have no list items, otherwise null. */
   readonly fallback: string | null;
 }
 
-/** The card shows a short digest; the full notes live on GitHub. */
+/** The offer card shows a short digest; the full notes live on GitHub. */
 export const MAX_RELEASE_NOTE_ITEMS = 5;
+
+/** The "What's new" card of an installed version scrolls, so it lists more than the offer card. */
+export const MAX_WHATS_NEW_ITEMS = 20;
 
 const HTML_LIST_ITEM = /<li\b[^>]*>([\s\S]*?)(?=<\/li\s*>|<li\b|<\/[ou]l\s*>|$)/gi;
 const MARKDOWN_LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/;
@@ -78,11 +81,11 @@ function firstParagraph(notes: string): string | null {
  * an untrusted GitHub release body, into plain text for the update card.
  *
  * List items win over prose. Every markup construct is stripped, so callers
- * render the result as text and never as HTML.
+ * render the result as text and never as HTML. `maxItems` caps the list.
  */
-export function parseReleaseNotes(notes: string): ParsedReleaseNotes {
+export function parseReleaseNotes(notes: string, maxItems: number = MAX_RELEASE_NOTE_ITEMS): ParsedReleaseNotes {
   const htmlItems = htmlListItems(notes).filter(Boolean);
-  const items = (htmlItems.length > 0 ? htmlItems : markdownListItems(notes).filter(Boolean)).slice(0, MAX_RELEASE_NOTE_ITEMS);
+  const items = (htmlItems.length > 0 ? htmlItems : markdownListItems(notes).filter(Boolean)).slice(0, maxItems);
   if (items.length > 0) return { items, fallback: null };
   return { items: [], fallback: firstParagraph(notes) };
 }

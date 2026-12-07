@@ -1,0 +1,106 @@
+/*
+ * The shared pull request detail view: the Pull requests screen's pane and the right panel's tab.
+ * --err-stale is the failing colour once the view is stale, an opaque softer red that still passes AA, so no
+ * opacity is needed to quiet it. The prototype mixes 88% in light; the app's --error is lighter than the
+ * prototype's red, and 88% of it reads 4.07:1 on --page, so the light theme keeps 94% instead (4.59:1 on
+ * --page, 5.09:1 on --background). The dark theme's 74% reads 4.62:1.
+ */
+.pr-detail {
+  --pr-fail: var(--error);
+  --err-stale: color-mix(in oklch, var(--error) 94%, var(--background));
+}
+
+.dark .pr-detail {
+  --err-stale: color-mix(in oklch, var(--error) 74%, var(--background));
+}
+
+.pr-detail[data-stale="true"] {
+  --pr-fail: var(--err-stale);
+}
+
+/*
+ * A short tab still has to scroll far enough to carry the detail head out of view, so the tab's content takes
+ * at least the pane height plus the head. The pane measures it (usePullRequestHeadCollapse) because CSS cannot
+ * see the head's natural height once the head has been collapsed.
+ */
+.pr-detail [data-pr-tabbody] [data-slot="scroll-area-viewport"] > :first-child {
+  min-height: var(--pr-body-min, 0px);
+}
+
+/*
+ * The description's rendered HTML, spaced as the prototype's .desc: 13px text on a 20px line, blocks 8px
+ * apart, and headings at body size in semibold, so a description reads as the author's note, not a document.
+ */
+.pr-description {
+  font-size: var(--text-compact);
+  line-height: var(--text-compact--line-height);
+  padding-bottom: 0.4rem;
+}
+
+.pr-description :is(p, ul, ol, pre, blockquote, table, details) {
+  margin: 0 0 0.8rem;
+}
+
+.pr-description :is(ul, ol) {
+  padding-left: 1.8rem;
+}
+
+.pr-description ul {
+  list-style: disc;
+}
+
+.pr-description ol {
+  list-style: decimal;
+}
+
+.pr-description li {
+  margin: 0.2rem 0;
+}
+
+.pr-description :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2rem 0 0.4rem;
+  font-size: var(--text-compact);
+  line-height: var(--text-compact--line-height);
+  font-weight: 600;
+}
+
+.pr-description :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+
+.pr-description hr {
+  margin: 1.2rem 0;
+  border-color: var(--border);
+}
+
+.pr-description a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.2rem;
+}
+
+.pr-description code {
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--hover) 35%, transparent);
+  padding: 0.2rem 0.4rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+}
+
+.pr-description pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.pr-description table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.pr-description :is(th, td) {
+  border: 1px solid color-mix(in oklch, var(--border) 40%, transparent);
+  padding: 0.4rem 0.8rem;
+  text-align: left;
+}

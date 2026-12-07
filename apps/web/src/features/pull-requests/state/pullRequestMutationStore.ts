@@ -1,7 +1,13 @@
-import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_LABELS_MAX, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEWERS_MAX, type PullRequestDetail, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult, type PullRequestRequestReviewRequest, type PullRequestRequestReviewResult, type PullRequestRemoveReviewRequestRequest, type PullRequestRemoveReviewRequestResult, type PullRequestAddLabelRequest, type PullRequestAddLabelResult, type PullRequestRemoveLabelRequest, type PullRequestRemoveLabelResult, type PullRequestMergeStackRequest, type PullRequestMergeStackResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
+  checkPullRequestCommentFile,
+  uploadPullRequestCommentFile,
+} from "@/features/pull-requests/lib/pull-request-comment-files";
+import {
+  getPullRequestAttachmentTransport,
   getPullRequestMutationTransport,
+  type PullRequestAttachmentTransport,
   type PullRequestMutationTransport,
 } from "@/transport/pull-request-mutations";
 import {
@@ -19,7 +25,17 @@ export type PullRequestMutationEffect =
   | "review"
   | "readiness"
   | "close"
-  | "merge";
+  | "reopen"
+  | "threadResolution"
+  | "threadReply"
+  | "merge"
+  | "mergeStack"
+  | "enableAutoMerge"
+  | "disableAutoMerge"
+  | "requestReview"
+  | "removeReviewRequest"
+  | "addLabel"
+  | "removeLabel";
 
 /** Lifecycle of one explicit, non-cancellable remote mutation. */
 export type PullRequestMutationStatus = "idle" | "submitting" | "error" | "accepted";
@@ -29,15 +45,35 @@ type PullRequestMutationRequest =
   | PullRequestSubmitReviewRequest
   | PullRequestSetReadinessRequest
   | PullRequestCloseRequest
-  | PullRequestMergeRequest;
+  | PullRequestReopenRequest
+  | PullRequestSetThreadResolvedRequest
+  | PullRequestReplyToThreadRequest
+  | PullRequestMergeRequest
+  | PullRequestMergeStackRequest
+  | PullRequestEnableAutoMergeRequest
+  | PullRequestDisableAutoMergeRequest
+  | PullRequestRequestReviewRequest
+  | PullRequestRemoveReviewRequestRequest
+  | PullRequestAddLabelRequest
+  | PullRequestRemoveLabelRequest;
 
-/** Result union returned by the five explicit mutation methods. */
+/** Result union returned by the explicit mutation methods. */
 export type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
   | PullRequestSetReadinessResult
   | PullRequestCloseResult
-  | PullRequestMergeResult;
+  | PullRequestReopenResult
+  | PullRequestSetThreadResolvedResult
+  | PullRequestReplyToThreadResult
+  | PullRequestMergeResult
+  | PullRequestMergeStackResult
+  | PullRequestEnableAutoMergeResult
+  | PullRequestDisableAutoMergeResult
+  | PullRequestRequestReviewResult
+  | PullRequestRemoveReviewRequestResult
+  | PullRequestAddLabelResult
+  | PullRequestRemoveLabelResult;
 
 /** One identity-and-effect lane retained for safe same-key retries. */
 export interface PullRequestMutationLane {
@@ -60,13 +96,41 @@ type PullRequestOutcomeUnknownLane = PullRequestMutationLane & {
 export interface PullRequestMutationDependencies {
   mutationTransport?: PullRequestMutationTransport;
   readTransport?: PullRequestTransport;
+  attachmentTransport?: PullRequestAttachmentTransport;
 }
+
+/** One file chosen for the next comment, with the server's id for it once it has been uploaded. */
+export interface PullRequestCommentFile {
+  /** Stable key for the chip, since two files can share a name. */
+  key: string;
+  file: File;
+  /** Set after the server holds the file; a comment names it by this id. Null until then. */
+  stagedId: string | null;
+}
+
+/** Result of sending a comment: GitHub's answer, or the upload that failed before anything was posted. */
+export type PullRequestSendCommentResult =
+  | PullRequestPostCommentResult
+  | { ok: false; uploadFailed: true; error: PullRequestMutationError };
 
 /** Public state and actions for explicit pull request remote effects. */
 export interface PullRequestMutationStoreState {
   lanes: Record<string, PullRequestMutationLane>;
   commentDrafts: Record<string, string>;
+  /** Files chosen for each pull request's next comment; kept until the comment posts. */
+  commentFiles: Record<string, readonly PullRequestCommentFile[]>;
+  /** Bumped when something outside the comment box, such as a comment's Reply, wants it focused. */
+  commentFocusRequest: number;
   setCommentDraft: (identity: PullRequestIdentity, body: string) => boolean;
+  /** Add chosen files to the next comment. Returns the reason the first refused file was refused, or null. */
+  addCommentFiles: (identity: PullRequestIdentity, files: readonly File[]) => string | null;
+  removeCommentFile: (identity: PullRequestIdentity, key: string) => void;
+  requestCommentFocus: () => void;
+  /** Upload any chosen files, then post the comment with them. Nothing posts when an upload fails. */
+  sendComment: (
+    request: Omit<PullRequestPostCommentRequest, "idempotencyKey" | "attachments">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestSendCommentResult>;
   postComment: (
     request: Omit<PullRequestPostCommentRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
@@ -84,20 +148,71 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestCloseRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestCloseResult>;
+  reopen: (
+    request: Omit<PullRequestReopenRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestReopenResult>;
+  setThreadResolved: (
+    request: Omit<PullRequestSetThreadResolvedRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestSetThreadResolvedResult>;
+  replyToThread: (
+    request: Omit<PullRequestReplyToThreadRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestReplyToThreadResult>;
   merge: (
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestMergeResult>;
+  /**
+   * Merge a stack all or nothing. The request names the highest pull request being merged, which may not be the
+   * one the user is looking at, so the lane belongs to `shownOn`: the pull request whose bar shows the progress
+   * and the failure. It defaults to the request's own pull request.
+   */
+  mergeStack: (
+    request: Omit<PullRequestMergeStackRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+    shownOn?: PullRequestIdentity,
+  ) => Promise<PullRequestMergeStackResult>;
+  enableAutoMerge: (
+    request: Omit<PullRequestEnableAutoMergeRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestEnableAutoMergeResult>;
+  disableAutoMerge: (
+    request: Omit<PullRequestDisableAutoMergeRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestDisableAutoMergeResult>;
+  requestReview: (
+    request: Omit<PullRequestRequestReviewRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRequestReviewResult>;
+  removeReviewRequest: (
+    request: Omit<PullRequestRemoveReviewRequestRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRemoveReviewRequestResult>;
+  addLabel: (
+    request: Omit<PullRequestAddLabelRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestAddLabelResult>;
+  removeLabel: (
+    request: Omit<PullRequestRemoveLabelRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestRemoveLabelResult>;
+  /**
+   * Resend a lane's last request with its original key. Thread effects pass the thread as `scope`, and the
+   * reviewer and label effects pass the reviewer's or the label's node id.
+   */
   retry: (
     identity: PullRequestIdentity,
     effect: PullRequestMutationEffect,
     dependencies?: PullRequestMutationDependencies,
+    scope?: string,
   ) => Promise<PullRequestMutationResult | null>;
   acknowledgeOutcomeUnknownAfterRefresh: (
     identity: PullRequestIdentity,
     refresh: () => Promise<boolean> | boolean,
   ) => Promise<boolean>;
-  clearLane: (identity: PullRequestIdentity, effect: PullRequestMutationEffect) => void;
+  clearLane: (identity: PullRequestIdentity, effect: PullRequestMutationEffect, scope?: string) => void;
   reset: () => void;
 }
 
@@ -110,8 +225,25 @@ const MAX_COMMENT_DRAFTS = 100;
 export function getPullRequestMutationLaneKey(
   identity: PullRequestIdentity,
   effect: PullRequestMutationEffect,
+  scope?: string,
 ): string {
-  return `${getPullRequestDetailKey(identity)}:${effect}`;
+  return `${getPullRequestDetailKey(identity)}:${effect}${scope ? `:${scope}` : ""}`;
+}
+
+/** The node id of whoever a reviewer target names, which scopes a review request to its own lane. */
+export function getPullRequestReviewerNodeId(reviewer: PullRequestRequestReviewRequest["reviewer"]): string {
+  return reviewer.kind === "user" ? reviewer.actor.providerNodeId : reviewer.providerNodeId;
+}
+
+/**
+ * Effects that act on one of many targets get a lane per target, so a second pick is not swallowed as a
+ * duplicate of the first one still in flight.
+ */
+function requestScope(request: PullRequestMutationRequest): string | undefined {
+  if ("threadProviderNodeId" in request) return request.threadProviderNodeId;
+  if ("reviewer" in request) return getPullRequestReviewerNodeId(request.reviewer);
+  if ("label" in request) return request.label.providerNodeId;
+  return undefined;
 }
 
 /** Return the stable identity key used by mutation-owned session drafts. */
@@ -173,23 +305,39 @@ function laneMustBeRetained(lane: PullRequestMutationLane): boolean {
   );
 }
 
+type PullRequestMutationCall = (
+  transport: PullRequestMutationTransport,
+  request: PullRequestMutationRequest,
+) => Promise<PullRequestMutationResult>;
+
+const MUTATION_CALLS: Record<PullRequestMutationEffect, PullRequestMutationCall> = {
+  comment: (transport, request) => transport.postComment(request as PullRequestPostCommentRequest),
+  review: (transport, request) => transport.submitReview(request as PullRequestSubmitReviewRequest),
+  readiness: (transport, request) => transport.setReadiness(request as PullRequestSetReadinessRequest),
+  close: (transport, request) => transport.close(request as PullRequestCloseRequest),
+  reopen: (transport, request) => transport.reopen(request as PullRequestReopenRequest),
+  threadResolution: (transport, request) =>
+    transport.setThreadResolved(request as PullRequestSetThreadResolvedRequest),
+  threadReply: (transport, request) => transport.replyToThread(request as PullRequestReplyToThreadRequest),
+  merge: (transport, request) => transport.merge(request as PullRequestMergeRequest),
+  mergeStack: (transport, request) => transport.mergeStack(request as PullRequestMergeStackRequest),
+  enableAutoMerge: (transport, request) =>
+    transport.enableAutoMerge(request as PullRequestEnableAutoMergeRequest),
+  disableAutoMerge: (transport, request) =>
+    transport.disableAutoMerge(request as PullRequestDisableAutoMergeRequest),
+  requestReview: (transport, request) => transport.requestReview(request as PullRequestRequestReviewRequest),
+  removeReviewRequest: (transport, request) =>
+    transport.removeReviewRequest(request as PullRequestRemoveReviewRequestRequest),
+  addLabel: (transport, request) => transport.addLabel(request as PullRequestAddLabelRequest),
+  removeLabel: (transport, request) => transport.removeLabel(request as PullRequestRemoveLabelRequest),
+};
+
 function callMutation(
   effect: PullRequestMutationEffect,
   request: PullRequestMutationRequest,
   transport: PullRequestMutationTransport,
 ): Promise<PullRequestMutationResult> {
-  switch (effect) {
-    case "comment":
-      return transport.postComment(request as PullRequestPostCommentRequest);
-    case "review":
-      return transport.submitReview(request as PullRequestSubmitReviewRequest);
-    case "readiness":
-      return transport.setReadiness(request as PullRequestSetReadinessRequest);
-    case "close":
-      return transport.close(request as PullRequestCloseRequest);
-    case "merge":
-      return transport.merge(request as PullRequestMergeRequest);
-  }
+  return MUTATION_CALLS[effect](transport, request);
 }
 
 function invalidateReadCaches(
@@ -203,39 +351,196 @@ function invalidateReadCaches(
   ]);
 }
 
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([entryKey]) => entryKey !== key));
+}
+
+/** Drop the posted text and the files it carried, keeping anything the user chose after pressing send. */
+function clearPostedComment(identity: PullRequestIdentity, request: PullRequestPostCommentRequest): void {
+  const identityKey = getPullRequestMutationIdentityKey(identity);
+  const postedIds = new Set(request.attachments?.map((attachment) => attachment.id));
+  usePullRequestMutationStore.setState((state) => {
+    const remainingFiles = (state.commentFiles[identityKey] ?? []).filter(
+      (entry) => !entry.stagedId || !postedIds.has(entry.stagedId),
+    );
+    return {
+      commentDrafts:
+        state.commentDrafts[identityKey] === request.body
+          ? withoutKey(state.commentDrafts, identityKey)
+          : state.commentDrafts,
+      commentFiles:
+        remainingFiles.length > 0
+          ? { ...state.commentFiles, [identityKey]: remainingFiles }
+          : withoutKey(state.commentFiles, identityKey),
+    };
+  });
+}
+
+function patchCommentFiles(
+  identityKey: string,
+  update: (files: readonly PullRequestCommentFile[]) => readonly PullRequestCommentFile[],
+): void {
+  usePullRequestMutationStore.setState((state) => {
+    const files = update(state.commentFiles[identityKey] ?? []);
+    return {
+      commentFiles: files.length > 0
+        ? { ...state.commentFiles, [identityKey]: files }
+        : withoutKey(state.commentFiles, identityKey),
+    };
+  });
+}
+
+function uploadFailure(message: string): PullRequestSendCommentResult {
+  return { ok: false, uploadFailed: true, error: { code: "remote_unavailable", message } };
+}
+
+async function stageChosenFiles(
+  identity: PullRequestIdentity,
+  chosen: readonly PullRequestCommentFile[],
+  attachmentTransport: PullRequestAttachmentTransport,
+): Promise<PullRequestSendCommentResult | null> {
+  const identityKey = getPullRequestMutationIdentityKey(identity);
+  for (const entry of chosen) {
+    if (entry.stagedId) continue;
+    const upload = await uploadPullRequestCommentFile(attachmentTransport, entry.file, identity.owner);
+    if (!upload.ok) return uploadFailure(upload.message);
+    patchCommentFiles(identityKey, (files) =>
+      files.map((file) => (file.key === entry.key ? { ...file, stagedId: upload.id } : file)),
+    );
+  }
+  return null;
+}
+
+/**
+ * Upload the files still waiting on the server, then post the comment naming every staged file. A file the
+ * server already holds is not sent again, so a retry after a failed post resends only the comment.
+ */
+async function sendCommentWithFiles(
+  request: Omit<PullRequestPostCommentRequest, "idempotencyKey" | "attachments">,
+  dependencies: PullRequestMutationDependencies = {},
+): Promise<PullRequestSendCommentResult> {
+  const identityKey = getPullRequestMutationIdentityKey(request.identity);
+  const store = usePullRequestMutationStore.getState();
+  const chosen = store.commentFiles[identityKey] ?? [];
+  if (chosen.length === 0) return store.postComment(request, dependencies);
+  const attachmentTransport = dependencies.attachmentTransport ?? getPullRequestAttachmentTransport();
+  const failed = await stageChosenFiles(request.identity, chosen, attachmentTransport);
+  if (failed) return failed;
+  const attachments = (usePullRequestMutationStore.getState().commentFiles[identityKey] ?? [])
+    .flatMap((file) => (file.stagedId ? [{ id: file.stagedId }] : []));
+  const result = await usePullRequestMutationStore.getState().postComment(
+    { ...request, attachments },
+    dependencies,
+  );
+  // The server dropped a staged file (restart or expiry); upload it again on the next send.
+  if (!result.ok && result.error.code === "invalid_input") {
+    patchCommentFiles(identityKey, (files) => files.map((file) => ({ ...file, stagedId: null })));
+  }
+  return result;
+}
+
+function clearSubmittedReviewDrafts(
+  draftSnapshotKey: string,
+  acceptedDraftIds: readonly string[],
+  summaryBody: string,
+): void {
+  const drafts = usePullRequestReviewDraftStore.getState();
+  drafts.removeAcceptedDrafts(draftSnapshotKey, acceptedDraftIds);
+  drafts.clearSummaryDraft(draftSnapshotKey, summaryBody);
+}
+
+/** The detail with this reviewer asked to review, replacing any earlier review of theirs, as GitHub does. */
+function withRequestedReviewer(detail: PullRequestDetail, target: PullRequestReviewerTarget): PullRequestDetail {
+  const id = getPullRequestReviewerNodeId(target);
+  const others = detail.reviewers.filter((reviewer) => getPullRequestReviewerNodeId(reviewer.target) !== id);
+  // A detail already at the reviewer cap cannot show one more; the refetch that follows has the truth.
+  if (others.length >= PULL_REQUEST_REVIEWERS_MAX) return detail;
+  return { ...detail, reviewers: [...others, { target, state: "requested", submittedAt: null }] };
+}
+
+/** The detail without this reviewer's pending request; a reviewer who already reviewed keeps their row. */
+function withoutRequestedReviewer(detail: PullRequestDetail, target: PullRequestReviewerTarget): PullRequestDetail {
+  const id = getPullRequestReviewerNodeId(target);
+  return {
+    ...detail,
+    reviewers: detail.reviewers.filter(
+      (reviewer) => !(reviewer.state === "requested" && getPullRequestReviewerNodeId(reviewer.target) === id),
+    ),
+  };
+}
+
+function withLabel(detail: PullRequestDetail, label: PullRequestLabel): PullRequestDetail {
+  const labels = detail.labels ?? [];
+  if (labels.some((existing) => existing.providerNodeId === label.providerNodeId)) return detail;
+  return labels.length >= PULL_REQUEST_LABELS_MAX ? detail : { ...detail, labels: [...labels, label] };
+}
+
+function withoutLabel(detail: PullRequestDetail, label: PullRequestLabel): PullRequestDetail {
+  if (!detail.labels) return detail;
+  return { ...detail, labels: detail.labels.filter((existing) => existing.providerNodeId !== label.providerNodeId) };
+}
+
+function applyAcceptedResult(
+  identity: PullRequestIdentity,
+  request: PullRequestMutationRequest,
+  result: PullRequestMutationResult,
+  draftSnapshotKey: string | null,
+): void {
+  if (!result.ok) return;
+  switch (result.effect) {
+    case "comment":
+      clearPostedComment(identity, request as PullRequestPostCommentRequest);
+      break;
+    case "review":
+      if (draftSnapshotKey) {
+        clearSubmittedReviewDrafts(
+          draftSnapshotKey,
+          result.acceptedDraftIds,
+          (request as PullRequestSubmitReviewRequest).body ?? "",
+        );
+      }
+      break;
+    case "threadResolution":
+      usePullRequestDetailStore.getState().patchThreadResolution(identity, result.thread);
+      break;
+    default: {
+      const patch = targetWritePatch(result);
+      if (patch) usePullRequestDetailStore.getState().patchDetail(identity, patch);
+    }
+  }
+}
+
+function targetWritePatch(
+  result: Extract<PullRequestMutationResult, { ok: true }>,
+): ((detail: PullRequestDetail) => PullRequestDetail) | null {
+  switch (result.effect) {
+    case "requestReview":
+      return (detail) => withRequestedReviewer(detail, result.reviewer);
+    case "removeReviewRequest":
+      return (detail) => withoutRequestedReviewer(detail, result.reviewer);
+    case "addLabel":
+      return (detail) => withLabel(detail, result.label);
+    case "removeLabel":
+      return (detail) => withoutLabel(detail, result.label);
+    default:
+      return null;
+  }
+}
+
 function finishAccepted(
   identity: PullRequestIdentity,
-  effect: PullRequestMutationEffect,
   request: PullRequestMutationRequest,
   result: PullRequestMutationResult,
   draftSnapshotKey: string | null,
   readTransport: PullRequestTransport,
 ): void {
-  if (effect === "comment" && result.ok && result.effect === "comment") {
-    const identityKey = getPullRequestMutationIdentityKey(identity);
-    usePullRequestMutationStore.setState((state) => ({
-      commentDrafts:
-        state.commentDrafts[identityKey] === (request as PullRequestPostCommentRequest).body
-          ? Object.fromEntries(
-              Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
-            )
-          : state.commentDrafts,
-    }));
-  }
-  if (
-    effect === "review" &&
-    result.ok &&
-    result.effect === "review" &&
-    draftSnapshotKey
-  ) {
-    const drafts = usePullRequestReviewDraftStore.getState();
-    drafts.removeAcceptedDrafts(draftSnapshotKey, result.acceptedDraftIds);
-    drafts.clearSummaryDraft(
-      draftSnapshotKey,
-      (request as PullRequestSubmitReviewRequest).body ?? "",
-    );
-  }
+  applyAcceptedResult(identity, request, result, draftSnapshotKey);
   invalidateReadCaches(identity, readTransport);
+  if (result.ok && result.effect === "mergeStack") {
+    for (const number of result.members) {
+      if (number !== identity.number) invalidateReadCaches({ ...identity, number }, readTransport);
+    }
+  }
 }
 
 async function dispatchMutation(
@@ -245,7 +550,7 @@ async function dispatchMutation(
   draftSnapshotKey: string | null,
   dependencies: PullRequestMutationDependencies = {},
 ): Promise<PullRequestMutationResult> {
-  const laneKey = getPullRequestMutationLaneKey(identity, effect);
+  const laneKey = getPullRequestMutationLaneKey(identity, effect, requestScope(request));
   const running = inFlightByLane.get(laneKey);
   if (running) return running;
   const retainedLane = getPullRequestOutcomeUnknownLane(
@@ -311,7 +616,7 @@ async function dispatchMutation(
         }),
     }));
     if (result.ok) {
-      finishAccepted(identity, effect, request, result, draftSnapshotKey, readTransport);
+      finishAccepted(identity, request, result, draftSnapshotKey, readTransport);
     } else if (result.error.conflictReason === "permission_changed") {
       void usePullRequestStore.getState().loadCapabilities(readTransport);
     }
@@ -328,6 +633,37 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
   (set, get) => ({
     lanes: {},
     commentDrafts: {},
+    commentFiles: {},
+    commentFocusRequest: 0,
+
+    addCommentFiles: (identity, files) => {
+      const identityKey = getPullRequestMutationIdentityKey(identity);
+      const state = get();
+      if (!(identityKey in state.commentFiles) && Object.keys(state.commentFiles).length >= MAX_COMMENT_DRAFTS) {
+        return "Too many pull requests have files waiting. Send or remove some first.";
+      }
+      const accepted: PullRequestCommentFile[] = [];
+      let firstRefusal: string | null = null;
+      for (const file of files) {
+        const refusal = checkPullRequestCommentFile(
+          file,
+          (state.commentFiles[identityKey]?.length ?? 0) + accepted.length,
+        );
+        if (refusal) firstRefusal ??= refusal;
+        else accepted.push({ key: crypto.randomUUID(), file, stagedId: null });
+      }
+      if (accepted.length > 0) patchCommentFiles(identityKey, (current) => [...current, ...accepted]);
+      return firstRefusal;
+    },
+
+    removeCommentFile: (identity, key) =>
+      patchCommentFiles(getPullRequestMutationIdentityKey(identity), (files) =>
+        files.filter((file) => file.key !== key),
+      ),
+
+    requestCommentFocus: () => set((state) => ({ commentFocusRequest: state.commentFocusRequest + 1 })),
+
+    sendComment: (request, dependencies) => sendCommentWithFiles(request, dependencies),
 
     setCommentDraft: (identity, body) => {
       if (textEncoder.encode(body).byteLength > PULL_REQUEST_MUTATION_BODY_MAX_BYTES) {
@@ -384,6 +720,33 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         dependencies,
       ) as Promise<PullRequestCloseResult>,
 
+    reopen: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "reopen",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestReopenResult>,
+
+    setThreadResolved: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "threadResolution",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestSetThreadResolvedResult>,
+
+    replyToThread: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "threadReply",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestReplyToThreadResult>,
+
     merge: (request, dependencies) =>
       dispatchMutation(
         request.identity,
@@ -393,8 +756,71 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         dependencies,
       ) as Promise<PullRequestMergeResult>,
 
-    retry: (identity, effect, dependencies) => {
-      const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect)];
+    mergeStack: (request, dependencies, shownOn) =>
+      dispatchMutation(
+        shownOn ?? request.identity,
+        "mergeStack",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestMergeStackResult>,
+
+    enableAutoMerge: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "enableAutoMerge",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestEnableAutoMergeResult>,
+
+    disableAutoMerge: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "disableAutoMerge",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestDisableAutoMergeResult>,
+
+    requestReview: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "requestReview",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRequestReviewResult>,
+
+    removeReviewRequest: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "removeReviewRequest",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRemoveReviewRequestResult>,
+
+    addLabel: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "addLabel",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestAddLabelResult>,
+
+    removeLabel: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "removeLabel",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestRemoveLabelResult>,
+
+    retry: (identity, effect, dependencies, scope) => {
+      const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect, scope)];
       if (!lane?.request || lane.status === "submitting") return Promise.resolve(null);
       return dispatchMutation(
         identity,
@@ -446,9 +872,9 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
       return true;
     },
 
-    clearLane: (identity, effect) =>
+    clearLane: (identity, effect, scope) =>
       set((state) => {
-        const laneKey = getPullRequestMutationLaneKey(identity, effect);
+        const laneKey = getPullRequestMutationLaneKey(identity, effect, scope);
         if (!state.lanes[laneKey] || laneMustBeRetained(state.lanes[laneKey]!)) {
           return state;
         }
@@ -463,6 +889,7 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
           Object.entries(state.lanes).filter(([, lane]) => laneMustBeRetained(lane)),
         ),
         commentDrafts: {},
+        commentFiles: {},
       }));
     },
   }),

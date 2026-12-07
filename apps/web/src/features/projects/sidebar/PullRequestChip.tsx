@@ -4,7 +4,8 @@ import type { BaseUIEvent } from "@base-ui/react/types";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { MENU_LIST_CLASS } from "@/components/ui/menu-row";
 import { POPOVER_FADE_CLASS, POPOVER_SURFACE_CLASS } from "@/components/ui/overlay-surface";
-import { openGitHubUrl } from "@/features/preview/navigation/open-url-in-preview";
+import { openLink } from "@/features/links/open-link";
+import { activateThread, openPullRequestListInPanel } from "@/features/pull-requests/panel/open-pull-request-panel";
 import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { cn } from "@/lib/utils";
 import { useHoldThreadMenuOpen } from "./thread-menu";
@@ -34,28 +35,32 @@ function StateIcon({ pr }: { pr: ThreadPullRequest }) {
   return <Icon size={12} aria-hidden className={cn("shrink-0", color)} />;
 }
 
-const CHIP_CLASS = "flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2";
+const CHIP_CLASS = `flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
 
 function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
   event.stopPropagation();
-  if (pr.url) openGitHubUrl(pr.url, threadId, event);
+  // A chip belongs to its own thread, which is not always the open one: select it first so the right panel
+  // that opens, and the page the person sees, is that thread's.
+  activateThread(threadId);
+  openLink({ url: pr.url, threadId, event });
 }
 
-// Activating a lone-PR chip opens the PR, but Base UI's hover rest timer started on the way in
-// survives the activation and would open the list after the PR. The list refuses hover opens from
-// an activated chip until the pointer next enters or leaves it.
-const pressedLoneChips = new WeakSet<Element>();
+// Activating a chip opens a PR or the panel's list, but Base UI's hover rest timer started on the way
+// in survives the activation and would open the hover list over what the person just opened. The
+// list refuses hover opens from an activated chip until the pointer next enters or leaves it.
+const activatedChips = new WeakSet<Element>();
 
 function chipLabel(ranked: readonly ThreadPullRequest[], primary: ThreadPullRequest): string {
-  return ranked.length > 1 ? `${ranked.length} pull requests` : `PR #${primary.number}, ${primary.state}`;
+  if (ranked.length > 1) return `${ranked.length} pull requests, open list`;
+  return `PR #${primary.number}, ${primary.state}`;
 }
 
 /**
  * The row's PR chip: the top-ranked PR's state icon and number, then `+N` for the rest when
- * several are linked. Pointing at it opens the shared list of every PR. Activating it opens a lone
- * PR directly (or does nothing when that PR has no link) and opens the list only when several PRs
- * are linked.
+ * several are linked. Pointing at it opens the shared hover list of every PR, and Arrow Down on the
+ * focused chip opens it from the keyboard. Activating it (click, Enter, Space) opens a lone PR
+ * directly, and with several PRs opens the thread's pull request list in the right panel.
  */
 export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked: readonly ThreadPullRequest[] }) {
   const handle = useContext(PullRequestListHandleContext);
@@ -72,8 +77,15 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
   };
   // The top PR leads, then a count of the rest: "+2" beside a number reads as two more, not three.
   const label = <><StateIcon pr={primary} />{primary.number}{ranked.length > 1 ? <span>+{ranked.length - 1}</span> : null}</>;
-  if (!handle) return <span role="img" {...props}>{label}</span>;
   const isLone = ranked.length === 1;
+  if (!handle) return <span role="img" {...props}>{label}</span>;
+  const activate = (event: React.MouseEvent) => {
+    if (isLone) openPullRequest(primary, threadId, event);
+    else {
+      event.stopPropagation();
+      openPullRequestListInPanel(threadId);
+    }
+  };
   return (
     // Base UI's safe triangle gives up as soon as the pointer moves slower than 0.1px/ms or pauses
     // 40ms short of the list, even inside the cone, and a steep path to a tall list does both. The
@@ -86,18 +98,17 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
       delay={150}
       closeDelay={PULL_REQUEST_LIST_CLOSE_DELAY_MS}
       {...props}
-      // Base UI opens the list on mousedown, before the click, so a lone PR skips its handler on both.
-      {...(isLone && {
-        onMouseDown: (event: BaseUIEvent<React.MouseEvent>) => event.preventBaseUIHandler(),
-        onMouseEnter: (event: React.MouseEvent) => pressedLoneChips.delete(event.currentTarget),
-        onMouseLeave: (event: React.MouseEvent) => pressedLoneChips.delete(event.currentTarget),
-        onClick: (event: BaseUIEvent<React.MouseEvent>) => {
-          event.preventBaseUIHandler();
-          pressedLoneChips.add(event.currentTarget);
-          handle.close();
-          openPullRequest(primary, threadId, event);
-        },
-      })}
+      // Base UI toggles the list on mousedown, before the click, so the chip skips its handler on both
+      // and only the hover (and Arrow Down) open the list.
+      onMouseDown={(event: BaseUIEvent<React.MouseEvent>) => event.preventBaseUIHandler()}
+      onMouseEnter={(event: React.MouseEvent) => activatedChips.delete(event.currentTarget)}
+      onMouseLeave={(event: React.MouseEvent) => activatedChips.delete(event.currentTarget)}
+      onClick={(event: BaseUIEvent<React.MouseEvent>) => {
+        event.preventBaseUIHandler();
+        activatedChips.add(event.currentTarget);
+        handle.close();
+        activate(event);
+      }}
     >
       {label}
     </MenuPrimitive.Trigger>
@@ -128,9 +139,6 @@ const PULL_REQUEST_LIST_CLOSE_DELAY_MS = 700;
 export const PULL_REQUEST_LINE_CLASS = "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-caption outline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
 
 function PullRequestMenuItem({ pr, threadId, numberWidth }: { pr: ThreadPullRequest; threadId: string; numberWidth: string }) {
-  if (!pr.url) {
-    return <MenuPrimitive.Item disabled className={cn(PULL_REQUEST_LINE_CLASS, "data-disabled:cursor-default")}><PullRequestLine pr={pr} numberWidth={numberWidth} /></MenuPrimitive.Item>;
-  }
   return (
     <MenuPrimitive.LinkItem href={pr.url} closeOnClick onClick={(event) => openPullRequest(pr, threadId, event)} className={PULL_REQUEST_LINE_CLASS}>
       <PullRequestLine pr={pr} numberWidth={numberWidth} />
@@ -154,7 +162,7 @@ export function PullRequestListMenu({ handle }: { handle: PullRequestListHandle 
       handle={handle}
       modal={false}
       onOpenChange={(next, details) => {
-        if (next && details.reason === "trigger-hover" && details.trigger && pressedLoneChips.has(details.trigger)) {
+        if (next && details.reason === "trigger-hover" && details.trigger && activatedChips.has(details.trigger)) {
           details.cancel();
           return;
         }

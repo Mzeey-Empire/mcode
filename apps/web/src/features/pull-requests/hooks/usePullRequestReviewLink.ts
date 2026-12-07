@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PullRequestReviewLink } from "@mcode/contracts/pull-requests";
-import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import {
   getPullRequestReviewTaskTransport,
   type PullRequestReviewTaskTransport,
@@ -29,13 +28,6 @@ export function usePullRequestReviewLink(
       .then((link) => {
         if (cancelled) return;
         setLoaded({ threadId, link });
-        if (!link) return;
-        useWorkspaceStore.getState().recordPullRequestLink(
-          link.threadId,
-          link.identity.number,
-          link.pullRequestUrl,
-          link.pullRequestState,
-        );
       })
       .catch(() => {
         if (!cancelled) setLoaded({ threadId, link: null });

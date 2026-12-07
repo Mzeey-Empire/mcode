@@ -83,6 +83,8 @@ export interface CreateWindowDependencies {
   readonly isDesktopDev: () => boolean;
   /** Background painted before the page, matching the last used theme. */
   readonly backgroundColor: string;
+  /** Load hidden during an app update; the launch controller reveals it at ready. */
+  readonly show?: boolean;
   /** Per-window feature hooks. */
   readonly hooks: DesktopWindowLifecycleHooks;
 }
@@ -96,7 +98,8 @@ export function createWindow(
     height: 800,
     title: dependencies.displayName,
     icon: getWindowIconPath(dependencies.platform),
-    // Keep the window visible from creation: on Windows, ready-to-show can remain pending until the window is shown.
+    // On Windows, ready-to-show can remain pending until shown. Updated launches show at server readiness instead.
+    show: dependencies.show ?? true,
     backgroundColor: dependencies.backgroundColor,
     autoHideMenuBar: true,
     ...(dependencies.platform === "darwin"

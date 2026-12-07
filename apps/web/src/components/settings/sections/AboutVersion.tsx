@@ -342,13 +342,16 @@ function DesktopVersionRow({ def, variant, app }: SettingRowProps & { readonly a
   const status = useUpdateStore((s) => s.status);
   const pendingVersion = useUpdateStore((s) => s.pendingVersion);
   const checksOff = useSettingsStore((s) => s.settings.updates?.checkInterval === "never");
+  const installedVersion = useUpdateStore((s) => s.version);
+  const stage = useUpdateStore((s) => s.stage);
   const runningAgents = useRunningAgentCount();
   const desktopAgents = useDesktopAgentCount(status);
   const [checking, setChecking] = useState(false);
   const actions = useVersionActions(app, setChecking, desktopAgents.set);
   const phase = deriveVersionPhase(status, { checking, checksOff, pendingVersion, runningAgents, desktopAgents: desktopAgents.count });
+  const installedNotes = installedVersion !== "" && stage !== null && stage !== "dev" ? installedVersion : null;
   return (
-    <SettingRowFrame def={def} variant={variant} label={<VersionLabel notesVersion={pendingVersionOf(phase)} />} hint={<VersionHint phase={phase} />}>
+    <SettingRowFrame def={def} variant={variant} label={<VersionLabel notesVersion={pendingVersionOf(phase) ?? installedNotes} />} hint={<VersionHint phase={phase} />}>
       <VersionAction phase={phase} actions={actions} />
       <span role="status" className="sr-only">{announceVersionPhase(phase)}</span>
     </SettingRowFrame>

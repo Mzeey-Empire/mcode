@@ -1,5 +1,5 @@
 import type { PullRequestReviewLink } from "@mcode/contracts/pull-requests";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePullRequestReviewLink } from "../usePullRequestReviewLink";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -43,7 +43,7 @@ describe("usePullRequestReviewLink", () => {
     useWorkspaceStore.setState({ threads: [], prUrlsByThreadId: {} });
   });
 
-  it("loads by thread only while Overview is open and records the URL before thread load", async () => {
+  it("loads by thread only while Overview is open without rewriting thread PR links", async () => {
     const transport: PullRequestReviewTaskTransport = {
       createReviewTask: vi.fn(),
       reviewLink: vi.fn().mockResolvedValue(reviewLink),
@@ -55,10 +55,6 @@ describe("usePullRequestReviewLink", () => {
 
     expect(await screen.findByText("PR #42")).toBeVisible();
     expect(transport.reviewLink).toHaveBeenCalledWith({ threadId: "thread-review" });
-    await waitFor(() =>
-      expect(useWorkspaceStore.getState().prUrlsByThreadId["thread-review"]).toBe(
-        reviewLink.pullRequestUrl,
-      ),
-    );
+    expect(useWorkspaceStore.getState().prUrlsByThreadId).toEqual({});
   });
 });

@@ -5,6 +5,8 @@ import {
   getPullRequestDetailKey,
   usePullRequestDetailStore,
 } from "../pullRequestDetailStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
+import { applyPullRequestChange } from "../pullRequestChanges";
 
 const FRESHNESS = {
   snapshotVersion: "snapshot-1",
@@ -12,6 +14,32 @@ const FRESHNESS = {
   staleAt: "2026-07-11T12:00:30.000Z",
   boundedData: null,
 } as const;
+
+it("refreshes loaded checks only and queues one refresh while checks are loading", async () => {
+  const value = identity(1);
+  const key = getPullRequestDetailKey(value);
+  let finish = (_result: PullRequestGetResult) => {};
+  const checks: PullRequestGetResult = { ok: true, resource: "checks", items: [], nextCursor: null, ...FRESHNESS };
+  const transport = fakeTransport({ get: vi.fn().mockImplementation(async (request: Parameters<PullRequestTransport["get"]>[0]) => {
+    if (request.resource === "detail") return detailResult(value);
+    return checks;
+  }) });
+  usePullRequestDetailStore.getState().open("screen", value, transport);
+  usePullRequestDetailStore.getState().open("thread:test", value, transport);
+  await usePullRequestDetailStore.getState().loadDetail(key, transport);
+  await usePullRequestDetailStore.getState().loadChecks(key, { transport });
+  vi.mocked(transport.get).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const event = { ...value, revision: 1, changed: ["checks"] } satisfies Parameters<typeof applyPullRequestChange>[0];
+  applyPullRequestChange(event, transport);
+  applyPullRequestChange({ ...event, revision: 2 }, transport);
+  applyPullRequestChange({ ...event, revision: 3 }, transport);
+  expect(transport.get).toHaveBeenCalledTimes(3);
+  finish(checks);
+  await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(4));
+  expect(vi.mocked(transport.get).mock.calls.map(([request]) => request.resource)).toEqual(["detail", "checks", "checks", "checks"]);
+  applyPullRequestChange({ ...event, number: 999 }, transport);
+  expect(transport.get).toHaveBeenCalledTimes(4);
+});
 
 function identity(number: number): PullRequestIdentity {
   return {
@@ -55,7 +83,7 @@ function detail(value: PullRequestIdentity, title = `Pull request ${value.number
     defaultMergeMethod: "squash",
     reviewDecision: "review_required",
     reviewers: [],
-    checks: { state: "pending" },
+    checks: createMockPullRequestChecks("pending"),
     checkCount: 2,
     commentCount: 1,
     reviewThreadCount: 0,
@@ -123,7 +151,7 @@ function fakeTransport(overrides: Partial<PullRequestTransport> = {}): PullReque
 
 describe("pullRequestDetailStore", () => {
   beforeEach(() => {
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
   });
 
   it("ignores an old identity response and cancels only its owned operation", async () => {
@@ -138,19 +166,19 @@ describe("pullRequestDetailStore", () => {
         .mockResolvedValueOnce(detailResult(identity(2))),
     });
 
-    usePullRequestDetailStore.getState().open(identity(1), transport);
-    const pending = usePullRequestDetailStore.getState().loadDetail(transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
+    const pending = usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
     await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
 
-    usePullRequestDetailStore.getState().open(identity(2), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(2), transport);
     await vi.waitFor(() => expect(transport.cancel).toHaveBeenCalledTimes(1));
-    await usePullRequestDetailStore.getState().loadDetail(transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(2)), transport);
     resolveFirst(detailResult(identity(1), "Late result"));
     await pending;
 
     const state = usePullRequestDetailStore.getState();
-    expect(state.activeKey).toBe(getPullRequestDetailKey(identity(2)));
-    expect(state.entries[state.activeKey!]?.detail?.identity.number).toBe(2);
+    expect(state.surfaces.screen).toBe(getPullRequestDetailKey(identity(2)));
+    expect(state.entries[state.surfaces.screen!]?.detail?.identity.number).toBe(2);
     expect(state.entries[getPullRequestDetailKey(identity(1))]?.detail).toBeNull();
   });
 
@@ -164,10 +192,10 @@ describe("pullRequestDetailStore", () => {
           error: { code: "rate_limited", message: "Rate limited" },
         }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadDetail(transport);
-    await usePullRequestDetailStore.getState().loadDetail(transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
 
     const entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
     expect(entry.detail?.title).toBe("Last success");
@@ -194,14 +222,14 @@ describe("pullRequestDetailStore", () => {
           error: { code: "remote_unavailable", message: "Refresh failed" },
         }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadChecks({ transport });
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { transport });
     let entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
     expect(entry.lanes.checks).toMatchObject({ status: "ready", stale: false });
     expect(entry.lanes.checks.fetchedAt).not.toBeNull();
 
-    await usePullRequestDetailStore.getState().loadChecks({ transport });
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { transport });
     entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
     expect(entry.checks).toEqual([]);
     expect(entry.lanes.checks).toMatchObject({ status: "error", stale: true });
@@ -227,12 +255,12 @@ describe("pullRequestDetailStore", () => {
           ...FRESHNESS,
         }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadComments({ transport });
+    await usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { transport });
     await usePullRequestDetailStore
       .getState()
-      .loadComments({ append: true, transport });
+      .loadComments(getPullRequestDetailKey(identity(1)), { append: true, transport });
 
     const entry = usePullRequestDetailStore.getState().entries[
       getPullRequestDetailKey(identity(1))
@@ -277,13 +305,13 @@ describe("pullRequestDetailStore", () => {
         return pendingComments;
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
-    await usePullRequestDetailStore.getState().loadDetail(transport);
-    await usePullRequestDetailStore.getState().loadChecks({ transport });
-    const commentsLoad = usePullRequestDetailStore.getState().loadComments({ transport });
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { transport });
+    const commentsLoad = usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { transport });
     await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(3));
 
-    await usePullRequestDetailStore.getState().loadDetail(transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
     await vi.waitFor(() => expect(transport.cancel).toHaveBeenCalledTimes(1));
     resolveComments({
       ok: true,
@@ -327,10 +355,10 @@ describe("pullRequestDetailStore", () => {
         });
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadTimeline(transport);
-    await usePullRequestDetailStore.getState().catchUpTimeline(transport);
+    await usePullRequestDetailStore.getState().loadTimeline(getPullRequestDetailKey(identity(1)), transport);
+    await usePullRequestDetailStore.getState().catchUpTimeline(getPullRequestDetailKey(identity(1)), transport);
 
     const entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
     expect(transport.timeline).toHaveBeenCalledTimes(5);
@@ -412,15 +440,15 @@ describe("pullRequestDetailStore", () => {
         return newerResult;
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
-    await usePullRequestDetailStore.getState().loadTimeline(transport);
-    const catchingUp = usePullRequestDetailStore.getState().catchUpTimeline(transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
+    await usePullRequestDetailStore.getState().loadTimeline(getPullRequestDetailKey(identity(1)), transport);
+    const catchingUp = usePullRequestDetailStore.getState().catchUpTimeline(getPullRequestDetailKey(identity(1)), transport);
     await vi.waitFor(() => expect(transport.timeline).toHaveBeenCalledTimes(2));
 
-    await usePullRequestDetailStore.getState().loadDetail(transport);
-    await usePullRequestDetailStore.getState().loadChecks({ transport });
-    await usePullRequestDetailStore.getState().loadComments({ transport });
-    await usePullRequestDetailStore.getState().loadOlderTimeline(transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { transport });
+    await usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { transport });
+    await usePullRequestDetailStore.getState().loadOlderTimeline(getPullRequestDetailKey(identity(1)), transport);
     resolveNewer(timelineResult({
       lane: "newer",
       items: [timelineItem(2, "2026-07-11T13:00:00.000Z")],
@@ -477,10 +505,10 @@ describe("pullRequestDetailStore", () => {
         items: comments.map(({ id, timestamp }) => timelineItem(id, timestamp)),
       })),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadComments({ transport });
-    await usePullRequestDetailStore.getState().loadTimeline(transport);
+    await usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { transport });
+    await usePullRequestDetailStore.getState().loadTimeline(getPullRequestDetailKey(identity(1)), transport);
 
     const entry = usePullRequestDetailStore.getState().entries[
       getPullRequestDetailKey(identity(1))
@@ -523,19 +551,19 @@ describe("pullRequestDetailStore", () => {
         };
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadChecks({ transport });
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { transport });
     for (let index = 0; index < 32; index += 1) {
-      await usePullRequestDetailStore.getState().loadChecks({ append: true, transport });
+      await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { append: true, transport });
     }
     // Size accounting stringifies each record it measures. Counting calls checks that an append measures only the
     // incoming page, not the ~990 records already held, without a wall-clock budget that a loaded runner breaks.
     const stringify = vi.spyOn(JSON, "stringify");
-    await usePullRequestDetailStore.getState().loadChecks({ append: true, transport });
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { append: true, transport });
     const measuredValues = stringify.mock.calls.length;
     stringify.mockRestore();
-    await usePullRequestDetailStore.getState().loadChecks({ append: true, transport });
+    await usePullRequestDetailStore.getState().loadChecks(getPullRequestDetailKey(identity(1)), { append: true, transport });
 
     const entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
     expect(entry.checks).toHaveLength(1_000);
@@ -565,16 +593,16 @@ describe("pullRequestDetailStore", () => {
         });
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
-    await usePullRequestDetailStore.getState().loadDetail(transport);
-    await usePullRequestDetailStore.getState().loadTimeline(transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
+    await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await usePullRequestDetailStore.getState().loadTimeline(getPullRequestDetailKey(identity(1)), transport);
 
     for (let page = 0; page < 40; page += 1) {
       const entry = usePullRequestDetailStore.getState().entries[
         getPullRequestDetailKey(identity(1))
       ]!;
       if (!entry.hasMoreOlder) break;
-      await usePullRequestDetailStore.getState().loadOlderTimeline(transport);
+      await usePullRequestDetailStore.getState().loadOlderTimeline(getPullRequestDetailKey(identity(1)), transport);
     }
 
     const entry = usePullRequestDetailStore.getState().entries[
@@ -611,11 +639,11 @@ describe("pullRequestDetailStore", () => {
         };
       }),
     });
-    usePullRequestDetailStore.getState().open(identity(1), transport);
+    usePullRequestDetailStore.getState().open("screen", identity(1), transport);
 
-    await usePullRequestDetailStore.getState().loadComments({ transport });
+    await usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { transport });
     for (let index = 0; index < 4; index += 1) {
-      await usePullRequestDetailStore.getState().loadComments({ append: true, transport });
+      await usePullRequestDetailStore.getState().loadComments(getPullRequestDetailKey(identity(1)), { append: true, transport });
     }
 
     const entry = usePullRequestDetailStore.getState().entries[getPullRequestDetailKey(identity(1))]!;
@@ -628,14 +656,14 @@ describe("pullRequestDetailStore", () => {
   it("evicts the oldest inactive identity while protecting the open entry", () => {
     const transport = fakeTransport();
     for (let number = 1; number <= 26; number += 1) {
-      usePullRequestDetailStore.getState().open(identity(number), transport);
+      usePullRequestDetailStore.getState().open("screen", identity(number), transport);
     }
 
     const state = usePullRequestDetailStore.getState();
     expect(Object.keys(state.entries)).toHaveLength(25);
     expect(state.entries[getPullRequestDetailKey(identity(1))]).toBeUndefined();
     expect(state.entries[getPullRequestDetailKey(identity(26))]).toBeDefined();
-    expect(state.activeKey).toBe(getPullRequestDetailKey(identity(26)));
+    expect(state.surfaces.screen).toBe(getPullRequestDetailKey(identity(26)));
   });
 
   it("caps normalized records across identities while protecting the open entry", async () => {
@@ -659,20 +687,182 @@ describe("pullRequestDetailStore", () => {
       })),
     });
     for (const number of [1, 2, 3]) {
-      usePullRequestDetailStore.getState().open(identity(number), transport);
-      await usePullRequestDetailStore.getState().loadChecks({ transport });
+      usePullRequestDetailStore.getState().open("screen", identity(number), transport);
+      await usePullRequestDetailStore
+        .getState()
+        .loadChecks(getPullRequestDetailKey(identity(number)), { transport });
     }
 
     const state = usePullRequestDetailStore.getState();
     expect(state.entries[getPullRequestDetailKey(identity(1))]).toBeUndefined();
     expect(state.entries[getPullRequestDetailKey(identity(2))]?.checks).toHaveLength(350);
     expect(state.entries[getPullRequestDetailKey(identity(3))]?.checks).toHaveLength(350);
-    expect(state.activeKey).toBe(getPullRequestDetailKey(identity(3)));
+    expect(state.surfaces.screen).toBe(getPullRequestDetailKey(identity(3)));
     expect(
       Object.values(state.entries).reduce(
         (total, entry) => total + entry.checks.length,
         0,
       ),
     ).toBeLessThanOrEqual(1_000);
+  });
+});
+
+describe("pullRequestDetailStore surfaces", () => {
+  const SCREEN = "screen";
+  const PANEL = "thread:thread-1";
+  const OTHER_PANEL = "thread:thread-2";
+
+  beforeEach(() => {
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
+  });
+
+  function pendingDetailTransport() {
+    let resolveDetail!: (result: PullRequestGetResult) => void;
+    const result = new Promise<PullRequestGetResult>((resolve) => {
+      resolveDetail = resolve;
+    });
+    const transport = fakeTransport({ get: vi.fn().mockImplementation(() => result) });
+    return { transport, resolveDetail };
+  }
+
+  it("opening a pull request on one surface leaves the other surface's pull request and reads alone", async () => {
+    const { transport } = pendingDetailTransport();
+    const store = usePullRequestDetailStore.getState();
+    store.open(PANEL, identity(1), transport);
+    void store.loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
+
+    store.open(SCREEN, identity(2), transport);
+
+    const state = usePullRequestDetailStore.getState();
+    expect(state.surfaces).toEqual({
+      [PANEL]: getPullRequestDetailKey(identity(1)),
+      [SCREEN]: getPullRequestDetailKey(identity(2)),
+    });
+    expect(transport.cancel).not.toHaveBeenCalled();
+    expect(state.entries[getPullRequestDetailKey(identity(1))]?.lanes.detail.operationId).not.toBeNull();
+  });
+
+  it("replacing one surface's pull request cancels only reads nobody else shows", async () => {
+    const { transport } = pendingDetailTransport();
+    const store = usePullRequestDetailStore.getState();
+    store.open(PANEL, identity(1), transport);
+    void store.loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
+
+    store.open(PANEL, identity(2), transport);
+
+    await vi.waitFor(() => expect(transport.cancel).toHaveBeenCalledTimes(1));
+    expect(usePullRequestDetailStore.getState().surfaces).toEqual({
+      [PANEL]: getPullRequestDetailKey(identity(2)),
+    });
+  });
+
+  it("closing a surface clears only that surface's pull request", () => {
+    const transport = fakeTransport();
+    const store = usePullRequestDetailStore.getState();
+    store.open(SCREEN, identity(1), transport);
+    store.open(PANEL, identity(2), transport);
+
+    store.close(SCREEN, transport);
+
+    expect(usePullRequestDetailStore.getState().surfaces).toEqual({
+      [PANEL]: getPullRequestDetailKey(identity(2)),
+    });
+  });
+
+  it("closing a surface that shows nothing changes nothing and cancels nothing", async () => {
+    const { transport } = pendingDetailTransport();
+    const store = usePullRequestDetailStore.getState();
+    store.open(PANEL, identity(1), transport);
+    void store.loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
+
+    store.close(SCREEN, transport);
+
+    expect(transport.cancel).not.toHaveBeenCalled();
+    expect(usePullRequestDetailStore.getState().surfaces).toEqual({
+      [PANEL]: getPullRequestDetailKey(identity(1)),
+    });
+  });
+
+  it("keeps a shared pull request's reads running and its data painting when one of two surfaces closes", async () => {
+    const { transport, resolveDetail } = pendingDetailTransport();
+    const key = getPullRequestDetailKey(identity(1));
+    const store = usePullRequestDetailStore.getState();
+    store.open(SCREEN, identity(1), transport);
+    store.open(PANEL, identity(1), transport);
+    const screenRead = store.loadDetail(key, transport);
+    // The panel asks for the same lane while the screen's read is in flight and joins it.
+    const panelRead = store.loadDetail(key, transport);
+    await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
+
+    store.close(SCREEN, transport);
+    resolveDetail(detailResult(identity(1)));
+    await Promise.all([screenRead, panelRead]);
+
+    expect(transport.cancel).not.toHaveBeenCalled();
+    const entry = usePullRequestDetailStore.getState().entries[key]!;
+    expect(entry.detail?.identity.number).toBe(1);
+    expect(entry.lanes.detail.status).toBe("ready");
+    expect(usePullRequestDetailStore.getState().surfaces).toEqual({ [PANEL]: key });
+  });
+
+  it("cancels a shared pull request's reads once the last surface showing it closes", async () => {
+    const { transport, resolveDetail } = pendingDetailTransport();
+    const key = getPullRequestDetailKey(identity(1));
+    const store = usePullRequestDetailStore.getState();
+    store.open(SCREEN, identity(1), transport);
+    store.open(PANEL, identity(1), transport);
+    const read = store.loadDetail(key, transport);
+    await vi.waitFor(() => expect(transport.get).toHaveBeenCalledTimes(1));
+
+    store.close(SCREEN, transport);
+    store.close(PANEL, transport);
+    await vi.waitFor(() => expect(transport.cancel).toHaveBeenCalledTimes(1));
+    resolveDetail(detailResult(identity(1), "Late result"));
+    await read;
+
+    expect(usePullRequestDetailStore.getState().entries[key]?.detail).toBeNull();
+  });
+
+  it("does not start reads for a pull request no surface shows", async () => {
+    const transport = fakeTransport();
+    await usePullRequestDetailStore
+      .getState()
+      .loadDetail(getPullRequestDetailKey(identity(1)), transport);
+    expect(transport.get).not.toHaveBeenCalled();
+  });
+
+  it("protects every surface's pull request from eviction", () => {
+    const transport = fakeTransport();
+    const store = usePullRequestDetailStore.getState();
+    store.open(PANEL, identity(1), transport);
+    store.open(OTHER_PANEL, identity(2), transport);
+    for (let number = 3; number <= 30; number += 1) {
+      store.open(SCREEN, identity(number), transport);
+    }
+
+    const state = usePullRequestDetailStore.getState();
+    expect(Object.keys(state.entries)).toHaveLength(25);
+    expect(state.entries[getPullRequestDetailKey(identity(1))]).toBeDefined();
+    expect(state.entries[getPullRequestDetailKey(identity(2))]).toBeDefined();
+    expect(state.entries[getPullRequestDetailKey(identity(30))]).toBeDefined();
+    expect(state.entries[getPullRequestDetailKey(identity(3))]).toBeUndefined();
+  });
+
+  it("refreshes a mutated pull request while any surface shows it", async () => {
+    const transport = fakeTransport({
+      get: vi.fn().mockResolvedValue(detailResult(identity(1))),
+    });
+    const key = getPullRequestDetailKey(identity(1));
+    const store = usePullRequestDetailStore.getState();
+    store.open(PANEL, identity(1), transport);
+    await store.loadDetail(key, transport);
+    expect(transport.get).toHaveBeenCalledTimes(1);
+
+    await store.invalidateAfterMutation(identity(1), transport);
+
+    expect(transport.get).toHaveBeenCalledTimes(2);
   });
 });

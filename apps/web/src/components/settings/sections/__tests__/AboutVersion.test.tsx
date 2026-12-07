@@ -100,12 +100,20 @@ describe("About version row status", () => {
 });
 
 describe("About version row What's new", () => {
-  it("shows only while an update is pending and opens that version's notes", () => {
+  it("opens the installed version's notes, then the pending version's while an update is offered", () => {
+    render(<AboutSection />);
+    fireEvent.click(screen.getByRole("button", { name: "What's new in v0.16.0" }));
+    expect(openExternalUrl).toHaveBeenLastCalledWith(releaseNotesUrl("0.16.0"));
+    act(() => setStatuses({ state: "available", version: "0.17.0" }));
+    expect(screen.queryByRole("button", { name: "What's new in v0.16.0" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "What's new in v0.17.0" }));
+    expect(openExternalUrl).toHaveBeenLastCalledWith(releaseNotesUrl("0.17.0"));
+  });
+
+  it("has no link in a dev build, which has no release page", () => {
+    act(() => useUpdateStore.setState({ stage: "dev" }));
     render(<AboutSection />);
     expect(screen.queryByRole("button", { name: /What's new/ })).toBeNull();
-    act(() => setStatuses({ state: "available", version: "0.17.0" }));
-    fireEvent.click(screen.getByRole("button", { name: "What's new in v0.17.0" }));
-    expect(openExternalUrl).toHaveBeenCalledWith(releaseNotesUrl("0.17.0"));
   });
 });
 
@@ -282,8 +290,8 @@ describe("About version row label", () => {
     expect(screen.getByText("v0.16.0").nextElementSibling?.textContent).toBe("Dev");
   });
 
-  it("shows only the version for a stable build", () => {
+  it("shows the version and the link to its release notes, and no stage, for a stable build", () => {
     render(<AboutSection />);
-    expect(screen.getByText("v0.16.0").nextElementSibling).toBeNull();
+    expect(screen.getByText("v0.16.0").nextElementSibling?.textContent).toBe("What's new");
   });
 });

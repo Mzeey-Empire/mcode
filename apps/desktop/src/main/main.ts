@@ -19,6 +19,13 @@ import {
   shell,
 } from "electron";
 import { autoUpdater } from "electron-updater";
+import type { LaunchFailure } from "@mcode/contracts/launch";
+import { LaunchController } from "../features/launch-window/launch-controller.js";
+import { LaunchConnection } from "../features/launch-window/launch-connection.js";
+import { LaunchFixDriver } from "../features/launch-window/launch-fix.js";
+import { createLaunchWindow, resizeLaunchWindow } from "../features/launch-window/launch-window.js";
+import { registerLaunchIpc } from "../features/launch-window/launch-ipc.js";
+import { classifyLaunch, readLaunchVersion, writeLaunchVersion } from "../features/launch-window/launch-version.js";
 import * as NodeOS from "node:os";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
@@ -32,12 +39,10 @@ import {
 } from "../features/open-in/index.js";
 import { ServerRuntime } from "../features/server-runtime/index.js";
 import { ServerStartupRefusedError } from "../features/server-runtime/process/startup-failure.js";
-import { showStartupRefusalDialog } from "../features/server-runtime/startup-refusal-dialog.js";
 import { createLaunchRecord } from "../features/launch-record/launch-record.js";
 import { classifyLaunchBoot } from "../features/launch-record/boot-history.js";
 import {
-  initializeApplicationUpdates,
-  cleanupApplicationUpdates,
+  createApplicationUpdates,
   type ApplicationLifecycle,
   type UpdateTimer,
   type ApplicationUpdateIpc,
@@ -51,6 +56,11 @@ import {
   type HardwareAccelerationMode,
 } from "./hardware-acceleration.js";
 import type { ApplicationWindowProvider } from "../features/application-updates/state/update-status.js";
+import {
+  keepReleaseNotesForInstall,
+  readInstalledReleaseNotes,
+  registerWhatsNewHandlers,
+} from "../features/application-updates/whats-new.js";
 import { setupSpellcheck } from "./spellcheck.js";
 import { registerVisualPreviewHandlers } from "../features/visual-preview/index.js";
 import {
@@ -389,6 +399,9 @@ const serverRuntime = new ServerRuntime({
   reliabilityHarnessCapabilityPath: process.env.MCODE_RELIABILITY_CAPABILITY_PATH,
 });
 
+const previousLaunchVersion = readLaunchVersion(app.getPath("userData"));
+const launchDatabaseExists = NodeFS.existsSync(process.env.MCODE_DB_PATH ?? NodePath.join(getMcodeDir(), "mcode.db"));
+
 // Spawning needs no ready app, so overlap Electron startup; connectWindow reports failures after ready.
 // --version exits before ready and must not leave a detached server behind.
 if (!printsVersion) {
@@ -597,9 +610,16 @@ app.setAboutPanelOptions({ applicationName: displayName });
 // Windows the Task Manager name comes from the exe VERSIONINFO, not this.
 process.title = displayName.replace(/^Mcode/, "Mcode Desktop");
 
+function startupFailure(error: unknown): LaunchFailure {
+  if (error instanceof ServerStartupRefusedError) return { kind: "refused", refusal: error.refusal };
+  return { kind: "unexpected", message: error instanceof Error ? error.message : String(error) };
+}
+
 app.whenReady().then(async () => {
   launchRecord.mark("whenReady");
   let recreateWindowOnActivate: (() => void) | undefined;
+  let launchController: LaunchController | undefined;
+  let serverReady = false;
   try {
     console.log(
       `[perf] V8 snapshot: ${globalThis.__v8Snapshot ? "loaded" : "not available"}`,
@@ -641,22 +661,10 @@ app.whenReady().then(async () => {
 
     // Create window
     desktopWindow = windows;
-    windows.createWindow();
-    launchRecord.mark("windowCreated");
-
-    // macOS: re-create window when dock icon is clicked
-    recreateWindowOnActivate = () => {
-      windows.recreateWindowIfNeeded();
-    };
-    app.on("activate", recreateWindowOnActivate);
-
-    const port = await serverRuntime.connectWindow();
-    console.log(`Server started on port ${port}`);
-
-    serverRuntime.registerLifecycle();
-
-    // Initialize updates after the server and main window dependencies exist.
-    initializeApplicationUpdates({
+    const userData = app.getPath("userData");
+    const launchClassification = classifyLaunch({ recordedVersion: previousLaunchVersion, currentVersion: app.getVersion(), databaseExists: launchDatabaseExists });
+    let card: BrowserWindow | null = null;
+    const updates = createApplicationUpdates({
       updater: autoUpdater,
       application: app as unknown as ApplicationLifecycle,
       windows: BrowserWindow as unknown as ApplicationWindowProvider,
@@ -672,22 +680,67 @@ app.whenReady().then(async () => {
       forceReplace: () => serverRuntime.forceReplace(),
       getActiveAgentCount: () => serverRuntime.getActiveAgentCount(),
     });
+    app.once("will-quit", () => updates.cleanup());
+    keepReleaseNotesForInstall(updates, userData);
+    registerWhatsNewHandlers(ipcMain as unknown as ApplicationUpdateIpc, {
+      isFreshInstall: launchClassification === "fresh",
+      readNotes: () => readInstalledReleaseNotes(userData, app.getVersion()),
+    });
+    let fixDriver: LaunchFixDriver | undefined;
+    const controller = new LaunchController({
+      classification: launchClassification,
+      createMain: (show) => { windows.createWindow({ show }); launchRecord.mark("windowCreated"); },
+      revealMain: () => windows.getMainWindow()?.show(),
+      hideMain: () => windows.getMainWindow()?.hide(),
+      writeVersion: () => writeLaunchVersion(userData, app.getVersion()),
+      showCard: () => {
+        card = createLaunchWindow({ themeHintPath: NodePath.join(userData, "window-theme.json"), quit: () => app.quit(), isReady: () => controller.isReady() });
+      },
+      closeCard: () => { setTimeout(() => { card?.close(); card = null; }, 120); },
+      publish: (state) => {
+        if (card && !card.isDestroyed()) card.webContents.send("launch:state", state);
+        fixDriver?.observe(state);
+      },
+    });
+    launchController = controller;
+    fixDriver = new LaunchFixDriver(controller, updates);
+    const connection = new LaunchConnection({
+      connect: () => serverRuntime.connectWindow(),
+      retryStart: () => {
+        controller.dispatch({ type: "retry" });
+        return serverRuntime.retryStart();
+      },
+      failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
+    });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getCardState(), resize: (height) => { if (card && !card.isDestroyed() && resizeLaunchWindow(card, height, hostRuntime.platform)) controller.cardVisible(); }, quit: () => app.quit(), retry: () => connection.retry(), installUpdate: () => { void fixDriver?.installUpdate(); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
+    const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
+    // macOS: re-create window when dock icon is clicked
+    recreateWindowOnActivate = () => {
+      const state = controller.getState();
+      if (state.kind !== "failed" && (launchClassification !== "updated" || state.kind === "ready")) windows.recreateWindowIfNeeded();
+    };
+    app.on("activate", recreateWindowOnActivate);
+
+    const port = await connection.connect();
+    serverReady = true;
+    controller.dispatch({ type: "ready" });
+    stopObservingStartup();
+    console.log(`Server started on port ${port}`);
+
+    serverRuntime.registerLifecycle();
   } catch (error) {
     launchRecord.failed();
-    // A window opened from the Dock behind the failure dialog would wait for a server that never connects.
-    if (recreateWindowOnActivate) app.off("activate", recreateWindowOnActivate);
-    if (error instanceof ServerStartupRefusedError) {
-      console.error("Server refused to start", error.refusal);
-      await showStartupRefusalDialog(error.refusal, { dialog, shell, clipboard, dataDir: getMcodeDir() });
-      app.quit();
+    console.error("Failed to start desktop app", error);
+    if (!serverReady && launchController) {
+      launchController.dispatch({ type: "failed", failure: startupFailure(error) });
       return;
     }
+    if (recreateWindowOnActivate) app.off("activate", recreateWindowOnActivate);
     const detail =
       error instanceof Error
         ? `${error.message}\n\n${error.stack ?? ""}`
         : String(error);
-    console.error("Failed to start desktop app", error);
     dialog.showErrorBox("Mcode failed to start", detail);
     app.quit();
   }
@@ -717,8 +770,4 @@ app.on("before-quit", (event) => {
     .finally(() => {
       app.quit();
     });
-});
-
-app.on("will-quit", () => {
-  cleanupApplicationUpdates();
 });

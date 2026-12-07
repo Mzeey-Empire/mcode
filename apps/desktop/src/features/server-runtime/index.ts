@@ -1,4 +1,6 @@
 import { logger as fileLogger } from "@mcode/shared";
+import type { StartupWork } from "@mcode/contracts/launch";
+import type { LaunchEvent } from "../launch-window/launch-state.js";
 import * as NodeHTTP from "node:http";
 import { installServerAuthCookie } from "./connection/auth-cookie.js";
 import { registerServerConnectionHandlers } from "./connection/handlers.js";
@@ -38,11 +40,13 @@ interface ServerRuntimeWindow extends ServerRuntimeRecoveryWindow {
 }
 
 interface ServerRuntimeManager {
+  onStartupEvent?: ((event: LaunchEvent) => void) | null;
   port: number;
   authToken: string;
   ipcPath: string;
   onUnexpectedExit: ((code: number | null) => void) | null;
   start(): Promise<{ port: number; authToken: string }>;
+  retryFailedStart(): Promise<{ port: number; authToken: string }>;
   isHealthy(): Promise<boolean>;
   restart(): Promise<void>;
   restartPlanned?(): Promise<void>;
@@ -115,6 +119,19 @@ interface ServerRuntimeDependencies {
 
 /** Owns server process, connection, recovery, power, and window-transport behavior. */
 export class ServerRuntime {
+  private latestStartup: { startupId: string; work: StartupWork | null } | null = null;
+  private readonly startupObservers = new Set<(event: LaunchEvent) => void>();
+
+  /** Subscribe with a snapshot so work begun before Electron readiness is not lost. */
+  observeStartup(observer: (event: LaunchEvent) => void): () => void {
+    this.startupObservers.add(observer);
+    if (this.latestStartup) {
+      const { startupId, work } = this.latestStartup;
+      observer({ type: "spawned", startupId });
+      if (work) observer({ type: "work", startupId, work });
+    }
+    return () => this.startupObservers.delete(observer);
+  }
   private readonly serverManager: ServerRuntimeManager;
   private readonly serverNotifications: ServerNotifications;
   private readonly serverCrashRecovery: ServerCrashRecovery;
@@ -135,6 +152,11 @@ export class ServerRuntime {
   constructor(dependencies: ServerRuntimeDependencies) {
     this.dependencies = dependencies;
     this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch);
+    this.serverManager.onStartupEvent = (event) => {
+      if (event.type === "spawned") this.latestStartup = { startupId: event.startupId, work: null };
+      else if (event.type === "work" && event.startupId === this.latestStartup?.startupId) this.latestStartup = { ...this.latestStartup, work: event.work };
+      for (const observer of this.startupObservers) observer(event);
+    };
     this.relayStarter = dependencies.relayStarter ?? startIpcRelay;
     const capabilityPath = dependencies.reliabilityHarnessCapabilityPath;
     const capability = capabilityPath ? readReliabilityHarnessCapability(capabilityPath) : null;
@@ -203,6 +225,14 @@ export class ServerRuntime {
     this.start().catch(() => undefined);
   }
 
+  /** Replace the cached failed launch with a clean startup attempt. */
+  retryStart(): void {
+    this.latestStartup = null;
+    this.exitBeforeLifecycle = null;
+    this.serverStart = this.startServer(true);
+    this.serverStart.catch(() => undefined);
+  }
+
   /** Start the server once and return its listening port. Later callers share the first start, including its failure. */
   private start(): Promise<number> {
     this.serverStart ??= this.startServer();
@@ -210,8 +240,8 @@ export class ServerRuntime {
   }
 
   /** Start the server and return its listening port. */
-  private async startServer(): Promise<number> {
-    const { port } = await this.serverManager.start();
+  private async startServer(retry = false): Promise<number> {
+    const { port } = await (retry ? this.serverManager.retryFailedStart() : this.serverManager.start());
     await this.reliabilityHarnessControlPlane?.start();
     return port;
   }

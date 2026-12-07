@@ -88,79 +88,7 @@ interface TokenizeResponse {
   }>;
 }
 
-/** Maximum source lines accepted by one pull request diff highlighting job. */
-export const PULL_REQUEST_DIFF_WORKER_MAX_LINES = 512;
-
-/** Maximum UTF-8 bytes retained from one remote patch line before tokenization. */
-export const PULL_REQUEST_DIFF_WORKER_MAX_LINE_LENGTH = 16 * 1_024;
-
-function truncatePullRequestDiffLine(line: string): {
-  value: string;
-  truncated: boolean;
-} {
-  let bytes = 0;
-  let codeUnits = 0;
-  for (const character of line) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    const characterBytes =
-      codePoint <= 0x7f
-        ? 1
-        : codePoint <= 0x7ff
-          ? 2
-          : codePoint <= 0xffff
-            ? 3
-            : 4;
-    if (bytes + characterBytes > PULL_REQUEST_DIFF_WORKER_MAX_LINE_LENGTH) {
-      return { value: line.slice(0, codeUnits), truncated: true };
-    }
-    bytes += characterBytes;
-    codeUnits += character.length;
-  }
-  return { value: line, truncated: false };
-}
-
-/** One coherent visible-hunk block sent to the worker for pull request highlighting. */
-export interface PullRequestDiffTokenizeBlock {
-  blockId: string;
-  lineKeys: string[];
-  lines: string[];
-  language: string;
-  theme: "github-dark" | "github-light";
-}
-
-/** Cancellable, visible-window pull request diff tokenization request. */
-export interface PullRequestDiffTokenizeRequest {
-  id: string;
-  type: "tokenize-diff-window";
-  blocks: PullRequestDiffTokenizeBlock[];
-}
-
-/** Pull request diff tokenization result with cache-byte accounting. */
-export interface PullRequestDiffTokenizeResponse {
-  id: string;
-  type: "tokenize-diff-window";
-  results: Array<{
-    blockId: string;
-    lineKeys: string[];
-    lines: TokenSpan[][];
-    truncatedLineKeys: string[];
-    tokenBytes: number;
-    error?: string;
-  }>;
-  tokenBytes: number;
-  error?: string;
-}
-
-interface CancelRequest {
-  type: "cancel";
-  id: string;
-}
-
-type WorkerRequest =
-  | HighlightRequest
-  | TokenizeRequest
-  | PullRequestDiffTokenizeRequest
-  | CancelRequest;
+type WorkerRequest = HighlightRequest | TokenizeRequest;
 
 /** Shiki language parameter type derived from the core highlighter's loadLanguage signature. */
 type ShikiLang = Parameters<
@@ -203,13 +131,6 @@ const LANG_IMPORTS: Record<string, () => Promise<{ default: unknown }>> = {
 const languageLoading = new Map<string, Promise<void>>();
 
 let highlighterPromise: ReturnType<typeof createHighlighterCore> | null = null;
-const activeRequestIds = new Set<string>();
-const cancelledRequestIds = new Set<string>();
-
-function yieldToWorkerQueue(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 function boundedDuration(value: number): number {
   return Math.max(0, Math.min(MAX_SHIKI_PERFORMANCE_DURATION_MS, value));
 }
@@ -218,15 +139,6 @@ function responseBytes(value: string): number {
   return Math.min(MAX_SHIKI_PERFORMANCE_RESPONSE_BYTES, new TextEncoder().encode(value).byteLength);
 }
 
-function tokenSpanBytes(lines: readonly TokenSpan[][]): number {
-  let bytes = 0;
-  for (const line of lines) {
-    for (const token of line) {
-      bytes += (token.content.length + token.color.length) * 2 + 32;
-    }
-  }
-  return bytes;
-}
 
 /**
  * Returns the singleton highlighter, creating it on first call.
@@ -293,7 +205,6 @@ async function resolveLanguage(
 }
 
 type Highlighter = Awaited<ReturnType<typeof createHighlighterCore>>;
-type PullRequestDiffTokenizeResult = PullRequestDiffTokenizeResponse["results"][number];
 
 type HighlightMeasurement = {
   measured: boolean;
@@ -483,129 +394,8 @@ async function handleTokenizeRequest(request: TokenizeRequest): Promise<void> {
   }
 }
 
-function hasDiffWindowLineCapacity(request: PullRequestDiffTokenizeRequest): boolean {
-  return request.blocks.reduce((count, block) => count + block.lines.length, 0) <= PULL_REQUEST_DIFF_WORKER_MAX_LINES;
-}
-
-function boundDiffBlockLines(block: PullRequestDiffTokenizeBlock): {
-  lines: string[];
-  truncatedLineKeys: string[];
-} {
-  const truncatedLineKeys: string[] = [];
-  const lines = block.lines.map((line, index) => {
-    const bounded = truncatePullRequestDiffLine(line);
-    if (bounded.truncated) truncatedLineKeys.push(block.lineKeys[index]);
-    return bounded.value;
-  });
-  return { lines, truncatedLineKeys };
-}
-
-function diffBlockError(
-  block: PullRequestDiffTokenizeBlock,
-  message: string,
-): PullRequestDiffTokenizeResult {
-  return {
-    blockId: block.blockId,
-    lineKeys: [],
-    lines: [],
-    truncatedLineKeys: [],
-    tokenBytes: 0,
-    error: message,
-  };
-}
-
-async function tokenizeDiffWindowBlock(
-  highlighter: Highlighter,
-  block: PullRequestDiffTokenizeBlock,
-  requestId: string,
-): Promise<PullRequestDiffTokenizeResult | undefined> {
-  await yieldToWorkerQueue();
-  if (cancelledRequestIds.has(requestId)) return undefined;
-  if (block.lineKeys.length !== block.lines.length) {
-    return diffBlockError(block, "Pull request highlight line keys do not match source lines");
-  }
-  const bounded = boundDiffBlockLines(block);
-  try {
-    const language = await resolveLanguage(highlighter, block.language);
-    if (cancelledRequestIds.has(requestId)) return undefined;
-    const { tokens } = highlighter.codeToTokens(bounded.lines.join("\n"), {
-      lang: language,
-      theme: block.theme,
-    });
-    const lines = tokenSpans(tokens);
-    return {
-      blockId: block.blockId,
-      lineKeys: block.lineKeys,
-      lines,
-      truncatedLineKeys: bounded.truncatedLineKeys,
-      tokenBytes: tokenSpanBytes(lines),
-    };
-  } catch (error) {
-    return {
-      blockId: block.blockId,
-      lineKeys: block.lineKeys,
-      lines: [],
-      truncatedLineKeys: bounded.truncatedLineKeys,
-      tokenBytes: 0,
-      error: errorMessage(error),
-    };
-  }
-}
-
-async function handleDiffWindowTokenizeRequest(
-  request: PullRequestDiffTokenizeRequest,
-): Promise<void> {
-  activeRequestIds.add(request.id);
-  try {
-    if (!hasDiffWindowLineCapacity(request)) {
-      self.postMessage({
-        id: request.id,
-        type: "tokenize-diff-window",
-        results: [],
-        tokenBytes: 0,
-        error: "Pull request highlight window exceeds the worker line limit",
-      } satisfies PullRequestDiffTokenizeResponse);
-      return;
-    }
-    const highlighter = await getHighlighter();
-    const results: PullRequestDiffTokenizeResponse["results"] = [];
-    let tokenBytes = 0;
-    for (const block of request.blocks) {
-      const result = await tokenizeDiffWindowBlock(highlighter, block, request.id);
-      if (!result) return;
-      results.push(result);
-      tokenBytes += result.tokenBytes;
-    }
-    if (cancelledRequestIds.has(request.id)) return;
-    self.postMessage({
-      id: request.id,
-      type: "tokenize-diff-window",
-      results,
-      tokenBytes,
-    } satisfies PullRequestDiffTokenizeResponse);
-  } catch (error) {
-    if (!cancelledRequestIds.has(request.id)) {
-      self.postMessage({
-        id: request.id,
-        type: "tokenize-diff-window",
-        results: [],
-        tokenBytes: 0,
-        error: errorMessage(error),
-      } satisfies PullRequestDiffTokenizeResponse);
-    }
-  } finally {
-    activeRequestIds.delete(request.id);
-    cancelledRequestIds.delete(request.id);
-  }
-}
-
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
   const req = e.data;
-
-  if (req.type === "cancel") {
-    if (activeRequestIds.has(req.id)) cancelledRequestIds.add(req.id);
-    return;
-  }
 
   if (req.type === "highlight") {
     await handleHighlightRequest(req);
@@ -614,10 +404,5 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
 
   if (req.type === "tokenize") {
     await handleTokenizeRequest(req);
-    return;
-  }
-
-  if (req.type === "tokenize-diff-window") {
-    await handleDiffWindowTokenizeRequest(req);
   }
 };

@@ -85,6 +85,7 @@ function execution(target: ComposerExecutionTargetController["target"]): Compose
     branchWorktreePath: null,
     branchWorktreeIsDetached: false,
     targetPending: false,
+    pullRequestProblem: null,
     setMode: vi.fn(),
     setBranchMode: vi.fn(),
     setNewThreadMode: vi.fn(),
@@ -174,7 +175,7 @@ describe("dispatchComposerTarget selected-text comments", () => {
       branch: "contributor/review",
       branchSource: "pr" as const,
       branchRemote: null,
-      pullRequestNumber: 42,
+      pullRequest: { number: 42, repository: "acme/app", rejected: false },
       hasWorktree: false,
     };
     const controller = execution(target);
@@ -187,6 +188,10 @@ describe("dispatchComposerTarget selected-text comments", () => {
     });
 
     expect(controller.setNewThreadBranch).not.toHaveBeenCalled();
+    expect(controller.setNewThreadBranchFromPullRequest).toHaveBeenCalledWith(
+      "contributor/review",
+      expect.objectContaining({ number: 42, repository: "acme/app" }),
+    );
     expect(vi.mocked(controller.setNewThreadBranchFromPullRequest).mock.invocationCallOrder[0])
       .toBeLessThan(workspaceActions.createAndSendMessage.mock.invocationCallOrder.at(-1)!);
   });

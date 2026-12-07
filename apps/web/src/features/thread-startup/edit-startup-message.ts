@@ -23,7 +23,15 @@ function startupFetch(startup: Pick<ThreadStartup, "steps"> | undefined): FetchD
 function managedWorktreeTarget(thread: TargetThread, fetch: FetchDetail | undefined): ThreadDraftTarget {
   const target = { mode: "worktree", branchRemote: null, selectedWorktree: null } as const;
   if (fetch?.pullRequestNumber !== undefined) {
-    return { ...target, branch: fetch.branch ?? thread.base_branch ?? thread.branch, branchSource: "pr", pullRequestNumber: fetch.pullRequestNumber, startFromOrigin: false };
+    return {
+      ...target,
+      branch: fetch.branch ?? thread.base_branch ?? thread.branch,
+      branchSource: "pr",
+      pullRequestNumber: fetch.pullRequestNumber,
+      // A startup recorded before fetch details named a repository reopens needing a re-pick.
+      ...(fetch.pullRequestRepository === undefined ? {} : { pullRequestRepository: fetch.pullRequestRepository }),
+      startFromOrigin: false,
+    };
   }
   // An empty branch follows the project's current-else-default branch when the draft reopens.
   return { ...target, branch: thread.base_branch || thread.branch, branchSource: "branch", startFromOrigin: fetch !== undefined };
@@ -97,7 +105,12 @@ interface MovedMessage {
  * Saves the thread's first message as a new-thread draft aimed at the same target. Thread removal
  * clears the thread's composer draft and its attachments, so the parked draft moves out first.
  */
-function moveFirstMessageToDraft(thread: WorkspaceThread, startup: ThreadStartup | undefined, queuedMessage: string | undefined): MovedMessage | null {
+function moveFirstMessageToDraft(
+  thread: WorkspaceThread,
+  startup: ThreadStartup | undefined,
+  queuedMessage: string | undefined,
+  target: ThreadDraftTarget = startupRetryTarget(thread, startup),
+): MovedMessage | null {
   const composerDrafts = useComposerDraftStore.getState();
   const parked = composerDrafts.getDraft(thread.id);
   const workspaceId = draftWorkspaceId(thread);
@@ -105,7 +118,7 @@ function moveFirstMessageToDraft(thread: WorkspaceThread, startup: ThreadStartup
     workspaceId,
     draft: parked ?? firstMessageDraft(firstMessage(thread, queuedMessage)),
     selection: threadSelection(thread),
-    target: startupRetryTarget(thread, startup),
+    target,
   });
   if (!draftId) return null;
   if (parked) composerDrafts.removeDraftAfterAttachmentTransfer(thread.id);
@@ -130,6 +143,42 @@ export async function editStartupMessage(thread: WorkspaceThread, startup: Threa
     throw error;
   }
   useWorkspaceStore.getState().openThreadDraft(moved.workspaceId, moved.draftId);
+}
+
+/** The send a server refusal returns to the composer: where it was going and the pull request it was refused for. */
+export interface RejectedPullRequestSend {
+  transportMode: "direct" | "worktree";
+  branch: string;
+  pullRequest: { repository: string; number: number };
+}
+
+/**
+ * Returns a send whose picked pull request the server refused to the new-thread composer. The thread never
+ * existed, so its placeholder becomes a draft with the same prompt, attachments, and target, flagged so the
+ * composer shows the red pill and blocks Send until the pull request is picked again. The draft opens in the
+ * placeholder's place if the user was looking at it.
+ *
+ * @returns false when the message could not be kept, so the caller leaves the failed placeholder as it is.
+ */
+export function returnRejectedPickToComposer(placeholderId: string, send: RejectedPullRequestSend): boolean {
+  const { threads, activeThreadId, pendingStartupByThreadId } = useWorkspaceStore.getState();
+  const placeholder = threads.find((candidate) => candidate.id === placeholderId);
+  if (!placeholder) return false;
+  const moved = moveFirstMessageToDraft(placeholder, undefined, pendingStartupByThreadId[placeholderId]?.queuedMessage, {
+    mode: send.transportMode,
+    branch: send.branch,
+    branchSource: "pr",
+    pullRequestNumber: send.pullRequest.number,
+    pullRequestRepository: send.pullRequest.repository,
+    pullRequestRejected: true,
+    branchRemote: null,
+    startFromOrigin: false,
+    selectedWorktree: null,
+  });
+  if (!moved) return false;
+  useWorkspaceStore.getState().dismissPreparingThread(placeholderId);
+  if (activeThreadId === placeholderId) useWorkspaceStore.getState().openThreadDraft(moved.workspaceId, moved.draftId);
+  return true;
 }
 
 /**

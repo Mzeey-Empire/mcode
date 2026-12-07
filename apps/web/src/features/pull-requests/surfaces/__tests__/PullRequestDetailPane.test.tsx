@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesResult, PullRequestDetail, PullRequestGetResult, PullRequestIdentity, PullRequestSummary } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesResult, PullRequestCapability, PullRequestDetail, PullRequestGetResult, PullRequestIdentity, PullRequestSummary } from "@mcode/contracts/pull-requests";
 import {
   act,
   cleanup,
@@ -6,9 +6,11 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockTransport } from "@/__tests__/mocks/transport";
 import {
   getPullRequestDetailKey,
   usePullRequestDetailStore,
@@ -19,9 +21,15 @@ import {
   type PullRequestMutationLane,
 } from "@/features/pull-requests/state/pullRequestMutationStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-review-task";
 import { clearCommands, getCommand } from "@/lib/command-registry";
+
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
+}));
 
 vi.mock("../PullRequestCode", () => ({
   PullRequestCode: ({
@@ -45,7 +53,9 @@ vi.mock("../PullRequestForkDialog", () => ({
   ),
 }));
 
+import { createPullRequestMergeState } from "../../__tests__/fixtures";
 import { PullRequestDetailPane } from "../PullRequestDetailPane";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const identity: PullRequestIdentity = {
   provider: "github",
@@ -75,8 +85,9 @@ function summary(): PullRequestSummary {
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships: ["authored"],
-    checks: { state: "pending" },
+    checks: createMockPullRequestChecks("pending"),
     commentCount: 0,
     additions: 8,
     deletions: 2,
@@ -150,18 +161,66 @@ function fakeTransport(
 function renderPane(
   transport: PullRequestTransport,
   reviewTaskTransport?: PullRequestReviewTaskTransport,
+  mutationTransport?: PullRequestMutationTransport,
+  isNarrow = false,
 ) {
-  usePullRequestDetailStore.getState().open(identity, transport);
+  usePullRequestDetailStore.getState().open("screen", identity, transport);
   return render(
     <PullRequestDetailPane
       identityKey={getPullRequestDetailKey(identity)}
-      summaryFallback={summary()}
-      isNarrow={false}
+      known={summary()}
+      isNarrow={isNarrow}
       onClose={vi.fn()}
       transport={transport}
       reviewTaskTransport={reviewTaskTransport}
+      mutationTransport={mutationTransport}
     />,
   );
+}
+
+const allowed = { allowed: true } as const;
+
+function commentingCapabilities(
+  attachments: PullRequestCapability = allowed,
+): PullRequestCapabilitiesResult {
+  return {
+    ok: true,
+    viewer: { providerNodeId: "viewer-node", login: "mcode-reviewer", avatarUrl: null, profileUrl: null },
+    capabilities: {
+      read: allowed,
+      teamRequests: allowed,
+      comment: allowed,
+      review: allowed,
+      readiness: allowed,
+      close: allowed,
+      merge: allowed,
+      reviewWorktree: allowed,
+      attachments,
+    },
+    fetchedAt: "2026-07-11T12:00:00.000Z",
+    staleAt: "2099-07-11T12:00:30.000Z",
+  };
+}
+
+function commentMutations(postComment: PullRequestMutationTransport["postComment"]): PullRequestMutationTransport {
+  const unavailable = vi.fn().mockResolvedValue({ ok: false, error: { code: "remote_unavailable", message: "offline" } });
+  return {
+    postComment,
+    submitReview: unavailable,
+    setReadiness: unavailable,
+    close: unavailable,
+    reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
+    merge: unavailable,
+    mergeStack: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    removeReviewRequest: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
+  };
 }
 
 function outcomeUnknownLane(): PullRequestMutationLane {
@@ -184,7 +243,7 @@ function outcomeUnknownLane(): PullRequestMutationLane {
 
 describe("PullRequestDetailPane", () => {
   beforeEach(() => {
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });
     usePullRequestStore.getState().reset();
     clearCommands();
@@ -196,7 +255,7 @@ describe("PullRequestDetailPane", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps the inbox summary header visible while detail loads and after failure", async () => {
+  it("paints the identity row from known data while detail loads, then shows Unavailable without a title", async () => {
     let resolveDetail!: (result: PullRequestGetResult) => void;
     const transport = fakeTransport({
       get: vi.fn().mockImplementation(
@@ -209,7 +268,7 @@ describe("PullRequestDetailPane", () => {
     renderPane(transport);
 
     expect(
-      screen.getByRole("heading", { name: "Persistent summary header" }),
+      screen.getByRole("link", { name: /Persistent summary header/ }),
     ).toBeVisible();
     expect(screen.getByLabelText("Loading pull request detail")).toBeVisible();
     resolveDetail({
@@ -218,9 +277,12 @@ describe("PullRequestDetailPane", () => {
     });
 
     expect(await screen.findByText("Detail failed")).toBeVisible();
-    expect(
-      screen.getByRole("heading", { name: "Persistent summary header" }),
-    ).toBeVisible();
+    expect(screen.getByText("Can’t open Mzeey-Empire/mcode#1")).toBeVisible();
+    expect(screen.queryByText("Persistent summary header")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/Mzeey-Empire/mcode/pull/1",
+    );
   });
 
   it("loads capability status for the visible detail actions", async () => {
@@ -251,10 +313,32 @@ describe("PullRequestDetailPane", () => {
     renderPane(transport);
 
     await waitFor(() => expect(getCapabilities).toHaveBeenCalledOnce());
-    expect(usePullRequestStore.getState().viewer?.login).toBe("mcode-reviewer");
+    expect(usePullRequestStore.getState().viewer).toMatchObject({
+      status: "ready",
+      viewer: { login: "mcode-reviewer" },
+    });
     expect(usePullRequestStore.getState().capabilities?.merge).toEqual({
       allowed: true,
     });
+  });
+
+  it("asks for the GitHub viewer again when another screen cancels the lookup under a mounted pane", async () => {
+    // The first lookup never answers, as one cancelled by the Inbox's cleanup never does.
+    const getCapabilities = vi
+      .fn()
+      .mockReturnValueOnce(new Promise(() => undefined))
+      .mockResolvedValue(commentingCapabilities());
+    const transport = fakeTransport({ getCapabilities });
+    renderPane(transport);
+    await waitFor(() => expect(getCapabilities).toHaveBeenCalledOnce());
+    expect(usePullRequestStore.getState().viewer.status).toBe("loading");
+
+    await act(async () => {
+      await usePullRequestStore.getState().cancelActive(transport);
+    });
+
+    await waitFor(() => expect(usePullRequestStore.getState().viewer.status).toBe("ready"));
+    expect(getCapabilities).toHaveBeenCalledTimes(2);
   });
 
   it("surfaces a bounded description marker from the detail lane", async () => {
@@ -313,7 +397,7 @@ describe("PullRequestDetailPane", () => {
       nextCursor: null,
       ...freshness(),
     });
-    expect(await screen.findByText("No checks reported.")).toBeVisible();
+    expect(await screen.findByText("No checks ran on this pull request")).toBeVisible();
     await user.click(trigger);
     await user.click(trigger);
     expect(
@@ -343,28 +427,100 @@ describe("PullRequestDetailPane", () => {
     await act(async () => {});
   });
 
-  it("places page tabs before Summary content and exposes an icon-only browser action", async () => {
+  it("retries the older Timeline page that failed, and not a catch-up of newer activity", async () => {
+    const page = (lane: "initial" | "older", over: object = {}) => ({
+      ok: true as const,
+      lane,
+      items: [],
+      olderCursor: null,
+      newerCursor: "timeline-end",
+      hasMoreOlder: false,
+      hasMoreNewer: false,
+      ...freshness(),
+      ...over,
+    });
+    const timeline = vi
+      .fn()
+      .mockResolvedValueOnce(page("initial", { olderCursor: "older-1", hasMoreOlder: true }))
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: "remote_unavailable", message: "GitHub dropped the older page" },
+      })
+      .mockResolvedValue(page("older"));
+    const transport = fakeTransport({ timeline });
+    renderPane(transport);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "timeline" }));
+    await user.click(await screen.findByRole("button", { name: "Load older activity" }));
+    const message = await screen.findByText(/GitHub dropped the older page/);
+    const strip = message.closest<HTMLElement>('[role="status"]');
+    expect(strip).not.toBeNull();
+
+    await user.click(within(strip as HTMLElement).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(timeline).toHaveBeenCalledTimes(3));
+    expect(timeline.mock.calls.map(([request]) => [request.lane, request.cursor ?? null])).toEqual([
+      ["initial", null],
+      ["older", "older-1"],
+      ["older", "older-1"],
+    ]);
+    await waitFor(() => expect(screen.queryByText(/GitHub dropped the older page/)).not.toBeInTheDocument());
+  });
+
+  it("puts the identity row above the head and the tabs, and opens GitHub from the title", async () => {
     const transport = fakeTransport();
     renderPane(transport);
 
     const tabs = await screen.findByRole("tablist", {
       name: "Pull request detail views",
     });
-    const heading = screen.getByRole("heading", {
-      name: "Persistent summary header",
-    });
-    expect(tabs.compareDocumentPosition(heading)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-
-    const browserAction = screen.getByRole("link", { name: "Open in browser" });
-    expect(browserAction).not.toHaveTextContent("Open in browser");
+    const title = screen.getByRole("link", { name: /Persistent summary header/ });
+    expect(title).toHaveAttribute("href", "https://github.com/Mzeey-Empire/mcode/pull/1");
+    expect(title.compareDocumentPosition(tabs)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByRole("link", { name: "Open in browser" })).not.toBeInTheDocument();
     expect(screen.getAllByLabelText("Base branch main")).toHaveLength(1);
+    // The title lives in the identity row, so the head must not say it a second time.
+    expect(screen.queryByRole("heading", { name: "Persistent summary header" })).not.toBeInTheDocument();
   });
 
-  it("lazy-loads Code with the immutable base and head snapshot", async () => {
+  it("starts the diff workers while Summary is open and keeps them when the viewer opens Code and comes back", async () => {
+    const workers = { started: 0, terminated: 0 };
+    class CountingWorker {
+      constructor() {
+        workers.started += 1;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {
+        workers.terminated += 1;
+      }
+    }
+    vi.stubGlobal("Worker", CountingWorker);
+    try {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+
+      await waitFor(() => expect(workers.started).toBeGreaterThan(0));
+      const startedOnSummary = workers.started;
+
+      await user.click(await screen.findByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+      await user.click(screen.getByRole("tab", { name: "summary" }));
+      await user.click(screen.getByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+
+      expect(workers.started).toBe(startedOnSummary);
+      expect(workers.terminated).toBe(0);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([false, true])("keeps checks alongside the Code review action, narrow=%s", async (isNarrow) => {
     const transport = fakeTransport();
-    renderPane(transport);
+    renderPane(transport, undefined, undefined, isNarrow);
     const codeTab = await screen.findByRole("tab", { name: "code" });
 
     await userEvent.click(codeTab);
@@ -376,11 +532,10 @@ describe("PullRequestDetailPane", () => {
     const submitReview = screen.getByRole("button", {
       name: "Submit review",
     });
-    expect(submitReview.closest("header")).toHaveAttribute(
-      "aria-label",
-      "Pull request detail",
-    );
-    expect(submitReview.querySelector("svg")).not.toBeInTheDocument();
+    const tabs = screen.getByRole("tablist", { name: "Pull request detail views" });
+    expect(tabs.parentElement).toContainElement(submitReview);
+    expect(tabs.parentElement).toHaveTextContent("1 of 2 running");
+    expect(submitReview).toHaveTextContent(isNarrow ? /^$/ : /Submit review/);
   });
 
   it("reloads an active Timeline after a detail refresh advances the head", async () => {
@@ -397,7 +552,7 @@ describe("PullRequestDetailPane", () => {
 
     headOid = "c".repeat(40);
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadDetail(transport);
+      await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity), transport);
     });
 
     await waitFor(() => expect(transport.timeline).toHaveBeenCalledTimes(2));
@@ -605,6 +760,139 @@ describe("PullRequestDetailPane", () => {
       expect(
         usePullRequestMutationStore.getState().lanes[receiptKey],
       ).toBeUndefined();
+    });
+  });
+
+  describe("docked comment box", () => {
+    const dock = () => screen.queryByRole("region", { name: "Add a comment" });
+    const field = () => screen.findByRole("textbox", { name: "Comment on #1" });
+
+    it("sits on Summary and Timeline and is absent on Code", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+
+      expect(await field()).toBeVisible();
+      expect(dock()).toBeVisible();
+
+      await user.click(screen.getByRole("tab", { name: "timeline" }));
+      expect(await field()).toBeVisible();
+
+      await user.click(screen.getByRole("tab", { name: "code" }));
+      await screen.findByTestId("pull-request-code-panel");
+      expect(dock()).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Comment on #1" })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("tab", { name: "summary" }));
+      expect(await field()).toBeVisible();
+    });
+
+    it("is the only comment composer: Timeline carries no second box", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport());
+      await user.click(await screen.findByRole("tab", { name: "timeline" }));
+
+      expect(await screen.findAllByRole("region", { name: "Add a comment" })).toHaveLength(1);
+      expect(screen.getAllByRole("textbox", { name: /^Comment on / })).toHaveLength(1);
+    });
+
+    it("sits above the merge bar", async () => {
+      const withMergeState = { ...detailResult(), item: { ...detail(), mergeState: createPullRequestMergeState() } };
+      renderPane(
+        fakeTransport({
+          get: vi.fn().mockResolvedValue(withMergeState),
+          getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()),
+        }),
+      );
+      const box = await screen.findByRole("region", { name: "Add a comment" });
+      await waitFor(() => expect(document.querySelector("[data-slot='pull-request-merge-bar']")).not.toBeNull());
+      const mergeBar = document.querySelector("[data-slot='pull-request-merge-bar']");
+
+      expect(mergeBar).not.toBeNull();
+      expect(box.compareDocumentPosition(mergeBar!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    it("keeps a draft when the viewer moves between Summary and Timeline", async () => {
+      const user = userEvent.setup();
+      renderPane(fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }));
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Half written");
+
+      await user.click(screen.getByRole("tab", { name: "timeline" }));
+
+      expect(await field()).toHaveValue("Half written");
+    });
+
+    it("posts through the shared mutation path and empties the box", async () => {
+      const user = userEvent.setup();
+      const postComment = vi.fn().mockImplementation(async (request) => ({
+        ok: true,
+        effect: "comment",
+        idempotencyKey: request.idempotencyKey,
+        comment: {
+          providerNodeId: "COMMENT_1",
+          url: "https://github.com/Mzeey-Empire/mcode/pull/1#issuecomment-1",
+          createdAt: "2026-07-12T01:00:00.000Z",
+        },
+      }));
+      renderPane(
+        fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }),
+        undefined,
+        commentMutations(postComment),
+      );
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Looks good to me");
+
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+
+      await waitFor(() => expect(postComment).toHaveBeenCalledOnce());
+      expect(postComment.mock.calls[0]![0]).toMatchObject({ identity, body: "Looks good to me" });
+      await waitFor(() => expect(box).toHaveValue(""));
+    });
+
+    it("offers + only when GitHub's CLI and host can attach files", async () => {
+      const first = renderPane(
+        fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) }),
+      );
+      expect(await screen.findByRole("button", { name: "Attach images or video" })).toBeVisible();
+      first.unmount();
+      usePullRequestStore.getState().reset();
+      usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
+
+      renderPane(
+        fakeTransport({
+          getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities({ allowed: false, reason: "forbidden" })),
+        }),
+      );
+      await waitFor(async () => expect(await field()).toBeEnabled());
+      expect(screen.queryByRole("button", { name: "Attach images or video" })).not.toBeInTheDocument();
+    });
+
+    it("folds on the first Escape and lets the second close the pane", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      const transport = fakeTransport({ getCapabilities: vi.fn().mockResolvedValue(commentingCapabilities()) });
+      usePullRequestDetailStore.getState().open("screen", identity, transport);
+      render(
+        <PullRequestDetailPane
+          identityKey={getPullRequestDetailKey(identity)}
+          known={summary()}
+          isNarrow={false}
+          onClose={onClose}
+          transport={transport}
+        />,
+      );
+      const box = await field();
+      await waitFor(() => expect(box).toBeEnabled());
+      await user.type(box, "Draft");
+
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(box).toHaveValue("Draft");
+
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledOnce();
     });
   });
 });

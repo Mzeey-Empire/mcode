@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMockThread, createMockThreadAttention, createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation, createMockThread, createMockThreadAttention, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import type { ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -33,11 +33,11 @@ describe("autoCompleteState", () => {
   it.each([
     [[], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "merged" })], "ready"],
-    [[MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })], "waiting-for-merge"],
+    [[MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })], "ready"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "open" })], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "draft" })], "waiting-for-merge"],
     [[MERGED, createMockThreadPullRequest({ number: 43, state: "unresolved" })], "waiting-for-merge"],
-  ] satisfies Array<[AutoCompleteStateInput["pull_requests"], string]>)("requires every PR to be merged: %j", (pull_requests, expected) => {
+  ] satisfies Array<[AutoCompleteStateInput["pull_requests"], string]>)("requires settled links and a merge: %j", (pull_requests, expected) => {
     expect(autoCompleteState(decisionInput({ pull_requests }))).toBe(expected);
   });
 
@@ -59,6 +59,8 @@ describe("autoCompleteState", () => {
     [{ user_completed_at: AT }, "inactive"],
     [{ deleted_at: AT }, "inactive"],
     [{ attention: null }, "waiting-for-user"],
+    [{ pendingNotice: true }, "waiting-for-notice"],
+    [{ pendingNotice: true, userStopped: true }, "ready"],
     [{ attention: { ...quietAttention(), descendants: "running" } }, "waiting-for-user"],
     [{ attention: { ...quietAttention(), descendants: "needs-you" } }, "waiting-for-user"],
   ] satisfies Array<[Partial<AutoCompleteStateInput>, string]>)("honours lifecycle and preference gates: %j", (input, expected) => {
@@ -73,7 +75,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture() {
+async function fixture(options?: ConstructorParameters<typeof ThreadAutoCompleteService>[5]) {
   const runtime = createThreadPersistenceTestRuntime();
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("Auto-complete", "/fixture");
@@ -95,7 +97,7 @@ async function fixture() {
   const completion = new ThreadCompletionService(threads, { runtimeAccess: () => ({ activeThreadIds: () => running }) },
     { listPendingApprovals: () => [] }, { teardownThread: async () => {} }, reservations, settingsSource,
     () => new Date(AT), new CleanupJobRepo(runtime.reader, runtime.writer));
-  const service = new ThreadAutoCompleteService(threads, attention, completion, funnel, settingsSource);
+  const service = new ThreadAutoCompleteService(threads, attention, completion, funnel, settingsSource, options);
   services.push(service);
   const complete = vi.spyOn(completion, "complete");
   const setGlobal = (enabled: boolean) => {
@@ -111,16 +113,154 @@ async function fixture() {
   const expectCompleted = async () => {
     await vi.waitFor(() => expect(current().user_completed_at).toBe(AT));
   };
-  return { ...runtime, threads, thread, attention, funnel, reservations, completion, service,
+  const linkPrs = async (id: string, observations: readonly Pick<ThreadPullRequest, "number" | "state" | "title">[]) => {
+    for (const { number, state, title } of observations) {
+      const observation = createMockPullRequestObservation({ number, state, title, url: `https://github.com/example/repo/pull/${number}` });
+      await funnel.link(id, observation, "manual");
+      const version = threads.findById(id)?.pull_requests.find((item) => item.number === number)?.linkVersion;
+      if (!version) throw new Error(`#${number} was not linked`);
+      await funnel.refresh(id, observation, version);
+    }
+  };
+  const unlinkPrs = async (id: string) => {
+    for (const pr of threads.findById(id)?.pull_requests ?? []) await funnel.unlink(id, pr.number);
+  };
+  return { ...runtime, threads, thread, attention, funnel, linkPrs, unlinkPrs, reservations, completion, service,
     complete, setGlobal, current, expectCompleted, running };
 }
 
 describe("ThreadAutoCompleteService", () => {
+  it("waits for a hidden repair row before completing a merged thread", async () => {
+    const f = await fixture();
+    await f.linkPrs(f.thread.id, [MERGED]);
+    f.database.exec("DROP TRIGGER pr_links_ignore_unresolved_insert");
+    f.database.query(`INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at)
+      VALUES (?, 43, 'unresolved', 'imported', 'now')`).run(f.thread.id);
+    expect(f.current().pull_requests.map(({ number }) => number)).toEqual([42]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    await f.funnel.unlink(f.thread.id, 43);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
+  it.each(["child", "delegated"] as const)("sweeps settled %s threads on upgrade", async (kind) => {
+    const f = await fixture({ read: async () => "closed" });
+    const lineage = kind === "child" ? { parentThreadId: f.thread.id }
+      : { delegation: { coordinatorThreadId: f.thread.id, creatorTurnId: "turn", creatorToolCallId: "tool" } };
+    const child = await f.threads.create(f.thread.workspace_id, "Child", "direct", "main", true, "claude", lineage);
+    await f.linkPrs(child.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    f.service.start();
+    await vi.waitFor(() => expect(f.threads.findById(child.id)?.user_completed_at).toBe(AT));
+  });
+
+  it("a focus refresh clears merge notices before the auto-complete listener", async () => {
+    const f = await fixture();
+    const pr = createMockPullRequestObservation({ number: 42, state: "open", url: "https://github.com/o/r/pull/42" });
+    await f.funnel.link(f.thread.id, pr, "manual");
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, pending_notices, notice_claim)
+      VALUES ('active', ?, 42, 'o/r', 'merged', ?, '[{}]', 'claimed')`).run(f.thread.id, AT);
+    f.service.start();
+    await f.funnel.refresh(f.thread.id, { ...pr, state: "merged" }, f.current().pull_requests[0]!.linkVersion);
+    await f.expectCompleted();
+    expect(f.database.query("SELECT ended_reason, pending_notices, notice_claim FROM pull_request_watches").all())
+      .toEqual([{ ended_reason: "merged", pending_notices: "[]", notice_claim: null }]);
+    expect(f.database.query("SELECT COUNT(*) AS count FROM messages WHERE thread_id = ?").get(f.thread.id)).toEqual({ count: 0 });
+  });
+
+  it("delivery of another PR's terminal notice permits reevaluation", async () => {
+    const f = await fixture();
+    await f.linkPrs(f.thread.id, [MERGED]);
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, ended_reason, pending_notices)
+      VALUES ('terminal', ?, 43, 'o/r', 'merged', ?, 'closed', '[{}]')`).run(f.thread.id, AT);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    f.database.query("UPDATE pull_request_watches SET pending_notices = '[]'").run();
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
+  it("refuses a close and reopen during the closed-link read", async () => {
+    let release = () => {};
+    const read = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ read: async () => { await read; return "closed"; } });
+    await f.linkPrs(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    const evaluation = f.service.evaluate(f.thread.id);
+    await f.completion.complete(f.thread.id);
+    await f.completion.reopen(f.thread.id);
+    release();
+    await evaluation;
+    expect(f.current().user_completed_at).toBeNull();
+    expect(f.current().auto_complete_paused_at).toBe(AT);
+  });
+
+  it("closes merged and closed links after verifying the closed link", async () => {
+    const f = await fixture({ read: async () => "closed" });
+    await f.linkPrs(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
+  it("refuses a closed link that GitHub reopened", async () => {
+    const f = await fixture({ read: async () => "open" });
+    await f.linkPrs(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+  });
+
+  it("retries failed closed-link reads on the bounded backoff", async () => {
+    let attempts = 0;
+    const f = await fixture({ read: async () => {
+      attempts++;
+      if (attempts < 5) throw new Error("offline");
+      return "closed";
+    } });
+    await f.linkPrs(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    vi.useFakeTimers();
+    await f.service.evaluate(f.thread.id);
+    for (const minutes of [1, 2, 5, 15]) {
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+    }
+    await vi.waitFor(() => expect(f.current().user_completed_at).toBe(AT));
+    expect(attempts).toBe(5);
+  });
+
+  it.each([false, true])("holds pending notices, with user-stop bypass %s", async (userStopped) => {
+    const f = await fixture({ read: async () => "closed", userStopped: () => userStopped });
+    await f.linkPrs(f.thread.id, [MERGED]);
+    f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, ended_reason, pending_notices)
+      VALUES ('terminal', ?, 43, 'owner/repo', 'merged', ?, 'closed', '[{}]')`).run(f.thread.id, AT);
+    f.running.push(f.thread.id);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    expect(f.threads.hasPendingPullRequestNotices(f.thread.id)).toBe(true);
+    f.running.length = 0;
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(userStopped ? AT : null);
+    if (!userStopped) {
+      await f.completion.complete(f.thread.id);
+    }
+    expect(f.threads.hasPendingPullRequestNotices(f.thread.id)).toBe(false);
+  });
+
+  it("drops a stale read and reevaluates once when a link is added", async () => {
+    let release = () => {};
+    const read = new Promise<void>((resolve) => { release = resolve; });
+    const f = await fixture({ read: async () => { await read; return "closed"; } });
+    await f.linkPrs(f.thread.id, [MERGED, createMockThreadPullRequest({ number: 43, state: "closed" })]);
+    const evaluation = f.service.evaluate(f.thread.id);
+    await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "open" })]);
+    await f.service.evaluate(f.thread.id);
+    release();
+    await evaluation;
+    expect(f.current().user_completed_at).toBeNull();
+  });
+
   it("completes when the user sees a qualifying result", async () => {
     const f = await fixture();
     f.database.query("INSERT INTO messages (id, thread_id, role, content, sequence, outcome) VALUES ('answer', ?, 'assistant', 'Answer', 2, 'completed')").run(f.thread.id);
     await f.threads.recordTurnOutcome(f.thread.id, "completed", AT);
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     f.service.start();
     expect(f.current().user_completed_at).toBeNull();
     await f.attention.acknowledgeSeen(f.thread.id, 2);
@@ -130,7 +270,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it("coalesces concurrent hints into one completion with no hold", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     await Promise.all([f.service.evaluate(f.thread.id), f.service.evaluate(f.thread.id)]);
     expect(f.current().user_completed_at).toBe(AT);
     expect(f.complete.mock.calls).toEqual([[f.thread.id, 0, "auto"]]);
@@ -139,7 +279,7 @@ describe("ThreadAutoCompleteService", () => {
   it("marks its lifecycle push as an automatic completion", async () => {
     vi.mocked(broadcast).mockClear();
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     const pushes = vi.mocked(broadcast).mock.calls.filter(([channel]) => channel === "thread.lifecycleChanged");
     expect(pushes).toEqual([["thread.lifecycleChanged", { thread: f.current(), completedBy: "auto" }]]);
@@ -147,7 +287,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it.each(["busy", "running"] as const)("waits for another hint after a %s refusal", async (refusal) => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     const token = refusal === "busy" ? f.reservations.reserve(f.thread.id, "reopening") : null;
     if (refusal === "running") f.running.push(f.thread.id);
     await f.service.evaluate(f.thread.id);
@@ -166,7 +306,7 @@ describe("ThreadAutoCompleteService", () => {
   it("keeps a reopened thread held with its override intact after a new turn settles", async () => {
     const f = await fixture();
     await f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true });
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     await f.completion.reopen(f.thread.id);
     f.service.start();
@@ -177,7 +317,7 @@ describe("ThreadAutoCompleteService", () => {
 
   it("holds automatic completion after implicit reopen during canonical turn admission", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
     new CanonicalParentTurnWrite(f.database, () => {}).start({
       thread: { id: f.thread.id, workspaceId: f.thread.workspace_id, providerId: "claude", createdAt: AT },
@@ -195,14 +335,14 @@ describe("ThreadAutoCompleteService", () => {
     { event: "settled turn", released: false, apply: (f) => f.threads.recordTurnOutcome(f.thread.id, "cancelled", "2030-01-01T10:01:00.000Z") },
     { event: "setting enabled", released: false, apply: (f) => f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true }) },
     { event: "setting disabled", released: false, apply: (f) => f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: false }) },
-    { event: "repeated snapshot", released: false, apply: (f) => f.funnel.observe(f.thread.id, [MERGED]) },
-    { event: "title change", released: false, apply: (f) => f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]) },
+    { event: "repeated snapshot", released: false, apply: (f) => f.linkPrs(f.thread.id, [MERGED]) },
+    { event: "title change", released: false, apply: (f) => f.linkPrs(f.thread.id, [{ ...MERGED, title: "Renamed" }]) },
     {
       event: "null hold snapshot with a title-only change",
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
+        await f.linkPrs(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
       },
     },
     {
@@ -210,7 +350,7 @@ describe("ThreadAutoCompleteService", () => {
       released: true,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
       },
     },
     {
@@ -218,8 +358,8 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.unlinkPrs(f.thread.id);
+        await f.linkPrs(f.thread.id, [MERGED]);
       },
     },
     {
@@ -227,8 +367,8 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = '{not json' WHERE id = ?").run(f.thread.id);
-        await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.unlinkPrs(f.thread.id);
+        await f.linkPrs(f.thread.id, [MERGED]);
       },
     },
     {
@@ -236,7 +376,7 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_hold_pull_requests = '{not json' WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
+        await f.linkPrs(f.thread.id, [{ ...MERGED, title: "Renamed" }]);
       },
     },
     {
@@ -244,44 +384,43 @@ describe("ThreadAutoCompleteService", () => {
       released: false,
       apply: async (f) => {
         f.database.query("UPDATE threads SET auto_complete_paused_at = NULL WHERE id = ?").run(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
         f.database.query("UPDATE threads SET auto_complete_paused_at = ? WHERE id = ?")
           .run("2030-01-01T10:02:00.000Z", f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged", title: "Renamed" })]);
+        await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged", title: "Renamed" })]);
       },
     },
-    { event: "URL-only change", released: false, apply: (f) => f.funnel.observe(f.thread.id, [{ ...MERGED, url: "https://github.com/example/repo/pull/42" }]) },
     {
       event: "branch round trip: links forgotten, then the same merged PR re-linked",
       released: false,
       apply: async (f) => {
-        await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [MERGED]);
+        await f.unlinkPrs(f.thread.id);
+        await f.linkPrs(f.thread.id, [MERGED]);
       },
     },
     {
       event: "links forgotten, then a different merged PR linked",
       released: true,
       apply: async (f) => {
-        await f.funnel.forgetBranch(f.thread.id);
-        await f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
+        await f.unlinkPrs(f.thread.id);
+        await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]);
       },
     },
-    { event: "links forgotten", released: false, apply: (f) => f.funnel.forgetBranch(f.thread.id) },
-    { event: "new merged PR", released: true, apply: (f) => f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]) },
+    { event: "links forgotten", released: false, apply: (f) => f.unlinkPrs(f.thread.id) },
+    { event: "new merged PR", released: true, apply: (f) => f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged" })]) },
     {
       event: "linked PR state change",
       released: true,
       linkWhileClosed: [createMockThreadPullRequest({ number: 44, state: "open" })],
-      apply: (f) => f.funnel.observe(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "merged" })]),
+      apply: (f) => f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 44, state: "merged" })]),
     },
   ];
 
   it.each(holdEvents)("pins the hold transition for $event", async ({ released, linkWhileClosed, apply }) => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [MERGED]);
+    await f.linkPrs(f.thread.id, [MERGED]);
     await f.service.evaluate(f.thread.id);
-    if (linkWhileClosed) await f.funnel.observe(f.thread.id, linkWhileClosed);
+    if (linkWhileClosed) await f.linkPrs(f.thread.id, linkWhileClosed);
     await f.completion.reopen(f.thread.id);
     await apply(f);
     f.service.start();
@@ -314,10 +453,12 @@ const inputTriggers = {
   pull_requests: ["startup", "pull-requests"],
   attention: ["attention"],
   completeOnPrMerge: ["settings"],
+  pendingNotice: [],
+  userStopped: [],
 } satisfies Record<keyof AutoCompleteStateInput, Trigger[]>;
 
 async function prepareTrigger(f: HoldFixture, trigger: Trigger): Promise<void> {
-  if (trigger !== "pull-requests") await f.funnel.observe(f.thread.id, [MERGED]);
+  if (trigger !== "pull-requests") await f.linkPrs(f.thread.id, [MERGED]);
   if (trigger === "override" || trigger === "settings") f.setGlobal(false);
   if (trigger === "attention") {
     f.database.query("UPDATE threads SET last_turn_outcome = 'completed', last_turn_ended_at = ?, last_turn_sequence = 2 WHERE id = ?").run(AT, f.thread.id);
@@ -330,7 +471,7 @@ it.each([...new Set(Object.values(inputTriggers).flat())])("wires decision input
   const f = await fixture();
   await prepareTrigger(f, trigger);
   f.service.start();
-  if (trigger === "pull-requests") await f.funnel.observe(f.thread.id, [MERGED]);
+  if (trigger === "pull-requests") await f.linkPrs(f.thread.id, [MERGED]);
   if (trigger === "attention") await f.attention.acknowledgeSeen(f.thread.id, 2);
   if (trigger === "override") await f.threads.updateSettings(f.thread.id, { auto_complete_on_merge: true });
   if (trigger === "settings") f.setGlobal(true);

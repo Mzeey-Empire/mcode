@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { container } from "tsyringe";
-import { StartupFailureFileSchema } from "@mcode/contracts/startup-failure";
+import { STARTUP_DISK_FULL_EXIT_CODE, StartupFailureFileSchema } from "@mcode/contracts/startup-failure";
 import { logger } from "@mcode/shared";
 import { setupContainer } from "../../composition/container.js";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -62,6 +62,22 @@ describe("runStartupOrExit", () => {
     expect("refusal" in file && file.refusal.kind).toBe("database-unreadable");
     expect("refusal" in file && file.refusal.databasePath).toBe(databasePath);
     expect(NodeFS.readdirSync(dataDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.each([
+    { kind: "disk-full", code: STARTUP_DISK_FULL_EXIT_CODE },
+    { kind: "database-busy", code: 78 },
+  ] as const)("exits $code for $kind when the failure record cannot be written", async ({ kind, code }) => {
+    const blockedDataDir = NodePath.join(dataDir, "regular-file");
+    NodeFS.writeFileSync(blockedDataDir, "not a directory");
+    const failure = new DatabaseStartupRefusal(
+      kind === "disk-full" ? { kind, databasePath, detail: "No space for a backup" } : { kind, databasePath },
+    );
+
+    await expect(runStartupOrExit(() => Promise.reject(failure), {
+      dataDir: blockedDataDir, startupId: STARTUP_ID, exit: fakeExit,
+    })).rejects.toMatchObject({ name: "ExitCalled", code });
+    expect(NodeFS.existsSync(startupFailurePath(blockedDataDir))).toBe(false);
   });
 
   it("records a refusal thrown directly, without a wrapper", async () => {

@@ -26,7 +26,6 @@ function codeView(entry: ReturnType<typeof activeEntry>) {
       activePath: null,
       expandedPaths: EMPTY_EXPANDED_PATHS,
       viewMode: "unified" as const,
-      fileTreeVisible: true,
       query: EMPTY_QUERY,
     };
   }
@@ -34,7 +33,6 @@ function codeView(entry: ReturnType<typeof activeEntry>) {
     activePath: entry.activePath,
     expandedPaths: entry.expandedPaths,
     viewMode: entry.viewMode,
-    fileTreeVisible: entry.fileTreeVisible,
     query: entry.query,
   };
 }
