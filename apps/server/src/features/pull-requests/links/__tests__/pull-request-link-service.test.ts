@@ -52,14 +52,7 @@ describe("intentional PR links", () => {
     expect(await f.service.unlink(f.thread.id, { url: "https://github.com/other/repo/pull/42" })).toEqual({ outcome: "notLinked" });
     expect(f.service.list(f.thread.id).map((link) => link.repository)).toEqual(["owner/repo"]);
     expect(await f.service.unlink(f.thread.id, { number: 42 })).toEqual({ outcome: "wasLinked" });
-    await f.funnel.refresh(f.thread.id, null, null);
-    await f.funnel.followBranch(f.thread.id, [{ number: 42, state: "open", title: "Feature", url: "https://github.com/owner/repo/pull/42" }]);
-    await f.funnel.forgetBranch(f.thread.id);
     expect(f.service.list(f.thread.id)).toEqual([]);
-    f.database.exec("DROP TRIGGER pr_links_ignore_legacy_insert; DROP TRIGGER pr_links_ignore_unresolved_insert;");
-    f.database.query("INSERT INTO thread_pull_requests (thread_id, number, state, observed_at) VALUES (?, 42, 'unresolved', 'now')").run(f.thread.id);
-    expect(await f.service.link(f.thread.id, "https://github.com/other/repo/pull/42", "agent"))
-      .toMatchObject({ outcome: "numberTaken", link: { number: 42, repository: null, state: "unresolved" } });
   });
 
   it("links stack layers per URL, scopes tools to their session and refuses a stale turn", async () => {

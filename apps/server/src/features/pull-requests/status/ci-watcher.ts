@@ -56,7 +56,6 @@ export class CiWatcherService {
     private readonly githubService: Pick<GithubService, "getPullRequestWatchSnapshots" | "cancelForRepoPath" | "cancelAllInFlight">,
     private readonly broadcast: BroadcastFn,
     private readonly onPullRequestStateChange?: PullRequestStateChangeFn,
-    private readonly beforePoll?: (threadId: string) => Promise<void>,
     private readonly pollDurableWatches?: (entries: readonly WatchEntry[]) => Promise<void>,
     private readonly onChanged?: (changes: WatchChange[]) => void,
   ) {}
@@ -285,13 +284,6 @@ export class CiWatcherService {
   }
 
   private async preparePollEntries(entries: WatchEntry[]): Promise<WatchEntry[]> {
-    if (this.beforePoll) {
-      for (const threadId of new Set(entries.map((entry) => entry.threadId))) await this.beforePoll(threadId);
-      entries = entries.flatMap((entry) => {
-        const current = this.getEntry(entry.threadId, entry.prNumber);
-        return current ? [current] : [];
-      });
-    }
     return entries.filter((entry) => entry.repository !== null && entry.linkVersion !== null);
   }
 
