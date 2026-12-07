@@ -8,6 +8,11 @@ export const SHOW_CARD_DELAY_MS = 400;
  * still hidden, and the server may wait minutes for another process that holds the database.
  */
 export const SHOW_UNANSWERED_CARD_MS = 2000;
+/**
+ * How long the card keeps a pull request link repair summary on screen. The summary is the only place a removed link is
+ * reported, so a server that answers right after the repair must not take it away before the user can read it.
+ */
+export const SUMMARY_MIN_VISIBLE_MS = 2500;
 /** Native operations used by the launch state machine. */
 export interface LaunchControllerOptions {
   classification: "same" | "updated" | "fresh";
@@ -25,6 +30,8 @@ export class LaunchController {
   private machine: LaunchMachine = { startupId: null, state: { kind: "starting" } };
   private timer: ReturnType<typeof setTimeout> | undefined;
   private unansweredTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set while the card must keep showing the repair summary; the server's answer waits for it. */
+  private summaryTimer: ReturnType<typeof setTimeout> | undefined;
   private completed = false;
   private cardShown = false;
   constructor(private readonly options: LaunchControllerOptions) {
@@ -45,15 +52,18 @@ export class LaunchController {
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
     this.machine = next;
-    this.options.publish(this.machine.state);
+    // The card fades out on "ready", so while it holds a summary the fade waits for the hold to end.
+    if (!(this.machine.state.kind === "ready" && this.summaryTimer !== undefined)) this.options.publish(this.machine.state);
     if (this.machine.state.kind === "ready") {
       this.complete();
     } else if (this.machine.state.kind === "failed") {
       this.cancelPendingCard();
       clearTimeout(this.unansweredTimer);
+      this.endSummaryHold();
       this.options.hideMain();
       this.showCardOnce();
     } else if (this.machine.state.kind === "updating") this.scheduleCard();
+    else if (this.reportsChangedLinks()) this.holdSummary();
   }
   private complete(): void {
     this.completed = true;
@@ -61,7 +71,26 @@ export class LaunchController {
     clearTimeout(this.unansweredTimer);
     this.options.writeVersion();
     if (this.options.classification === "updated" || this.cardShown) this.options.revealMain();
-    this.options.closeCard();
+    if (this.summaryTimer === undefined) this.options.closeCard();
+  }
+  private reportsChangedLinks(): boolean {
+    const state = this.machine.state;
+    if (this.options.classification !== "updated" || state.kind !== "updated") return false;
+    return state.pullRequestLinks.repaired + state.pullRequestLinks.removed > 0;
+  }
+  /** Show the card now, even before its delay, and keep it for at least SUMMARY_MIN_VISIBLE_MS. */
+  private holdSummary(): void {
+    this.showCardOnce();
+    this.summaryTimer = setTimeout(() => {
+      this.summaryTimer = undefined;
+      if (!this.completed) return;
+      this.options.publish(this.machine.state);
+      this.options.closeCard();
+    }, SUMMARY_MIN_VISIBLE_MS);
+  }
+  private endSummaryHold(): void {
+    clearTimeout(this.summaryTimer);
+    this.summaryTimer = undefined;
   }
   private cancelPendingCard(): void {
     clearTimeout(this.timer);

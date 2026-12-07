@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LaunchController, SHOW_UNANSWERED_CARD_MS } from "../launch-controller.js";
+import { LaunchController, SHOW_CARD_DELAY_MS, SHOW_UNANSWERED_CARD_MS, SUMMARY_MIN_VISIBLE_MS } from "../launch-controller.js";
 
 afterEach(() => vi.useRealTimers());
 describe("launch controller", () => {
@@ -16,9 +16,10 @@ describe("launch controller", () => {
   });
   function setup(classification: "updated" | "same" | "fresh" = "updated") {
     const calls: string[] = [];
-    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: () => {} });
+    const published: string[] = [];
+    const controller = new LaunchController({ classification, createMain: (show) => calls.push(show ? "visible main" : "hidden main"), hideMain: () => calls.push("hide"), revealMain: () => calls.push("reveal"), writeVersion: () => calls.push("version"), showCard: () => calls.push("card"), closeCard: () => calls.push("close"), publish: (state) => published.push(state.kind) });
     controller.dispatch({ type: "spawned", startupId: "a" });
-    return { controller, calls };
+    return { controller, calls, published };
   }
   it("never flashes a card for a quick update and writes only when ready", () => {
     vi.useFakeTimers();
@@ -42,17 +43,70 @@ describe("launch controller", () => {
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
-  it("shows no summary card when the repair finishes before the card appeared", () => {
+  it("shows the summary of a fast repair at once and closes the card 2500 ms later, revealing main on ready", () => {
+    vi.useFakeTimers();
+    const { controller, calls, published } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    vi.advanceTimersByTime(100);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 3, removed: 1 } } });
+    expect(calls).toEqual(["hidden main", "card"]);
+    vi.advanceTimersByTime(50);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 50 - 1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    // The card fades out on "ready", so the summary stays readable only if that state is withheld.
+    expect(published).not.toContain("ready");
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+    expect(published.at(-1)).toBe("ready");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("keeps the summary of a slow repair for 2500 ms after it arrived, not after the card appeared", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    vi.advanceTimersByTime(SHOW_CARD_DELAY_MS + 1000);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 0, removed: 2 } } });
+    vi.advanceTimersByTime(500);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 500 - 1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
+  it("closes the card right away when the server answers after the summary was already on screen long enough", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } } });
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS + 1);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
+  it("drops the summary hold when the launch fails during it", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 3, removed: 0 } } });
+    controller.dispatch({ type: "failed", failure: { kind: "unexpected", message: "Server exited" } });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(calls).toEqual(["hidden main", "card", "hide"]);
+  });
+  it.each([
+    ["has no counts", undefined],
+    ["reports no changed links", { repaired: 0, removed: 0 }],
+  ] as const)("keeps the card hidden and adds no delay when the repair %s", (_name, pullRequestLinks) => {
     vi.useFakeTimers();
     const { controller, calls } = setup();
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
     vi.advanceTimersByTime(100);
-    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 3, removed: 0 } } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks } });
     vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
-    expect(controller.getState()).toEqual({ kind: "updated", pullRequestLinks: { repaired: 3, removed: 0 } });
     expect(calls).toEqual(["hidden main"]);
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it("shows no card after a no-work answer while the server connects later", () => {
     vi.useFakeTimers();
