@@ -5,6 +5,7 @@
 
 import { setupContainer } from "../composition/container.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
+import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
@@ -913,6 +914,7 @@ await settleCommitRequests();
 const turnSteers = container.resolve(TurnSteerService);
 const steerRuntime = container.resolve(TurnSteerRuntimePort);
 const coordinatorWake = new CoordinatorWakeService({
+  pullRequests: new PullRequestWakeService(container.resolve("Database"), databaseWriter, pullRequestLinkFunnel),
   tasks: delegatedTaskService, threads: threadRepo, canonical: canonicalSink, messages: messageRepo,
   steers: container.resolve(TurnSteerRepo), steer: turnSteers, plannedRestart,
   runtime: { runningTurn: (threadId) => steerRuntime.runningTurn(threadId),
@@ -929,6 +931,9 @@ function nudgeCoordinatorForThread(threadId: string): void {
 
 const stopObservingWakeTasks = delegatedTaskService.onRosterChanged((coordinatorId) => {
   if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
+});
+const stopObservingWakePullRequests = pullRequestLinkFunnel.onChanged((threadId) => {
+  if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
 });
 const wakeTurnBoundaries = new Set(["turn.started", "turn.completed", "turn.errored", "turn.cancelled", "turn.interrupted"]);
 const stopObservingWakeTurns = subscribeCommittedCanonicalEvents((events) => {
@@ -1358,6 +1363,7 @@ async function shutdown(): Promise<void> {
       logger.info("Shutdown initiated");
       coordinatorWakeReady = false;
       stopObservingWakeTasks();
+      stopObservingWakePullRequests();
       stopObservingWakeTurns();
       stopObservingWakeReleases();
       stopObservingRestartReleases();

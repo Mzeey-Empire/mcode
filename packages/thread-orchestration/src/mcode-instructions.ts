@@ -70,6 +70,7 @@ const PULL_REQUESTS_BLOCK = [
   "- Links belong to this thread. list_thread_pull_requests reads them; unlink_pull_request removes a URL or number. URL actions match the stored repository and number.",
   "- Link and unlink require a live turn. Linking accepts only the workspace repository. A numberTaken result names the existing link; do not silently remove it.",
   "- Linking does not start watching a PR. Do not infer links from the checked-out branch.",
+  "- Use watch_pull_request when asked to monitor or when your PR work awaits checks or reviews. Finish branch updates and pushes first, then watch and end your turn. until defaults to checks; use merged to keep watching. Changes wake you only when idle. No polling, sleeps or gh --watch. Before handing back, use unwatch_pull_request. Delegated children cannot watch; finish with the PR URL, head SHA, checks and review state.",
 ].join("\n");
 
 const REPOSITORY_SEARCH_BLOCK = [

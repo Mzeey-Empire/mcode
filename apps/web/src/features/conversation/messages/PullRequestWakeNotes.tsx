@@ -1,5 +1,7 @@
 import type { PullRequestWake } from "@mcode/contracts/models/message";
 import { TimelineNote } from "../narrative/TimelineNote";
+import { CircleCheck, CircleX, GitPullRequest } from "lucide-react";
+import { openLink } from "@/features/links/open-link";
 
 function failedChecksText(entry: PullRequestWake[number]): string {
   if (entry.failedCheckCount < 1 || entry.failedCheckCount > 2 || entry.failedCheckNames.length < entry.failedCheckCount) {
@@ -27,8 +29,15 @@ function wakeText(entry: PullRequestWake[number]): string {
 }
 
 /** Render only bounded wake evidence; the agent prompt never reaches this component. */
-export function PullRequestWakeNotes({ entries }: { entries: PullRequestWake }) {
-  return entries.map((entry, index) => (
-    <TimelineNote key={`${entry.watchInstance}-${index}`} text={wakeText(entry)} tone={entry.changeKind === "checks-failed" ? "error" : "neutral"} />
-  ));
+export function PullRequestWakeNotes({ entries, threadId }: { entries: PullRequestWake; threadId: string }) {
+  return entries.map((entry, index) => {
+    const text = wakeText(entry);
+    const token = `#${entry.number}`;
+    const position = text.indexOf(token);
+    const url = `https://github.com/${entry.repository}/pull/${entry.number}`;
+    return <TimelineNote key={`${entry.watchInstance}-${index}`}
+      icon={entry.changeKind === "checks-failed" ? CircleX : entry.changeKind === "checks-passed" ? CircleCheck : undefined}
+      text={<>{text.slice(0, position)}<a href={url} className="inline-flex items-center gap-1 align-baseline text-inherit" onClick={(event) => { event.preventDefault(); openLink({ url, threadId, event }); }}><GitPullRequest size={12} aria-hidden="true" />{token}</a>{text.slice(position + token.length)}</>}
+      tone={entry.changeKind === "checks-failed" ? "error" : "neutral"} />;
+  });
 }
