@@ -348,6 +348,8 @@ recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
 const container = await runStartupOrExit(() => setupContainer(getMcodeDir()), startupFailureTarget(getMcodeDir()));
+// Before anything spawns, so Windows puts each child in the job when it creates it.
+container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
 
 const browserAutomationCredentials = container.resolve(BrowserAutomationCredentialRegistry);
@@ -627,7 +629,6 @@ const settleActionObserver = new SettleActionObserver({
   actions: projectActionService,
 });
 const reliabilityHarness = createReliabilityHarnessAdapter(databaseWriter);
-const jobObject = container.resolve<JobObject>("JobObject");
 
 const portPush = new PortPush();
 const workspaceMoveStore = new WorkspaceMoveStore(db);
@@ -1480,11 +1481,6 @@ async function shutdown(): Promise<void> {
   // 11. Close database
   shutdownCoordinator.setPhase("close database");
   await captureCleanupFailure(() => db.close());
-
-  // Close the Windows Job Object. With KILL_ON_JOB_CLOSE, any child processes
-  // still alive are terminated atomically by the OS. No-op on non-Windows.
-  shutdownCoordinator.setPhase("close Windows Job Object");
-  await captureCleanupFailure(() => jobObject.close());
 
   if (shutdownFailure) throw shutdownFailure;
 
