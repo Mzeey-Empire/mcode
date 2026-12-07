@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Command } from "@/components/ui/command";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
+import { useUiStore } from "@/stores/uiStore";
 import { useSidebarUiStore } from "@/features/projects/sidebar/sidebar-ui-store";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import type { ThreadStartup } from "@mcode/contracts/thread-startup";
@@ -229,6 +230,21 @@ describe("ThreadSearchView", () => {
     expect(hoisted.setActiveThread).toHaveBeenCalledWith("thread-search");
     expect(useSidebarUiStore.getState().scope).toBe("completed");
     expect(useCommandPaletteStore.getState().isOpen).toBe(false);
+  });
+
+  it("shows the chat when a thread is picked while the Pull requests page is open", () => {
+    useUiStore.setState({ primarySurface: "pullRequests" });
+    render(
+      <Command shouldFilter={false}>
+        <ThreadSearchView />
+      </Command>,
+    );
+
+    fireEvent.click(screen.getByTestId("thread-search-result-thread-search"));
+
+    expect(hoisted.setActiveThread).toHaveBeenCalledWith("thread-search");
+    expect(useUiStore.getState().primarySurface).toBe("chat");
+    useUiStore.setState({ primarySurface: "chat" });
   });
 
   it("applies the active filters and sort order to recent threads", () => {

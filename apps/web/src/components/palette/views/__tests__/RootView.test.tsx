@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMockWorkspace } from "@mcode/contracts/testing";
+import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { useUiStore } from "@/stores/uiStore";
 import type { Workspace } from "@/transport/types";
 import { clearCommands, registerCommand } from "@/lib/command-registry";
 
 const mocks = vi.hoisted(() => ({
   palette: { query: ">", close: () => undefined },
   workspace: { workspaces: [] as Workspace[], activeWorkspaceId: null as string | null, setActiveWorkspace: () => undefined, setActiveThread: () => undefined },
-  recent: { threads: [], fetch: () => undefined },
+  recent: { threads: [] as unknown[], fetch: () => undefined },
 }));
 
 vi.mock("@/stores/commandPaletteStore", () => ({
@@ -44,6 +45,8 @@ describe("RootView", () => {
     mocks.workspace.workspaces = [];
     mocks.workspace.activeWorkspaceId = null;
     mocks.palette.query = ">";
+    mocks.recent.threads = [];
+    useUiStore.setState({ primarySurface: "chat" });
   });
 
   it("lists recent projects but never a hidden No project workspace", () => {
@@ -107,6 +110,17 @@ describe("RootView", () => {
     ]);
     fireEvent.click(within(quick).getByRole("button", { name: "Move thread to project…" }));
     await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows the chat when a recent thread is picked while the Pull requests page is open", () => {
+    mocks.palette.query = "";
+    mocks.recent.threads = [{ ...createMockThread({ id: "thread-recent", title: "Fix the login bug", workspace_id: "ws-1" }), workspace_name: "Alpha", workspace_path: "/alpha" }];
+    useUiStore.setState({ primarySurface: "pullRequests" });
+
+    render(<RootView />);
+    fireEvent.click(screen.getByRole("button", { name: /Fix the login bug/ }));
+
+    expect(useUiStore.getState().primarySurface).toBe("chat");
   });
 
   it("lists a command with a disabled reason greyed out and says why", () => {

@@ -1,5 +1,5 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FileReadResult, WorkspaceFileChanges } from "@mcode/contracts/models/workspace-file";
 import { pushEmitter } from "@/transport";
@@ -8,6 +8,7 @@ import { getFilesScope, useFilesTabsStore } from "../filesTabsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { createMockWorkspace } from "@mcode/contracts/testing";
+import { clearIconCache, resolveIcon } from "@/lib/material-icons";
 
 const transport = {
   listWorkspaceFiles: vi.mocked(mockTransport.listWorkspaceFiles),
@@ -50,9 +51,42 @@ function setBodyWidth(width: number) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ width, height: 600 }));
 }
 
+/**
+ * File icons resolve a tick after the row mounts, so a test that ends first sees the update land
+ * outside act(). Wait until every icon has swapped its placeholder for the fetched image.
+ */
+async function fileIconsLoaded() {
+  await screen.findAllByTestId("file-type-icon-image");
+  await waitFor(() => expect(screen.queryAllByTestId("file-type-icon-lucide")).toHaveLength(0));
+}
+
 function renderTool() {
   return render(<FilesTool workspaceId={WORKSPACE} threadId={null} scopeId={WORKSPACE} />);
 }
+
+// Fetch each icon once, from a stubbed CDN, before any test renders. The icon cache outlives a test,
+// so the first test to meet an icon used to wait on the real network, and its icon update could
+// land after that test had ended. With the cache warm, every later icon resolves from memory.
+beforeAll(async () => {
+  clearIconCache();
+  globalThis.URL.createObjectURL = vi.fn().mockReturnValue("blob:file-icon");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(["<svg/>"], { type: "image/svg+xml" })),
+    }),
+  );
+  try {
+    await Promise.all(
+      PATHS.flatMap((path) =>
+        (["dark", "light"] as const).map((appearance) => resolveIcon(path.split("/").pop()!, appearance)),
+      ),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 beforeEach(() => {
   useConnectionStore.getState().setStatus("connected");
@@ -90,6 +124,7 @@ describe("FilesTool layout", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show files tree" }));
     expect(screen.getByTestId("files-tree-body")).toBeTruthy();
     expect(screen.queryByTestId("markdown-file-view")).toBeNull();
+    await fileIconsLoaded();
   });
 
   it("shows the tree after the last tab closes", async () => {
@@ -227,6 +262,7 @@ describe("FilesTool freshness", () => {
     useFilesTabsStore.getState().openFile(WORKSPACE, "src/a.ts");
     renderTool();
     await screen.findByTestId("code-file-view");
+    await fileIconsLoaded();
     const separator = screen.getByRole("separator", { name: "Resize files tree" });
     separator.setPointerCapture = vi.fn();
     fireEvent.pointerDown(separator, { clientX: 300, pointerId: 1 });
