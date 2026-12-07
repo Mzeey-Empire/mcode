@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS, PullRequestCommitsRequestSchema, PullRequestCommitsResultSchema, PullRequestViewedFilesRequestSchema, PullRequestViewedFilesResultSchema, PullRequestSetFileViewedRequestSchema, PullRequestSetFileViewedResultSchema, PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT, PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -1351,5 +1351,72 @@ describe("pull request merge state and auto-merge contracts", () => {
     expect(PullRequestDisableAutoMergeResultSchema().safeParse({
       ok: true, effect: "disableAutoMerge", idempotencyKey: base.idempotencyKey,
     }).success).toBe(true);
+  });
+});
+
+describe("pull request commit comparison and viewed-state contracts", () => {
+  const identity = summary().identity;
+  const commit = {
+    oid: "c".repeat(40),
+    abbreviatedOid: "cccccc1",
+    parentOid: "b".repeat(40),
+    subject: "Fix navigation",
+    committedAt: "2026-07-10T12:00:00.000Z",
+    additions: 4,
+    deletions: 1,
+    changedFiles: 2,
+  };
+
+  it("registers the commit list, viewed read, and viewed write methods", () => {
+    for (const name of ["pullRequest.commits", "pullRequest.viewedFiles", "pullRequest.setFileViewed"] as const) {
+      expect(WS_METHODS()[name]).toBeDefined();
+    }
+  });
+
+  it("bounds a commit page and ties it to the head the viewer sees", () => {
+    const request = { operationId: "commits-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestCommitsRequestSchema().parse(request).limit).toBe(PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT);
+    expect(PullRequestCommitsRequestSchema().safeParse({ ...request, limit: PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT + 1 }).success).toBe(false);
+    expect(PullRequestCommitsRequestSchema().safeParse({ operationId: "commits-1", identity }).success).toBe(false);
+    const page = { ok: true, items: [commit], nextCursor: null, headOid: "a".repeat(40), fetchedAt: "2026-07-10T12:00:00.000Z" };
+    expect(PullRequestCommitsResultSchema().safeParse(page).success).toBe(true);
+    expect(PullRequestCommitsResultSchema().safeParse({ ...page, items: [{ ...commit, parentOid: "not-an-oid" }] }).success).toBe(false);
+    expect(PullRequestCommitsResultSchema().safeParse({ ...page, items: [{ ...commit, changedFiles: null }] }).success).toBe(true);
+  });
+
+  it("lets a file request name the single commit it compares", () => {
+    const files = PullRequestFilesRequestSchema().parse({
+      operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40), commitOid: "c".repeat(40),
+    });
+    expect(files.commitOid).toBe("c".repeat(40));
+    expect(PullRequestFilesRequestSchema().safeParse({
+      operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40), commitOid: "nope",
+    }).success).toBe(false);
+  });
+
+  it("reads Viewed paths a page at a time", () => {
+    const request = { operationId: "viewed-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestViewedFilesRequestSchema().safeParse(request).success).toBe(true);
+    expect(PullRequestViewedFilesResultSchema().safeParse({
+      ok: true, paths: ["src/a.ts"], nextCursor: "c1", headOid: "a".repeat(40),
+    }).success).toBe(true);
+    expect(PullRequestViewedFilesResultSchema().safeParse({
+      ok: true, paths: [""], nextCursor: null, headOid: "a".repeat(40),
+    }).success).toBe(false);
+  });
+
+  it("marks a file to a stated Viewed end state", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      path: "src/a.ts",
+    };
+    expect(PullRequestSetFileViewedRequestSchema().safeParse({ ...base, viewed: true }).success).toBe(true);
+    expect(PullRequestSetFileViewedRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestSetFileViewedRequestSchema().safeParse({ ...base, path: "", viewed: true }).success).toBe(false);
+    const accepted = { ok: true, effect: "fileViewed", idempotencyKey: base.idempotencyKey, path: "src/a.ts", viewed: false };
+    expect(PullRequestSetFileViewedResultSchema().safeParse(accepted).success).toBe(true);
+    expect(PullRequestSetFileViewedResultSchema().safeParse({ ...accepted, effect: "threadResolution" }).success).toBe(false);
   });
 });

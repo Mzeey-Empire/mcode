@@ -36,7 +36,7 @@ export interface PullRequestTimelineRepository {
 }
 
 /** Opens a line comment's thread in Code. */
-export type ShowTimelineThreadInCode = (reveal: { path: string; threadId: string }) => void;
+export type ShowTimelineThreadInCode = (thread: { path: string; providerNodeId: string }) => void;
 
 /** What a row needs from its Timeline beyond its own data. */
 export interface TimelineRowContext {
@@ -130,7 +130,7 @@ function CodeFileLink({
       type="button"
       aria-label={`Open ${path} in Code`}
       className="rounded-sm font-mono text-xs text-file-reference hover:underline hover:underline-offset-4 focus-visible:outline-2 focus-visible:outline-focus"
-      onClick={() => onShowInCode({ path, threadId })}
+      onClick={() => onShowInCode({ path, providerNodeId: threadId })}
     >
       {name}
     </button>

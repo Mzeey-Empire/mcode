@@ -2,10 +2,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PullRequestDiffFileRow,
+  PullRequestDiffInlineRow,
   PullRequestDiffLineRow,
   PullRequestDiffRow,
 } from "@/features/pull-requests/lib/pull-request-diff-row-model";
-import { PullRequestVirtualDiff } from "../PullRequestVirtualDiff";
+import { FIXTURE_IDENTITY } from "../../__tests__/fixtures";
+import { PullRequestVirtualDiff, type PullRequestDiffTarget } from "../PullRequestVirtualDiff";
+import { PullRequestCodeThreadProvider } from "../pullRequestCodeThreadContext";
 
 const virtualizerProbe = vi.hoisted(() => ({
   options: null as null | {
@@ -13,8 +16,11 @@ const virtualizerProbe = vi.hoisted(() => ({
     overscan: number;
     getItemKey: (index: number) => unknown;
     estimateSize: (index: number) => number;
+    rangeExtractor?: (range: { startIndex: number; endIndex: number; overscan: number; count: number }) => number[];
+    scrollPaddingStart?: number;
   },
   scrollToIndex: vi.fn(),
+  scrollToOffset: vi.fn(),
   measureElement: vi.fn(),
   visibleIndexes: null as number[] | null,
 }));
@@ -25,6 +31,8 @@ vi.mock("@tanstack/react-virtual", () => ({
     overscan: number;
     getItemKey: (index: number) => unknown;
     estimateSize: (index: number) => number;
+    rangeExtractor?: (range: { startIndex: number; endIndex: number; overscan: number; count: number }) => number[];
+    scrollPaddingStart?: number;
   }) => {
     virtualizerProbe.options = options;
     return {
@@ -36,6 +44,8 @@ vi.mock("@tanstack/react-virtual", () => ({
         })),
       getTotalSize: () => options.count * 30,
       scrollToIndex: virtualizerProbe.scrollToIndex,
+      scrollToOffset: virtualizerProbe.scrollToOffset,
+      getOffsetForIndex: (index: number) => [index * 30, "start"],
       measureElement: virtualizerProbe.measureElement,
     };
   },
@@ -71,6 +81,11 @@ vi.mock("@/features/pull-requests/hooks/usePullRequestDiffHighlighter", () => ({
     truncatedLineKeys: new Set(),
     pending: false,
   }),
+}));
+
+// The file icon resolves from a CDN; an icon that never resolves keeps the headers on their fallback glyph.
+vi.mock("@/lib/material-icons", () => ({
+  resolveIcon: () => new Promise(() => undefined),
 }));
 
 vi.mock("@/hooks/useTheme", () => ({
@@ -147,20 +162,32 @@ function renderDiff(overrides: Partial<React.ComponentProps<typeof PullRequestVi
     onToggleFile: vi.fn(),
     onActivePathChange: vi.fn(),
     onCreateDraft: vi.fn(),
-    onCreateReply: vi.fn(),
+    viewedPaths: {},
+    viewedPending: {},
+    viewedErrors: {},
+    viewedLocked: false,
+    onViewedChange: vi.fn(),
+    target: null,
+    onTargetSettled: vi.fn(),
     onUpdateDraft: () => true,
     onRemoveDraft: vi.fn(),
     onTokenBytesChange: () => true,
     onReloadPatch: vi.fn(),
     ...overrides,
   };
-  return { ...render(<PullRequestVirtualDiff {...props} />), props };
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
+    <PullRequestCodeThreadProvider value={{ identity: FIXTURE_IDENTITY, expected: null }}>
+      {children}
+    </PullRequestCodeThreadProvider>
+  );
+  return { ...render(<PullRequestVirtualDiff {...props} />, { wrapper }), props };
 }
 
 describe("PullRequestVirtualDiff", () => {
   beforeEach(() => {
     virtualizerProbe.options = null;
     virtualizerProbe.scrollToIndex.mockClear();
+    virtualizerProbe.scrollToOffset.mockClear();
     virtualizerProbe.measureElement.mockClear();
     virtualizerProbe.visibleIndexes = null;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -184,7 +211,7 @@ describe("PullRequestVirtualDiff", () => {
     ]);
     expect(document.querySelectorAll('[data-line-key][tabindex="0"]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-diff-focus-key][tabindex="0"]')).toHaveLength(1);
-    expect(screen.getByText("src/a.ts").closest("button")).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("button", { name: "Collapse src/a.ts" })).toHaveAttribute("tabindex", "-1");
     expect(virtualizerProbe.options).toMatchObject({ count: 5, overscan: 3 });
     expect(virtualizerProbe.measureElement).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Removed Original line 1: old 1")).toBeVisible();
@@ -265,7 +292,7 @@ describe("PullRequestVirtualDiff", () => {
     act(() => first?.focus());
     fireEvent.keyDown(first!, { key: "ArrowUp" });
 
-    expect(document.activeElement).toBe(screen.getByText("src/a.ts").closest("button"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Collapse src/a.ts" }));
     expect(document.querySelectorAll('[data-diff-focus-key][tabindex="0"]')).toHaveLength(1);
   });
 
@@ -277,7 +304,7 @@ describe("PullRequestVirtualDiff", () => {
     await waitFor(() => expect(viewport).toHaveAttribute("tabindex", "0"));
     act(() => viewport.focus());
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByText("src/a.ts").closest("button")),
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Collapse src/a.ts" })),
     );
   });
 
@@ -347,10 +374,9 @@ describe("PullRequestVirtualDiff", () => {
       onActivePathChange,
     });
 
-    const fileButton = screen.getByText("src/a.ts").closest("button");
-    expect(fileButton).not.toBeNull();
-    fireEvent.focus(fileButton!);
-    fireEvent.click(fileButton!);
+    const fileButton = screen.getByRole("button", { name: "Expand src/a.ts" });
+    fireEvent.focus(fileButton);
+    fireEvent.click(fileButton);
 
     expect(onActivePathChange).not.toHaveBeenCalled();
     expect(onToggleFile).toHaveBeenCalledOnce();
@@ -408,5 +434,196 @@ describe("PullRequestVirtualDiff", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry patch" }));
     expect(onReloadPatch).toHaveBeenCalledWith("src/a.ts");
+  });
+
+  describe("pinned file headers", () => {
+    it("keeps the file whose header is pinned mounted however far its rows have scrolled away", () => {
+      renderDiff();
+      const extract = virtualizerProbe.options?.rangeExtractor;
+      expect(extract).toBeDefined();
+
+      // The window shows only the last two rows; the header at index 0 still belongs to them.
+      const mounted = extract?.({ startIndex: 3, endIndex: 4, overscan: 0, count: 5 });
+      expect(mounted).toEqual([0, 3, 4]);
+    });
+
+    it("pins the header of the file the window sits in, and no other", () => {
+      const second: PullRequestDiffFileRow = { ...fileRow, key: "file-b", file: { ...fileRow.file, path: "src/b.ts" } };
+      renderDiff({ rows: [fileRow, line(1, 0), second, line(2, 0)] });
+
+      const extract = virtualizerProbe.options?.rangeExtractor;
+      expect(extract?.({ startIndex: 3, endIndex: 3, overscan: 0, count: 4 })).toEqual([2, 3]);
+      expect(extract?.({ startIndex: 1, endIndex: 1, overscan: 0, count: 4 })).toEqual([0, 1]);
+    });
+
+    it("lands a jump below the pinned header, not under it", () => {
+      renderDiff();
+      expect(virtualizerProbe.options?.scrollPaddingStart).toBe(36);
+    });
+  });
+
+  describe("Viewed checkbox", () => {
+    it("reports the new state and shows the file's mark", () => {
+      const onViewedChange = vi.fn();
+      const { rerender, props } = renderDiff({ onViewedChange });
+
+      const box = screen.getByRole("checkbox", { name: "Viewed src/a.ts" });
+      expect(box).not.toBeChecked();
+      fireEvent.click(box);
+      expect(onViewedChange).toHaveBeenCalledWith("src/a.ts", true);
+
+      rerender(<PullRequestVirtualDiff {...props} viewedPaths={{ "src/a.ts": true }} />);
+      expect(screen.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeChecked();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Viewed src/a.ts" }));
+      expect(onViewedChange).toHaveBeenLastCalledWith("src/a.ts", false);
+    });
+
+    it("waits while a write is in flight and while there is no pull request snapshot to write against", () => {
+      const onViewedChange = vi.fn();
+      const { rerender, props } = renderDiff({ viewedPending: { "src/a.ts": true }, onViewedChange });
+      const box = () => screen.getByRole("checkbox", { name: "Viewed src/a.ts" });
+      expect(box()).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(box());
+      expect(onViewedChange).not.toHaveBeenCalled();
+
+      rerender(<PullRequestVirtualDiff {...props} viewedPending={{}} viewedLocked />);
+      expect(box()).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("says a write did not save instead of reporting it saved", () => {
+      renderDiff({ viewedErrors: { "src/a.ts": "GitHub refused" } });
+      expect(screen.getByRole("alert")).toHaveTextContent("Not saved: GitHub refused");
+      expect(screen.getByRole("checkbox", { name: "Viewed src/a.ts" })).not.toBeChecked();
+    });
+  });
+
+  describe("long lines", () => {
+    function stubScrollMetrics(): void {
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) {
+        return this instanceof Element && this.hasAttribute("data-hunk-scroller") ? 500 : 0;
+      });
+      vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+        return this instanceof Element && this.hasAttribute("data-hunk-scroller") ? 200 : 0;
+      });
+    }
+
+    // A unified replacement row draws two scrollers, so tests pick by hunk and not by position.
+    function scrollers(hunkIndex?: number): HTMLElement[] {
+      const all = [...document.querySelectorAll<HTMLElement>("[data-hunk-scroller]")];
+      return hunkIndex === undefined
+        ? all
+        : all.filter((node) => node.dataset.hunkScroller?.endsWith(`\u0000${hunkIndex}`));
+    }
+
+    it("fades the right edge until the line is scrolled to its end, and again when scrolled back", () => {
+      stubScrollMetrics();
+      renderDiff({ rows: [fileRow, line(1, 0), line(2, 0)] });
+
+      const [first] = scrollers();
+      expect(first.dataset.atEnd).toBe("false");
+
+      first.scrollLeft = 300;
+      fireEvent.scroll(first);
+      expect(first.dataset.atEnd).toBe("true");
+
+      first.scrollLeft = 40;
+      fireEvent.scroll(first);
+      expect(first.dataset.atEnd).toBe("false");
+    });
+
+    it("scrolls the rows of one hunk together and leaves other hunks and the page alone", () => {
+      stubScrollMetrics();
+      renderDiff({ rows: [fileRow, line(1, 0), line(2, 0), line(20, 1)] });
+
+      const [first, ...sameHunk] = scrollers(0);
+      const otherHunk = scrollers(1);
+      expect(sameHunk.length).toBeGreaterThan(0);
+      expect(otherHunk.length).toBeGreaterThan(0);
+      first.scrollLeft = 120;
+      fireEvent.scroll(first);
+
+      for (const node of sameHunk) expect(node.scrollLeft).toBe(120);
+      for (const node of otherHunk) expect(node.scrollLeft).toBe(0);
+      expect(screen.getByTestId("diff-viewport").scrollLeft).toBe(0);
+    });
+  });
+
+  describe("revealing a thread", () => {
+    const threadRow: PullRequestDiffInlineRow = {
+      kind: "inline",
+      key: "inline-a",
+      snapshotKey: "snapshot-a",
+      path: "src/a.ts",
+      coordinate: null,
+      placement: "current",
+      anchorLineKey: null,
+      threads: [
+        {
+          kind: "review_thread",
+          providerNodeId: "THREAD_9",
+          path: "src/a.ts",
+          line: 1,
+          startLine: null,
+          side: "right",
+          startSide: null,
+          originalLine: 1,
+          originalStartLine: null,
+          subjectType: "line",
+          commitOid: "a".repeat(40),
+          headOid: "a".repeat(40),
+          isResolved: false,
+          isOutdated: false,
+          createdAt: "2026-07-11T10:00:00.000Z",
+          updatedAt: "2026-07-11T10:00:00.000Z",
+          totalCount: 1,
+          comments: [
+            {
+              providerNodeId: "COMMENT_9",
+              author: null,
+              body: "Look here",
+              createdAt: "2026-07-11T10:00:00.000Z",
+              updatedAt: "2026-07-11T10:00:00.000Z",
+              url: "https://github.com/owner/repo/pull/1#discussion_r9",
+            },
+          ],
+        },
+      ],
+      drafts: [],
+    };
+
+    function renderWithThread(target: PullRequestDiffTarget | null) {
+      const onTargetSettled = vi.fn();
+      renderDiff({ rows: [fileRow, line(1, 0), threadRow, line(2, 0)], target, onTargetSettled });
+      return { onTargetSettled };
+    }
+
+    it("scrolls to the boxed thread, focuses it and reports the request placed", () => {
+      const { onTargetSettled } = renderWithThread({ nonce: 7, path: "src/a.ts", threadId: "THREAD_9" });
+
+      expect(virtualizerProbe.scrollToIndex).toHaveBeenCalledWith(2, { align: "start" });
+      expect(onTargetSettled).toHaveBeenCalledWith(7);
+      const thread = screen.getByRole("article", { name: /^Review thread on src\/a\.ts/ });
+      expect(thread).toHaveFocus();
+    });
+
+    it("scrolls to the file header when the request names no thread", () => {
+      const { onTargetSettled } = renderWithThread({ nonce: -1, path: "src/a.ts" });
+
+      expect(virtualizerProbe.scrollToOffset).toHaveBeenCalledWith(36);
+      expect(virtualizerProbe.scrollToIndex).not.toHaveBeenCalled();
+      expect(onTargetSettled).toHaveBeenCalledWith(-1);
+    });
+
+    it("waits while the file is folded, so a thread inside it is not guessed at", () => {
+      const folded: PullRequestDiffFileRow = { ...fileRow, expanded: false };
+      const onTargetSettled = vi.fn();
+      renderDiff({
+        rows: [folded],
+        target: { nonce: 3, path: "src/a.ts", threadId: "THREAD_9" },
+        onTargetSettled,
+      });
+
+      expect(onTargetSettled).not.toHaveBeenCalled();
+    });
   });
 });

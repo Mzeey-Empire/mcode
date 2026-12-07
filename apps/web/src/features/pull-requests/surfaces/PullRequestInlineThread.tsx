@@ -9,12 +9,14 @@ import type {
   PullRequestDiffInlineRow,
 } from "@/features/pull-requests/lib/pull-request-diff-row-model";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { RemoteMarkdown } from "./RemoteMarkdown";
+import { PullRequestReviewThread as PullRequestReviewThreadView } from "./PullRequestReviewThread";
+import { usePullRequestCodeThreadContext } from "./pullRequestCodeThreadContext";
 
 /** Props for one measured inline review-thread row. */
 export interface PullRequestInlineThreadProps {
   row: PullRequestDiffInlineRow;
-  onCreateReply?: (thread: PullRequestReviewThread, originLineKey: string | null) => void;
+  /** The lines a thread's suggested change would replace, or null when the diff does not hold them. */
+  getRemovedLines: (thread: PullRequestReviewThread) => readonly string[] | null;
   onUpdateDraft: (localId: string, body: string) => boolean;
   onRemoveDraft: (localId: string) => void;
   onRestoreFocus: (lineKey: string | null) => void;
@@ -39,15 +41,6 @@ function rowTargetLabel(row: PullRequestDiffInlineRow): string {
     row.coordinate.side ?? row.coordinate.originalSide,
     row.coordinate.line,
     row.coordinate.originalLine,
-  );
-}
-
-function threadTargetLabel(thread: PullRequestReviewThread): string {
-  return coordinateLabel(
-    thread.subjectType,
-    thread.side,
-    thread.line,
-    thread.originalLine,
   );
 }
 
@@ -148,94 +141,43 @@ function DraftEditor({
 
 function PullRequestInlineThreadComponent({
   row,
-  onCreateReply,
+  getRemovedLines,
   onUpdateDraft,
   onRemoveDraft,
   onRestoreFocus,
 }: PullRequestInlineThreadProps) {
+  const context = usePullRequestCodeThreadContext();
   return (
     <section
       aria-label="Inline review comments"
-      className="py-3 pl-12 pr-3"
+      className="mx-3 my-2 min-w-0 max-w-4xl space-y-3"
       data-inline-placement={row.placement}
     >
-      <div className="max-w-4xl space-y-3">
-        {row.threads.map((thread) => (
-          <article
-            key={thread.providerNodeId}
-            data-provider-node-id={thread.providerNodeId}
-            className="overflow-hidden rounded-lg bg-hover/45 ring-1 ring-inset ring-border/60"
-          >
-            <div className="flex min-w-0 items-center gap-2 px-3 py-2.5">
-              <MessageCircle
-                aria-hidden
-                className="size-4 shrink-0 text-muted"
-              />
-              <span className="text-sm font-medium text-ink">
-                Review thread
-              </span>
-              <Badge variant="ghost" size="compact">
-                {thread.isResolved ? "Resolved" : "Open"}
-              </Badge>
-              {thread.isOutdated && (
-                <Badge variant="ghost" size="compact">
-                  Outdated
-                </Badge>
-              )}
-              <span className="ml-auto min-w-0 text-fade font-mono text-xs text-muted">
-                {threadTargetLabel(thread)}
-              </span>
-            </div>
-            <div className="divide-y divide-border/40 border-t border-border/40">
-              {thread.comments.map((comment) => (
-                <div className="px-3 py-3" key={comment.providerNodeId}>
-                  <div className="flex items-center gap-2 text-xs text-muted">
-                    <span className="font-medium text-ink/80">
-                      {comment.author?.login ?? "Unknown actor"}
-                    </span>
-                    <time
-                      dateTime={comment.createdAt}
-                      className="font-mono tabular-nums"
-                    >
-                      {new Date(comment.createdAt).toLocaleString()}
-                    </time>
-                  </div>
-                  <RemoteMarkdown content={comment.body} className="mt-1" />
-                </div>
-              ))}
-            </div>
-            {thread.totalCount > thread.comments.length && (
-              <p className="border-t border-border/40 px-3 py-2 text-xs text-muted">
-                Showing {thread.comments.length} of {thread.totalCount} comments.
-              </p>
-            )}
-            {!thread.isResolved && onCreateReply && (
-              <div className="flex justify-end border-t border-border/40 px-2 py-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="compact"
-                  className="text-xs text-muted"
-                  onClick={() => onCreateReply(thread, row.anchorLineKey)}
-                >
-                  Draft reply
-                </Button>
-              </div>
-            )}
-          </article>
-        ))}
-        {row.drafts.map((draft) => (
-          <DraftEditor
-            key={draft.localId}
-            draft={draft}
-            targetLabel={rowTargetLabel(row)}
-            originLineKey={row.anchorLineKey}
-            onUpdateDraft={onUpdateDraft}
-            onRemoveDraft={onRemoveDraft}
-            onRestoreFocus={onRestoreFocus}
-          />
-        ))}
-      </div>
+      {row.threads.map((thread) => (
+        <PullRequestReviewThreadView
+          key={thread.providerNodeId}
+          item={thread}
+          identity={context.identity}
+          expected={context.expected}
+          mutationTransport={context.mutationTransport}
+          readTransport={context.readTransport}
+          onRefresh={context.onRefresh}
+          onSendToAgent={context.onSendToAgent}
+          suggestions={{ removedLines: getRemovedLines(thread) }}
+          boxed
+        />
+      ))}
+      {row.drafts.map((draft) => (
+        <DraftEditor
+          key={draft.localId}
+          draft={draft}
+          targetLabel={rowTargetLabel(row)}
+          originLineKey={row.anchorLineKey}
+          onUpdateDraft={onUpdateDraft}
+          onRemoveDraft={onRemoveDraft}
+          onRestoreFocus={onRestoreFocus}
+        />
+      ))}
     </section>
   );
 }
