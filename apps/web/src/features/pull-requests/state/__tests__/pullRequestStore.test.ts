@@ -373,7 +373,8 @@ describe("pullRequestStore", () => {
       operationId: firstOperationId,
     });
     expect(usePullRequestStore.getState().viewer).toMatchObject({
-      login: "viewer-new",
+      status: "ready",
+      viewer: { login: "viewer-new" },
     });
   });
 
@@ -410,7 +411,8 @@ describe("pullRequestStore", () => {
     await capabilitiesLoad;
 
     expect(usePullRequestStore.getState().viewer).toMatchObject({
-      login: "viewer",
+      status: "ready",
+      viewer: { login: "viewer" },
     });
     expect(usePullRequestStore.getState().capabilities?.merge).toEqual({
       allowed: true,

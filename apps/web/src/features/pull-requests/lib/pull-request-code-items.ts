@@ -6,7 +6,10 @@ import type {
   PullRequestReviewThread,
 } from "@mcode/contracts/pull-requests";
 import { placeholderFileDiff } from "@/components/diff/pierre-code-view-shared";
-import type { PullRequestPatchLaneState } from "@/features/pull-requests/state/pullRequestCodeStore";
+import type {
+  PullRequestPatchLaneState,
+  PullRequestPatchSuccess,
+} from "@/features/pull-requests/state/pullRequestCodeStore";
 import {
   getPullRequestThreadCoordinate,
   type PullRequestDiffCoordinate,
@@ -75,22 +78,36 @@ export interface PullRequestCodeFileInput {
   drafts: readonly PullRequestDiffDraftLike[];
 }
 
-/** The state of one file's patch, from its lane in the code store. */
+/**
+ * The state of one file's patch, from its lane in the code store. A file with no lane has not been asked for, so
+ * it is idle unless GitHub already said its patch is not text.
+ */
 export function pullRequestPatchState(
   file: PullRequestFile,
   lane: PullRequestPatchLaneState | null,
-  evicted: boolean,
 ): PullRequestDiffPatchState {
   if (!lane) {
-    if (evicted) return "evicted";
-    return file.patchStatus === "available" || file.patchStatus === "generated"
-      ? "idle"
-      : file.patchStatus;
+    return file.patchStatus === "available" || file.patchStatus === "generated" ? "idle" : file.patchStatus;
   }
-  if (lane.status === "loading") return "loading";
-  if (lane.status === "error") return "error";
-  if (lane.status !== "ready" || !lane.result) return "idle";
-  return lane.result.status;
+  switch (lane.status) {
+    case "idle":
+    case "loading":
+    case "error":
+    case "evicted":
+      return lane.status;
+    case "ready":
+      return lane.result.status;
+  }
+}
+
+/** The patch a lane holds, or null while it holds none. */
+export function readyPatchResult(lane: PullRequestPatchLaneState | null): PullRequestPatchSuccess | null {
+  return lane?.status === "ready" ? lane.result : null;
+}
+
+/** Why a lane's read failed, or null when it did not. */
+export function failedPatchMessage(lane: PullRequestPatchLaneState | null): string | null {
+  return lane?.status === "error" ? lane.error.message : null;
 }
 
 const NOTICE_MESSAGES: Record<PullRequestCodeNoticeState, string> = {
@@ -104,6 +121,11 @@ const NOTICE_MESSAGES: Record<PullRequestCodeNoticeState, string> = {
   empty: "No changed lines in this patch.",
   unreadable: "Patch could not be read.",
 };
+
+/** The note that says an open file's patch is on its way, in the words the ready view uses while a read runs. */
+export function pullRequestPatchLoadingNotice(path: string): PullRequestCodeNotice {
+  return { state: "loading", message: NOTICE_MESSAGES.loading, path };
+}
 
 function noticeMessage(state: PullRequestCodeNoticeState, errorMessage?: string | null): string {
   return state === "error" && errorMessage ? errorMessage : NOTICE_MESSAGES[state];

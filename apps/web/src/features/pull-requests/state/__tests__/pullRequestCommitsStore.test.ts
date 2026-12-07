@@ -8,6 +8,7 @@ import {
 } from "../../__tests__/fixtures";
 import {
   matchPullRequestCommits,
+  PULL_REQUEST_COMMITS_MAX_LOADED,
   usePullRequestCommitsStore,
 } from "../pullRequestCommitsStore";
 
@@ -65,6 +66,99 @@ describe("pullRequestCommitsStore", () => {
     expect(state.commits[33]?.subject).toBe("Commit 1");
     expect(state.complete).toBe(true);
     expect(commits).toHaveBeenCalledTimes(2);
+  });
+
+  describe("the in-memory bound", () => {
+    const BOUND = PULL_REQUEST_COMMITS_MAX_LOADED;
+    const newestFirst = (count: number) => Array.from({ length: count }, (_, i) => createPullRequestCommit(count - i));
+
+    it("marks a list cut short by the bound as truncated, so a commit missing from it is not called gone", async () => {
+      const transport = transportFor(vi.fn(async () => createCommitsResult(newestFirst(BOUND + 20), "more-on-github")));
+      activate();
+      await usePullRequestCommitsStore.getState().loadMore(transport);
+
+      const state = usePullRequestCommitsStore.getState();
+      expect(state.commits).toHaveLength(BOUND);
+      expect(state).toMatchObject({ complete: true, truncated: true, nextCursor: null });
+    });
+
+    it("does not call a list truncated when it holds exactly the bound and GitHub has nothing older", async () => {
+      const transport = transportFor(vi.fn(async () => createCommitsResult(newestFirst(BOUND), null)));
+      activate();
+      await usePullRequestCommitsStore.getState().loadMore(transport);
+
+      expect(usePullRequestCommitsStore.getState()).toMatchObject({ complete: true, truncated: false });
+    });
+
+    it("settles a cursor GitHub repeats as a failed read that Retry can run again, never as a finished list", async () => {
+      const commits = vi.fn(async (request: { cursor?: string }) =>
+        createCommitsResult([createPullRequestCommit(request.cursor ? 1 : 2)], "same-cursor"),
+      );
+      activate();
+      await usePullRequestCommitsStore.getState().loadAll(transportFor(commits));
+
+      expect(usePullRequestCommitsStore.getState()).toMatchObject({
+        status: "error",
+        error: { code: "stale_cursor" },
+        complete: false,
+        truncated: false,
+        nextCursor: "same-cursor",
+        operationId: null,
+      });
+      expect(usePullRequestCommitsStore.getState().commits).toHaveLength(2);
+      expect(commits).toHaveBeenCalledTimes(2);
+
+      await usePullRequestCommitsStore.getState().loadMore(transportFor(commits));
+
+      expect(commits).toHaveBeenCalledTimes(3);
+      expect(usePullRequestCommitsStore.getState()).toMatchObject({ status: "error", complete: false });
+    });
+
+    it("settles a cursor that comes back after another page as the same failed read, so a picked commit stops asking", async () => {
+      // Pages answer first -> A -> B -> A. The picked commit is on none of them, so the Code tab's auto-loader keeps
+      // asking for the next page while one is offered and no read has failed.
+      const nextAfter: Record<string, string> = { first: "A", A: "B", B: "A" };
+      const commits = vi.fn(async (request: { cursor?: string }) => {
+        const page = request.cursor ?? "first";
+        return createCommitsResult([createPullRequestCommit(10 - commits.mock.calls.length)], nextAfter[page] ?? null);
+      });
+      const transport = transportFor(commits);
+      activate();
+
+      const REQUEST_CAP = 10;
+      const store = usePullRequestCommitsStore;
+      await store.getState().loadMore(transport);
+      while (commits.mock.calls.length < REQUEST_CAP && store.getState().status !== "error" && store.getState().nextCursor) {
+        await store.getState().loadMore(transport);
+      }
+
+      expect(commits).toHaveBeenCalledTimes(3);
+      expect(store.getState()).toMatchObject({
+        status: "error",
+        error: { code: "stale_cursor" },
+        complete: false,
+        truncated: false,
+        operationId: null,
+      });
+      expect(store.getState().commits).toHaveLength(3);
+
+      await store.getState().loadMore(transport);
+      expect(commits).toHaveBeenCalledTimes(4);
+      expect(store.getState()).toMatchObject({ status: "error", error: { code: "stale_cursor" }, complete: false });
+    });
+
+    it("forgets the cursors it has read when the pull request's head changes", async () => {
+      const commits = vi.fn(async (request: { cursor?: string; headOid: string }) =>
+        createCommitsResult([createPullRequestCommit(request.cursor ? 1 : 2)], request.cursor ? null : "A", request.headOid),
+      );
+      const transport = transportFor(commits);
+      activate();
+      await usePullRequestCommitsStore.getState().loadAll(transport);
+      activate("c".repeat(40));
+      await usePullRequestCommitsStore.getState().loadAll(transport);
+
+      expect(usePullRequestCommitsStore.getState()).toMatchObject({ status: "ready", complete: true, error: null });
+    });
   });
 
   it("loadAll pulls every remaining page so a search covers the whole list", async () => {
@@ -138,11 +232,7 @@ describe("pullRequestCommitsStore", () => {
       activate();
       await usePullRequestCommitsStore.getState().loadSinceReview(sinceTransport(sinceReview));
 
-      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({
-        status: "ready",
-        baseline: BASELINE,
-        operationId: null,
-      });
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "available", baseline: BASELINE });
       expect(sinceReview).toHaveBeenCalledWith(expect.objectContaining({ headOid: HEAD, identity: FIXTURE_IDENTITY }));
     });
 
@@ -162,7 +252,7 @@ describe("pullRequestCommitsStore", () => {
       sinceReview.mockResolvedValueOnce({ ok: true as const, headOid: "c".repeat(40), baseline: BASELINE });
       await usePullRequestCommitsStore.getState().loadSinceReview(transport);
       expect(sinceReview).toHaveBeenCalledTimes(2);
-      expect(usePullRequestCommitsStore.getState().sinceReview.baseline).toEqual(BASELINE);
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "available", baseline: BASELINE });
     });
 
     it("never paints a baseline that arrives after the head changed", async () => {
@@ -174,18 +264,43 @@ describe("pullRequestCommitsStore", () => {
       release({ ok: true, headOid: HEAD, baseline: BASELINE });
       await loading;
 
-      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "idle", baseline: null, operationId: null });
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "idle" });
     });
 
     it.each([
-      ["a failed read", async () => ({ ok: false as const, error: { code: "remote_unavailable" as const, message: "down" } })],
-      ["a read for another head", async () => ({ ok: true as const, headOid: "d".repeat(40), baseline: BASELINE })],
-      ["a transport that throws", async () => { throw new Error("socket closed"); }],
-    ])("offers no baseline after %s", async (_name, answer) => {
+      ["a failed read", async () => ({ ok: false as const, error: { code: "remote_unavailable" as const, message: "down" } }), "down"],
+      ["a read for another head", async () => ({ ok: true as const, headOid: "d".repeat(40), baseline: BASELINE }), "The pull request changed while its review baseline was loading."],
+      ["a transport that throws", async () => { throw new Error("socket closed"); }, "socket closed"],
+    ])("reports an error, not an empty answer, after %s", async (_name, answer, message) => {
       activate();
       await usePullRequestCommitsStore.getState().loadSinceReview(sinceTransport(answer));
 
-      expect(usePullRequestCommitsStore.getState().sinceReview).toMatchObject({ status: "error", baseline: null });
+      expect(usePullRequestCommitsStore.getState().sinceReview).toMatchObject({ status: "error", error: { message } });
+    });
+
+    it("keeps GitHub's answer that nothing is left to review apart from a failed read", async () => {
+      activate();
+      await usePullRequestCommitsStore
+        .getState()
+        .loadSinceReview(sinceTransport(async () => ({ ok: true as const, headOid: HEAD, baseline: null })));
+
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "none" });
+    });
+
+    it("reads again after a failed read, and not after an answer", async () => {
+      const sinceReview = vi.fn<PullRequestCommitTransport["sinceReview"]>(async () => ({
+        ok: false,
+        error: { code: "remote_unavailable", message: "down" },
+      }));
+      const transport = sinceTransport(sinceReview);
+      activate();
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+      sinceReview.mockResolvedValueOnce({ ok: true, headOid: HEAD, baseline: BASELINE });
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+      await usePullRequestCommitsStore.getState().loadSinceReview(transport);
+
+      expect(sinceReview).toHaveBeenCalledTimes(2);
+      expect(usePullRequestCommitsStore.getState().sinceReview).toEqual({ status: "available", baseline: BASELINE });
     });
   });
 });

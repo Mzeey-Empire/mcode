@@ -238,10 +238,13 @@ describe("PullRequestInbox", () => {
     seedRows(1);
     usePullRequestStore.setState({
       viewer: {
-        providerNodeId: "viewer-node",
-        login: "mcode-reviewer",
-        avatarUrl: null,
-        profileUrl: null,
+        status: "ready",
+        viewer: {
+          providerNodeId: "viewer-node",
+          login: "mcode-reviewer",
+          avatarUrl: null,
+          profileUrl: null,
+        },
       },
     });
 
@@ -646,7 +649,7 @@ describe("PullRequestInbox", () => {
     expect(transport.list).not.toHaveBeenCalled();
     expect(usePullRequestStore.getState()).toMatchObject({
       capabilities: null,
-      viewer: null,
+      viewer: { status: "loading" },
       error: null,
       status: "idle",
     });

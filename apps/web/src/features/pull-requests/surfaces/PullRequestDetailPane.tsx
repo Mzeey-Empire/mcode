@@ -15,7 +15,7 @@ import {
 import "./pull-request-detail.css";
 import { usePullRequestCodeRevealStore } from "@/features/pull-requests/state/pullRequestCodeRevealStore";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestCapability, PullRequestError, PullRequestConversationItem, PullRequestDetail, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { Button } from "@/components/ui/button";
 import { MessageSquare } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -34,6 +34,7 @@ import {
   type PullRequestDetailLaneState,
 } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { usePullRequestViewerLookup } from "@/features/pull-requests/hooks/usePullRequestViewerLookup";
 import { usePullRequestMutationStore } from "@/features/pull-requests/state/pullRequestMutationStore";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
 import type { PullRequestTransport } from "@/transport/pull-requests";
@@ -125,6 +126,45 @@ function isDocumentActive(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
+/** Which of the Timeline's three reads failed, so Retry runs that read and no other. */
+type PullRequestTimelineDirection = "initial" | "older" | "newer";
+
+/**
+ * Whether a Timeline read failed. `previous` is true when earlier Timeline data is still on screen, which the
+ * strip then calls stale.
+ */
+export type PullRequestTimelineFailure =
+  | { readonly status: "none" }
+  | {
+      readonly status: "error";
+      readonly direction: PullRequestTimelineDirection;
+      readonly error: PullRequestError;
+      readonly previous: boolean;
+    };
+
+function timelineFailure(
+  lanes: Record<PullRequestTimelineDirection, PullRequestDetailLaneState>,
+): PullRequestTimelineFailure {
+  const stale = lanes.initial.stale || lanes.older.stale || lanes.newer.stale;
+  for (const direction of ["initial", "older", "newer"] as const) {
+    const error = lanes[direction].error;
+    if (error) return { status: "error", direction, error, previous: stale };
+  }
+  return { status: "none" };
+}
+
+function retryTimeline(identityKey: string, direction: PullRequestTimelineDirection, transport?: PullRequestTransport) {
+  const store = usePullRequestDetailStore.getState();
+  switch (direction) {
+    case "initial":
+      return store.loadTimeline(identityKey, transport);
+    case "older":
+      return store.loadOlderTimeline(identityKey, transport);
+    case "newer":
+      return store.catchUpTimeline(identityKey, transport);
+  }
+}
+
 function timelinePresentation(
   initialLane: PullRequestDetailLaneState,
   olderLane: PullRequestDetailLaneState,
@@ -134,7 +174,7 @@ function timelinePresentation(
     boundedData:
       newerLane.boundedData ?? olderLane.boundedData ?? initialLane.boundedData,
     stale: initialLane.stale || olderLane.stale || newerLane.stale,
-    error: initialLane.error ?? olderLane.error ?? newerLane.error,
+    failure: timelineFailure({ initial: initialLane, older: olderLane, newer: newerLane }),
   };
 }
 
@@ -297,6 +337,25 @@ interface PullRequestTimelinePanelProps {
   scrollToEnd: PullRequestScrollRequest;
 }
 
+function PullRequestTimelineFailureStrip({
+  failure,
+  onRetry,
+}: {
+  failure: Extract<PullRequestTimelineFailure, { status: "error" }>;
+  onRetry: (direction: PullRequestTimelineDirection) => void;
+}) {
+  return (
+    <div role="status" className="flex items-center gap-2 bg-primary/8 px-4 py-2 text-xs text-muted">
+      <span className="min-w-0 flex-1 text-fade">
+        {failure.previous ? "Stale Timeline data." : "Timeline is unavailable."} {failure.error.message}
+      </span>
+      <Button type="button" variant="ghost" size="compact" onClick={() => onRetry(failure.direction)}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
   identityKey,
   detail,
@@ -321,36 +380,11 @@ const PullRequestTimelinePanel = memo(function PullRequestTimelinePanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {presentation.error && (
-        <div
-          role="status"
-          className="flex items-center gap-2 bg-primary/8 px-4 py-2 text-xs text-muted"
-        >
-          <span className="min-w-0 flex-1 text-fade">
-            {presentation.stale ? "Stale Timeline data." : "Timeline is unavailable."}{" "}
-            {presentation.error.message}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="compact"
-            onClick={() => {
-              const current =
-                usePullRequestDetailStore.getState().entries[identityKey];
-              if (current?.lanes.timelineInitial.fetchedAt === null) {
-                void usePullRequestDetailStore
-                  .getState()
-                  .loadTimeline(identityKey, transport);
-              } else {
-                void usePullRequestDetailStore
-                  .getState()
-                  .catchUpTimeline(identityKey, transport);
-              }
-            }}
-          >
-            Retry
-          </Button>
-        </div>
+      {presentation.failure.status === "error" && (
+        <PullRequestTimelineFailureStrip
+          failure={presentation.failure}
+          onRetry={(direction) => void retryTimeline(identityKey, direction, transport)}
+        />
       )}
       <PullRequestTimeline
         items={resources.items}
@@ -1073,6 +1107,8 @@ function usePullRequestDetailPaneController({
     if (reviewState.capabilities !== null) return;
     void usePullRequestStore.getState().loadCapabilities(transport);
   }, [reviewState.capabilities, transport]);
+  // After the effect above, so a first mount asks once; this one only covers a lookup cancelled under the pane.
+  usePullRequestViewerLookup(transport);
 
   useEffect(() => {
     if (!core.detail || !reviewState.reviewTaskAllowed) return;

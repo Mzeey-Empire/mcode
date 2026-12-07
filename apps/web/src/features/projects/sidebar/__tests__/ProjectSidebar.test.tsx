@@ -99,6 +99,8 @@ const threadStoreOverrides: {
 // The real store exposes a stable Set reference; the mock state is rebuilt per
 // selector call, so share one empty set to keep selector output referentially
 // stable (ProjectTree memoizes its row list on it).
+/** A PR with a link renders as the chip button; one without renders as a static, labelled chip. */
+const LINKED_PR_URL = "https://github.com/Mzeey-Empire/mcode/pull/42";
 const EMPTY_RUNNING_THREAD_IDS = new Set<string>();
 
 function buildMockThreadStoreState() {
@@ -1526,7 +1528,7 @@ describe("ProjectSidebar action-required indicator", () => {
   });
 
   it("names the wait on the title line and keeps the PR chip on the branch line", () => {
-    currentThread = makeThread({ id: "thread-pending", status: "active", mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", linkVersion: "g1" })] });
+    currentThread = makeThread({ id: "thread-pending", status: "active", mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", linkVersion: "g1", url: LINKED_PR_URL })] });
     currentChecks = {
       "thread-pending": { 42: createMockLinkChecks({ checks: createMockChecksStatus({ failing: 1 }) }) },
     };
@@ -1769,7 +1771,7 @@ describe("ProjectSidebar PR-ability gating by mode", () => {
 
   it("shows the PR number on the branch line, under the title", () => {
     renderWithThread(
-      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open" })] }),
+      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", url: LINKED_PR_URL })] }),
     );
     const indicator = screen.getByTestId("thread-pr-indicator-thread-1");
     const row = screen.getByRole("button", { name: /^My Thread/i });
@@ -1797,7 +1799,7 @@ describe("ProjectSidebar PR-ability gating by mode", () => {
 
   it("renders a merged PR with the violet merge icon, and never words the CI state", () => {
     renderWithThread(
-      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "merged", linkVersion: "g1" })] }),
+      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "merged", linkVersion: "g1", url: LINKED_PR_URL })] }),
       { "thread-1": { 42: createMockLinkChecks({ checks: createMockChecksStatus({ failing: 1 }) }) } },
     );
     const indicator = screen.getByLabelText("PR #42, merged");
@@ -1807,7 +1809,7 @@ describe("ProjectSidebar PR-ability gating by mode", () => {
 
   it("shows only the PR number on an open PR with failing checks", () => {
     renderWithThread(
-      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", linkVersion: "g1" })] }),
+      makeThread({ mode: "worktree", pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", linkVersion: "g1", url: LINKED_PR_URL })] }),
       { "thread-1": { 42: createMockLinkChecks({ checks: createMockChecksStatus({ failing: 1 }) }) } },
     );
     expect(screen.getByLabelText("PR #42, open")).toHaveTextContent(/^42$/);
