@@ -142,7 +142,7 @@ export function linkThreadPullRequest(db: Database, threadId: string, pr: PullRe
     const current = readLinks(db, threadId);
     const identity = parsePullRequestUrl(pr.url);
     if (!identity || identity.number !== pr.number) return { outcome: "invalid" as const, links: current };
-    const previous = current.find((link) => link.number === pr.number && link.repository !== null);
+    const previous = current.find((link) => link.number === pr.number);
     if (previous && previous.repository !== identity.repository) return { outcome: "numberTaken" as const, links: current };
     if (previous?.source) return { outcome: "alreadyLinked" as const, links: current };
     const hold = resolveHoldSnapshot(db, threadId, current);

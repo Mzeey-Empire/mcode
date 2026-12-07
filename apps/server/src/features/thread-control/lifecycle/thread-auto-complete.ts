@@ -56,7 +56,7 @@ export class ThreadAutoCompleteService {
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
-    private readonly threads: Pick<ThreadRepo, "findById" | "listAutoCompleteCandidates" | "hasPendingPullRequestNotices" | "onAutoCompleteOverrideChanged">,
+    private readonly threads: Pick<ThreadRepo, "findById" | "listAutoCompleteCandidates" | "hasPendingPullRequestNotices" | "hasUnrepairedPullRequestLinks" | "onAutoCompleteOverrideChanged">,
     private readonly attention: Pick<ThreadAttentionService, "get" | "onPublished">,
     private readonly completion: Pick<ThreadCompletionService, "complete" | "setAutoCompletionGuard">,
     private readonly funnel: Pick<PullRequestLinkFunnel, "onChanged">,
@@ -78,10 +78,11 @@ export class ThreadAutoCompleteService {
   }
 
   private state(thread: Thread): AutoCompleteState {
-    return autoCompleteState({ ...thread, attention: this.attention.get(thread.id),
+    const state = autoCompleteState({ ...thread, attention: this.attention.get(thread.id),
       completeOnPrMerge: this.settings.get().thread.completion.completeOnPrMerge,
       pendingNotice: this.threads.hasPendingPullRequestNotices(thread.id),
       userStopped: this.closedLinks?.userStopped?.(thread.id) ?? false });
+    return state === "ready" && this.threads.hasUnrepairedPullRequestLinks(thread.id) ? "waiting-for-merge" : state;
   }
 
   /** Connect every decision input and reconcile already-merged threads on startup. */

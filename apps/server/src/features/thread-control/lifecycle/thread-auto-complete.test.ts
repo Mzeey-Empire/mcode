@@ -130,6 +130,20 @@ async function fixture(options?: ConstructorParameters<typeof ThreadAutoComplete
 }
 
 describe("ThreadAutoCompleteService", () => {
+  it("waits for a hidden repair row before completing a merged thread", async () => {
+    const f = await fixture();
+    await f.linkPrs(f.thread.id, [MERGED]);
+    f.database.exec("DROP TRIGGER pr_links_ignore_unresolved_insert");
+    f.database.query(`INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at)
+      VALUES (?, 43, 'unresolved', 'imported', 'now')`).run(f.thread.id);
+    expect(f.current().pull_requests.map(({ number }) => number)).toEqual([42]);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBeNull();
+    await f.funnel.unlink(f.thread.id, 43);
+    await f.service.evaluate(f.thread.id);
+    expect(f.current().user_completed_at).toBe(AT);
+  });
+
   it.each(["child", "delegated"] as const)("sweeps settled %s threads on upgrade", async (kind) => {
     const f = await fixture({ read: async () => "closed" });
     const lineage = kind === "child" ? { parentThreadId: f.thread.id }

@@ -578,6 +578,11 @@ export class ThreadStore {
     return this.db.query("SELECT 1 FROM pull_request_watches WHERE thread_id = ? AND (pending_notices <> '[]' OR notice_claim IS NOT NULL) LIMIT 1").get(id) !== null;
   }
 
+  /** Whether a link kept for launch repair still blocks automatic completion. */
+  hasUnrepairedPullRequestLinks(id: string): boolean {
+    return this.db.query("SELECT 1 FROM thread_pull_requests WHERE thread_id = ? AND repository IS NULL LIMIT 1").get(id) !== null;
+  }
+
   /** List every non-deleted independent thread across workspaces without a cap. */
   listAll(): Thread[] {
     const rows = this.orm.select(threadSelection).from(threads)
