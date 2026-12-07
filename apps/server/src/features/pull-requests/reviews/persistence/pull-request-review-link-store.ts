@@ -12,7 +12,7 @@ import * as NodeCrypto from "node:crypto";
 import { ThreadStore } from "../../../thread-control/persistence/thread-store.js";
 import { reviewLinkProjection } from "../review-link-projection.js";
 import type { CreateReviewTaskInput, ReviewTaskCommit } from "./review-write-operations.js";
-import { observeThreadPullRequests } from "../../links/pull-request-link-funnel.js";
+import { linkThreadPullRequest } from "../../links/pull-request-link-funnel.js";
 import { normalizeThreadPullRequestState } from "../../github/github-pull-request-normalizers.js";
 
 /** Stable provider identity for one pull request. */
@@ -168,10 +168,12 @@ export class PullRequestReviewLinkStore {
       reasoning_level: input.defaults.reasoning, interaction_mode: input.defaults.interactionMode,
       permission_mode: input.defaults.permission, thinking: input.defaults.thinking,
     })) throw new Error("Failed to persist the Review task settings.");
-    observeThreadPullRequests(this.db, threadId, [{
+    linkThreadPullRequest(this.db, threadId, {
       number: input.identity.number, state: normalizeThreadPullRequestState(input.checkout.pullRequestState),
       title: input.pullRequestTitle, url: input.checkout.pullRequestUrl,
-    }]);
+      headRepository: `${input.checkout.headRepositoryOwner}/${input.checkout.headRepositoryName}`.toLowerCase(),
+      headBranch: input.checkout.headRef, baseBranch: input.baseBranch,
+    }, "review");
   }
 
   /** Find the canonical local link for a provider pull request identity. */

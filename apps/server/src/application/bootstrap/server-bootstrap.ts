@@ -686,8 +686,10 @@ ipcServer.onConnection((port) => {
 const ciWatcherService = new CiWatcherService(githubService, (channel, data) => {
   broadcast(channel, data);
   portPush.send(channel, data);
-}, async ({ threadId, prNumber, state, title, url }) => {
-  await pullRequestLinkFunnel.observe(threadId, [{ number: prNumber, state, title, url }]);
+}, async ({ threadId, prNumber, state, title, url, linkVersion }) => {
+  await pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion ?? null);
+}, async (threadId) => {
+  await pullRequestLinkFunnel.refresh(threadId, null, null);
 });
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
@@ -699,7 +701,7 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
     ciWatcherService.unwatch(threadId);
     return;
   }
-  ciWatcherService.setWatchSet(threadId, numbers, thread.branch, workspace.path);
+  ciWatcherService.setWatchSet(threadId, numbers, thread.branch, workspace.path, thread.pull_requests);
   const primary = rankPullRequests(thread.pull_requests)[0];
   const checks = primary ? ciWatcherService.getEntry(threadId, primary.number)?.cache : null;
   if (primary && checks) {

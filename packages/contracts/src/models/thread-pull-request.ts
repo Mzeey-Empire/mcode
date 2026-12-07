@@ -1,5 +1,20 @@
 import { z } from "zod";
 import { lazySchema } from "../utils/lazySchema.js";
+/** Why a PR watch stopped, retained with its final wake. */
+export const PullRequestWatchEndReasonSchema = z.enum([
+  "merged", "closed", "unwatched", "thread-closed", "until-reached", "no-checks",
+  "checks-stalled", "comment-only-limit", "read-failures",
+]);
+/** Terminal or cancellation reason for one PR watch instance. */
+export type PullRequestWatchEndReason = z.infer<typeof PullRequestWatchEndReasonSchema>;
+
+/**
+ * Origin of an explicit thread link. Null sources remain legacy links. `imported` marks a link a later release
+ * converts from an older build's record; this build must already read it, because builds share the database.
+ */
+export const ThreadPullRequestSourceSchema = z.enum(["created", "review", "agent", "manual", "shell", "imported"]);
+/** Origin recorded on an explicit link. */
+export type ThreadPullRequestSource = z.infer<typeof ThreadPullRequestSourceSchema>;
 
 /** Normalized lifecycle of a linked PR, including unverified legacy links. */
 export const ThreadPullRequestStateSchema = z.enum(["open", "draft", "merged", "closed", "unresolved"]);
@@ -11,9 +26,24 @@ const threadPullRequestSchema = lazySchema(() => z.object({
   state: ThreadPullRequestStateSchema,
   title: z.string().max(512).nullable(),
   url: z.string().url().nullable(),
+  repository: z.string().nullable().optional(),
+  source: ThreadPullRequestSourceSchema.nullable().optional(),
+  linkedAt: z.string().nullable().optional(),
+  headRepository: z.string().nullable().optional(),
+  headBranch: z.string().nullable().optional(),
+  baseBranch: z.string().nullable().optional(),
+  linkVersion: z.string().nullable().optional(),
+  watch: z.object({
+    until: z.enum(["checks", "merged"]),
+    startedAt: z.string(),
+    endedReason: PullRequestWatchEndReasonSchema.nullable(),
+    terminalNoticePending: z.boolean(),
+  }).nullable().optional(),
 }).strict());
 /** Persisted or legacy pull-request link exposed to clients. */
 export type ThreadPullRequest = z.infer<ReturnType<typeof threadPullRequestSchema>>;
+/** Current watch and pending terminal-delivery state shown on a link. */
+export type ThreadPullRequestWatch = NonNullable<ThreadPullRequest["watch"]>;
 
 /** Validate a linked pull request for transport. */
 export const ThreadPullRequestSchema: () => z.ZodType<ThreadPullRequest> = threadPullRequestSchema;

@@ -119,7 +119,7 @@ it.each([true, null])("passes Thinking %s to the settings service", async (think
 describe("global thread PR sync", () => {
   it("publishes a found merge to every client without an active workspace", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [createMockThreadPullRequest()]);
+    await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" })]);
     f.github.getPullRequestWatchSnapshots.mockResolvedValue([{
       threadId: f.thread.id, prNumber: 42, state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42", checks,
     }]);
@@ -130,10 +130,10 @@ describe("global thread PR sync", () => {
       const expected = { channel: "thread.pullRequests", data: {
         threadId: f.thread.id, pullRequests: [createMockThreadPullRequest({ state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42" })],
       } };
-      expect(await Promise.all(pushes)).toEqual([expected, expected]);
+      expect(await Promise.all(pushes)).toMatchObject([expected, expected]);
       expect(f.threads.findById(f.thread.id)?.pull_requests[0]?.state).toBe("merged");
       expect(f.github.getPullRequestWatchSnapshots).toHaveBeenCalledWith([
-        { threadId: f.thread.id, prNumber: 42, repoPath: "/unopened" },
+        { threadId: f.thread.id, prNumber: 42, repoPath: "/unopened", repository: "o/r" },
       ]);
     } finally {
       await sockets.close();
@@ -148,7 +148,7 @@ describe("global thread PR sync", () => {
       await f.threads.create(f.workspace.id, "Detached", "worktree", "HEAD", false, "codex", {}, "branchless");
       f.github.listBranchPrs.mockResolvedValue([{ number: 17, state: "open", title: "New feature", url: "https://github.com/o/r/pull/17" }]);
       expect(await syncThreadPullRequests(f.deps)).toEqual({ checked: 1 });
-      expect(f.threads.findById(f.thread.id)?.pull_requests).toEqual([
+      expect(f.threads.findById(f.thread.id)?.pull_requests).toMatchObject([
         createMockThreadPullRequest({ number: 17, title: "New feature", url: "https://github.com/o/r/pull/17" }),
       ]);
       expect(f.github.listBranchPrs).toHaveBeenCalledExactlyOnceWith("feature", "/unopened");
@@ -158,7 +158,7 @@ describe("global thread PR sync", () => {
   it("ignores a snapshot for a checkout changed while GitHub was responding", async () => {
     const f = await fixture();
     try {
-      await f.funnel.observe(f.thread.id, [createMockThreadPullRequest()]);
+      await f.funnel.followBranch(f.thread.id, [createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" })]);
       f.github.getPullRequestWatchSnapshots.mockImplementation(async () => {
         await f.threads.updateCheckoutFromHead(f.thread.id, "other", "named", null, null);
         return [{ threadId: f.thread.id, prNumber: 42, state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42", checks }];

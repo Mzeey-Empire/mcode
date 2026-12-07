@@ -221,6 +221,30 @@ describe("successful database migration recovery", () => {
     ]);
   });
 
+  it("expands link identity while preserving older builds' delete-and-insert writes", () => {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    const previous = NodePath.join(directory, "drizzle-through-0112");
+    copyMigrationsThrough(current, previous, "0112_eminent_millenium_guard");
+    const db = new Database(databasePath, { strict: true });
+    try {
+      migrate(drizzle(db), { migrationsFolder: migrationsFolderForDrizzle(previous) });
+      db.query("INSERT INTO workspaces (id, name, path) VALUES ('ws', 'Workspace', '/fixture')").run();
+      db.query("INSERT INTO threads (id, workspace_id, title, branch) VALUES ('thread', 'ws', 'Thread', 'main')").run();
+      db.query("INSERT INTO thread_pull_requests (thread_id, number, state, url, observed_at) VALUES ('thread', 42, 'open', 'https://github.com/Owner/Repo/pull/42', 'now')").run();
+      migrate(drizzle(db), { migrationsFolder: migrationsFolderForDrizzle(current) });
+      expect(db.query("SELECT repository, link_generation, source FROM thread_pull_requests").all())
+        .toEqual([{ repository: "owner/repo", link_generation: 1, source: null }]);
+      expect(db.query("SELECT * FROM pull_request_link_cutover").all()).toEqual([]);
+      expect(db.query("SELECT * FROM pull_request_watches").all()).toEqual([]);
+      db.query("DELETE FROM thread_pull_requests WHERE thread_id = 'thread'").run();
+      db.query("INSERT INTO thread_pull_requests (thread_id, number, state, observed_at) VALUES ('thread', 43, 'unresolved', 'later')").run();
+      expect(db.query("SELECT number, repository, link_generation FROM thread_pull_requests").all())
+        .toEqual([{ number: 43, repository: null, link_generation: null }]);
+    } finally {
+      db.close(true);
+    }
+  });
+
   it("adds nullable thread activity without a backfill", () => {
     const current = NodePath.join(process.cwd(), "drizzle");
     const previous = NodePath.join(directory, "drizzle-through-0099");
