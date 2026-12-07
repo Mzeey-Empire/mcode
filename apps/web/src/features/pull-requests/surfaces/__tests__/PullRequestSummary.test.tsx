@@ -214,7 +214,7 @@ function manyChecks(count: number): PullRequestCheck[] {
     providerNodeId: `check-${index.toString().padStart(4, "0")}`,
     kind: "check_run",
     name: `Check ${index}`,
-    state: index % 2 === 0 ? "passing" : "pending",
+    state: index % 2 === 0 ? "failing" : "pending",
     isRequired: index % 3 === 0,
     detailsUrl: null,
     startedAt: null,
@@ -433,10 +433,12 @@ describe("PullRequestSummary", () => {
       />,
     );
 
+    expect(screen.getByText("Review policy")).toBeVisible();
+    expect(document.querySelector('[data-check-state="pending"]')).not.toBeNull();
+    expect(screen.queryByText("Web verification")).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "1 passed" }));
     expect(screen.getByText("Web verification")).toBeVisible();
     expect(document.querySelector('[data-check-state="passing"]')).not.toBeNull();
-    expect(document.querySelector('[data-check-state="pending"]')).not.toBeNull();
-    expect(screen.getByText("Required")).toBeVisible();
     expect(
       screen.getByText(
         "Record limit reached. Additional check records are not shown.",
@@ -590,6 +592,36 @@ describe("PullRequestSummary", () => {
     await waitFor(() => expect(onChecksFirstOpen).toHaveBeenCalledTimes(2));
   });
 
+  it("sums up the folded Checks heading from the pull request's counts and drops the sum once it opens", async () => {
+    const user = userEvent.setup();
+    const failing = {
+      ...detail(),
+      checkCount: 13,
+      checks: createMockPullRequestChecks("failing", { failing: 1, passing: 12 }),
+    };
+    render(<PullRequestSummary detail={failing} checks={[]} comments={[]} defaultChecksOpen={false} />);
+
+    expect(screen.getByText("1 failing")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /^Checks, / }));
+
+    expect(screen.queryByText("1 failing")).not.toBeInTheDocument();
+  });
+
+  it("says None on the folded Checks heading when nothing ran", () => {
+    render(
+      <PullRequestSummary
+        detail={{ ...detail(), checkCount: 0, checks: createMockPullRequestChecks("passing", { passing: 0 }) }}
+        checks={[]}
+        comments={[]}
+        defaultChecksOpen={false}
+      />,
+    );
+
+    const checksHeading = screen.getByRole("button", { name: /^Checks, / }).parentElement as HTMLElement;
+    expect(within(checksHeading).getByText("None")).toBeVisible();
+  });
+
   it("distinguishes initial loading from a successful empty resource", async () => {
     const currentDetail = detail();
     const view = render(
@@ -614,14 +646,15 @@ describe("PullRequestSummary", () => {
         commentsLoaded
       />,
     );
-    expect(screen.getByText("No checks reported.")).toBeVisible();
+    expect(screen.getByText("No checks ran on this pull request")).toBeVisible();
     expect(screen.getByText("No comments yet.")).toBeVisible();
   });
 
   it("does not rerender stable check and comment rows for an unrelated detail refresh", async () => {
     let checkNameReads = 0;
     let commentBodyReads = 0;
-    const stableChecks = checks().slice(0, 1);
+    // A failing check is listed; a passing one would sit folded and never render.
+    const stableChecks = [{ ...checks()[0]!, state: "failing" as const }];
     const stableComments = comments().slice(0, 1);
     Object.defineProperty(stableChecks[0]!, "name", {
       configurable: true,
@@ -648,6 +681,7 @@ describe("PullRequestSummary", () => {
       />,
     );
     await screen.findByText("Stable remote comment");
+    expect(checkNameReads).toBeGreaterThan(0);
     const checkReadsBefore = checkNameReads;
     const commentReadsBefore = commentBodyReads;
 

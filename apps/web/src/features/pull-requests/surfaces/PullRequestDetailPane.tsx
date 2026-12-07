@@ -158,6 +158,9 @@ interface PullRequestSummaryPanelProps {
   onSendToAgent?: SendCommentToAgent;
   /** Jumps from a review thread to its line in the Code tab. */
   onShowInCode?: PullRequestShowInCode;
+  /** The thread whose Links settings place a check's run; null on the Pull requests screen. */
+  threadId: string | null;
+  isNarrow: boolean;
 }
 
 const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
@@ -173,6 +176,8 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   onShowInCode,
   checksJump,
   commentsJump,
+  threadId,
+  isNarrow,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
     useShallow(selectPullRequestSummaryResources(identityKey)),
@@ -226,6 +231,8 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
         defaultCommentsOpen={detail.state !== "merged"}
         checksJump={checksJump}
         commentsJump={commentsJump}
+        threadId={threadId}
+        isNarrow={isNarrow}
         checks={resources.checks}
         comments={resources.comments}
         checksHasMore={resources.checksNextCursor !== null}
@@ -479,6 +486,8 @@ interface PullRequestDetailTabPanelProps {
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
   onSendToAgent?: SendCommentToAgent;
   isNarrow: boolean;
+  /** The thread the panel tab belongs to; null on the Pull requests screen. */
+  threadId: string | null;
   checksJump: PullRequestChecksJump;
   placement: PullRequestDetailPlacement;
   /** Raised when a comment posts; Summary and Timeline each show the new comment their own way. */
@@ -498,6 +507,7 @@ function PullRequestDetailTabPanel({
   onPromptFix,
   onSendToAgent,
   isNarrow,
+  threadId,
   checksJump,
   placement,
   postedComment,
@@ -518,6 +528,8 @@ function PullRequestDetailTabPanel({
         onShowInCode={onShowInCode}
         checksJump={checksJump}
         commentsJump={postedComment}
+        threadId={threadId}
+        isNarrow={isNarrow}
       />
     );
   }
@@ -767,6 +779,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           onPromptFix={props.onPromptFix}
           onSendToAgent={props.onSendToAgent}
           isNarrow={isNarrow}
+          threadId={props.threadId}
           checksJump={props.checksJump}
           placement={props.placement}
           postedComment={props.postedComment}
