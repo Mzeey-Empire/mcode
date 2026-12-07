@@ -2,6 +2,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+import { app } from "electron";
 
 const fixture = await vi.hoisted(async () => {
   const fs = await import("node:fs");
@@ -63,6 +65,35 @@ describe("server startup error capture", () => {
 });
 
 describe("server child environment", () => {
+  it("does not spawn a server when the before-install forceReplace hook has no server to stop", async () => {
+    const { ServerManager } = await import("../manager.js");
+    const manager = new ServerManager(process.platform);
+    await manager.forceReplace();
+    expect(NodeChildProcess.spawn).not.toHaveBeenCalled();
+    expect(NodeChildProcess.execFileSync).not.toHaveBeenCalled();
+    expect(manager.port).toBe(0);
+  });
+
+  it.each([false, true])("forwards migration delay only when unpackaged (packaged=%s)", async (packaged) => {
+    vi.stubEnv("MCODE_DEV_MIGRATION_DELAY_MS", "250");
+    vi.stubEnv("MCODE_DEV_DISK_SPACE_FILE", "space.txt");
+    vi.stubEnv("MCODE_DEV_UPDATE_FEED_URL", "http://localhost:9876");
+    const previousResources = process.resourcesPath;
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: fixture.directory });
+    const bin = NodePath.join(fixture.directory, "bin");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    for (const name of ["mcode-bun.exe", "mcode-bun", "mcode-server.exe", "mcode-server"]) NodeFS.writeFileSync(NodePath.join(bin, name), "fixture");
+    app.isPackaged = packaged;
+    try {
+      const environment = await startServer();
+      expect(environment.MCODE_DEV_MIGRATION_DELAY_MS).toBe(packaged ? undefined : "250");
+      expect(environment.MCODE_DEV_DISK_SPACE_FILE).toBe(packaged ? undefined : "space.txt");
+      expect(environment).not.toHaveProperty("MCODE_DEV_UPDATE_FEED_URL");
+    } finally {
+      app.isPackaged = false;
+      Object.defineProperty(process, "resourcesPath", { configurable: true, value: previousResources });
+    }
+  });
   it("hands the server the desktop data directory and runs no git lookups", async () => {
     const environment = await startServer();
 

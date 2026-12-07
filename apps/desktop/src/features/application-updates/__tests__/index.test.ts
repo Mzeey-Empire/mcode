@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  cleanupApplicationUpdates,
-  createApplicationUpdates,
-  initializeApplicationUpdates,
-} from "../index";
+import { createApplicationUpdates } from "../index";
 
 const { notificationMock } = vi.hoisted(() => ({
   notificationMock: { on: vi.fn(), show: vi.fn() },
@@ -29,6 +25,7 @@ function createDependencies() {
     autoDownload: true,
     autoInstallOnAppQuit: true,
     forceDevUpdateConfig: false,
+    setFeedURL: vi.fn(),
     checkForUpdates: vi.fn().mockResolvedValue(undefined),
     downloadUpdate: vi.fn().mockResolvedValue(undefined),
     quitAndInstall: vi.fn(),
@@ -111,7 +108,22 @@ function createDependencies() {
 
 describe("Application Updates feature seam", () => {
   afterEach(() => {
-    cleanupApplicationUpdates();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([false, true])("uses a dev feed only outside packaged builds (packaged=%s)", (packaged) => {
+    vi.stubEnv("MCODE_DEV_UPDATE_FEED_URL", "http://localhost:9876");
+    const current = createDependencies();
+    current.application.isPackaged = packaged;
+    const feature = createApplicationUpdates(current.dependencies);
+    feature.initialize();
+    feature.initialize();
+    expect(current.updater.setFeedURL.mock.calls).toEqual(packaged ? [] : [[{ provider: "generic", url: "http://localhost:9876" }]]);
+    expect(current.ipc.handle.mock.calls.map(([channel]) => channel)).toEqual([
+      "app:get-version", "app:get-update-status", "app:check-for-updates", "app:install-update",
+      "app:install-when-idle", "app:cancel-install-when-idle", "app:download-update", "app:apply-release-line",
+    ]);
+    feature.cleanup();
   });
 
   it("composes initialization, controls, status, release-line switching, and cleanup", async () => {
@@ -168,21 +180,6 @@ describe("Application Updates feature seam", () => {
     expect(feature.getUpdateStatus()).toEqual({
       state: "checking",
     });
-  });
-
-  it("cleans the previous instance before process-level reinitialization", () => {
-    const first = createDependencies();
-    initializeApplicationUpdates(first.dependencies);
-    const second = createDependencies();
-
-    initializeApplicationUpdates(second.dependencies);
-
-    expect(first.updater.removeAllListeners).toHaveBeenCalledOnce();
-    expect(first.application.removeListener).toHaveBeenCalledOnce();
-    expect(first.ipc.removeHandler).toHaveBeenCalledTimes(8);
-    expect(second.updater.on).toHaveBeenCalledTimes(6);
-    expect(second.application.on).toHaveBeenCalledOnce();
-    expect(second.ipc.handle).toHaveBeenCalledTimes(8);
   });
 
   it("reinitializes the same public feature with fresh checks and status", async () => {

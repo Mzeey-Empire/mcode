@@ -2,22 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReviewFileChange } from "@mcode/contracts/models/review-comparison";
 import { useDiffStore, type DiffSource } from "@/stores/diffStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
-import { WorkerPoolContextProvider } from "@pierre/diffs/react";
 import { orderReviewFiles } from "@/lib/review-file-order";
+import { PierreWorkerPool } from "./PierreWorkerPool";
 import { ReviewDiffView } from "./ReviewDiffView";
-
-const PIERRE_WORKER_POOL_SIZE = 3;
 
 /** Snapshot paths arrive with platform separators; comparison paths may not. */
 const normalizeJumpPath = (path: string) => path.replace(/\\/g, "/");
-
-const pierrePoolOptions = {
-  poolSize: PIERRE_WORKER_POOL_SIZE,
-  workerFactory: () =>
-    new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), {
-      type: "module",
-    }),
-};
 
 /** Props for FileList. */
 interface FileListProps {
@@ -135,9 +125,7 @@ export function FileList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* jsdom and non-DOM environments have no Worker; pierre falls back to
-          main-thread highlighting when no pool provider is present. */}
-      {typeof Worker === "undefined" ? (
+      <PierreWorkerPool>
         <ReviewDiffView
           files={orderedFiles}
           source={source}
@@ -152,27 +140,7 @@ export function FileList({
           renderMode={renderMode}
           lineWrap={lineWrap}
         />
-      ) : (
-      <WorkerPoolContextProvider
-        poolOptions={pierrePoolOptions}
-        highlighterOptions={{}}
-      >
-        <ReviewDiffView
-          files={orderedFiles}
-          source={source}
-          id={id}
-          threadId={threadId}
-          cacheVersion={cacheVersion}
-          ignoreWhitespace={ignoreWhitespace}
-          defaultFilesExpanded={defaultFilesExpanded}
-          jumpTarget={jumpTarget}
-          onJumpSettled={clearJumpTarget}
-          highlightPath={highlightPath}
-          renderMode={renderMode}
-          lineWrap={lineWrap}
-        />
-      </WorkerPoolContextProvider>
-      )}
+      </PierreWorkerPool>
     </div>
   );
 }

@@ -13,7 +13,7 @@ import {
   subscribeToAttachmentTransportUrl,
 } from "@/lib/attachment-url";
 import { FileAttachmentTile } from "@/components/chat/FileAttachmentTile";
-import { ImageAttachmentLightbox } from "@/components/chat/ImageAttachmentLightbox";
+import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/chat/ImageAttachmentLightbox";
 import { SentBrowserNotesTile } from "@/features/preview/notes/SentBrowserNotesTile";
 import { readSentNotes } from "@/features/preview/notes/sentBrowserNotes";
 import { useThreadRecord } from "../state";
@@ -37,6 +37,7 @@ import { HtmlVisualFrame } from "../html-visual/HtmlVisualFrame";
 import { ProviderSwitchMarker } from "../provider-switch/ProviderSwitchMarker";
 import { ThreadMoveMarker } from "../thread-move/ThreadMoveMarker";
 import { DelegatedTaskWakeUp } from "./DelegatedTaskWakeUp";
+import { PullRequestWakeNotes } from "./PullRequestWakeNotes";
 
 /** Text may still arrive while the turn runs, even after its own text stream ended at a boundary. */
 function isTextStillArriving(textIsStreaming: boolean | undefined, agentDisplayState: AgentDisplayState | undefined): boolean {
@@ -460,6 +461,7 @@ function useMessageAttachments(message: Message) {
     () => {
       void attachmentTransportUrl;
       return imageAttachments.map((image) => ({
+        kind: "image" as const,
         src: buildStoredAttachmentImageSrc(message.thread_id, image.id, image.mimeType),
         title: image.name,
       }));
@@ -530,7 +532,7 @@ function MessageImageLightbox({
   onClose,
 }: {
   imagePreviewIndex: number | null;
-  imageSlides: { src: string; title: string }[];
+  imageSlides: ImageLightboxSlide[];
   onClose: () => void;
 }) {
   return (
@@ -582,7 +584,7 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
       data-selected-text-eligible="true"
     >
       {hasMentions ? (
-        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} /></p>
+        <p className="mb-2 whitespace-pre-wrap leading-relaxed"><MentionedText text={displayText} mentions={message.mentions!} pullRequestTokens /></p>
       ) : (
         <Suspense fallback={<p className="whitespace-pre-wrap leading-relaxed">{displayText}</p>}>
           <LazyMarkdownContent content={displayText} isStreaming={false} variant="user" />
@@ -932,6 +934,10 @@ function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
   if (message.systemNotice?.kind === "provider-turn") return <TimelineNote text={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
+    if (message.pullRequestWake) {
+      const tasks = message.systemNotice.delegatedTasks;
+      return <>{tasks && <DelegatedTaskWakeUp tasks={tasks} />}<PullRequestWakeNotes entries={message.pullRequestWake} /></>;
+    }
     return <DelegatedTaskWakeUp tasks={message.systemNotice.delegatedTasks ?? []} prompt={message.content} />;
   }
   return null;

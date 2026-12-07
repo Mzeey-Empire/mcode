@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import type { PullRequestWatchSnapshot, PullRequestWatchTarget } from "../../../../pull-requests/github/github-service.js";
 import { PullRequestLinkFunnel } from "../../../../pull-requests/links/pull-request-link-funnel.js";
 import { CiWatcherService } from "../../../../pull-requests/status/ci-watcher.js";
@@ -15,6 +15,7 @@ import { FakeGitExecutor } from "../../../git/execution/index.js";
 import { WorkspaceService } from "../../workspace-service.js";
 import { addClient, broadcast, _resetForTest } from "../../../../../application/transport/push.js";
 import { createNoProjectWorkspace, syncThreadPullRequests, updateThreadSettings } from "../workspace-thread-rpc.js";
+import { TurnPullRequestCompletionEffect } from "../../../../pull-requests/lifecycle/turn-pull-request-completion-effect.js";
 
 const pushSchema = z.object({ channel: z.string(), data: z.unknown() });
 const checks = { aggregate: "passing", runs: [], fetchedAt: 1 } satisfies PullRequestWatchSnapshot["checks"];
@@ -30,8 +31,6 @@ async function fixture() {
     listBranchPrs: vi.fn().mockResolvedValue([]),
     getPullRequestWatchSnapshots: vi.fn<(targets: PullRequestWatchTarget[]) => Promise<PullRequestWatchSnapshot[]>>()
       .mockResolvedValue([]),
-    getCheckRuns: vi.fn().mockResolvedValue(checks),
-    cancelCheckRuns: vi.fn().mockResolvedValue(undefined),
     cancelAllInFlight: vi.fn().mockResolvedValue(undefined),
   };
   const watcher = new CiWatcherService(github, broadcast);
@@ -117,9 +116,27 @@ it.each([true, null])("passes Thinking %s to the settings service", async (think
 });
 
 describe("global thread PR sync", () => {
+  it("refreshes only linked PRs after a turn, including on the main branch", async () => {
+    const f = await fixture();
+    try {
+      await f.funnel.link(f.thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "created");
+      await f.threads.updateCheckoutFromHead(f.thread.id, "main", "named", null, null);
+      f.github.listBranchPrs.mockResolvedValue([{ number: 99, state: "open", title: "Unlinked", url: "https://github.com/o/r/pull/99" }]);
+      f.github.getPullRequestWatchSnapshots.mockResolvedValue([{
+        threadId: f.thread.id, prNumber: 42, state: "merged", title: "Merged", url: "https://github.com/o/r/pull/42", checks,
+      }]);
+      new TurnPullRequestCompletionEffect(f.threads, f.workspaces, f.github, f.funnel).schedule(f.thread.id);
+      await vi.waitFor(() => expect(f.threads.findById(f.thread.id)?.pull_requests)
+        .toMatchObject([{ number: 42, state: "merged", source: "created" }]));
+      expect(f.github.listBranchPrs).not.toHaveBeenCalled();
+      expect(f.github.getPullRequestWatchSnapshots).toHaveBeenCalledWith([
+        { threadId: f.thread.id, prNumber: 42, repoPath: "/unopened", repository: "o/r" },
+      ]);
+    } finally { await f.watcher.dispose(); }
+  });
   it("publishes a found merge to every client without an active workspace", async () => {
     const f = await fixture();
-    await f.funnel.observe(f.thread.id, [createMockThreadPullRequest()]);
+    await f.funnel.link(f.thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "manual");
     f.github.getPullRequestWatchSnapshots.mockResolvedValue([{
       threadId: f.thread.id, prNumber: 42, state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42", checks,
     }]);
@@ -128,12 +145,12 @@ describe("global thread PR sync", () => {
       const pushes = sockets.clients.map(nextPush);
       expect(await syncThreadPullRequests(f.deps)).toEqual({ checked: 1 });
       const expected = { channel: "thread.pullRequests", data: {
-        threadId: f.thread.id, pullRequests: [createMockThreadPullRequest({ state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42" })],
+        threadId: f.thread.id, pullRequests: [createMockThreadPullRequest({ state: "merged", title: "Merged feature", source: "manual" })],
       } };
-      expect(await Promise.all(pushes)).toEqual([expected, expected]);
+      expect(await Promise.all(pushes)).toMatchObject([expected, expected]);
       expect(f.threads.findById(f.thread.id)?.pull_requests[0]?.state).toBe("merged");
       expect(f.github.getPullRequestWatchSnapshots).toHaveBeenCalledWith([
-        { threadId: f.thread.id, prNumber: 42, repoPath: "/unopened" },
+        { threadId: f.thread.id, prNumber: 42, repoPath: "/unopened", repository: "o/r" },
       ]);
     } finally {
       await sockets.close();
@@ -141,31 +158,29 @@ describe("global thread PR sync", () => {
     }
   });
 
-  it("discovers PRs only on named worktree checkouts across projects", async () => {
+  it("never discovers an unlinked PR on the thread branch", async () => {
     const f = await fixture();
     try {
       await f.threads.create(f.workspace.id, "Direct", "direct", "main");
       await f.threads.create(f.workspace.id, "Detached", "worktree", "HEAD", false, "codex", {}, "branchless");
       f.github.listBranchPrs.mockResolvedValue([{ number: 17, state: "open", title: "New feature", url: "https://github.com/o/r/pull/17" }]);
       expect(await syncThreadPullRequests(f.deps)).toEqual({ checked: 1 });
-      expect(f.threads.findById(f.thread.id)?.pull_requests).toEqual([
-        createMockThreadPullRequest({ number: 17, title: "New feature", url: "https://github.com/o/r/pull/17" }),
-      ]);
-      expect(f.github.listBranchPrs).toHaveBeenCalledExactlyOnceWith("feature", "/unopened");
+      expect(f.threads.findById(f.thread.id)?.pull_requests).toEqual([]);
+      expect(f.github.listBranchPrs).not.toHaveBeenCalled();
     } finally { await f.watcher.dispose(); }
   });
 
   it("ignores a snapshot for a checkout changed while GitHub was responding", async () => {
     const f = await fixture();
     try {
-      await f.funnel.observe(f.thread.id, [createMockThreadPullRequest()]);
+      await f.funnel.link(f.thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "manual");
       f.github.getPullRequestWatchSnapshots.mockImplementation(async () => {
         await f.threads.updateCheckoutFromHead(f.thread.id, "other", "named", null, null);
         return [{ threadId: f.thread.id, prNumber: 42, state: "merged", title: "Merged feature", url: "https://github.com/o/r/pull/42", checks }];
       });
       await syncThreadPullRequests(f.deps);
       expect(f.threads.findById(f.thread.id)?.branch).toBe("other");
-      expect(f.threads.findById(f.thread.id)?.pull_requests).toEqual([]);
+      expect(f.threads.findById(f.thread.id)?.pull_requests).toMatchObject([{ number: 42, state: "open" }]);
     } finally { await f.watcher.dispose(); }
   });
 });

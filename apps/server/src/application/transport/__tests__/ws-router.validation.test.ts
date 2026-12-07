@@ -1688,7 +1688,7 @@ describe("routeMessage github.createPr", () => {
       },
       gitRepository: { getCurrentBranchAt, push },
       gitWorktrees: { resolveWorkingDir },
-      pullRequestLinkFunnel: { observe: vi.fn().mockResolvedValue(undefined) },
+      pullRequestLinkFunnel: { link: vi.fn().mockResolvedValue(undefined) },
       githubService: {
         createPr,
       },
@@ -1767,121 +1767,119 @@ describe("routeMessage github.createPr", () => {
       baseBranch: "main",
       isDraft: false,
     });
-    expect(deps.pullRequestLinkFunnel.observe).toHaveBeenCalledWith("thread-1", [{
+    expect(deps.pullRequestLinkFunnel.link).toHaveBeenCalledWith("thread-1", {
       number: 42, state: "open", title: "Add branchless worktrees", url: "https://github.com/Mzeey-Empire/mcode/pull/42",
-    }]);
+      headBranch: "feat/from-thread", baseBranch: "main",
+    }, "created");
   });
 });
 
 describe("routeMessage github.checkStatus", () => {
-  it("does not bootstrap check polling for branchless worktree threads", async () => {
-    const getCheckRuns = vi.fn();
-    const watch = vi.fn();
+  const passing = { aggregate: "passing", runs: [], fetchedAt: 1 } as const;
+  const failing = { aggregate: "failing", runs: [], fetchedAt: 2 } as const;
+
+  function link(number: number, overrides: Parameters<typeof createMockThreadPullRequest>[0] = {}) {
+    return createMockThreadPullRequest({ number, state: "open", repository: "acme/app", linkVersion: `g${number}`, ...overrides });
+  }
+
+  function makeDeps(links: ReturnType<typeof link>[], cached: Record<number, typeof passing | typeof failing> = {}) {
+    const getPullRequestWatchSnapshots = vi.fn().mockImplementation(async (targets: Array<{ threadId: string; prNumber: number }>) =>
+      targets.map((target) => ({ ...target, state: "open", title: "T", url: `https://github.com/acme/app/pull/${target.prNumber}`, checks: failing })));
+    const funnelRefresh = vi.fn().mockResolvedValue(true);
+    const watcherRefresh = vi.fn();
+    const getFreshCache = vi.fn().mockImplementation((_thread: string, number: number) => cached[number] ?? null);
     const deps = {
-      threadRepo: {
-        findById: vi.fn().mockReturnValue({
-          id: "branchless-thread",
-          workspace_id: "ws-1",
-          branch: "main",
-          mode: "worktree",
-          checkout_state: "branchless",
-          pull_requests: [createMockThreadPullRequest({ number: 42, state: "open" })],
-        }),
-      },
-      workspaceRepo: {
-        findById: vi.fn().mockReturnValue({
-          id: "ws-1",
-          path: "C:/repo",
-        }),
-      },
-      ciWatcherService: {
-        getFreshCache: vi.fn().mockReturnValue(null),
-        getEntry: vi.fn().mockReturnValue(null),
-        watch,
-        refresh: vi.fn(),
-      },
-      githubService: {
-        getCheckRuns,
-      },
+      threadRepo: { findById: vi.fn().mockReturnValue({ id: "t1", workspace_id: "ws-1", branch: "feat/anything", pull_requests: links }) },
+      workspaceRepo: { findById: vi.fn().mockReturnValue({ id: "ws-1", path: "C:/repo" }) },
+      ciWatcherService: { getFreshCache, refresh: watcherRefresh },
+      githubService: { getPullRequestWatchSnapshots },
+      pullRequestLinkFunnel: { refresh: funnelRefresh },
     } as unknown as RouterDeps;
+    return { deps, getPullRequestWatchSnapshots, funnelRefresh, watcherRefresh, getFreshCache };
+  }
 
-    const response = await routeMessage(
-      JSON.stringify({
-        id: "req-checks",
-        method: "github.checkStatus",
-        params: { threadId: "branchless-thread" },
-      }),
-      deps,
-    );
+  async function checkStatus(deps: RouterDeps, params: Record<string, unknown> = {}) {
+    const response = await routeMessage(JSON.stringify({ id: "req-checks", method: "github.checkStatus", params: { threadId: "t1", ...params } }), deps);
+    return response.result as { threadId: string; links: Array<{ prNumber: number; linkVersion: string | null; checks: unknown }> };
+  }
 
-    expect(response.result).toMatchObject({ aggregate: "no_checks", runs: [] });
-    expect(watch).not.toHaveBeenCalled();
-    expect(getCheckRuns).not.toHaveBeenCalled();
+  it("delivers every link's checks in one payload, each keyed by number with its generation", async () => {
+    const { deps } = makeDeps([link(41), link(42), link(43)], { 41: passing, 42: failing, 43: passing });
+
+    const result = await checkStatus(deps);
+
+    expect(result.threadId).toBe("t1");
+    expect(result.links).toEqual([
+      { prNumber: 41, linkVersion: "g41", checks: passing },
+      { prNumber: 42, linkVersion: "g42", checks: failing },
+      { prNumber: 43, linkVersion: "g43", checks: passing },
+    ]);
   });
 
-  it("bootstraps check polling only for named worktree threads", async () => {
-    const getCheckRuns = vi.fn().mockResolvedValue({
-      aggregate: "passing",
-      runs: [],
-      fetchedAt: 1,
-    });
-    const watch = vi.fn();
-    const deps = {
-      threadRepo: {
-        findById: vi.fn().mockReturnValue({
-          id: "named-thread",
-          workspace_id: "ws-1",
-          branch: "feat/named",
-          mode: "worktree",
-          checkout_state: "named",
-          pull_requests: [createMockThreadPullRequest({ number: 42, state: "open" })],
-        }),
-      },
-      workspaceRepo: {
-        findById: vi.fn().mockReturnValue({
-          id: "ws-1",
-          path: "C:/repo",
-        }),
-      },
-      ciWatcherService: {
-        getFreshCache: vi.fn().mockReturnValue(null),
-        getEntry: vi
-          .fn()
-          .mockReturnValueOnce(null)
-          .mockReturnValueOnce({
-            branch: "feat/named",
-            repoPath: "C:/repo",
-          }),
-        watch,
-        refresh: vi.fn(),
-      },
-      githubService: {
-        getCheckRuns,
-      },
-    } as unknown as RouterDeps;
+  it("still delivers every link when the watcher's cache is unchanged, reading nothing from GitHub", async () => {
+    const { deps, getPullRequestWatchSnapshots } = makeDeps([link(41), link(42)], { 41: passing, 42: failing });
 
-    const response = await routeMessage(
-      JSON.stringify({
-        id: "req-checks",
-        method: "github.checkStatus",
-        params: { threadId: "named-thread" },
-      }),
-      deps,
-    );
+    await checkStatus(deps);
+    const reconnect = await checkStatus(deps);
 
-    expect(response.result).toEqual({
-      aggregate: "passing",
-      runs: [],
-      fetchedAt: 1,
-    });
-    expect(watch).toHaveBeenCalledWith(
-      "named-thread",
-      42,
-      "feat/named",
-      "C:/repo",
-      { skipInitialFetch: true },
-    );
-    expect(getCheckRuns).toHaveBeenCalledWith("feat/named", "C:/repo");
+    expect(reconnect.links.map((entry) => entry.prNumber)).toEqual([41, 42]);
+    expect(getPullRequestWatchSnapshots).not.toHaveBeenCalled();
+  });
+
+  it("reads the links with no cache live in the link's stored repository and records the read on the watcher", async () => {
+    const { deps, getPullRequestWatchSnapshots, funnelRefresh, watcherRefresh } = makeDeps([link(41), link(42)], { 41: passing });
+
+    const result = await checkStatus(deps);
+
+    expect(getPullRequestWatchSnapshots).toHaveBeenCalledWith([
+      { threadId: "t1", prNumber: 42, repoPath: "C:/repo", repository: "acme/app" },
+    ]);
+    expect(funnelRefresh).toHaveBeenCalledWith("t1", expect.objectContaining({ number: 42 }), "g42");
+    expect(watcherRefresh).toHaveBeenCalledWith("t1", 42, "g42", failing);
+    expect(result.links).toEqual([
+      { prNumber: 41, linkVersion: "g41", checks: passing },
+      { prNumber: 42, linkVersion: "g42", checks: failing },
+    ]);
+  });
+
+  it("reads live for every link when forced", async () => {
+    const { deps, getPullRequestWatchSnapshots } = makeDeps([link(41), link(42)], { 41: passing, 42: passing });
+
+    await checkStatus(deps, { force: true });
+
+    expect(getPullRequestWatchSnapshots).toHaveBeenCalledWith([
+      expect.objectContaining({ prNumber: 41 }),
+      expect.objectContaining({ prNumber: 42 }),
+    ]);
+  });
+
+  it("drops a live read whose link generation was replaced while it was in flight", async () => {
+    const { deps, funnelRefresh, watcherRefresh } = makeDeps([link(41)]);
+    funnelRefresh.mockResolvedValue(false);
+
+    const result = await checkStatus(deps);
+
+    expect(result.links).toEqual([]);
+    expect(watcherRefresh).not.toHaveBeenCalled();
+  });
+
+  it("returns no checks for a merged or closed link", async () => {
+    const { deps, getPullRequestWatchSnapshots } = makeDeps([
+      link(42, { state: "merged" }),
+      link(43, { state: "closed" }),
+    ]);
+
+    const result = await checkStatus(deps);
+
+    expect(result.links).toEqual([]);
+    expect(getPullRequestWatchSnapshots).not.toHaveBeenCalled();
+  });
+
+  it("returns no checks for a thread that no longer exists", async () => {
+    const { deps } = makeDeps([link(41)]);
+    (deps.threadRepo.findById as ReturnType<typeof vi.fn>).mockReturnValue(null);
+
+    expect((await checkStatus(deps)).links).toEqual([]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MessageSchema, SystemNoticeMetadataSchema } from "@mcode/contracts/models/message";
+import { MessageSchema, SystemNoticeMetadataSchema, PullRequestWakeSchema } from "@mcode/contracts/models/message";
 import { MessageRoleSchema } from "@mcode/contracts/models/enums";
 import { MessageMentionsSchema } from "@mcode/contracts/models/mention";
 import { PreviewAnnotationBundleSchema } from "@mcode/contracts/models/browser-preview";
@@ -25,7 +25,7 @@ export const messageWriteOperations = {
     z.string(), MessageRoleSchema, z.string(), z.number().int(), attachments.optional(),
     z.string().optional(), z.string().optional(), z.string().nullable().optional(), z.boolean().optional(),
     MessageMentionsSchema().optional(), PreviewAnnotationBundleSchema().optional(), origin.optional(),
-    z.string().optional(), SelectedTextCommentsSchema().optional(), SystemNoticeMetadataSchema().optional(),
+    z.string().optional(), SelectedTextCommentsSchema().optional(), SystemNoticeMetadataSchema().optional(), PullRequestWakeSchema().optional(),
   ]), MessageSchema()),
   createSystemNotice: databaseWriteOperation("message.createSystemNotice", z.tuple([
     z.string(), z.string(), z.number().int(), SystemNoticeMetadataSchema().optional(),

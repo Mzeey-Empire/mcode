@@ -40,8 +40,10 @@ For a per-session process adapter, supply the `ProtocolAdapter` operations and
 construct a `SessionRuntime`. The runtime handles pooling, eviction,
 JobObject attachment, and process retirement. Do not hand-roll a session map or an
 eviction timer. If the SDK hides the subprocess PID, return an empty `pids`
-array from `spawn` and the runtime's JobObject/taskkill become best-effort
-no-ops for that Provider. Document that limitation.
+array from `spawn`. The runtime then cannot end that Provider's processes one
+session at a time, so document that limitation. They still end with the server,
+because on Windows the server joins its own JobObject before it starts any
+process.
 
 OpenCode uses
 [`OpenCodeServerPool`](../../../packages/providers/src/private/opencode/opencode-server-pool.ts)

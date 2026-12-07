@@ -1,148 +1,181 @@
-import type { PullRequestCheckState, PullRequestDetail, PullRequestMergeability, PullRequestReviewer, PullRequestSummary as PullRequestSummaryRecord } from "@mcode/contracts/pull-requests";
-import {
-  ChevronRight,
-  CircleUserRound,
-  GitBranch,
-  MessageCircle,
-  Users,
-} from "lucide-react";
-import { memo } from "react";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import type { PullRequestActor, PullRequestDetail, PullRequestIdentity } from "@mcode/contracts/pull-requests";
+import { ArrowLeft, CircleUserRound, FileCode, GitBranch, GitCommitHorizontal } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { CopyButton } from "@/components/ui/copy-button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
+import type { PullRequestKnownHead } from "./pull-request-known-head";
+import { pullRequestRepositoryName } from "./PullRequestIdentityLead";
 import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
-import { Spinner } from "@/components/ui/spinner";
 
-/** Props for the pull request identity block rendered inside Summary. */
+/** Props for the pull request head rendered at the top of the detail view. */
 export interface PullRequestDetailHeaderProps {
   detail?: PullRequestDetail | null;
-  summaryFallback?: PullRequestSummaryRecord | null;
+  /** What is known before the detail read lands; it gives the head its author while the rest loads. */
+  known?: PullRequestKnownHead | null;
+  /**
+   * The repository the thread works in, lowercased, or null outside a thread. The checkout command names the
+   * repository for any other one, because `gh` would look the number up in the current checkout's repository.
+   */
+  ownRepository?: string | null;
   isNarrow?: boolean;
 }
 
-function titleCase(value: string): string {
-  return value
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+/**
+ * The command that checks a pull request out. A pull request of another repository needs `-R`, or `gh` would
+ * look its number up in the current checkout's repository. Outside a thread no repository is current, so the
+ * option is always present.
+ */
+export function pullRequestCheckoutCommand(
+  identity: Pick<PullRequestIdentity, "owner" | "repository" | "number">,
+  ownRepository: string | null,
+): string {
+  const repository = pullRequestRepositoryName(identity);
+  const isOwn = ownRepository !== null && repository.toLowerCase() === ownRepository;
+  return isOwn ? `gh pr checkout ${identity.number}` : `gh pr checkout ${identity.number} -R ${repository}`;
 }
 
-function mergeabilityTone(mergeability: PullRequestMergeability): string {
-  if (mergeability === "mergeable") return "text-[var(--diff-add-strong)]";
-  if (mergeability === "conflicting") return "text-destructive";
-  return "text-muted";
+function Author({ author }: { author: PullRequestActor | null }) {
+  const avatar = author?.avatarUrl ? safePullRequestHttpUrl(author.avatarUrl) : null;
+  const login = author?.login ?? "Unknown author";
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-ink">
+      {avatar ? (
+        <img src={avatar} alt="" className="size-4 rounded-full object-cover" />
+      ) : (
+        <CircleUserRound size={15} aria-hidden className="text-muted" />
+      )}
+      <span>{login}</span>
+    </span>
+  );
 }
 
-function checkRingTone(state: PullRequestCheckState): string {
-  if (state === "passing") {
-    return "border-[var(--diff-add-strong)]";
-  }
-  if (state === "failing" || state === "cancelled") {
-    return "border-[var(--diff-remove-strong)]";
-  }
-  return "border-muted/55";
+function Age({ verb, iso }: { verb: string; iso: string }) {
+  return (
+    <time dateTime={iso} className="shrink-0 whitespace-nowrap tabular-nums">
+      {verb} {formatRelative(iso)}
+    </time>
+  );
 }
 
-function checkLabel(state: PullRequestCheckState): string {
-  return state === "passing"
-    ? "Checks successful"
-    : `${titleCase(state)} checks`;
-}
-
-function reviewerLabel(reviewer: PullRequestReviewer): string {
-  if (reviewer.target.kind === "user") return reviewer.target.actor.login;
-  return `${reviewer.target.organization}/${reviewer.target.slug}`;
-}
-
-function reviewerAvatarUrl(reviewer: PullRequestReviewer): string | null {
-  if (reviewer.target.kind !== "user" || !reviewer.target.actor.avatarUrl) {
-    return null;
-  }
-  return safePullRequestHttpUrl(reviewer.target.actor.avatarUrl);
-}
-
-function reviewerStateLabel(state: PullRequestReviewer["state"]): string {
-  switch (state) {
-    case "requested":
-      return "Review requested";
-    case "approved":
-      return "Approved";
-    case "changes_requested":
-      return "Changes requested";
-    case "commented":
-      return "Commented";
-    case "dismissed":
-      return "Dismissed";
-    case "pending":
-      return "Review pending";
-  }
-}
-
-function reviewerStateTone(state: PullRequestReviewer["state"]): string {
-  if (state === "approved") return "bg-[var(--diff-add-strong)]";
-  if (state === "changes_requested") return "bg-destructive";
-  if (state === "requested" || state === "pending") return "bg-primary";
-  if (state === "commented") return "bg-muted";
-  return "bg-muted/45";
-}
-
-function PullRequestHeaderMeta({ model, detail }: { model: PullRequestDetail | PullRequestSummaryRecord; detail: PullRequestDetail | null | undefined }) {
-  const actor = model.author?.login ?? "Unknown author";
-  const avatarUrl = model.author?.avatarUrl ? safePullRequestHttpUrl(model.author.avatarUrl) : null;
-  const readiness = model.readiness === "ready" ? "Ready for review" : "Draft";
+function Checkout({ command }: { command: string }) {
   return (
     <>
-      <h2 className="break-words text-xl font-semibold leading-tight text-ink [text-wrap:pretty]">{model.title}</h2>
-      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-        <span className="flex items-center gap-1.5 text-ink/80">{avatarUrl ? <img src={avatarUrl} alt={actor} className="size-4 rounded-full object-cover" /> : <CircleUserRound size={15} aria-hidden className="text-muted" />}<span>{actor}</span></span>
-        <span aria-hidden>·</span><time dateTime={model.updatedAt} className="tabular-nums">{formatRelative(model.updatedAt)}</time><span aria-hidden>·</span><span>{readiness}</span>
-        {detail ? <><span aria-hidden>·</span><span className={mergeabilityTone(detail.mergeability)}>{titleCase(detail.mergeability)}</span></> : null}
-      </div>
+      <span className="min-w-0 text-fade font-mono text-caption">{command}</span>
+      <CopyButton text={command} label="Copy checkout command" className="size-6 shrink-0 text-muted" />
     </>
   );
 }
 
-function PullRequestBranchRow({ model }: { model: PullRequestDetail | PullRequestSummaryRecord }) {
+function MergeCommit({ commit }: { commit: NonNullable<PullRequestDetail["mergeCommit"]> }) {
+  const href = safePullRequestHttpUrl(commit.url);
+  const short = commit.oid.slice(0, 7);
+  if (!href) return null;
   return (
-    <div className="grid min-w-0 grid-cols-[1.25rem_5.25rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)]">
-      <GitBranch size={14} aria-hidden className="text-muted/80" /><dt className="text-muted">Branch</dt>
-      <dd className="flex min-w-0 items-center gap-2 font-mono"><span aria-label={`Head branch ${model.head.name}`} className="min-w-0 text-fade text-ink/90">{model.head.name}</span><ChevronRight size={13} aria-hidden className="shrink-0 text-muted/55" /><span aria-label={`Base branch ${model.base.name}`} className="min-w-0 text-fade text-ink/90">{model.base.name}</span>{model.additions > 0 ? <span aria-label={`${model.additions} additions`} className="ml-1 shrink-0 text-[var(--diff-add-strong)]">+{model.additions}</span> : null}{model.deletions > 0 ? <span aria-label={`${model.deletions} deletions`} className="shrink-0 text-[var(--diff-remove-strong)]">−{model.deletions}</span> : null}</dd>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Merge commit ${short}, open on GitHub`}
+            className="flex h-5 shrink-0 items-center gap-1.5 text-muted hover:text-ink"
+          />
+        }
+      >
+        <GitCommitHorizontal size={12} aria-hidden />
+        <span className="font-mono text-caption">{short}</span>
+      </TooltipTrigger>
+      <TooltipContent>Open merge commit on GitHub</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function trailingSlot(detail: PullRequestDetail, ownRepository: string | null): ReactNode {
+  if (detail.state === "merged") return detail.mergeCommit ? <MergeCommit commit={detail.mergeCommit} /> : null;
+  // A head in a deleted fork cannot be checked out, so no command is offered.
+  if (detail.head.repository === null) return null;
+  return <Checkout command={pullRequestCheckoutCommand(detail.identity, ownRepository)} />;
+}
+
+function ageFor(detail: PullRequestDetail): { verb: string; iso: string } {
+  if (detail.state === "merged") return { verb: "merged", iso: detail.mergedAt ?? detail.closedAt ?? detail.updatedAt };
+  if (detail.state === "closed") return { verb: "closed", iso: detail.closedAt ?? detail.updatedAt };
+  return { verb: "updated", iso: detail.updatedAt };
+}
+
+function BranchLine({ detail }: { detail: PullRequestDetail }) {
+  const deletedFork = detail.head.repository === null;
+  return (
+    <div className="flex h-5 min-w-0 items-center gap-1.5 text-caption text-muted">
+      <GitBranch size={12} aria-hidden className="shrink-0" />
+      <span aria-label={`Base branch ${detail.base.name}`} className="min-w-0 text-fade font-mono">{detail.base.name}</span>
+      <ArrowLeft size={12} aria-hidden className="shrink-0" />
+      {deletedFork ? (
+        <span className="shrink-0 whitespace-nowrap">Fork deleted</span>
+      ) : (
+        <span aria-label={`Head branch ${detail.head.name}`} className="min-w-0 text-fade font-mono">{detail.head.name}</span>
+      )}
+      <span className="flex-1" />
+      <FileCode size={12} aria-hidden className="shrink-0" />
+      <span className="shrink-0 whitespace-nowrap">
+        {detail.changedFiles} {detail.changedFiles === 1 ? "file" : "files"}
+      </span>
+      {detail.additions > 0 ? (
+        <span aria-label={`${detail.additions} additions`} className="shrink-0 text-[var(--diff-add-strong)]">+{detail.additions}</span>
+      ) : null}
+      {detail.deletions > 0 ? (
+        <span aria-label={`${detail.deletions} deletions`} className="shrink-0 text-[var(--diff-remove-strong)]">−{detail.deletions}</span>
+      ) : null}
     </div>
   );
 }
 
-function PullRequestReviewers({ detail }: { detail: PullRequestDetail | null | undefined }) {
-  const reviewers = detail?.reviewers ?? [];
+function LoadingHead({ known }: { known: PullRequestKnownHead | null }) {
   return (
-    <div className="grid min-w-0 grid-cols-[1.25rem_5.25rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)]">
-      <Users size={14} aria-hidden className="text-muted/80" /><dt className="text-muted">Reviewers</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-1.5 text-ink/90">{!detail ? "Loading" : reviewers.length > 0 ? reviewers.map((reviewer) => { const label = reviewerLabel(reviewer); const stateLabel = reviewerStateLabel(reviewer.state); const reviewerAvatar = reviewerAvatarUrl(reviewer); return <Tooltip key={label}><TooltipTrigger render={<span role="img" tabIndex={0} aria-label={`${label}, ${stateLabel}`} className="relative inline-flex size-5 shrink-0 rounded-full outline-none ring-offset-page focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2" />}>{reviewerAvatar ? <img src={reviewerAvatar} alt="" className="size-5 rounded-full object-cover" /> : <span aria-hidden className="inline-flex size-5 items-center justify-center rounded-full bg-hover text-xs font-medium uppercase text-muted">{label.charAt(0)}</span>}<span aria-hidden data-review-state={reviewer.state} className={cn("absolute -bottom-0.5 -right-0.5 size-2 rounded-full border border-page", reviewerStateTone(reviewer.state))} /></TooltipTrigger><TooltipContent sideOffset={6}><span>{label}</span><span className="opacity-65">· {stateLabel}</span></TooltipContent></Tooltip>; }) : "No reviewers"}</dd>
+    <div aria-busy="true" className="flex flex-col gap-1.5">
+      <div className="flex h-5 items-center gap-1.5 text-caption text-muted">
+        {known ? <Author author={known.author} /> : <Skeleton className="h-3 w-1/3" />}
+      </div>
+      <Skeleton className="h-3 w-2/3" />
     </div>
-  );
-}
-
-function PullRequestDetailHeaderContent({ model, detail, isNarrow }: { model: PullRequestDetail | PullRequestSummaryRecord; detail: PullRequestDetail | null | undefined; isNarrow: boolean }) {
-  const conversationCount = model.commentCount + (detail?.reviewThreadCount ?? 0);
-  return (
-    <header aria-label="Pull request summary identity"><div className={cn("mx-auto w-full max-w-5xl", isNarrow ? "px-4 pb-4 pt-6" : "px-6 pb-5 pt-8")}><PullRequestHeaderMeta model={model} detail={detail} /><dl className="mt-8 space-y-3 text-xs"><PullRequestBranchRow model={model} /><PullRequestReviewers detail={detail} /><div className="grid min-w-0 grid-cols-[1.25rem_5.25rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)]"><MessageCircle size={14} aria-hidden className="text-muted/80" /><dt className="text-muted">Comments</dt><dd className="text-ink/90">{conversationCount} {conversationCount === 1 ? "comment" : "comments"}</dd></div><div className="grid min-w-0 grid-cols-[1.25rem_5.25rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)]">{model.checks.state === "pending" ? <Spinner size={12} data-check-state="pending" className="ml-0.5 text-primary" /> : <span aria-hidden data-check-state={model.checks.state} className={cn("ml-0.5 size-3 rounded-full border-2", checkRingTone(model.checks.state))} />}<dt className="text-muted">Checks</dt><dd className="text-ink/90">{checkLabel(model.checks.state)}</dd></div></dl></div></header>
   );
 }
 
 function PullRequestDetailHeaderComponent({
-  detail,
-  summaryFallback = null,
+  detail = null,
+  known = null,
+  ownRepository = null,
   isNarrow = false,
 }: PullRequestDetailHeaderProps) {
-  const model = detail ?? summaryFallback;
-  if (!model) return null;
-  return <PullRequestDetailHeaderContent model={model} detail={detail} isNarrow={isNarrow} />;
+  // The title lives in the pinned row above, so the head starts with who and when instead of saying it twice.
+  return (
+    <header
+      aria-label="Pull request summary identity"
+      data-pr-head=""
+      className={cn("flex flex-col gap-1.5 pb-3 pt-2", isNarrow ? "px-4" : "px-6")}
+    >
+      {detail ? (
+        <>
+          <div className="flex h-5 min-w-0 items-center gap-1.5 text-caption text-muted">
+            <Author author={detail.author} />
+            <Age {...ageFor(detail)} />
+            <span className="flex-1" />
+            {trailingSlot(detail, ownRepository)}
+          </div>
+          <BranchLine detail={detail} />
+        </>
+      ) : (
+        <LoadingHead known={known} />
+      )}
+    </header>
+  );
 }
 
-/** Pull request identity and orientation shown once inside the Summary view. */
+/** Who and when, the branches, and the size of one pull request: the head the detail view scrolls away. */
 export const PullRequestDetailHeader = memo(PullRequestDetailHeaderComponent);
 
 PullRequestDetailHeader.displayName = "PullRequestDetailHeader";

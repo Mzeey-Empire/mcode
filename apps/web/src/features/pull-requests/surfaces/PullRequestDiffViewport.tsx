@@ -1,35 +1,46 @@
-import type { PullRequestBoundedDataMarker, PullRequestFile, PullRequestIdentity, PullRequestReviewThread } from "@mcode/contracts/pull-requests";
+import type {
+  PullRequestBoundedDataMarker,
+  PullRequestFile,
+  PullRequestIdentity,
+  PullRequestReviewThread,
+} from "@mcode/contracts/pull-requests";
+import type { FileDiffMetadata } from "@pierre/diffs";
+import { CodeView, type CodeViewHandle, type CodeViewReactOptions } from "@pierre/diffs/react";
 import { MessageSquare } from "lucide-react";
-import { ErrorIcon } from "@/components/ui/icon-map";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
+import { WhileWorkerPoolStarting } from "@/components/diff/PierreWorkerPool";
+import { DIFF_UNSAFE_CSS, labelExpandButtons } from "@/components/diff/pierre-code-view-shared";
+import { Button } from "@/components/ui/button";
+import { usePullRequestCodeItems } from "@/features/pull-requests/hooks/usePullRequestCodeItems";
+import {
+  usePullRequestDiffReveal,
+  type PullRequestDiffTarget,
+} from "@/features/pull-requests/hooks/usePullRequestDiffReveal";
+import {
+  originalLineOf,
+  pullRequestPatchLoadingNotice,
+  suggestionTargetLines,
+  type PullRequestCodeAnnotation,
+  type PullRequestCodeItem,
+  type PullRequestCodeNotice,
+  type PullRequestDiffConversation,
+} from "@/features/pull-requests/lib/pull-request-code-items";
+import { usePullRequestCodeStore } from "@/features/pull-requests/state/pullRequestCodeStore";
+import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
+import { usePullRequestViewedStore } from "@/features/pull-requests/state/pullRequestViewedStore";
+import { useShikiTheme } from "@/hooks/useTheme";
 import type { PullRequestTransport } from "@/transport/pull-requests";
-import {
-  buildPullRequestDiffRowModel,
-  buildPullRequestOrphanConversationRows,
-  releasePullRequestPatchRows,
-  type PullRequestDiffCell,
-  type PullRequestDiffDraftLike,
-  type PullRequestDiffFileInput,
-  type PullRequestDiffFileRow,
-  type PullRequestDiffLineRow,
-  type PullRequestDiffPatchState,
-} from "@/features/pull-requests/lib/pull-request-diff-row-model";
-import type { PullRequestDiffCoordinate } from "@/features/pull-requests/lib/pull-request-diff-coordinates";
-import {
-  getPullRequestPatchKey,
-  PULL_REQUEST_CODE_CACHE_MAX_BYTES,
-  usePullRequestCodeStore,
-  type PullRequestPatchLaneState,
-} from "@/features/pull-requests/state/pullRequestCodeStore";
-import {
-  usePullRequestReviewDraftStore,
-  type PullRequestDraftCoordinate,
-  type PullRequestReviewDraft,
-} from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { PullRequestVirtualDiff } from "./PullRequestVirtualDiff";
+import { PULL_REQUEST_FILE_HEADER_PX, PullRequestFileHeader } from "./PullRequestFileHeader";
+import { PullRequestInlineThread } from "./PullRequestInlineThread";
+import { usePullRequestCodeThreadContext } from "./pullRequestCodeThreadContext";
+
+export type { PullRequestDiffTarget };
 
 const EMPTY_EXPANDED_PATHS: Readonly<Record<string, true>> = {};
+const NO_REVIEW_THREADS: readonly PullRequestReviewThread[] = [];
+/** Space under the last file, so its last line is not flush with the pane edge. */
+const BOTTOM_CLEARANCE_PX = 24;
 
 /** Props for the store-backed, immutable-snapshot pull request diff viewport. */
 export interface PullRequestDiffViewportProps {
@@ -37,6 +48,10 @@ export interface PullRequestDiffViewportProps {
   identityKey: string;
   baseOid: string;
   headOid: string;
+  /** The single commit being compared, or null for All commits. */
+  commitOid?: string | null;
+  /** True when comparing the net change since the viewer's last review, which holds no threads or drafts either. */
+  sinceReview?: boolean;
   files: readonly PullRequestFile[];
   reviewThreads: readonly PullRequestReviewThread[];
   commentsComplete: boolean;
@@ -44,65 +59,13 @@ export interface PullRequestDiffViewportProps {
   activePath: string | null;
   isNarrow: boolean;
   transport?: PullRequestTransport;
+  /** Scroll request from the file tree or from Show in Code. */
+  target?: PullRequestDiffTarget | null;
+  onTargetSettled?: (nonce: number) => void;
   onActivePathChange(path: string): void;
 }
 
-function patchState(
-  file: PullRequestFile,
-  lane: PullRequestPatchLaneState | null,
-  evicted: boolean,
-): PullRequestDiffPatchState {
-  if (!lane) {
-    if (evicted) return "evicted";
-    return file.patchStatus === "available" || file.patchStatus === "generated"
-      ? "idle"
-      : file.patchStatus;
-  }
-  if (lane.status === "loading") return "loading";
-  if (lane.status === "error") return "error";
-  if (lane.status !== "ready" || !lane.result) return "idle";
-  return lane.result.status;
-}
-
-function rowCoordinateFromDraft(
-  draft: PullRequestReviewDraft,
-): PullRequestDiffCoordinate | null {
-  if (!draft.coordinate) return null;
-  return {
-    subjectType: draft.coordinate.subjectType,
-    side: draft.coordinate.side,
-    startSide: draft.coordinate.startSide,
-    line: draft.coordinate.line,
-    startLine: draft.coordinate.startLine,
-    originalSide: draft.coordinate.side,
-    originalStartSide: draft.coordinate.startSide,
-    originalLine: draft.coordinate.originalLine,
-    originalStartLine: draft.coordinate.originalStartLine,
-    commitOid: draft.coordinate.commitOid,
-    headOid: draft.headOid,
-  };
-}
-
-function draftCoordinateFromThread(
-  thread: PullRequestReviewThread,
-): PullRequestDraftCoordinate {
-  return {
-    subjectType: thread.subjectType,
-    path: thread.path,
-    side: thread.side,
-    startSide: thread.startSide,
-    line: thread.line,
-    startLine: thread.startLine,
-    originalLine: thread.originalLine,
-    originalStartLine: thread.originalStartLine,
-    commitOid: thread.commitOid,
-  };
-}
-
-function sameIdentity(
-  left: PullRequestIdentity,
-  right: PullRequestIdentity,
-): boolean {
+function sameIdentity(left: PullRequestIdentity, right: PullRequestIdentity): boolean {
   return (
     left.provider === right.provider &&
     left.repositoryNodeId === right.repositoryNodeId &&
@@ -110,434 +73,326 @@ function sameIdentity(
   );
 }
 
-interface ParsedPatchReconciliationInput {
-  lane: PullRequestPatchLaneState | null;
-  patchKey: string | null;
-  parsedBytes: number;
-  deferred: boolean;
-  rejected: boolean;
-}
+function noop(): void {}
 
-function readyPatchLane(
-  patchKey: string | null,
-  lane: PullRequestPatchLaneState | null,
-): { patchKey: string; lane: PullRequestPatchLaneState } | null {
-  if (!patchKey) return null;
-  if (!lane) return null;
-  if (lane.status !== "ready") return null;
-  return { patchKey, lane };
-}
-
-function reconcileParsedPatchBytes({
-  lane,
-  patchKey,
-  parsedBytes,
-  deferred,
-  rejected,
-}: ParsedPatchReconciliationInput): boolean {
-  const readyPatch = readyPatchLane(patchKey, lane);
-  if (!readyPatch) return false;
-  const { patchKey: readyPatchKey, lane: readyLane } = readyPatch;
-  const store = usePullRequestCodeStore.getState();
-  if (deferred) {
-    releasePullRequestPatchRows(readyLane.result);
-    if (parsedBytes > 0 && readyLane.parsedBytes !== parsedBytes) {
-      store.reportPatchDerivedBytes(readyPatchKey, { parsedBytes });
-    }
-    return false;
-  }
-  if (rejected) {
-    releasePullRequestPatchRows(readyLane.result);
-    store.clearPatchDerivedBytes(readyPatchKey);
-    return false;
-  }
-  if (parsedBytes === 0 || readyLane.parsedBytes === parsedBytes) return false;
-  if (store.reportPatchDerivedBytes(readyPatchKey, { parsedBytes })) return false;
-  releasePullRequestPatchRows(readyLane.result);
-  store.clearPatchDerivedBytes(readyPatchKey);
-  return true;
-}
-
-function synchronizeParsedPatchRejections({
-  files,
-  patchKeys,
-  patchLanes,
-  rowModel,
-  parsedRejectedPaths,
+function PullRequestDiffNotices({
+  commitMode,
+  commentsComplete,
+  commentsBounded,
+  draftError,
+  narrowSplit,
 }: {
-  files: readonly PullRequestFile[];
-  patchKeys: readonly (string | null)[];
-  patchLanes: readonly (PullRequestPatchLaneState | null)[];
-  rowModel: ReturnType<typeof buildPullRequestDiffRowModel>;
-  parsedRejectedPaths: ReadonlySet<string>;
-}): ReadonlySet<string> {
-  const rejected = new Set(parsedRejectedPaths);
-  for (let index = 0; index < files.length; index += 1) {
-    const file = files[index];
-    const rejectedByModel = rowModel.rejectedPatchLocators.has(file.locator);
-    if (rejectedByModel) rejected.add(file.path);
-    const exceededBudget = reconcileParsedPatchBytes({
-      lane: patchLanes[index],
-      patchKey: patchKeys[index],
-      parsedBytes: rowModel.parsedBytesByLocator.get(file.locator) ?? 0,
-      deferred: rowModel.deferredPatchLocators.has(file.locator),
-      rejected: rejected.has(file.path),
-    });
-    if (exceededBudget) rejected.add(file.path);
-  }
-  if (
-    rejected.size === parsedRejectedPaths.size &&
-    [...rejected].every((path) => parsedRejectedPaths.has(path))
-  ) {
-    return parsedRejectedPaths;
-  }
-  return rejected;
+  commitMode: boolean;
+  commentsComplete: boolean;
+  commentsBounded: PullRequestBoundedDataMarker | null;
+  draftError: string | null;
+  /** Split was chosen but the pane is too narrow for it. */
+  narrowSplit: boolean;
+}) {
+  return (
+    <>
+      {commitMode && (
+        <p role="status" className="bg-page/70 px-3 py-1.5 text-xs text-muted">
+          Review threads show under All commits.
+        </p>
+      )}
+      {!commitMode && !commentsComplete && (
+        <p role="status" className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted">
+          <MessageSquare size={12} aria-hidden className="text-primary/75" />
+          {commentsBounded
+            ? "Review threads are bounded. Some inline conversations may be missing."
+            : "Review thread index is incomplete."}
+        </p>
+      )}
+      {draftError && (
+        <p role="alert" className="bg-destructive/8 px-3 py-1.5 text-xs text-destructive">
+          {draftError}
+        </p>
+      )}
+      {narrowSplit && (
+        <p role="status" className="bg-page/65 px-3 py-2 text-xs text-muted">
+          Split view needs a wider pane. Showing unified diff.
+        </p>
+      )}
+    </>
+  );
 }
 
-/** Store-backed pull request patch viewport with bounded rows, tokens, and local drafts. */
+function PatchNotice({
+  notice,
+  onReloadPatch,
+}: {
+  notice: PullRequestCodeNotice;
+  onReloadPatch: (path: string) => void;
+}) {
+  const reloadable = notice.state === "evicted" || notice.state === "error";
+  return (
+    <div className="flex items-center gap-2 bg-background/45 px-4 py-2 font-sans text-xs text-muted">
+      <p role="status" className="min-w-0 flex-1">
+        {notice.message}
+      </p>
+      {reloadable && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          className="shrink-0 rounded-none"
+          onClick={() => onReloadPatch(notice.path)}
+        >
+          {notice.state === "error" ? "Retry patch" : "Load patch again"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** The most files the placeholder lists; the library draws them all once its workers are up. */
+const PENDING_FILE_LIMIT = 50;
+
+/**
+ * The note under an open file while the library cannot draw it. A patch that is idle, loading or already read
+ * has no code to show yet, because the workers that draw it are not up, so each says it is loading. Any other
+ * note is a settled answer the library draws the same way later.
+ */
+function pendingFileNotice(item: PullRequestCodeItem): PullRequestCodeNotice | null {
+  if (item.type !== "diff" || item.collapsed) return null;
+  const notice = item.annotations?.find((annotation) => annotation.lineNumber === 0)?.metadata?.notice ?? null;
+  if (notice && notice.state !== "idle" && notice.state !== "loading") return notice;
+  return pullRequestPatchLoadingNotice(item.id);
+}
+
+/**
+ * What the pane draws while the library cannot: each file's header, and under an open file the note that says
+ * where its patch stands. The library draws nothing until its workers are up, which on a large pull request is
+ * seconds of blank pane under a header that already counts the files. The open file's patch can be read before
+ * then, so a file with no note is not a file with nothing to wait for.
+ */
+function PullRequestDiffPending({
+  items,
+  renderHeader,
+  onReloadPatch,
+}: {
+  items: readonly PullRequestCodeItem[];
+  renderHeader: (path: string, expanded: boolean) => ReactNode;
+  onReloadPatch: (path: string) => void;
+}) {
+  return (
+    <div className="absolute inset-0 overflow-hidden bg-background">
+      {items.slice(0, PENDING_FILE_LIMIT).map((item) => {
+        const notice = pendingFileNotice(item);
+        return (
+          <div key={item.id}>
+            {renderHeader(item.id, item.type === "diff" && !item.collapsed)}
+            {notice ? <PatchNotice notice={notice} onReloadPatch={onReloadPatch} /> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function EmptyDiff() {
+  return (
+    <div className="px-4 py-12 text-center">
+      <span aria-hidden className="font-mono text-lg text-muted/40">
+        ∅
+      </span>
+      <p className="mt-1 text-xs text-muted">No files selected</p>
+    </div>
+  );
+}
+
+function useViewedMarks(): {
+  viewedPaths: Readonly<Record<string, true>>;
+  viewedPending: Readonly<Record<string, true>>;
+  viewedErrors: Readonly<Record<string, string>>;
+} {
+  const viewedPaths = usePullRequestViewedStore((state) => state.viewed);
+  const viewedPending = usePullRequestViewedStore((state) => state.pending);
+  const writeErrors = usePullRequestViewedStore((state) => state.writeErrors);
+  const viewedErrors = useMemo(
+    () => Object.fromEntries(Object.entries(writeErrors).map(([path, error]) => [path, error.message])),
+    [writeErrors],
+  );
+  return { viewedPaths, viewedPending, viewedErrors };
+}
+
+function useActiveSnapshotView() {
+  const activeSnapshotKey = usePullRequestCodeStore((state) => state.activeSnapshotKey);
+  const activeEntry = usePullRequestCodeStore((state) =>
+    state.activeSnapshotKey ? (state.entries[state.activeSnapshotKey] ?? null) : null,
+  );
+  const viewMode = activeEntry?.viewMode ?? "unified";
+  const expandedPaths = usePullRequestCodeStore(
+    useShallow((state) =>
+      state.activeSnapshotKey
+        ? (state.entries[state.activeSnapshotKey]?.expandedPaths ?? EMPTY_EXPANDED_PATHS)
+        : EMPTY_EXPANDED_PATHS,
+    ),
+  );
+  return { activeSnapshotKey, activeEntry, viewMode, expandedPaths };
+}
+
+interface ComparisonShape {
+  identity: PullRequestIdentity;
+  baseOid: string;
+  headOid: string;
+  commitOid: string | null;
+  sinceReview: boolean;
+}
+
+function entryMatchesComparison(entry: ComparisonShape | null, want: ComparisonShape): boolean {
+  if (!entry || !sameIdentity(entry.identity, want.identity)) return false;
+  return (
+    entry.baseOid === want.baseOid &&
+    entry.headOid === want.headOid &&
+    entry.commitOid === want.commitOid &&
+    entry.sinceReview === want.sinceReview
+  );
+}
+
+/** How the pane draws: threads only under All commits, and split only when the pane is wide enough. */
+function viewShape(commitOid: string | null, sinceReview: boolean, isNarrow: boolean, viewMode: "unified" | "split") {
+  return {
+    // A thread sits on the head it was written against, so a single commit's or a net range's diff holds none of them.
+    commitMode: commitOid !== null || sinceReview,
+    effectiveMode: isNarrow ? ("unified" as const) : viewMode,
+    narrowSplit: isNarrow && viewMode === "split",
+  };
+}
+
+type HoveredLine = { lineNumber: number; side: "deletions" | "additions" } | undefined;
+
+/**
+ * Store-backed pull request Code diff. The library's CodeView owns virtualizing, highlighting, hunk bands and
+ * the unified or split layout; this component feeds it one item per file and draws the file header, patch
+ * notes, review threads and local drafts inside it.
+ */
 export function PullRequestDiffViewport({
   identity,
   identityKey,
   baseOid,
   headOid,
+  commitOid = null,
+  sinceReview = false,
   files,
-  reviewThreads,
+  reviewThreads: allReviewThreads,
   commentsComplete,
   commentsBounded,
   activePath,
   isNarrow,
   transport,
+  target = null,
+  onTargetSettled = noop,
   onActivePathChange,
 }: PullRequestDiffViewportProps) {
-  const activeSnapshotKey = usePullRequestCodeStore(
-    (state) => state.activeSnapshotKey,
-  );
-  const activeEntry = usePullRequestCodeStore((state) =>
-    state.activeSnapshotKey
-      ? (state.entries[state.activeSnapshotKey] ?? null)
-      : null,
-  );
-  const viewMode = usePullRequestCodeStore((state) =>
-    state.activeSnapshotKey
-      ? (state.entries[state.activeSnapshotKey]?.viewMode ?? "unified")
-      : "unified",
-  );
-  const expandedPaths = usePullRequestCodeStore(
-    useShallow((state) =>
-      state.activeSnapshotKey
-        ? (state.entries[state.activeSnapshotKey]?.expandedPaths ??
-          EMPTY_EXPANDED_PATHS)
-        : EMPTY_EXPANDED_PATHS,
-    ),
-  );
-  const entryMatches =
-    activeEntry !== null &&
-    sameIdentity(activeEntry.identity, identity) &&
-    activeEntry.baseOid === baseOid &&
-    activeEntry.headOid === headOid;
-  const patchKeys = useMemo(() => {
-    if (!entryMatches || !activeEntry) return files.map(() => null);
-    return files.map((file) =>
-      getPullRequestPatchKey(
-        activeEntry.viewerNodeId,
-        activeEntry.identity,
-        activeEntry.baseOid,
-        activeEntry.headOid,
-        file.locator,
-      ),
-    );
-  }, [activeEntry, entryMatches, files]);
-  const patchPresentationRevision = usePullRequestCodeStore(
-    (state) => state.patchPresentationRevision,
-  );
-  const patchPresentationSnapshot = useMemo(
-    () => ({
-      revision: patchPresentationRevision,
-      patches: usePullRequestCodeStore.getState().patches,
-    }),
-    [patchPresentationRevision],
-  );
-  const patchLanes = useMemo(() => {
-    return patchKeys.map((key) =>
-      key ? (patchPresentationSnapshot.patches[key] ?? null) : null,
-    );
-  }, [patchKeys, patchPresentationSnapshot]);
-  const draftIdentityKey = activeEntry?.identityKey ?? identityKey;
-  const draftPlacementRevision = usePullRequestReviewDraftStore(
-    (state) => state.placementRevision,
-  );
-  const draftPlacementSnapshot = useMemo(
-    () => ({
-      revision: draftPlacementRevision,
-      ...usePullRequestReviewDraftStore.getState(),
-    }),
-    [draftPlacementRevision],
-  );
-  const drafts = useMemo(() => {
-    return draftPlacementSnapshot.order
-      .map((localId) => draftPlacementSnapshot.drafts[localId])
-      .filter((draft): draft is PullRequestReviewDraft =>
-        Boolean(draft && draft.identityKey === draftIdentityKey),
-      );
-  }, [draftIdentityKey, draftPlacementSnapshot]);
-  const [memoryPausedPaths, setMemoryPausedPaths] = useState<
-    ReadonlySet<string>
-  >(new Set());
-  const [evictedPatchPaths, setEvictedPatchPaths] = useState<
-    ReadonlySet<string>
-  >(new Set());
-  const [parsedRejectedPaths, setParsedRejectedPaths] = useState<
-    ReadonlySet<string>
-  >(new Set());
-  const seenPatchKeysRef = useRef<Set<string>>(new Set());
+  const threadContext = usePullRequestCodeThreadContext();
+  const { viewedPaths, viewedPending, viewedErrors } = useViewedMarks();
+  const { activeSnapshotKey, activeEntry, viewMode, expandedPaths } = useActiveSnapshotView();
+  const entryMatches = entryMatchesComparison(activeEntry, { identity, baseOid, headOid, commitOid, sinceReview });
+  const { commitMode, effectiveMode, narrowSplit } = viewShape(commitOid, sinceReview, isNarrow, viewMode);
+  const handleRef = useRef<CodeViewHandle<PullRequestCodeAnnotation, undefined>>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const shikiTheme = useShikiTheme();
   const [draftError, setDraftError] = useState<string | null>(null);
 
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- A pull request snapshot change resets patch-resource state before the new rows render.
-    setMemoryPausedPaths(new Set());
-    setEvictedPatchPaths(new Set());
-    setParsedRejectedPaths(new Set());
-    seenPatchKeysRef.current.clear();
-  }, [activeSnapshotKey]);
-
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Patch eviction from the shared cache must synchronize its rendered row state.
-    setEvictedPatchPaths((current) => {
-      const next = new Set(current);
-      for (let index = 0; index < files.length; index += 1) {
-        const key = patchKeys[index];
-        const lane = patchLanes[index];
-        const path = files[index].path;
-        if (!key) continue;
-        if (lane?.status === "ready") {
-          seenPatchKeysRef.current.add(key);
-          next.delete(path);
-        } else if (
-          lane === null &&
-          expandedPaths[path] &&
-          seenPatchKeysRef.current.has(key)
-        ) {
-          next.add(path);
-        }
-      }
-      if (
-        next.size === current.size &&
-        [...next].every((path) => current.has(path))
-      ) {
-        return current;
-      }
-      return next;
-    });
-  }, [expandedPaths, files, patchKeys, patchLanes]);
-
-  const rowDrafts = useMemo<PullRequestDiffDraftLike[]>(
-    () =>
-      drafts.map((draft) => ({
-        localId: draft.localId,
-        path: draft.path,
-        coordinate: rowCoordinateFromDraft(draft),
-        outdated: draft.outdated,
-      })),
-    [drafts],
-  );
-  const fileInputs = useMemo<PullRequestDiffFileInput[]>(
-    () =>
-      files.map((file, index) => {
-        const lane = patchLanes[index] ?? null;
-        return {
-          file,
-          expanded: Boolean(expandedPaths[file.path]),
-          patchState: parsedRejectedPaths.has(file.path)
-            ? "too_large"
-            : patchState(file, lane, evictedPatchPaths.has(file.path)),
-          patchResult: parsedRejectedPaths.has(file.path)
-            ? null
-            : (lane?.result ?? null),
-          errorMessage: lane?.error?.message ?? null,
-          threads: reviewThreads.filter(
-            (thread) =>
-              thread.path === file.path ||
-              (file.previousPath !== null && thread.path === file.previousPath),
-          ),
-          drafts: rowDrafts.filter(
-            (draft) =>
-              draft.path === file.path ||
-              (file.previousPath !== null && draft.path === file.previousPath),
-          ),
-        };
-      }),
-    [
-      evictedPatchPaths,
-      expandedPaths,
-      files,
-      parsedRejectedPaths,
-      patchLanes,
-      reviewThreads,
-      rowDrafts,
-    ],
-  );
-  const rowModel = useMemo(() => {
-    const retainedBytes = Object.values(patchPresentationSnapshot.patches).reduce(
-      (total, lane) => total + lane.estimatedBytes,
-      0,
-    );
-    const reservedParsedBytesByLocator = new Map<string, number>();
-    const intrinsicParsedBytesByLocator = new Map<string, number>();
-    for (let index = 0; index < files.length; index += 1) {
-      const patchKey = patchKeys[index];
-      const lane = patchKey ? patchPresentationSnapshot.patches[patchKey] : null;
-      if (lane) {
-        reservedParsedBytesByLocator.set(
-          files[index].locator,
-          lane.parsedBytes,
-        );
-        intrinsicParsedBytesByLocator.set(
-          files[index].locator,
-          Math.max(
-            0,
-            PULL_REQUEST_CODE_CACHE_MAX_BYTES - lane.rawBytes - lane.tokenBytes,
-          ),
-        );
-      }
-    }
-    const built = buildPullRequestDiffRowModel({
-      snapshotKey: activeSnapshotKey ?? `${identityKey}:${baseOid}:${headOid}`,
-      headOid,
-      files: fileInputs,
-      parsedByteBudget: Math.max(
-        0,
-        PULL_REQUEST_CODE_CACHE_MAX_BYTES - retainedBytes,
-      ),
-      reservedParsedBytesByLocator,
-      intrinsicParsedBytesByLocator,
-    });
-    const knownPaths = new Set(
-      files.flatMap((file) =>
-        file.previousPath ? [file.path, file.previousPath] : [file.path],
-      ),
-    );
-    const orphanRows = buildPullRequestOrphanConversationRows({
-      snapshotKey: activeSnapshotKey ?? `${identityKey}:${baseOid}:${headOid}`,
-      threads: reviewThreads.filter(
-        (thread) => thread.isOutdated && !knownPaths.has(thread.path),
-      ),
-      drafts: rowDrafts.filter(
-        (draft) => draft.outdated && !knownPaths.has(draft.path),
-      ),
-    });
-    return { ...built, rows: [...built.rows, ...orphanRows] };
-  }, [
-    activeSnapshotKey,
-    baseOid,
-    fileInputs,
+  const built = usePullRequestCodeItems({
     files,
-    headOid,
+    reviewThreads: commitMode ? NO_REVIEW_THREADS : allReviewThreads,
+    commitMode,
     identityKey,
-    patchKeys,
-    patchPresentationSnapshot,
-    reviewThreads,
-    rowDrafts,
-  ]);
+    activeEntry,
+    entryMatches,
+    expandedPaths,
+    snapshotScope: activeSnapshotKey ?? `${identityKey}:${baseOid}:${headOid}`,
+  });
+  const filesByPath = useMemo(() => new Map(files.map((file) => [file.path, file] as const)), [files]);
 
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- Parsed patch limits come from the shared patch cache and must update the row guard state.
-    setParsedRejectedPaths((current) =>
-      synchronizeParsedPatchRejections({
-        files,
-        patchKeys,
-        patchLanes,
-        rowModel,
-        parsedRejectedPaths: current,
-      }),
-    );
-  }, [files, patchKeys, patchLanes, rowModel]);
+  usePullRequestDiffReveal({
+    target,
+    files,
+    filesByPath,
+    expandedPaths,
+    items: built.items,
+    patchLanes: built.patchLanes,
+    handleRef,
+    containerRef: scrollerRef,
+    onTargetSettled,
+  });
 
-  useEffect(
-    () => () => {
-      for (const patchKey of patchKeys) {
-        if (!patchKey) continue;
-        const state = usePullRequestCodeStore.getState();
-        releasePullRequestPatchRows(state.patches[patchKey]?.result ?? null);
-        state.clearPatchDerivedBytes(patchKey);
-      }
+  const loadPatch = useCallback(
+    (path: string): void => {
+      const file = filesByPath.get(path);
+      if (!entryMatches || !file || !expandedPaths[path]) return;
+      void usePullRequestCodeStore.getState().ensurePatch(file, transport);
     },
-    [patchKeys],
+    [entryMatches, expandedPaths, filesByPath, transport],
   );
-
-  const reportTokenBytes = useCallback(
-    (path: string, bytes: number): boolean => {
-      const index = files.findIndex((file) => file.path === path);
-      const patchKey = index >= 0 ? patchKeys[index] : null;
-      if (!patchKey) return false;
-      if (memoryPausedPaths.has(path)) {
-        if (bytes > 0) {
-          usePullRequestCodeStore
-            .getState()
-            .reportPatchDerivedBytes(patchKey, { tokenBytes: 0 });
-        }
-        return false;
-      }
-      const accepted = usePullRequestCodeStore
-        .getState()
-        .reportPatchDerivedBytes(patchKey, { tokenBytes: bytes });
-      if (!accepted && bytes > 0) {
-        usePullRequestCodeStore
-          .getState()
-          .reportPatchDerivedBytes(patchKey, { tokenBytes: 0 });
-        setMemoryPausedPaths((current) => new Set(current).add(path));
-      }
-      return accepted;
-    },
-    [files, memoryPausedPaths, patchKeys],
-  );
+  // A header reports once per mount, open or comparison switch, so a later change of what load needs does not refetch every mounted file.
+  const loadPatchRef = useRef(loadPatch);
+  loadPatchRef.current = loadPatch;
+  const onFileShown = useCallback((path: string) => loadPatchRef.current(path), []);
 
   const toggleFile = useCallback(
-    (row: PullRequestDiffFileRow): void => {
-      const wasExpanded = Boolean(expandedPaths[row.file.path]);
-      usePullRequestCodeStore.getState().toggleFileExpanded(row.file.path);
-      onActivePathChange(row.file.path);
-      if (!wasExpanded) {
-        void usePullRequestCodeStore
-          .getState()
-          .ensurePatch(row.file, transport);
-      }
+    (path: string): void => {
+      const wasExpanded = Boolean(expandedPaths[path]);
+      usePullRequestCodeStore.getState().toggleFileExpanded(path);
+      onActivePathChange(path);
+      const file = filesByPath.get(path);
+      if (!wasExpanded && file) void usePullRequestCodeStore.getState().ensurePatch(file, transport);
     },
-    [expandedPaths, onActivePathChange, transport],
+    [expandedPaths, filesByPath, onActivePathChange, transport],
   );
 
-  const loadVisiblePatches = useCallback(
-    (paths: readonly string[]): void => {
-      if (!entryMatches) return;
-      const visible = new Set(paths);
-      for (const file of files) {
-        if (!visible.has(file.path) || !expandedPaths[file.path]) continue;
-        void usePullRequestCodeStore.getState().ensurePatch(file, transport);
-      }
+  const reloadPatch = useCallback(
+    (path: string): void => {
+      const file = filesByPath.get(path);
+      if (!file) return;
+      void usePullRequestCodeStore.getState().ensurePatch(file, transport);
     },
-    [entryMatches, expandedPaths, files, transport],
+    [filesByPath, transport],
+  );
+
+  const changeViewed = useCallback(
+    (path: string, viewed: boolean): void => {
+      const { expected } = threadContext;
+      if (!expected) return;
+      const code = usePullRequestCodeStore.getState();
+      const wasOpen = Boolean(expandedPaths[path]);
+      // Viewed folds the file at once, as on GitHub; if GitHub refuses, the file opens again with its mark undone.
+      if (viewed && wasOpen) code.collapsePaths([path]);
+      void usePullRequestViewedStore
+        .getState()
+        .setViewed({ path, viewed, expected })
+        .then((saved) => {
+          if (saved || !viewed || !wasOpen) return;
+          usePullRequestCodeStore.getState().revealPath(path);
+        });
+    },
+    [expandedPaths, threadContext],
   );
 
   const snapshot = useMemo(
-    () => ({ identityKey: draftIdentityKey, baseOid, headOid }),
-    [baseOid, draftIdentityKey, headOid],
+    () => ({ identityKey: built.draftIdentityKey, baseOid, headOid }),
+    [baseOid, built.draftIdentityKey, headOid],
   );
-
+  const { fileDiffsByPath } = built;
   const createDraft = useCallback(
-    (row: PullRequestDiffLineRow, cell: PullRequestDiffCell): void => {
-      if (cell.lineNumber === null) return;
-      const originalLine =
-        cell.side === "left" ? cell.lineNumber : row.leftLineNumber;
+    (path: string, hovered: HoveredLine): void => {
+      if (!hovered) return;
+      const side = hovered.side === "deletions" ? "left" : "right";
+      const originalLine = originalLineOf(fileDiffsByPath.get(path), hovered.side, hovered.lineNumber);
       const result = usePullRequestReviewDraftStore.getState().createDraft({
         snapshot,
         kind: "inline",
-        path: row.path,
+        path,
         coordinate: {
           subjectType: "line",
-          path: row.path,
-          side: cell.side,
-          startSide: cell.side,
-          line: cell.lineNumber,
-          startLine: cell.lineNumber,
+          path,
+          side,
+          startSide: side,
+          line: hovered.lineNumber,
+          startLine: hovered.lineNumber,
           originalLine,
           originalStartLine: originalLine,
           commitOid: headOid,
@@ -545,90 +400,129 @@ export function PullRequestDiffViewport({
       });
       setDraftError(result.ok ? null : "Local review draft limit reached.");
     },
-    [headOid, snapshot],
-  );
-
-  const createReply = useCallback(
-    (thread: PullRequestReviewThread): void => {
-      const result = usePullRequestReviewDraftStore.getState().createDraft({
-        snapshot,
-        kind: "reply",
-        path: thread.path,
-        coordinate: draftCoordinateFromThread(thread),
-        threadProviderNodeId: thread.providerNodeId,
-      });
-      setDraftError(result.ok ? null : "Local review draft limit reached.");
-    },
-    [snapshot],
+    [fileDiffsByPath, headOid, snapshot],
   );
 
   const updateDraft = useCallback((localId: string, body: string): boolean => {
-    const result = usePullRequestReviewDraftStore
-      .getState()
-      .updateDraft(localId, body);
-    return result.ok;
+    return usePullRequestReviewDraftStore.getState().updateDraft(localId, body).ok;
+  }, []);
+  const removeDraft = useCallback((localId: string): void => {
+    usePullRequestReviewDraftStore.getState().removeDraft(localId);
   }, []);
 
-  return (
-    <section
-      aria-label="Pull request Code diff"
-      className="flex min-h-0 flex-1 flex-col bg-background"
-    >
-      {!commentsComplete && (
-        <p
-          role="status"
-          className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted"
-        >
-          <MessageSquare size={12} aria-hidden className="text-primary/75" />
-          {commentsBounded
-            ? "Review threads are bounded. Some inline conversations may be missing."
-            : "Review thread index is incomplete."}
-        </p>
-      )}
-      {memoryPausedPaths.size > 0 && (
-        <p
-          role="status"
-          className="flex items-center gap-2 bg-page/70 px-3 py-1.5 text-xs text-muted"
-        >
-          <ErrorIcon size={12} aria-hidden className="text-primary/75" />
-          Syntax highlighting paused for memory. Plain-text diff remains
-          available.
-        </p>
-      )}
-      {draftError && (
-        <p
-          role="alert"
-          className="bg-destructive/8 px-3 py-1.5 text-xs text-destructive"
-        >
-          {draftError}
-        </p>
-      )}
-      <PullRequestVirtualDiff
-        rows={rowModel.rows}
-        mode={viewMode}
-        isNarrow={isNarrow}
-        activePath={activePath}
-        onToggleFile={toggleFile}
-        onActivePathChange={onActivePathChange}
-        onCreateDraft={createDraft}
-        onCreateReply={createReply}
-        onUpdateDraft={updateDraft}
-        onRemoveDraft={(localId) =>
-          usePullRequestReviewDraftStore.getState().removeDraft(localId)
-        }
-        onTokenBytesChange={reportTokenBytes}
-        onVisiblePathsChange={loadVisiblePatches}
-        onReloadPatch={(path) => {
-          const file = files.find((candidate) => candidate.path === path);
-          if (!file) return;
-          setEvictedPatchPaths((current) => {
-            const next = new Set(current);
-            next.delete(path);
-            return next;
-          });
-          void usePullRequestCodeStore.getState().ensurePatch(file, transport);
-        }}
+  const options = useMemo<CodeViewReactOptions<PullRequestCodeAnnotation, undefined>>(
+    () => ({
+      theme: shikiTheme,
+      themeType: shikiTheme === "github-dark" ? "dark" : "light",
+      diffStyle: effectiveMode,
+      overflow: "scroll",
+      lineDiffType: "word-alt",
+      diffIndicators: "classic",
+      stickyHeaders: true,
+      enableGutterUtility: !commitMode,
+      layout: { paddingTop: 0, paddingBottom: BOTTOM_CLEARANCE_PX, gap: 0 },
+      itemMetrics: { diffHeaderHeight: PULL_REQUEST_FILE_HEADER_PX },
+      hunkSeparators: "line-info-basic",
+      unsafeCSS: DIFF_UNSAFE_CSS,
+      onPostRender: (node) => labelExpandButtons(node),
+    }),
+    [commitMode, effectiveMode, shikiTheme],
+  );
+
+  const renderFileHeader = (path: string, expanded: boolean): ReactNode => {
+    const file = filesByPath.get(path);
+    if (!file) return null;
+    return (
+      <PullRequestFileHeader
+        file={file}
+        expanded={expanded}
+        active={file.path === activePath}
+        conversationCount={built.conversationCounts.get(file.path) ?? 0}
+        viewed={Boolean(viewedPaths[file.path])}
+        viewedPending={threadContext.expected === null || Boolean(viewedPending[file.path])}
+        viewedError={viewedErrors[file.path]}
+        onToggle={toggleFile}
+        onViewedChange={changeViewed}
+        comparisonKey={entryMatches ? activeSnapshotKey : null}
+        onShown={onFileShown}
       />
+    );
+  };
+
+  const renderConversation = (conversation: PullRequestDiffConversation, fileDiff: FileDiffMetadata | undefined) => (
+    <PullRequestInlineThread
+      conversation={conversation}
+      getRemovedLines={(thread) => suggestionTargetLines(fileDiff, thread)}
+      onUpdateDraft={updateDraft}
+      onRemoveDraft={removeDraft}
+    />
+  );
+
+  return (
+    <section aria-label="Pull request Code diff" className="flex min-h-0 flex-1 flex-col bg-background">
+      <PullRequestDiffNotices
+        commitMode={commitMode}
+        commentsComplete={commentsComplete}
+        commentsBounded={commentsBounded}
+        draftError={draftError}
+        narrowSplit={narrowSplit}
+      />
+      {built.isEmpty ? (
+        <EmptyDiff />
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <CodeView
+            ref={handleRef}
+            containerRef={scrollerRef}
+            items={built.items}
+            options={options}
+            className="min-h-0 flex-1 overflow-y-auto"
+            renderCustomHeader={(item) => renderFileHeader(item.id, !item.collapsed)}
+            renderAnnotation={(annotation, item) => {
+              const meta = annotation.metadata;
+              const fileDiff = item.type === "diff" ? item.fileDiff : undefined;
+              return (
+                <>
+                  {meta?.notice ? <PatchNotice notice={meta.notice} onReloadPatch={reloadPatch} /> : null}
+                  {meta?.conversation ? renderConversation(meta.conversation, fileDiff) : null}
+                </>
+              );
+            }}
+            renderGutterUtility={
+              commitMode
+                ? undefined
+                : (getHoveredLine, item) => (
+                    <button
+                      type="button"
+                      aria-label={`Add comment on line in ${item.id}`}
+                      className="relative z-(--layer-sticky) flex h-5 w-5 items-center justify-center rounded-md bg-ink text-background transition-colors hover:bg-ink/90"
+                      // The library's line-number span overlaps the utility slot, and a press on it would start a line selection.
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={() => createDraft(item.id, getHoveredLine() as HoveredLine)}
+                    >
+                      +
+                    </button>
+                  )
+            }
+            renderCodeViewFooter={() =>
+              built.orphans.length > 0 ? (
+                <div className="space-y-2 py-2">
+                  {built.orphans.map((conversation) => (
+                    <section key={conversation.path} aria-label={`Outdated conversations on ${conversation.path}`}>
+                      <p className="px-3 font-mono text-caption text-muted">{conversation.path}</p>
+                      {renderConversation(conversation, undefined)}
+                    </section>
+                  ))}
+                </div>
+              ) : null
+            }
+          />
+          <WhileWorkerPoolStarting>
+            <PullRequestDiffPending items={built.items} renderHeader={renderFileHeader} onReloadPatch={reloadPatch} />
+          </WhileWorkerPoolStarting>
+        </div>
+      )}
     </section>
   );
 }

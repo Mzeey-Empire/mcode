@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { inject, injectable } from "tsyringe";
 import { logger, validateBranchName } from "@mcode/shared";
@@ -14,6 +15,21 @@ export interface NormalizedGitRemote {
   host: string;
   repositoryPath: string;
   webUrl: string;
+}
+
+/** The GitHub repository `origin` points at, and the configured URL to fetch it from. */
+export interface OriginRepository {
+  /** Lowercase `owner/name`. */
+  repository: string;
+  remoteUrl: string;
+}
+
+/** A pull request head to fetch and the local branch that settles on it. */
+export interface PullRequestHeadFetch {
+  /** URL of the repository that owns the pull request, read once so the fetch cannot follow a later change. */
+  remoteUrl: string;
+  number: number;
+  branch: string;
 }
 
 /** Convert a configured remote URL into a stable repository-identity key. */
@@ -259,9 +275,23 @@ export class GitRepositoryService {
     return remotes;
   }
 
-  /** Fetch an origin branch for a workspace and update its local tracking branch. */
-  async fetchBranch(workspaceId: string, branch: string, prNumber?: number): Promise<void> {
-    await this.fetchBranchAt(this.requireWorkspace(workspaceId).path, branch, prNumber);
+  /** Resolve the GitHub repository `origin` points at, with the URL to fetch it from. Null when origin is not GitHub. */
+  async resolveOriginRepository(repoPath: string): Promise<OriginRepository | null> {
+    let rawUrl: string;
+    try {
+      ({ stdout: rawUrl } = await this.gitExecutor.exec(["-C", repoPath, "remote", "get-url", "origin"], { timeout: 5_000 }));
+    } catch {
+      return null;
+    }
+    const remoteUrl = rawUrl.trim();
+    const identity = normalizeRemoteIdentity(remoteUrl);
+    if (!identity || identity.host !== "github.com" || identity.repositoryPath.split("/").length !== 2) return null;
+    return { repository: identity.repositoryPath, remoteUrl };
+  }
+
+  /** Fetch a pull request's head for a workspace and settle the local branch on it. */
+  async fetchPullRequestHead(workspaceId: string, request: PullRequestHeadFetch): Promise<string> {
+    return this.fetchPullRequestHeadAt(this.requireWorkspace(workspaceId).path, request);
   }
 
   /** Fetch only the selected remote-tracking ref, leaving every local branch untouched. */
@@ -296,60 +326,49 @@ export class GitRepositoryService {
     }
   }
 
-  /** Fetch an origin branch at an arbitrary repository path. */
-  async fetchBranchAt(repoPath: string, branch: string, prNumber?: number): Promise<void> {
-    validateBranchName(branch);
-
-    // Fetch into FETCH_HEAD only; the local branch is moved afterwards, and
-    // only when the move cannot drop local-only commits.
-    // Qualify the ordinary source: fetch ref lookup prefers refs/tags/ over
-    // refs/heads/, so a bare name could fetch a same-named remote tag.
-    const source = prNumber != null ? `pull/${prNumber}/head` : `refs/heads/${branch}`;
-    let fetchOk = true;
+  /**
+   * Fetch a pull request's head from the given repository URL into a ref only this attempt uses, and settle
+   * `branch` on that commit. The attempt ref, not FETCH_HEAD, names the commit: FETCH_HEAD is shared by every
+   * fetch in the checkout, so a concurrent fetch could otherwise change the commit the thread starts from.
+   * Returns the fetched commit.
+   */
+  async fetchPullRequestHeadAt(repoPath: string, request: PullRequestHeadFetch): Promise<string> {
+    validateBranchName(request.branch);
+    const attemptRef = `refs/mcode/pull-request-fetch/${NodeCrypto.randomUUID()}`;
     try {
-      await this.gitExecutor.exec(["-C", repoPath, "fetch", "origin", source]);
-    } catch (error) {
-      if (prNumber != null) throw error;
-      fetchOk = false;
+      // Fetch only the attempt ref: other configured refspecs and tag following may not write refs here.
+      await this.gitExecutor.exec([
+        "-C", repoPath, "fetch", "--no-tags", "--",
+        request.remoteUrl, `refs/pull/${request.number}/head:${attemptRef}`,
+      ], { timeout: 60_000, env: { GIT_TERMINAL_PROMPT: "0" } });
+      const { stdout } = await this.gitExecutor.exec(["-C", repoPath, "rev-parse", "--verify", `${attemptRef}^{commit}`]);
+      const commit = stdout.trim();
+      await this.settleBranchOnFetchedHead(repoPath, request.branch, commit, attemptRef);
+      return commit;
+    } finally {
+      await this.gitExecutor.exec(["-C", repoPath, "update-ref", "-d", attemptRef]).catch((error: unknown) => {
+        logger.warn("Could not delete a pull request fetch ref", { attemptRef, error: String(error) });
+      });
     }
+  }
 
+  /** Create the branch at the fetched commit, or move it forward only when no local-only commit would be lost. */
+  private async settleBranchOnFetchedHead(repoPath: string, branch: string, commit: string, attemptRef: string): Promise<void> {
     const localRef = `refs/heads/${branch}`;
-    if (!fetchOk) {
-      if (!(await this.branchExists(repoPath, localRef))) {
-        throw new Error(`Branch "${branch}" not found locally or on origin`);
-      }
-      return;
-    }
-
     if (!(await this.branchExists(repoPath, localRef))) {
-      if (prNumber != null) {
-        await this.gitExecutor.exec(["-C", repoPath, "branch", branch, "FETCH_HEAD"]);
-      } else {
-        await this.gitExecutor.exec(
-          ["-C", repoPath, "branch", "--track", branch, `origin/${branch}`],
-        );
-      }
+      await this.gitExecutor.exec(["-C", repoPath, "branch", branch, commit]);
       return;
     }
-
     // Ahead or equal: the local tip already contains the fetched head.
-    if (await this.isAncestor(repoPath, "FETCH_HEAD", localRef)) return;
-    if (!(await this.isAncestor(repoPath, localRef, "FETCH_HEAD"))) {
+    if (await this.isAncestor(repoPath, commit, localRef)) return;
+    if (!(await this.isAncestor(repoPath, localRef, commit))) {
       throw new Error(
-        `Local branch "${branch}" has diverged from "${source}"; refusing to overwrite local-only commits`,
+        `Local branch "${branch}" has diverged from the pull request head; refusing to overwrite local-only commits`,
       );
     }
-
-    // Strictly behind: a non-forced refspec moves the branch atomically —
-    // it applies only a fast-forward and refuses refs checked out in any
-    // worktree, so a concurrent local commit rejects instead of being dropped.
-    await this.gitExecutor.exec([
-      "-C",
-      repoPath,
-      "fetch",
-      "origin",
-      `${source}:${localRef}`,
-    ]);
+    // Strictly behind: a non-forced refspec moves the branch atomically. It applies only a fast-forward and
+    // refuses a ref checked out in any worktree, so a concurrent local commit rejects instead of being dropped.
+    await this.gitExecutor.exec(["-C", repoPath, "fetch", "--no-tags", ".", `${attemptRef}:${localRef}`]);
   }
 
   /** Check whether `ancestor` is an ancestor commit of `descendant`. */

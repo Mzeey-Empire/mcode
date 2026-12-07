@@ -57,7 +57,7 @@ export function rightPanelPosture(contentRowWidth: number): RightPanelPosture {
 }
 
 /** Overview card width, from the Paper board. */
-export const OVERVIEW_CARD_WIDTH = 280;
+export const OVERVIEW_CARD_WIDTH = 360;
 
 /** Overview card offset from the top of the chat canvas, clearing the header. */
 export const OVERVIEW_CARD_TOP = 56;
@@ -66,7 +66,7 @@ export const OVERVIEW_CARD_TOP = 56;
 export const OVERVIEW_CARD_INSET = 16;
 
 /** The docked card's column at the canvas's right edge, card and gap, from the Paper board. */
-export const OVERVIEW_CANVAS_RESERVE = 328;
+export const OVERVIEW_CANVAS_RESERVE = OVERVIEW_CARD_WIDTH + 48;
 
 /** The reading rail's width in px: `--container-reading` (76rem) at the app's 10px root. */
 export const READING_RAIL_WIDTH = 760;
@@ -89,4 +89,4 @@ export function overviewCanvasReserve(canvasWidth: number): number {
 export const OVERVIEW_CANVAS_RESERVE_CSS = `clamp(0px, calc(var(--container-reading) + ${2 * OVERVIEW_CANVAS_RESERVE}px - 100cqw), ${OVERVIEW_CANVAS_RESERVE}px)`;
 
 /** Narrowest chat canvas that docks the card and still leaves the composer its minimum width. */
-export const OVERVIEW_DOCK_MIN_CANVAS = 896;
+export const OVERVIEW_DOCK_MIN_CANVAS = 976;

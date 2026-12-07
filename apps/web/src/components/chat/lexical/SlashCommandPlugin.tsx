@@ -64,18 +64,28 @@ function $getCollapsedTextCaret(): { node: TextNode; offset: number } | null {
   return { node, offset: anchor.offset };
 }
 
-function $findActiveSlashTrigger(): ActiveSlashTrigger | null {
+/** Where a trigger word starts in the text before the caret, or null when the caret is not on one. */
+export type TriggerStartReader = (nodeKey: string, textBeforeCaret: string) => number | null;
+
+const readSlashTriggerStart: TriggerStartReader = (nodeKey, textBeforeCaret) =>
+  readMenuTrigger(nodeKey, textBeforeCaret)?.anchor.start ?? null;
+
+function $findActiveTrigger(readStart: TriggerStartReader): ActiveSlashTrigger | null {
   const caret = $getCollapsedTextCaret();
   if (!caret) return null;
   const textContent = caret.node.getTextContent();
-  const trigger = readMenuTrigger(caret.node.getKey(), textContent.slice(0, caret.offset));
-  if (!trigger) return null;
+  const triggerStart = readStart(caret.node.getKey(), textContent.slice(0, caret.offset));
+  if (triggerStart === null) return null;
   return {
     node: caret.node,
     textContent,
-    triggerStart: trigger.anchor.start,
+    triggerStart,
     cursorOffset: caret.offset,
   };
+}
+
+function $findActiveSlashTrigger(): ActiveSlashTrigger | null {
+  return $findActiveTrigger(readSlashTriggerStart);
 }
 
 // Only a single space typed at the caret counts, so moving the caret, deleting,
@@ -154,12 +164,17 @@ export function SlashCommandPlugin({
   return null;
 }
 
-function replaceActiveSlashTrigger(
+/**
+ * Replaces the trigger word before the caret with a node and a trailing space (or the text that already follows the
+ * caret), then puts the caret after it. `readStart` says where the trigger word starts.
+ */
+export function replaceActiveTrigger(
   editor: LexicalEditor,
+  readStart: TriggerStartReader,
   createNode: () => LexicalNode,
 ): void {
   editor.update(() => {
-    const trigger = $findActiveSlashTrigger();
+    const trigger = $findActiveTrigger(readStart);
     if (!trigger) return;
     const { node, textContent, triggerStart, cursorOffset } = trigger;
 
@@ -182,6 +197,13 @@ function replaceActiveSlashTrigger(
     const offset = trailingText.startsWith(" ") ? 1 : 0;
     afterNode.select(offset, offset);
   });
+}
+
+function replaceActiveSlashTrigger(
+  editor: LexicalEditor,
+  createNode: () => LexicalNode,
+): void {
+  replaceActiveTrigger(editor, readSlashTriggerStart, createNode);
 }
 
 /** Replaces the active slash trigger with a native Codex plugin mention. */

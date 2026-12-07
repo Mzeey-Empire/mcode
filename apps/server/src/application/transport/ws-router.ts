@@ -5,6 +5,7 @@
  */
 
 import type { WebSocket } from "ws";
+import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
 import * as NodeHTTP from "node:http";
 import type { z } from "zod";
@@ -61,6 +62,7 @@ import { HandoffBudgetExhaustedError } from "../../features/handoff/v2/index.js"
 import type {
   GithubService,
   PullRequestMutationService,
+  PullRequestCandidateService,
   PrDraftService,
   PullRequestService,
   ReviewWorktreeService,
@@ -118,6 +120,7 @@ import { isSnapshotRpcMethod, routeSnapshotRpc } from "../../features/projects/d
 import { isTurnRevertRpcMethod, routeTurnRevertRpc } from "../../features/projects/diffs/transport/turn-revert-rpc.js";
 import type { TurnRevertService } from "../../features/projects/diffs/revert/turn-revert-service.js";
 import { TurnRevertValidationError } from "../../features/projects/diffs/revert/turn-revert-model.js";
+import { PullRequestPickError } from "../../features/agents/turns/pull-request-pick.js";
 import type { TurnRevertStore } from "../../features/agents/turns/persistence/turn-revert-store.js";
 import { isTurnDiffRpcMethod, routeTurnDiffRpc } from "../../features/projects/diffs/transport/turn-diff-rpc.js";
 import type { TurnDiffService } from "../../features/agents/turns/turn-diff-service.js";
@@ -341,6 +344,7 @@ export interface RouterDeps {
   ciWatcherService: CiWatcherService;
   /** Single writer of committed linked pull-request state. */
   pullRequestLinkFunnel: PullRequestLinkFunnel;
+  pullRequestLinkService: PullRequestLinkService;
   /** Thread repository for resolving worktree paths in git operations. */
   threadRepo: ThreadRepo;
   threadAttentionService: ThreadAttentionService;
@@ -366,6 +370,8 @@ export interface RouterDeps {
   pullRequestService: PullRequestService;
   /** Executes explicit GitHub pull request writes after fresh preflight. */
   pullRequestMutationService: PullRequestMutationService;
+  /** Reads the reviewer and label candidates behind the pull request Summary menus. */
+  pullRequestCandidateService: PullRequestCandidateService;
   /** Creates and restores local Review worktrees linked to pull requests. */
   reviewWorktreeService: ReviewWorktreeService;
   /** Durable paired external MCP authority management. */
@@ -509,6 +515,7 @@ const CODED_ROUTE_ERRORS = [
   ProjectIconError,
   SequenceAheadError,
   TurnRevertValidationError,
+  PullRequestPickError,
 ] as const;
 
 function codedRouteErrorCode(error: unknown): string | undefined {

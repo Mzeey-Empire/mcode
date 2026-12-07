@@ -84,7 +84,7 @@ describe("ThreadStartupSchema", () => {
       ...directStartup(), kind: "managed-worktree", state: "running", phase: "setup",
       steps: [
         { phase: "thread", state: "completed" },
-        { phase: "fetch", state: "completed", detail: { phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, branch: "feature/pr" } },
+        { phase: "fetch", state: "completed", detail: { phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, pullRequestRepository: "acme/widgets", branch: "feature/pr" } },
         { phase: "worktree", state: "completed", detail: { phase: "worktree", mode: "created", folderName: "checkout", path: "/checkout" } },
         { phase: "setup", state: "running", startedAt: "2026-09-02T10:00:01.000Z", detail: { phase: "setup", exitCode: 1 } },
         { phase: "agent", state: "pending" },
@@ -109,6 +109,21 @@ describe("ThreadStartupSchema", () => {
     expect(ThreadStartupStartInputSchema().parse(input)).toEqual(input);
     expect(ThreadStartupStartInputSchema().safeParse({ ...input, kind: "attached-worktree" }).success).toBe(false);
     expect(ThreadStartupStartInputSchema().safeParse({ ...input, fetch: { ref: "x", pullRequestNumber: 0 } }).success).toBe(false);
+    expect(ThreadStartupStartInputSchema().safeParse({ ...input, fetch: { ref: "x", pullRequestNumber: 1, pullRequestRepository: "not a repository" } }).success).toBe(false);
+  });
+
+  it("still parses a startup recorded before fetch details named a repository", () => {
+    const record = {
+      ...directStartup(), kind: "managed-worktree", state: "running", phase: "worktree",
+      steps: [
+        { phase: "thread", state: "completed" },
+        { phase: "fetch", state: "completed", detail: { phase: "fetch", ref: "pull/42/head", pullRequestNumber: 42, branch: "feature/pr" } },
+        { phase: "worktree", state: "running" },
+        { phase: "setup", state: "pending" },
+        { phase: "agent", state: "pending" },
+      ],
+    };
+    expect(ThreadStartupSchema().parse(record)).toEqual(record);
   });
 
   it("rejects a completed state before its ordered final phase", () => {

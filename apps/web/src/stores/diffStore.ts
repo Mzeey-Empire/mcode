@@ -18,7 +18,8 @@ export type RightPanelTool =
   | "changes"
   | "environment"
   | "tasks"
-  | "subagents";
+  | "subagents"
+  | "pull-requests";
 
 const RIGHT_PANEL_TOOLS: ReadonlySet<string> = new Set<RightPanelTool>([
   "preview",
@@ -28,6 +29,7 @@ const RIGHT_PANEL_TOOLS: ReadonlySet<string> = new Set<RightPanelTool>([
   "environment",
   "tasks",
   "subagents",
+  "pull-requests",
 ]);
 
 function isRightPanelTool(value: string): value is RightPanelTool {
@@ -216,11 +218,41 @@ export type SubagentTabInstance = {
   readonly openedOrder: number;
 };
 
-/** One rail entry: a tool, or a subagent detail tab grouped after Subagents. */
-export type RightPanelTabInstance = RightPanelToolInstance | SubagentTabInstance;
+/**
+ * One pull request's tab. Thread-only, and always placed as a group right
+ * after the Pull requests tool, which is its unclosable list tab. `entryId` is
+ * the lowercased `owner/repository#number`, the same for every spelling of one
+ * pull request, so opening it twice focuses the tab it already has.
+ */
+export type PullRequestTabInstance = {
+  readonly id: `pull-request:${string}`;
+  readonly type: "pull-request";
+  readonly entryId: string;
+  /** Opening sequence; a reorder moves tabs, so position cannot say which is oldest. */
+  readonly openedOrder: number;
+};
 
-/** Subagent tabs one thread keeps open; opening another closes the oldest inactive one. */
+/** An item tab that lives in a group after its anchor tool. */
+export type GroupedTabInstance = SubagentTabInstance | PullRequestTabInstance;
+
+/** One rail entry: a tool, or an item tab grouped after the tool that owns it. */
+export type RightPanelTabInstance = RightPanelToolInstance | GroupedTabInstance;
+
+/** Item tabs of one kind that a thread keeps open; opening another closes the oldest inactive one. */
 export const SUBAGENT_TAB_LIMIT = 8;
+
+/** Pull request tabs one thread keeps open; opening another closes the oldest inactive one. */
+export const PULL_REQUEST_TAB_LIMIT = 8;
+
+const GROUP_ANCHOR = {
+  subagent: "subagents",
+  "pull-request": "pull-requests",
+} as const satisfies Record<GroupedTabInstance["type"], RightPanelTool>;
+
+const GROUP_LIMIT = {
+  subagent: SUBAGENT_TAB_LIMIT,
+  "pull-request": PULL_REQUEST_TAB_LIMIT,
+} as const satisfies Record<GroupedTabInstance["type"], number>;
 
 /** Stable identity for an open tool. */
 export function rightPanelSingletonId<T extends RightPanelTool>(type: T): `singleton:${T}` {
@@ -238,6 +270,7 @@ export function rightPanelToolInstance(type: RightPanelTool): RightPanelToolInst
     case "environment": return { id: "singleton:environment", type };
     case "tasks": return { id: "singleton:tasks", type };
     case "subagents": return { id: "singleton:subagents", type };
+    case "pull-requests": return { id: "singleton:pull-requests", type };
   }
 }
 
@@ -253,9 +286,32 @@ export function isSubagentTabInstance(instance: RightPanelTabInstance): instance
   return instance.type === "subagent";
 }
 
-/** The open tools in rail order, without subagent detail tabs. */
+let lastPullRequestTabOrder = 0;
+
+/** The rail instance for one pull request's tab, ordered after every tab opened before it. */
+export function pullRequestTabInstance(
+  entryId: string,
+  openedOrder = ++lastPullRequestTabOrder,
+): PullRequestTabInstance {
+  return { id: `pull-request:${entryId}`, type: "pull-request", entryId, openedOrder };
+}
+
+/** Whether a rail entry is a pull request tab rather than a tool. */
+export function isPullRequestTabInstance(instance: RightPanelTabInstance): instance is PullRequestTabInstance {
+  return instance.type === "pull-request";
+}
+
+/** Whether a rail entry is an item tab in a group, rather than a tool. */
+export function isGroupedTabInstance(instance: RightPanelTabInstance): instance is GroupedTabInstance {
+  return instance.type === "subagent" || instance.type === "pull-request";
+}
+
+/** The Pull requests list is the group's anchor and never closes; only its PR tabs do. */
+export const PULL_REQUEST_LIST_TAB_ID = "singleton:pull-requests";
+
+/** The open tools in rail order, without item tabs. */
 export function rightPanelOpenTools(instances: readonly RightPanelTabInstance[]): RightPanelTool[] {
-  return instances.flatMap((instance) => (isSubagentTabInstance(instance) ? [] : [instance.type]));
+  return instances.flatMap((instance) => (isGroupedTabInstance(instance) ? [] : [instance.type]));
 }
 
 /** Resolve ordered instances from current or legacy in-memory panel state. */
@@ -266,32 +322,34 @@ export function rightPanelTabInstances(
 }
 
 /**
- * Resolve the active tool type from canonical instance state. A subagent tab
- * belongs to the Subagents tool, so it reports `subagents`.
+ * Resolve the active tool type from canonical instance state. An item tab
+ * belongs to the tool that anchors its group, so it reports that tool.
  */
 export function rightPanelActiveTab(state: RightPanelState): RightPanelTool {
   const active = state.tabInstances.find((instance) => instance.id === state.activeTabId);
   if (!active) return "tasks";
-  return isSubagentTabInstance(active) ? "subagents" : active.type;
+  return isGroupedTabInstance(active) ? GROUP_ANCHOR[active.type] : active.type;
 }
 
 /**
- * Places subagent tabs as one group directly after the Subagents tool, keeping
- * each lane's order. Without the Subagents tool the group has no anchor, so its
- * tabs close with it.
+ * Places each kind of item tab as one group directly after the tool that
+ * anchors it, keeping each lane's order. Without its anchor tool a group has
+ * nothing to hang from, so its tabs close with it.
  */
 function arrangeTabInstances(instances: readonly RightPanelTabInstance[]): RightPanelTabInstance[] {
   const subagentTabs = instances.filter(isSubagentTabInstance);
+  const pullRequestTabs = instances.filter(isPullRequestTabInstance);
   return instances.flatMap((instance): RightPanelTabInstance[] => {
-    if (isSubagentTabInstance(instance)) return [];
-    return instance.type === "subagents" ? [instance, ...subagentTabs] : [instance];
+    if (isGroupedTabInstance(instance)) return [];
+    if (instance.type === "subagents") return [instance, ...subagentTabs];
+    return instance.type === "pull-requests" ? [instance, ...pullRequestTabs] : [instance];
   });
 }
 
 /**
- * Moves one rail entry by one position within its lane. Tools step over the
- * whole subagent group; subagent tabs move only within the group. Returns null
- * when the entry is missing or already at its lane's edge.
+ * Moves one rail entry by one position within its lane. Tools step over every
+ * item group; an item tab moves only within its own group. Returns null when
+ * the entry is missing or already at its lane's edge.
  */
 function moveTabInstance(
   instances: readonly RightPanelTabInstance[],
@@ -301,7 +359,8 @@ function moveTabInstance(
   const moving = instances.find((instance) => instance.id === instanceId);
   if (!moving) return null;
   const inLane = (instance: RightPanelTabInstance) =>
-    isSubagentTabInstance(instance) === isSubagentTabInstance(moving);
+    isGroupedTabInstance(instance) === isGroupedTabInstance(moving) &&
+    (!isGroupedTabInstance(instance) || instance.type === moving.type);
   const lane = instances.filter(inLane);
   const from = lane.indexOf(moving);
   const to = from + direction;
@@ -310,17 +369,19 @@ function moveTabInstance(
   return arrangeTabInstances([...lane, ...instances.filter((instance) => !inLane(instance))]);
 }
 
-/** Drops the earliest-opened subagent tabs until the group fits {@link SUBAGENT_TAB_LIMIT}, sparing `keepIds`. */
-function withinSubagentTabLimit(
+function withinGroupTabLimit(
   instances: readonly RightPanelTabInstance[],
   keepIds: ReadonlySet<string>,
 ): RightPanelTabInstance[] {
-  const subagentTabs = instances.filter(isSubagentTabInstance);
-  const dropped = new Set<string>(subagentTabs
-    .filter((tab) => !keepIds.has(tab.id))
-    .sort((left, right) => left.openedOrder - right.openedOrder)
-    .slice(0, Math.max(0, subagentTabs.length - SUBAGENT_TAB_LIMIT))
-    .map((tab) => tab.id));
+  const dropped = new Set<string>();
+  for (const type of Object.keys(GROUP_LIMIT) as GroupedTabInstance["type"][]) {
+    const tabs = instances.filter((instance): instance is GroupedTabInstance => instance.type === type);
+    tabs
+      .filter((tab) => !keepIds.has(tab.id))
+      .sort((left, right) => left.openedOrder - right.openedOrder)
+      .slice(0, Math.max(0, tabs.length - GROUP_LIMIT[type]))
+      .forEach((tab) => dropped.add(tab.id));
+  }
   return instances.filter((instance) => !dropped.has(instance.id));
 }
 
@@ -381,13 +442,16 @@ function canonicalInstance(instance: LegacyRightPanelTabInstance): RightPanelTab
   if (instance.type === "subagent") {
     return instance.entryId ? subagentTabInstance(instance.entryId, instance.openedOrder) : null;
   }
+  if (instance.type === "pull-request") {
+    return instance.entryId ? pullRequestTabInstance(instance.entryId, instance.openedOrder) : null;
+  }
   const type = LEGACY_TERMINAL_TYPE.test(instance.type) ? "terminal" : instance.type;
   return isRightPanelTool(type) ? rightPanelToolInstance(type) : null;
 }
 
 function isCanonicalInstance(instance: LegacyRightPanelTabInstance): instance is RightPanelTabInstance {
-  if (instance.type === "subagent") {
-    return Boolean(instance.entryId) && instance.id === `subagent:${instance.entryId}` &&
+  if (instance.type === "subagent" || instance.type === "pull-request") {
+    return Boolean(instance.entryId) && instance.id === `${instance.type}:${instance.entryId}` &&
       typeof instance.openedOrder === "number";
   }
   return isRightPanelTool(instance.type) && instance.id === rightPanelSingletonId(instance.type);
@@ -795,6 +859,13 @@ interface DiffState {
    * Thread-only: subagent tabs never land in the workspace fallback.
    */
   openSubagentTab: (workspaceId: string, threadId: string, entryId: string) => void;
+  /**
+   * Open one pull request as a rail tab at the end of the Pull requests group
+   * and activate it, or focus the tab it already has. Adds the Pull requests
+   * tool first when it is missing, and closes the oldest inactive PR tab past
+   * {@link PULL_REQUEST_TAB_LIMIT}. Thread-only, like subagent tabs.
+   */
+  openPullRequestTab: (workspaceId: string, threadId: string, entryId: string) => void;
   /** Read the persisted Files visibility choice for a Review scope. */
   getReviewFilesVisible: (scopeId: string) => boolean;
   /** Persist an explicit Files visibility choice for a Review scope. */
@@ -991,7 +1062,7 @@ export const useDiffStore = create<DiffState>((set, get) => ({
       const removedIndex = currentInstances.findIndex(
         (instance) => instance.id === instanceId,
       );
-      if (removedIndex < 0) return {};
+      if (removedIndex < 0 || instanceId === PULL_REQUEST_LIST_TAB_ID) return {};
       // Closing Subagents also drops its now-anchorless subagent tabs.
       const tabInstances = arrangeTabInstances(
         currentInstances.filter((instance) => instance.id !== instanceId),
@@ -1038,7 +1109,26 @@ export const useDiffStore = create<DiffState>((set, get) => ({
       const keepIds = new Set([tab.id, ...(current.activeTabId ? [current.activeTabId] : [])]);
       return writeRightPanel(state, workspaceId, threadId, {
         ...current,
-        tabInstances: withinSubagentTabLimit(arrangeTabInstances([...withSubagents, tab]), keepIds),
+        tabInstances: withinGroupTabLimit(arrangeTabInstances([...withSubagents, tab]), keepIds),
+        activeTabId: tab.id,
+      });
+    }),
+
+  openPullRequestTab: (workspaceId, threadId, entryId) =>
+    set((state) => {
+      const current = effectiveRightPanel(state, workspaceId, threadId);
+      const tab = pullRequestTabInstance(entryId);
+      const currentInstances = rightPanelTabInstances(current);
+      if (currentInstances.some((instance) => instance.id === tab.id)) {
+        return writeRightPanel(state, workspaceId, threadId, { ...current, activeTabId: tab.id });
+      }
+      const withList = currentInstances.some((instance) => instance.type === "pull-requests")
+        ? currentInstances
+        : [...currentInstances, rightPanelToolInstance("pull-requests")];
+      const keepIds = new Set([tab.id, ...(current.activeTabId ? [current.activeTabId] : [])]);
+      return writeRightPanel(state, workspaceId, threadId, {
+        ...current,
+        tabInstances: withinGroupTabLimit(arrangeTabInstances([...withList, tab]), keepIds),
         activeTabId: tab.id,
       });
     }),

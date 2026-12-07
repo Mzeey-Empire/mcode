@@ -1,6 +1,6 @@
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockThreadPullRequest, createMockPullRequestChecks } from "@mcode/contracts/testing";
 import "reflect-metadata";
-import { observeThreadPullRequests } from "../../links/pull-request-link-funnel.js";
+import { linkThreadPullRequest } from "../../links/pull-request-link-funnel.js";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,7 +71,7 @@ function reviewSource(): PullRequestReviewTaskSource {
       defaultMergeMethod: "squash",
       reviewDecision: "review_required",
       reviewers: [],
-      checks: { state: "passing" },
+      checks: createMockPullRequestChecks("passing"),
       checkCount: 1,
       commentCount: 1,
       reviewThreadCount: 1,
@@ -274,7 +274,7 @@ describe("ReviewWorktreeService", () => {
       "feature/review",
     );
     await threadRepo.updateWorktreePath(thread.id, "C:/managed/review-42");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest()]);
+    linkThreadPullRequest(db, thread.id, createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" }), "manual");
     const link = await reviewLinkRepo.insert({
       worktreeId: NodeCrypto.randomUUID(),
       provider: "github",

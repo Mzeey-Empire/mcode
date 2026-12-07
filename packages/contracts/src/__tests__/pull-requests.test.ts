@@ -5,7 +5,7 @@ describe("github.pullRequestTargets.list", () => {
     const method = WS_METHODS()["github.pullRequestTargets.list"];
     const page = { ok: true, total: 42, nextCursor: "github-cursor", items: [{
       number: 12, title: "Fix navigation", headRefName: "fix/navigation", author: null,
-      isCrossRepository: true, url: "https://github.com/owner/repo/pull/12",
+      isCrossRepository: true, url: "https://github.com/owner/repo/pull/12", state: "draft",
     }] };
     expect(method.result.parse(page)).toEqual(page);
     expect(method.params.parse({ workspaceId: "project", query: "  navigation " })).toEqual({
@@ -15,13 +15,27 @@ describe("github.pullRequestTargets.list", () => {
     expect(method.result.safeParse({ ...page, total: -1 }).success).toBe(false);
   });
 
+  it("validates repository and lifecycle filters", () => {
+    const method = WS_METHODS()["github.pullRequestTargets.list"];
+    expect(method.params.parse({ workspaceId: "project", repository: "upstream/app", states: ["closed", "merged"] })).toEqual({
+      workspaceId: "project", repository: "upstream/app", states: ["closed", "merged"], limit: 30,
+    });
+    for (const repository of ["https://github.com/owner/repo", "owner/repo/extra", "owner repo/app"]) {
+      expect(method.params.safeParse({ workspaceId: "project", repository }).success).toBe(false);
+    }
+    for (const states of [[], ["unknown"]]) {
+      expect(method.params.safeParse({ workspaceId: "project", states }).success).toBe(false);
+    }
+  });
+
   it("accepts a non-GitHub remote failure", () => {
     const failure = { ok: false, error: { code: "remote_not_github", message: "Origin is not GitHub" } };
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS, PullRequestCommitsRequestSchema, PullRequestCommitsResultSchema, PullRequestViewedFilesRequestSchema, PullRequestViewedFilesResultSchema, PullRequestSetFileViewedRequestSchema, PullRequestSetFileViewedResultSchema, PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT, PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT, PULL_REQUEST_COMPARISON_FILE_LIMIT, PullRequestSinceReviewRequestSchema, PullRequestSinceReviewResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function summary(number = 1) {
   return {
@@ -54,8 +68,9 @@ function summary(number = 1) {
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships: ["authored" as const],
-    checks: { state: "passing" as const },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 2,
     additions: 24,
     deletions: 5,
@@ -745,12 +760,28 @@ describe("pull request contracts", () => {
       },
       {
         ...base,
+        kind: "force_push",
+        providerNodeId: "REWRITE_1",
+        beforeOid: "a".repeat(40),
+        afterOid: "b".repeat(40),
+      },
+      { ...base, kind: "labeled", providerNodeId: "LABEL_1", label: "ui" },
+      { ...base, kind: "unlabeled", providerNodeId: "UNLABEL_1", label: "ui" },
+      {
+        ...base,
+        kind: "renamed",
+        providerNodeId: "RENAME_1",
+        previousTitle: "Old",
+        currentTitle: "New",
+      },
+      {
+        ...base,
         kind: "checks",
-        providerNodeId: "ROLLUP_1",
-        synthetic: true,
-        checks: { state: "passing" },
-        totalCount: 3,
-        headOid: "d".repeat(40),
+        providerNodeId: `checks:${"d".repeat(40)}`,
+        commitOid: "d".repeat(40),
+        outcome: "failed",
+        count: 2,
+        name: null,
       },
       {
         ...base,
@@ -795,10 +826,17 @@ describe("pull request contracts", () => {
     ).toBe(false);
     expect(
       PullRequestTimelineItemSchema().safeParse({
-        ...items[8],
-        synthetic: false,
+        ...items.find((item) => item.kind === "checks"),
+        outcome: "passed",
       }).success,
     ).toBe(false);
+    expect(
+      PullRequestTimelineItemSchema().safeParse({
+        ...items.find((item) => item.kind === "force_push"),
+        beforeOid: null,
+        afterOid: null,
+      }).success,
+    ).toBe(true);
   });
 
   it("retains Timeline boundaries independently from continuation flags", () => {
@@ -829,7 +867,7 @@ describe("pull request contracts", () => {
       PullRequestTimelineResultSchema().safeParse({
         ...result,
         items: Array.from(
-          { length: PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT + 1 },
+          { length: PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS + 1 },
           (_, index) => ({
             kind: "opened",
             providerNodeId: `OPEN_${index}`,
@@ -1119,5 +1157,289 @@ describe("pull request mutation contracts", () => {
       code: "conflict",
       message: "Missing typed reason.",
     }).success).toBe(false);
+  });
+});
+
+describe("pull request resolve and reopen contracts", () => {
+  const identity = {
+    provider: "github" as const,
+    repositoryNodeId: "R_repo",
+    owner: "Mzeey-Empire",
+    repository: "mcode",
+    number: 42,
+  };
+
+  it("registers a read-only resolve method and a reopen write", () => {
+    expect(WS_METHODS()["pullRequest.resolve"]).toBeDefined();
+    expect(WS_METHODS()["pullRequest.reopen"]).toBeDefined();
+  });
+
+  it("accepts a lookup by owner, name, and number but not by node id alone", () => {
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 42,
+    }).success).toBe(true);
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", number: 42,
+    }).success).toBe(false);
+    expect(PullRequestResolveRequestSchema().safeParse({
+      operationId: "resolve-1", provider: "github", owner: "Mzeey-Empire", repository: "mcode", number: 0,
+    }).success).toBe(false);
+  });
+
+  it("returns the identity with the first-paint fields, or a typed error", () => {
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: true, identity, url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "Inbox",
+      state: "open", readiness: "draft", author: null, openedAt: "2026-07-10T12:00:00.000Z",
+    }).success).toBe(true);
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: true, identity, url: "javascript:alert(1)", title: "Inbox",
+      state: "open", readiness: "draft", author: null, openedAt: "2026-07-10T12:00:00.000Z",
+    }).success).toBe(false);
+    expect(PullRequestResolveResultSchema().safeParse({
+      ok: false, error: { code: "not_found", message: "The pull request was not found." },
+    }).success).toBe(true);
+  });
+
+  it("reopens with an optional thread to refresh and reports the open state", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "closed", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+    };
+    expect(PullRequestReopenRequestSchema().safeParse(base).success).toBe(true);
+    expect(PullRequestReopenRequestSchema().parse({ ...base, threadId: "thread-1" }).threadId).toBe("thread-1");
+    expect(PullRequestReopenResultSchema().safeParse({
+      ok: true, effect: "reopen", idempotencyKey: base.idempotencyKey, state: "open",
+    }).success).toBe(true);
+    expect(PullRequestReopenResultSchema().safeParse({
+      ok: true, effect: "reopen", idempotencyKey: base.idempotencyKey, state: "closed",
+    }).success).toBe(false);
+  });
+
+  it("resolves a thread to a stated end state and reports who resolved it", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_1",
+    };
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse({ ...base, resolved: true }).success).toBe(true);
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse({ ...base, threadProviderNodeId: "", resolved: true }).success).toBe(false);
+    const accepted = {
+      ok: true, effect: "threadResolution", idempotencyKey: base.idempotencyKey,
+      thread: { providerNodeId: "PRRT_1", isResolved: true, resolvedBy: null },
+    };
+    expect(PullRequestSetThreadResolvedResultSchema().safeParse(accepted).success).toBe(true);
+    expect(PullRequestSetThreadResolvedResultSchema().safeParse({ ...accepted, effect: "comment" }).success).toBe(false);
+  });
+
+  it("rejects a blank thread reply and a reply receipt whose URL is not http", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_1",
+    };
+    expect(PullRequestReplyToThreadRequestSchema().safeParse({ ...base, body: "Done." }).success).toBe(true);
+    expect(PullRequestReplyToThreadRequestSchema().safeParse({ ...base, body: "  \n" }).success).toBe(false);
+    const receipt = { providerNodeId: "PRRC_9", url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r9", createdAt: "2026-07-10T12:00:00.000Z" };
+    expect(PullRequestReplyToThreadResultSchema().safeParse({
+      ok: true, effect: "threadReply", idempotencyKey: base.idempotencyKey, comment: receipt,
+    }).success).toBe(true);
+    expect(PullRequestReplyToThreadResultSchema().safeParse({
+      ok: true, effect: "threadReply", idempotencyKey: base.idempotencyKey, comment: { ...receipt, url: "javascript:alert(1)" },
+    }).success).toBe(false);
+  });
+
+  it("keeps thread resolver, permissions, and rendered HTML optional so older servers still parse", () => {
+    const thread = {
+      kind: "review_thread", providerNodeId: "PRRT_1", path: "src/a.ts", line: 4, startLine: null, side: "right",
+      startSide: null, originalLine: 4, originalStartLine: null, subjectType: "line", commitOid: "a".repeat(40),
+      headOid: "a".repeat(40), isResolved: true, isOutdated: false, createdAt: "2026-07-10T12:00:00.000Z",
+      updatedAt: "2026-07-10T12:00:00.000Z", totalCount: 1,
+      comments: [{ providerNodeId: "PRRC_1", author: null, body: "x", createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-10T12:00:00.000Z", url: null }],
+    };
+    expect(PullRequestReviewThreadSchema().safeParse(thread).success).toBe(true);
+    const resolver = { providerNodeId: "U_1", login: "mr", avatarUrl: null, profileUrl: null };
+    const parsed = PullRequestReviewThreadSchema().parse({
+      ...thread, resolvedBy: resolver, viewerCanResolve: false, viewerCanUnresolve: true, viewerCanReply: true,
+      comments: [{ ...thread.comments[0], bodyHtml: "<p>x</p>" }],
+    });
+    expect(parsed.resolvedBy?.login).toBe("mr");
+    expect(parsed.comments[0]?.bodyHtml).toBe("<p>x</p>");
+    expect(PullRequestReviewThreadSchema().safeParse({
+      ...thread, comments: [{ ...thread.comments[0], bodyHtml: "x".repeat(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH + 1) }],
+    }).success).toBe(false);
+  });
+
+  it("keeps merged and closed times and the merge commit optional so older servers still parse", () => {
+    const input = {
+      identity, providerNodeId: "PR_42", url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "t", body: "",
+      author: null, state: "merged", readiness: "ready",
+      head: { owner: null, repository: null, name: "feature", oid: "a".repeat(40) },
+      base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: "b".repeat(40) },
+      additions: 1, deletions: 1, changedFiles: 1,
+      createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-11T12:00:00.000Z",
+      mergeability: "unknown", mergeMethods: ["merge"], defaultMergeMethod: "merge",
+      reviewDecision: "unknown", reviewers: [], checks: createMockPullRequestChecks("passing"), checkCount: 0, commentCount: 0, reviewThreadCount: 0,
+    };
+    expect(PullRequestDetailSchema().safeParse(input).success).toBe(true);
+    expect(PullRequestDetailSchema().parse({
+      ...input,
+      mergedAt: "2026-07-12T12:00:00.000Z",
+      closedAt: "2026-07-12T12:00:00.000Z",
+      mergeCommit: { oid: "c".repeat(40), url: "https://github.com/Mzeey-Empire/mcode/commit/cccc" },
+    }).mergeCommit?.oid).toBe("c".repeat(40));
+    expect(PullRequestDetailSchema().safeParse({
+      ...input, mergeCommit: { oid: "c".repeat(40), url: "javascript:alert(1)" },
+    }).success).toBe(false);
+  });
+});
+
+describe("pull request merge state and auto-merge contracts", () => {
+  const identity = {
+    provider: "github" as const,
+    repositoryNodeId: "R_repo",
+    owner: "Mzeey-Empire",
+    repository: "mcode",
+    number: 42,
+  };
+  const mergeState = {
+    status: "blocked",
+    viewerCanMerge: true,
+    viewerCanEnableAutoMerge: true,
+    viewerCanDisableAutoMerge: false,
+    autoMergeAllowed: true,
+    autoMerge: null,
+    queueRequired: false,
+  };
+  const detailInput = {
+    identity, providerNodeId: "PR_42", url: "https://github.com/Mzeey-Empire/mcode/pull/42", title: "t", body: "",
+    author: null, state: "open", readiness: "ready",
+    head: { owner: "Mzeey-Empire", repository: "mcode", name: "feature", oid: "a".repeat(40) },
+    base: { owner: "Mzeey-Empire", repository: "mcode", name: "main", oid: "b".repeat(40) },
+    additions: 1, deletions: 1, changedFiles: 1,
+    createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-11T12:00:00.000Z",
+    mergeability: "mergeable", mergeMethods: ["squash"], defaultMergeMethod: "squash",
+    reviewDecision: "unknown", reviewers: [], checks: createMockPullRequestChecks("passing"), checkCount: 0, commentCount: 0, reviewThreadCount: 0,
+  };
+  const base = {
+    identity,
+    idempotencyKey: "11111111-1111-4111-8111-111111111111",
+    expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+  };
+
+  it("registers both auto-merge writes", () => {
+    expect(WS_METHODS()["pullRequest.enableAutoMerge"]).toBeDefined();
+    expect(WS_METHODS()["pullRequest.disableAutoMerge"]).toBeDefined();
+  });
+
+  it("reads GitHub's merge state, and a detail without it still parses", () => {
+    expect(PullRequestDetailSchema().parse({ ...detailInput, mergeState }).mergeState?.status).toBe("blocked");
+    expect(PullRequestDetailSchema().safeParse(detailInput).success).toBe(true);
+    expect(PullRequestDetailSchema().safeParse({ ...detailInput, mergeState: { ...mergeState, status: "draft" } }).success).toBe(false);
+    expect(PullRequestDetailSchema().safeParse({ ...detailInput, mergeState: { ...mergeState, autoMerge: { method: "fast-forward" } } }).success).toBe(false);
+  });
+
+  it("schedules auto-merge with a method and reports the method it used", () => {
+    expect(PullRequestEnableAutoMergeRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestEnableAutoMergeRequestSchema().safeParse({ ...base, method: "squash" }).success).toBe(true);
+    expect(PullRequestEnableAutoMergeResultSchema().safeParse({
+      ok: true, effect: "enableAutoMerge", idempotencyKey: base.idempotencyKey, method: "squash",
+    }).success).toBe(true);
+    expect(PullRequestDisableAutoMergeResultSchema().safeParse({
+      ok: true, effect: "disableAutoMerge", idempotencyKey: base.idempotencyKey,
+    }).success).toBe(true);
+  });
+});
+
+describe("pull request commit comparison and viewed-state contracts", () => {
+  const identity = summary().identity;
+  const commit = {
+    oid: "c".repeat(40),
+    abbreviatedOid: "cccccc1",
+    parentOid: "b".repeat(40),
+    subject: "Fix navigation",
+    committedAt: "2026-07-10T12:00:00.000Z",
+    additions: 4,
+    deletions: 1,
+    changedFiles: 2,
+  };
+
+  it("registers the commit list, viewed read, and viewed write methods", () => {
+    for (const name of ["pullRequest.commits", "pullRequest.viewedFiles", "pullRequest.setFileViewed"] as const) {
+      expect(WS_METHODS()[name]).toBeDefined();
+    }
+  });
+
+  it("bounds a commit page and ties it to the head the viewer sees", () => {
+    const request = { operationId: "commits-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestCommitsRequestSchema().parse(request).limit).toBe(PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT);
+    expect(PullRequestCommitsRequestSchema().safeParse({ ...request, limit: PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT + 1 }).success).toBe(false);
+    expect(PullRequestCommitsRequestSchema().safeParse({ operationId: "commits-1", identity }).success).toBe(false);
+    const page = { ok: true, items: [commit], nextCursor: null, headOid: "a".repeat(40), fetchedAt: "2026-07-10T12:00:00.000Z" };
+    expect(PullRequestCommitsResultSchema().safeParse(page).success).toBe(true);
+    expect(PullRequestCommitsResultSchema().safeParse({ ...page, items: [{ ...commit, parentOid: "not-an-oid" }] }).success).toBe(false);
+    expect(PullRequestCommitsResultSchema().safeParse({ ...page, items: [{ ...commit, changedFiles: null }] }).success).toBe(true);
+  });
+
+  it("lets a file request name the single commit it compares", () => {
+    const files = PullRequestFilesRequestSchema().parse({
+      operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40), commitOid: "c".repeat(40),
+    });
+    expect(files.commitOid).toBe("c".repeat(40));
+    expect(PullRequestFilesRequestSchema().safeParse({
+      operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40), commitOid: "nope",
+    }).success).toBe(false);
+  });
+
+  it("reads the Since your last review baseline with its commit and file counts, or none", () => {
+    expect(WS_METHODS()["pullRequest.sinceReview"]).toBeDefined();
+    const request = { operationId: "since-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestSinceReviewRequestSchema().safeParse(request).success).toBe(true);
+    expect(PullRequestSinceReviewRequestSchema().safeParse({ operationId: "since-1", identity }).success).toBe(false);
+    const baseline = { oid: "b".repeat(40), commitCount: 3, changedFiles: 2 };
+    const found = { ok: true, headOid: "a".repeat(40), baseline };
+    expect(PullRequestSinceReviewResultSchema().safeParse(found).success).toBe(true);
+    expect(PullRequestSinceReviewResultSchema().safeParse({ ...found, baseline: null }).success).toBe(true);
+    // A baseline with no later commit is not a comparison, and GitHub never lists more files than its cap.
+    expect(PullRequestSinceReviewResultSchema().safeParse({ ...found, baseline: { ...baseline, commitCount: 0 } }).success).toBe(false);
+    expect(PullRequestSinceReviewResultSchema().safeParse({
+      ...found, baseline: { ...baseline, changedFiles: PULL_REQUEST_COMPARISON_FILE_LIMIT + 1 },
+    }).success).toBe(false);
+  });
+
+  it("lets a file request name a net range between two commits", () => {
+    const request = { operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40) };
+    expect(PullRequestFilesRequestSchema().parse({ ...request, range: true }).range).toBe(true);
+    expect(PullRequestFilesRequestSchema().safeParse({ ...request, range: false }).success).toBe(false);
+    expect(PullRequestFilesRequestSchema().parse(request).range).toBeUndefined();
+  });
+
+  it("reads Viewed paths a page at a time", () => {
+    const request = { operationId: "viewed-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestViewedFilesRequestSchema().safeParse(request).success).toBe(true);
+    expect(PullRequestViewedFilesResultSchema().safeParse({
+      ok: true, paths: ["src/a.ts"], nextCursor: "c1", headOid: "a".repeat(40),
+    }).success).toBe(true);
+    expect(PullRequestViewedFilesResultSchema().safeParse({
+      ok: true, paths: [""], nextCursor: null, headOid: "a".repeat(40),
+    }).success).toBe(false);
+  });
+
+  it("marks a file to a stated Viewed end state", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      path: "src/a.ts",
+    };
+    expect(PullRequestSetFileViewedRequestSchema().safeParse({ ...base, viewed: true }).success).toBe(true);
+    expect(PullRequestSetFileViewedRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestSetFileViewedRequestSchema().safeParse({ ...base, path: "", viewed: true }).success).toBe(false);
+    const accepted = { ok: true, effect: "fileViewed", idempotencyKey: base.idempotencyKey, path: "src/a.ts", viewed: false };
+    expect(PullRequestSetFileViewedResultSchema().safeParse(accepted).success).toBe(true);
+    expect(PullRequestSetFileViewedResultSchema().safeParse({ ...accepted, effect: "threadResolution" }).success).toBe(false);
   });
 });

@@ -29,6 +29,7 @@ import {
 
 import { handleSlashCommandTrayKey, useSlashCommand } from "@/components/chat/useSlashCommand";
 import type { Command } from "@/components/chat/useSlashCommand";
+import { useComposerPullRequestMenu } from "@/features/pull-requests/composer-menu/useComposerPullRequestMenu";
 import { ComposerOverlayLayout } from "@/components/chat/ComposerOverlaySurface";
 import { useQueueStore } from "@/stores/queueStore";
 import { attachmentAcceptAttribute } from "@mcode/contracts/models/file-types";
@@ -473,6 +474,7 @@ export function Composer({
       }
     },
   });
+  const pullRequestMenu = useComposerPullRequestMenu({ workspaceId, threadId, editorRef });
   const handleStop = useCallback(() => {
     if (threadId) {
       stopAgent(threadId);
@@ -582,6 +584,7 @@ export function Composer({
     if (fileAutocomplete.isOpen) {
       return filePopup.handleKeyDown(createPopupKeyboardEvent(key));
     }
+    if (pullRequestMenu.isOpen) return pullRequestMenu.handleKey(key);
     if (slashCommand.isOpen) {
       return handleSlashCommandTrayKey(
         key,
@@ -597,7 +600,7 @@ export function Composer({
       return true;
     }
     return false;
-  }, [fileAutocomplete.isOpen, filePopup, slashCommand, handleSlashSelect, branchFromMessageId, onBranchModeExit]);
+  }, [fileAutocomplete.isOpen, filePopup, pullRequestMenu, slashCommand, handleSlashSelect, branchFromMessageId, onBranchModeExit]);
 
   const toast = useQueueStore((s) => s.toast);
 
@@ -619,7 +622,7 @@ export function Composer({
           threadId={threadId}
           composerContainerRef={composerContainerRef}
           isMentionPickerOpen={fileAutocomplete.isOpen}
-          isSlashPickerOpen={slashCommand.isOpen}
+          isSlashPickerOpen={slashCommand.isOpen || pullRequestMenu.isOpen}
         >
           {(providerNoticeTrigger) => <ComposerContentSurface
           model={{
@@ -646,6 +649,7 @@ export function Composer({
             filePopup,
             filePopupAnchorRect,
             slashCommand,
+            pullRequestMenu,
             workspacePath,
             annotationScopeId: surfaceState.annotationScopeId,
             codeComments: surfaceState.codeCommentsForDisplay,

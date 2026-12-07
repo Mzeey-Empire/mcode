@@ -1,23 +1,22 @@
-import type { PullRequestBoundedDataMarker, PullRequestReviewerTarget, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import type { PullRequestBoundedDataMarker, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { type Virtualizer, useVirtualizer } from "@tanstack/react-virtual";
-import {
-  CircleCheck,
-  CircleDot,
-  ExternalLink,
-  GitCommitHorizontal,
-  MessageCircle,
-} from "lucide-react";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import { memo, useMemo, useRef, type ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { formatRelative } from "@/lib/format-relative";
-import { cn } from "@/lib/utils";
-import { RemoteMarkdown } from "./RemoteMarkdown";
-import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
+import {
+  buildTimelineRows,
+  type PullRequestTimelineRow,
+  timelineRowMemberIds,
+} from "../lib/pull-request-timeline-view";
+import { NO_SCROLL_REQUEST, type PullRequestScrollRequest } from "./pull-request-scroll-request";
+import {
+  type PullRequestTimelineRepository,
+  type ShowTimelineThreadInCode,
+  TimelineRowView,
+  type TimelineRowContext,
+} from "./PullRequestTimelineRows";
 
 const VIRTUALIZATION_THRESHOLD = 30;
 const TIMELINE_OVERSCAN = 4;
@@ -48,6 +47,11 @@ export interface PullRequestTimelinePrependAnchor {
 export interface PullRequestTimelineProps {
   /** Loaded remote events, which may arrive out of order. */
   items: readonly PullRequestTimelineItem[];
+  /** The repository the pull request belongs to; a force-push needs it to link GitHub's comparison. */
+  repository?: PullRequestTimelineRepository;
+  /** Opens a line comment's thread in Code. Without it a line comment's file is plain text. */
+  onShowInCode?: ShowTimelineThreadInCode;
+  onReply?: TimelineRowContext["onReply"];
   hasMoreOlder?: boolean;
   hasMoreNewer?: boolean;
   boundedData?: PullRequestBoundedDataMarker | null;
@@ -62,220 +66,11 @@ export interface PullRequestTimelineProps {
   ) => Promise<void> | void;
   /** Requests remote events newer than the current Timeline window. */
   onLoadNewer?: () => void;
-}
-
-function titleCase(value: string): string {
-  return value
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
-function reviewerTargetLabel(target: PullRequestReviewerTarget): string {
-  if (target.kind === "user") return target.actor.login;
-  return `${target.organization}/${target.slug}`;
-}
-
-type DynamicTimelineEventKind =
-  | "review"
-  | "readiness"
-  | "review_requested"
-  | "review_request_removed";
-
-type StaticTimelineEvent = Exclude<
-  PullRequestTimelineItem,
-  { kind: DynamicTimelineEventKind }
->;
-
-const STATIC_EVENT_TITLES: Record<StaticTimelineEvent["kind"], string> = {
-  opened: "Opened the pull request",
-  commit: "Pushed a commit",
-  issue_comment: "Commented",
-  review_thread: "Started a review thread",
-  checks: "Current check snapshot",
-  merged: "Merged the pull request",
-  closed: "Closed the pull request",
-  reopened: "Reopened the pull request",
-};
-
-function isStaticTimelineEvent(
-  item: PullRequestTimelineItem,
-): item is StaticTimelineEvent {
-  return item.kind in STATIC_EVENT_TITLES;
-}
-
-function unsupportedTimelineEvent(item: never): never {
-  throw new Error(`Unsupported pull request timeline event: ${String(item)}`);
-}
-
-function eventTitle(item: PullRequestTimelineItem): string {
-  if (isStaticTimelineEvent(item)) return STATIC_EVENT_TITLES[item.kind];
-  switch (item.kind) {
-    case "review":
-      return `${titleCase(item.state)} review`;
-    case "readiness":
-      return item.readiness === "ready" ? "Marked ready for review" : "Converted to draft";
-    case "review_requested":
-      return `Requested review from ${reviewerTargetLabel(item.reviewer)}`;
-    case "review_request_removed":
-      return `Removed review request for ${reviewerTargetLabel(item.reviewer)}`;
-    default:
-      return unsupportedTimelineEvent(item);
-  }
-}
-
-function EventGlyph({ kind }: { kind: PullRequestTimelineItem["kind"] }) {
-  const className = "size-3.5";
-  if (kind === "commit")
-    return <GitCommitHorizontal aria-hidden className={className} />;
-  if (kind === "issue_comment" || kind === "review_thread") {
-    return <MessageCircle aria-hidden className={className} />;
-  }
-  if (kind === "checks" || kind === "merged") {
-    return <CircleCheck aria-hidden className={className} />;
-  }
-  return <CircleDot aria-hidden className={className} />;
-}
-
-type TimelineEventOfKind<Kind extends PullRequestTimelineItem["kind"]> =
-  Extract<PullRequestTimelineItem, { kind: Kind }>;
-
-type TimelineEventBodyRenderer = (item: PullRequestTimelineItem) => ReactNode;
-
-function CommitEventBody({ item }: { item: TimelineEventOfKind<"commit"> }) {
-  return (
-    <div className="mt-1.5 flex min-w-0 items-baseline gap-2 text-xs">
-      <code className="shrink-0 font-mono text-primary/90">
-        {item.oid.slice(0, 8)}
-      </code>
-      <span className="text-fade text-ink/80">{item.messageHeadline}</span>
-    </div>
-  );
-}
-
-function ReviewEventBody({ item }: { item: TimelineEventOfKind<"review"> }) {
-  if (!item.body) return null;
-  return <RemoteMarkdown content={item.body} className="mt-2" />;
-}
-
-function IssueCommentEventBody({
-  item,
-}: {
-  item: TimelineEventOfKind<"issue_comment">;
-}) {
-  return <RemoteMarkdown content={item.body} className="mt-2" />;
-}
-
-function ReviewThreadEventBody({
-  item,
-}: {
-  item: TimelineEventOfKind<"review_thread">;
-}) {
-  const location = `${item.path}${item.line === null ? "" : `:${item.line}`}`;
-
-  return (
-    <div className="mt-2 bg-page/45 px-3 py-2.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-        <span className="text-fade font-mono text-ink/85">{location}</span>
-        <Badge variant="ghost" size="compact" className="text-muted">
-          {item.isResolved ? "Resolved" : "Unresolved"}
-        </Badge>
-        {item.isOutdated && (
-          <Badge variant="ghost" size="compact" className="text-muted">
-            Outdated
-          </Badge>
-        )}
-      </div>
-      <div className="mt-2 space-y-2.5">
-        {item.comments.map((comment) => (
-          <div key={comment.providerNodeId} className="pl-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-              <span className="text-ink/75">
-                {comment.author?.login ?? "Unknown actor"}
-              </span>
-              <time dateTime={comment.createdAt} className="font-mono tabular-nums">
-                {formatRelative(comment.createdAt)}
-              </time>
-            </div>
-            <RemoteMarkdown content={comment.body} className="mt-1" />
-          </div>
-        ))}
-      </div>
-      {item.totalCount > item.comments.length && (
-        <p className="mt-2 font-mono text-xs text-muted">
-          Showing {item.comments.length} of {item.totalCount} thread comments.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function ReadinessEventBody({
-  item,
-}: {
-  item: TimelineEventOfKind<"readiness">;
-}) {
-  return (
-    <p className="mt-1.5 text-xs text-muted">
-      Readiness is now {item.readiness === "ready" ? "ready for review" : "draft"}.
-    </p>
-  );
-}
-
-function ChecksEventBody({ item }: { item: TimelineEventOfKind<"checks"> }) {
-  return (
-    <p className="mt-1.5 text-xs text-muted">
-      {titleCase(item.checks.state)}, {item.totalCount} checks at head{" "}
-      <code className="font-mono text-ink/75">
-        {item.headOid.slice(0, 8)}
-      </code>
-    </p>
-  );
-}
-
-function MergedEventBody({ item }: { item: TimelineEventOfKind<"merged"> }) {
-  if (!item.commitOid && !item.refName) return null;
-
-  return (
-    <p className="mt-1.5 text-xs text-muted">
-      {item.refName ? `Into ${item.refName}` : "Merge commit"}
-      {item.commitOid ? (
-        <code className="ml-2 font-mono text-ink/75">
-          {item.commitOid.slice(0, 8)}
-        </code>
-      ) : null}
-    </p>
-  );
-}
-
-function timelineEventBodyRenderer<
-  Kind extends PullRequestTimelineItem["kind"],
->(
-  Body: (props: { item: TimelineEventOfKind<Kind> }) => ReactNode,
-): TimelineEventBodyRenderer {
-  return (item) => <Body item={item as TimelineEventOfKind<Kind>} />;
-}
-
-const TIMELINE_EVENT_BODY_RENDERERS: Partial<
-  Record<PullRequestTimelineItem["kind"], TimelineEventBodyRenderer>
-> = {
-  commit: timelineEventBodyRenderer(CommitEventBody),
-  review: timelineEventBodyRenderer(ReviewEventBody),
-  issue_comment: timelineEventBodyRenderer(IssueCommentEventBody),
-  review_thread: timelineEventBodyRenderer(ReviewThreadEventBody),
-  readiness: timelineEventBodyRenderer(ReadinessEventBody),
-  checks: timelineEventBodyRenderer(ChecksEventBody),
-  merged: timelineEventBodyRenderer(MergedEventBody),
-};
-
-function TimelineEventBody({
-  item,
-}: {
-  item: PullRequestTimelineItem;
-}): ReactNode {
-  const renderBody = TIMELINE_EVENT_BODY_RENDERERS[item.kind];
-  if (!renderBody) return null;
-  return renderBody(item);
+  /**
+   * Asks the Timeline to show its newest event, as a comment just posted does. It stays pending until a row
+   * arrives, because the new event only lands once the read that follows the post completes.
+   */
+  scrollToEnd?: PullRequestScrollRequest;
 }
 
 function boundedMessage(marker: PullRequestBoundedDataMarker): string {
@@ -287,115 +82,6 @@ function boundedMessage(marker: PullRequestBoundedDataMarker): string {
   }
   return "Data limit reached. Additional remote activity is not shown.";
 }
-
-interface TimelineRowProps {
-  item: PullRequestTimelineItem;
-  index: number;
-  total: number;
-  className?: string;
-  style?: React.CSSProperties;
-  measureRef?: (element: HTMLLIElement | null) => void;
-}
-
-const TimelineRow = memo(
-  function TimelineRow({
-    item,
-    index,
-    total,
-    className,
-    style,
-    measureRef,
-  }: TimelineRowProps) {
-    const eventUrl = item.url ? safePullRequestHttpUrl(item.url) : null;
-
-    return (
-      <li
-        ref={measureRef}
-        data-index={index}
-        data-provider-node-id={item.providerNodeId}
-        aria-posinset={index + 1}
-        aria-setsize={total}
-        className={cn("group relative px-4 sm:px-6", className)}
-        style={style}
-      >
-        {index > 0 ? (
-          <span
-            aria-hidden
-            data-timeline-connector="before"
-            className="absolute left-7 top-0 h-6 w-px bg-border/55 sm:left-9"
-          />
-        ) : null}
-        {index < total - 1 ? (
-          <span
-            aria-hidden
-            data-timeline-connector="after"
-            className="absolute bottom-0 left-7 top-6 w-px bg-border/55 sm:left-9"
-          />
-        ) : null}
-        <div className="flex min-w-0 items-start gap-3 py-3.5">
-          <span
-            aria-hidden
-            data-timeline-marker={item.kind}
-            className={cn(
-              "relative z-(--layer-sticky) flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-page text-muted transition-colors duration-150 group-hover:border-ink/25 group-hover:text-ink motion-reduce:transition-none",
-              item.kind === "commit" &&
-                "border-primary/40 bg-primary/8 text-primary group-hover:border-primary/65 group-hover:text-primary",
-            )}
-          >
-            <EventGlyph kind={item.kind} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-start gap-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
-                <span className="font-medium text-ink/90">
-                  {item.actor?.login ?? "System"}
-                </span>
-                <span className="text-ink/75">{eventTitle(item)}</span>
-                <time
-                  dateTime={item.occurredAt}
-                  className="font-mono tabular-nums text-muted"
-                >
-                  {formatRelative(item.occurredAt)}
-                </time>
-              </div>
-              {eventUrl && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <a
-                        href={eventUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label="Open event"
-                        className="-mt-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-hover/50 hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/50 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
-                        onClick={(event) => {
-                          if (!item.url || !safePullRequestHttpUrl(item.url))
-                            event.preventDefault();
-                        }}
-                      >
-                        <ExternalLink aria-hidden className="size-3.5" />
-                      </a>
-                    }
-                  />
-                  <TooltipContent>Open event</TooltipContent>
-                </Tooltip>
-              )}
-            </div>
-            <TimelineEventBody item={item} />
-          </div>
-        </div>
-      </li>
-    );
-  },
-  (previous, next) =>
-    previous.item === next.item &&
-    previous.index === next.index &&
-    previous.total === next.total &&
-    previous.className === next.className &&
-    previous.style?.transform === next.style?.transform,
-);
-
-TimelineRow.displayName = "TimelineRow";
 
 function TimelineStaleNotice({ stale }: { stale: boolean }) {
   if (!stale) return null;
@@ -473,20 +159,55 @@ function TimelineEmptyState({
   );
 }
 
+/**
+ * Which folded rows are open. Kept here, above the rows, so a row that scrolls out of the virtual window or
+ * arrives on a later page keeps the state the reader gave it.
+ */
+function useTimelineExpansion(): {
+  isExpanded: (row: PullRequestTimelineRow) => boolean;
+  toggle: (row: PullRequestTimelineRow) => void;
+} {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const isExpanded = useCallback(
+    (row: PullRequestTimelineRow) => timelineRowMemberIds(row).some((id) => open.has(id)),
+    [open],
+  );
+  const toggle = useCallback((row: PullRequestTimelineRow) => {
+    const ids = timelineRowMemberIds(row);
+    setOpen((current) => {
+      const next = new Set(current);
+      const wasOpen = ids.some((id) => next.has(id));
+      for (const id of ids) {
+        if (wasOpen) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }, []);
+  return { isExpanded, toggle };
+}
+
 function TimelineList({
-  items,
+  rows,
   virtualized,
   virtualizer,
   initialLoading,
   initialFailed,
+  repository,
+  onShowInCode,
+  onReply,
 }: {
-  items: readonly PullRequestTimelineItem[];
+  rows: readonly PullRequestTimelineRow[];
   virtualized: boolean;
   virtualizer: Virtualizer<HTMLDivElement, HTMLLIElement>;
   initialLoading: boolean;
   initialFailed: boolean;
+  repository: PullRequestTimelineRepository | undefined;
+  onShowInCode: ShowTimelineThreadInCode | undefined;
+  onReply: TimelineRowContext["onReply"];
 }) {
-  if (items.length === 0) {
+  const { isExpanded, toggle } = useTimelineExpansion();
+  if (rows.length === 0) {
     return (
       <TimelineEmptyState
         initialLoading={initialLoading}
@@ -498,14 +219,19 @@ function TimelineList({
     return (
       <ol
         aria-label="Pull request timeline"
-        className="mx-auto w-full max-w-5xl list-none p-0"
+        className="mx-auto w-full max-w-5xl list-none py-3 pl-0 pr-0"
       >
-        {items.map((item, index) => (
-          <TimelineRow
-            key={item.providerNodeId}
-            item={item}
+        {rows.map((row, index) => (
+          <TimelineRowView
+            key={row.id}
+            row={row}
             index={index}
-            total={items.length}
+            total={rows.length}
+            expanded={isExpanded(row)}
+            onToggle={toggle}
+            repository={repository}
+            onShowInCode={onShowInCode}
+            onReply={onReply}
           />
         ))}
       </ol>
@@ -521,14 +247,19 @@ function TimelineList({
       }}
     >
       {virtualizer.getVirtualItems().map((virtualItem) => {
-        const item = items[virtualItem.index];
-        if (!item) return null;
+        const row = rows[virtualItem.index];
+        if (!row) return null;
         return (
-          <TimelineRow
+          <TimelineRowView
             key={virtualItem.key}
-            item={item}
+            row={row}
             index={virtualItem.index}
-            total={items.length}
+            total={rows.length}
+            expanded={isExpanded(row)}
+            onToggle={toggle}
+            repository={repository}
+            onShowInCode={onShowInCode}
+            onReply={onReply}
             className="absolute left-0 top-0 w-full"
             style={{ transform: `translateY(${virtualItem.start}px)` }}
             measureRef={(element) => {
@@ -598,60 +329,68 @@ function useTimelineVirtualization(
   items: readonly PullRequestTimelineItem[],
 ): {
   viewportRef: React.RefObject<HTMLDivElement | null>;
-  sortedItems: readonly PullRequestTimelineItem[];
+  rows: readonly PullRequestTimelineRow[];
   virtualized: boolean;
   virtualizer: Virtualizer<HTMLDivElement, HTMLLIElement>;
 } {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const sortedItems = useMemo(
-    () =>
-      [...items].sort((left, right) => {
-        const byTime =
-          Date.parse(left.occurredAt) - Date.parse(right.occurredAt);
-        return byTime === 0
-          ? left.providerNodeId.localeCompare(right.providerNodeId)
-          : byTime;
-      }),
-    [items],
-  );
-  const virtualized = sortedItems.length > VIRTUALIZATION_THRESHOLD;
+  const rows = useMemo(() => buildTimelineRows(items), [items]);
+  const virtualized = rows.length > VIRTUALIZATION_THRESHOLD;
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
-    count: virtualized ? sortedItems.length : 0,
+    count: virtualized ? rows.length : 0,
     getScrollElement: () => viewportRef.current,
     estimateSize: () => ESTIMATED_ROW_HEIGHT,
     measureElement: measureTimelineRow,
-    getItemKey: (index) => sortedItems[index]?.providerNodeId ?? index,
+    getItemKey: (index) => rows[index]?.id ?? index,
     overscan: TIMELINE_OVERSCAN,
     useFlushSync: false,
   });
 
-  return { viewportRef, sortedItems, virtualized, virtualizer };
+  return { viewportRef, rows, virtualized, virtualizer };
+}
+
+function useTimelineScrollToEnd(
+  request: PullRequestScrollRequest,
+  viewportRef: React.RefObject<HTMLDivElement | null>,
+  rowCount: number,
+): void {
+  const rowsWhenRequested = useRef<number | null>(null);
+  useEffect(() => {
+    if (!request.requested) {
+      rowsWhenRequested.current = null;
+      return;
+    }
+    rowsWhenRequested.current ??= rowCount;
+    const viewport = viewportRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    if (rowCount > rowsWhenRequested.current) request.onHandled();
+  }, [request, rowCount, viewportRef]);
 }
 
 function useTimelinePrependLoader({
   viewportRef,
-  sortedItems,
+  rows,
   virtualizer,
   onLoadOlder,
 }: {
   viewportRef: React.RefObject<HTMLDivElement | null>;
-  sortedItems: readonly PullRequestTimelineItem[];
+  rows: readonly PullRequestTimelineRow[];
   virtualizer: Virtualizer<HTMLDivElement, HTMLLIElement>;
   onLoadOlder: PullRequestTimelineProps["onLoadOlder"];
 }): () => Promise<void> {
-  const sortedItemsRef = useRef(sortedItems);
+  const rowsRef = useRef(rows);
   const virtualizerRef = useRef(virtualizer);
-  sortedItemsRef.current = sortedItems;
+  rowsRef.current = rows;
   virtualizerRef.current = virtualizer;
 
   const capturePrependAnchor = (): PullRequestTimelinePrependAnchor | null => {
     const viewport = viewportRef.current;
     if (!viewport) return null;
     const viewportBounds = viewport.getBoundingClientRect();
-    const rows = viewport.querySelectorAll<HTMLLIElement>(
+    const rowElements = viewport.querySelectorAll<HTMLLIElement>(
       "li[data-provider-node-id]",
     );
-    for (const row of rows) {
+    for (const row of rowElements) {
       const bounds = row.getBoundingClientRect();
       if (
         bounds.bottom >= viewportBounds.top &&
@@ -668,11 +407,11 @@ function useTimelinePrependLoader({
   const restorePrependAnchor = (
     anchor: PullRequestTimelinePrependAnchor,
   ): void => {
-    const currentItems = sortedItemsRef.current;
-    const anchorIndex = currentItems.findIndex(
-      (item) => item.providerNodeId === anchor.providerNodeId,
+    const currentRows = rowsRef.current;
+    const anchorIndex = currentRows.findIndex(
+      (row) => row.id === anchor.providerNodeId,
     );
-    if (currentItems.length > VIRTUALIZATION_THRESHOLD && anchorIndex >= 0) {
+    if (currentRows.length > VIRTUALIZATION_THRESHOLD && anchorIndex >= 0) {
       virtualizerRef.current.scrollToIndex(anchorIndex, { align: "start" });
     }
 
@@ -688,10 +427,10 @@ function useTimelinePrependLoader({
           if (checkedFrames < MAX_ANCHOR_STABILIZATION_FRAMES) scheduleRead();
           return;
         }
-        const rows = viewport.querySelectorAll<HTMLLIElement>(
+        const rowElements = viewport.querySelectorAll<HTMLLIElement>(
           "li[data-provider-node-id]",
         );
-        const anchoredRow = Array.from(rows).find(
+        const anchoredRow = Array.from(rowElements).find(
           (row) => row.dataset.providerNodeId === anchor.providerNodeId,
         );
         if (!anchoredRow) {
@@ -737,6 +476,9 @@ function useTimelinePrependLoader({
 
 function PullRequestTimelineComponent({
   items,
+  repository,
+  onShowInCode,
+  onReply,
   hasMoreOlder = false,
   hasMoreNewer = false,
   boundedData = null,
@@ -747,12 +489,14 @@ function PullRequestTimelineComponent({
   loadingNewer = false,
   onLoadOlder,
   onLoadNewer,
+  scrollToEnd = NO_SCROLL_REQUEST,
 }: PullRequestTimelineProps) {
-  const { viewportRef, sortedItems, virtualized, virtualizer } =
+  const { viewportRef, rows, virtualized, virtualizer } =
     useTimelineVirtualization(items);
+  useTimelineScrollToEnd(scrollToEnd, viewportRef, rows.length);
   const handleLoadOlder = useTimelinePrependLoader({
     viewportRef,
-    sortedItems,
+    rows,
     virtualizer,
     onLoadOlder,
   });
@@ -776,11 +520,14 @@ function PullRequestTimelineComponent({
         viewportProps={{ "aria-label": "Pull request Timeline viewport" }}
       >
         <TimelineList
-          items={sortedItems}
+          rows={rows}
           virtualized={virtualized}
           virtualizer={virtualizer}
           initialLoading={initialLoading}
           initialFailed={initialFailed}
+          repository={repository}
+          onShowInCode={onShowInCode}
+          onReply={onReply}
         />
       </ScrollArea>
 
@@ -794,7 +541,11 @@ function PullRequestTimelineComponent({
   );
 }
 
-/** Read-only, chronologically ordered pull request activity with bounded virtualization. */
+/**
+ * Pull request activity, oldest first, so the newest event sits just above the comment box. Commits by one
+ * author read as one push, a run of low-signal events as one counted row, and a GitHub-hidden comment as a
+ * folded row; the list is virtualized once it passes thirty rows.
+ */
 export const PullRequestTimeline = memo(PullRequestTimelineComponent);
 
 PullRequestTimeline.displayName = "PullRequestTimeline";

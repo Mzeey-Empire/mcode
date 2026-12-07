@@ -353,6 +353,23 @@ describe("loadConversationPage", () => {
 });
 
 describe("loadConversationTail", () => {
+  it("keeps PR wake evidence in the bounded transcript projection", () => {
+    const db = openMemoryDatabase();
+    try {
+      seedThread(db);
+      db.query(`INSERT INTO messages (id, thread_id, role, content, timestamp, sequence, system_notice, pull_request_wake)
+        VALUES ('wake', 'thread-1', 'user', 'hidden prompt', 'now', 1, ?, ?)`).run(
+        JSON.stringify({ kind: "delegated-task", presentation: "timeline" }),
+        JSON.stringify([{ number: 412, repository: "o/r", watchInstance: "watch", changeKind: "checks-failed",
+          failedCheckCount: 20, failedCheckNames: ["lint"], endReason: null }]),
+      );
+      const tail = loadConversationTail(createDeps(db), { threadId: "thread-1", limit: 2 });
+      expect(tail.messages[0]?.pullRequestWake).toEqual([{ number: 412, repository: "o/r", watchInstance: "watch",
+        changeKind: "checks-failed", failedCheckCount: 20, failedCheckNames: ["lint"], endReason: null }]);
+    } finally {
+      db.close(true);
+    }
+  });
   it("returns the newest visible messages and bypasses narrative and plan queries", () => {
     const db = openMemoryDatabase();
     seedThread(db);

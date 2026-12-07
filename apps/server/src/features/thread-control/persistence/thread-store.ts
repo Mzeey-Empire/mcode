@@ -6,7 +6,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { z } from "zod";
-import { forgetThreadPullRequests, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
+import { readLinks, pullRequestWatchProjection } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { rankPullRequests, ThreadPullRequestSchema } from "@mcode/contracts/models/thread-pull-request";
 import { PROVIDER_CATALOG } from "@mcode/contracts/providers/catalog";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
@@ -76,16 +76,18 @@ type ThreadRow = typeof threads.$inferSelect & {
 const threadSelection = {
   ...getTableColumns(threads), scheduledResume: turnResumeSchedules,
   pullRequests: sql<string>`(SELECT json_group_array(json_object(
-    'number', number, 'state', state, 'title', title, 'url', url
-  )) FROM thread_pull_requests WHERE thread_id = threads.id)`,
+    'number', number, 'state', state, 'title', title, 'url', url,
+    'repository', repository, 'source', source, 'linkedAt', linked_at,
+    'headRepository', head_repository, 'headBranch', head_branch, 'baseBranch', base_branch,
+    'linkVersion', CAST(link_generation AS TEXT), 'watch', json(${pullRequestWatchProjection})
+  )) FROM thread_pull_requests WHERE thread_id = threads.id AND repository IS NOT NULL)`,
 };
 
 const linkedPrsSchema = z.array(ThreadPullRequestSchema());
 
 function linkedPullRequests(row: ThreadRow): Thread["pull_requests"] {
   const prs = linkedPrsSchema.parse(JSON.parse(row.pullRequests));
-  if (prs.length > 0 || row.prNumber === null) return rankPullRequests(prs);
-  return [{ number: row.prNumber, state: "unresolved", title: null, url: null }];
+  return rankPullRequests(prs);
 }
 
 function providerDisplayName(providerId: string): string {
@@ -564,6 +566,23 @@ export class ThreadStore {
     return row ? rowToThread(row) : null;
   }
 
+  /** Include delegated and child threads when reconciling automatic completion. */
+  listAutoCompleteCandidates(): Thread[] {
+    return this.orm.select(threadSelection).from(threads)
+      .leftJoin(turnResumeSchedules, eq(turnResumeSchedules.threadId, threads.id))
+      .where(isNull(threads.deletedAt)).all().map(rowToThread);
+  }
+
+  /** Whether an undelivered PR notice still owns work for this thread. */
+  hasPendingPullRequestNotices(id: string): boolean {
+    return this.db.query("SELECT 1 FROM pull_request_watches WHERE thread_id = ? AND (pending_notices <> '[]' OR notice_claim IS NOT NULL) LIMIT 1").get(id) !== null;
+  }
+
+  /** Whether a link kept for launch repair still blocks automatic completion. */
+  hasUnrepairedPullRequestLinks(id: string): boolean {
+    return this.db.query("SELECT 1 FROM thread_pull_requests WHERE thread_id = ? AND repository IS NULL LIMIT 1").get(id) !== null;
+  }
+
   /** List every non-deleted independent thread across workspaces without a cap. */
   listAll(): Thread[] {
     const rows = this.orm.select(threadSelection).from(threads)
@@ -717,19 +736,24 @@ export class ThreadStore {
 
   /** Persist the first user-completion timestamp and its deletion deadline. */
   complete(id: string, completedAt: string, scheduledDeletionAt: string | null): Thread | null {
-    this.orm
-      .update(threads)
-      .set({
-        userCompletedAt: sql`COALESCE(${threads.userCompletedAt}, ${completedAt})`,
-        scheduledDeletionAt: sql`CASE
-          WHEN ${threads.userCompletedAt} IS NULL THEN ${scheduledDeletionAt}
-          ELSE ${threads.scheduledDeletionAt}
-        END`,
-        updatedAt: sql`CASE WHEN ${threads.userCompletedAt} IS NULL THEN ${completedAt} ELSE ${threads.updatedAt} END`,
-      })
-      .where(and(eq(threads.id, id), isNull(threads.deletedAt)))
-      .run();
-    return this.findById(id);
+    return this.db.transaction(() => {
+      this.orm
+        .update(threads)
+        .set({
+          userCompletedAt: sql`COALESCE(${threads.userCompletedAt}, ${completedAt})`,
+          scheduledDeletionAt: sql`CASE
+            WHEN ${threads.userCompletedAt} IS NULL THEN ${scheduledDeletionAt}
+            ELSE ${threads.scheduledDeletionAt}
+          END`,
+          updatedAt: sql`CASE WHEN ${threads.userCompletedAt} IS NULL THEN ${completedAt} ELSE ${threads.updatedAt} END`,
+        })
+        .where(and(eq(threads.id, id), isNull(threads.deletedAt)))
+        .run();
+      this.db.query(`UPDATE pull_request_watches SET pending_notices = '[]', notice_claim = NULL,
+        ended_reason = COALESCE(ended_reason, 'thread-closed') WHERE thread_id = ?
+        AND EXISTS (SELECT 1 FROM threads WHERE id = ? AND user_completed_at IS NOT NULL AND deleted_at IS NULL)`).run(id, id);
+      return this.findById(id);
+    })();
   }
 
   /** List one bounded page of completed threads for retention-policy calculation. */
@@ -799,7 +823,7 @@ export class ThreadStore {
       if (!tx.select({ id: threads.id }).from(threads).where(eq(threads.id, id)).get()) return null;
       const holdSnapshot = {
         heldAt: reopenedAt,
-        pullRequests: readLinks(this.db, id).map(({ number, state }) => ({ number, state })),
+          pullRequests: readLinks(this.db, id).map(({ number, repository, state }) => ({ number, repository, state })),
       };
       const result = runChanges(tx.update(threads)
         .set({
@@ -941,8 +965,7 @@ export class ThreadStore {
   private persistNamedCheckout(id: string, branch: string): { thread: Thread; pullRequestsChanged: boolean } | null {
     const current = this.findById(id);
     if (!current) return null;
-    const refChanged = current.branch !== branch || current.checkout_state !== "named";
-    const pullRequestsChanged = refChanged && forgetThreadPullRequests(this.db, id) !== null;
+    const pullRequestsChanged = false;
     const now = new Date().toISOString();
     const result = runChanges(this.orm.update(threads)
       .set({ branch, checkoutState: "named", headSha: null, updatedAt: now })
@@ -991,7 +1014,7 @@ export class ThreadStore {
     }
 
     const now = new Date().toISOString();
-    const pullRequestsChanged = refChanged && forgetThreadPullRequests(this.db, id) !== null;
+    const pullRequestsChanged = false;
     this.orm
       .update(threads)
       .set({

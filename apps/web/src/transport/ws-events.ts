@@ -1,6 +1,5 @@
 import { ProviderCatalogChangeSchema } from "@mcode/contracts/providers/capability-catalog";
 import { WS_CHANNELS } from "@mcode/contracts/ws/channels";
-import { rankPullRequests } from "@mcode/contracts/models/thread-pull-request";
 import { type ProviderAvailability } from "@mcode/contracts/providers/availability";
 import { type Settings } from "@mcode/contracts/models/settings";
 import { type ThreadProviderSwitchedEvent } from "@mcode/contracts/models/message";
@@ -9,6 +8,8 @@ import { useApprovalStore } from "@/stores/approvalStore";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { startThreadAttentionTracking } from "@/features/thread-attention/thread-attention-tracking";
 import { startThreadEventDetector } from "@/features/thread-attention/thread-event-detector";
+import { startThreadChecksSync } from "@/features/pull-requests/checks/thread-checks-sync";
+import { applyPullRequestChange } from "@/features/pull-requests/state/pullRequestChanges";
 import { pushEmitter } from "./ws-transport";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useCompletionStore } from "@/features/projects/sidebar/completion-store";
@@ -176,7 +177,7 @@ function handleTerminalData(data: unknown): void {
  * - `thread.deleted` -- successful automatic retention cleanup
  * - `workspace.environment.action.updated` -- retained Project Action lifecycle and output updates
  * - `thread.pullRequests` -- committed replacement of a thread’s linked PRs
- * - `thread.checksUpdated` -- CI check status polled for a thread's PR, updates checksById
+ * - `thread.checksUpdated` -- CI checks polled for one linked PR, stored per link when its generation is current
  * - `thread.modelUpdated` -- thread model and provider synced after a message send (multi-client)
  * - `thread.providerSwitched` -- a send switched provider; patches the thread row and appends the switch marker once
  * - `files.changed` -- invalidates the file autocomplete cache
@@ -210,6 +211,7 @@ export function startPushListeners(): void {
   unsubs.push(() => window.removeEventListener("focus", syncPrs));
   unsubs.push(startThreadAttentionTracking());
   unsubs.push(startThreadEventDetector());
+  unsubs.push(startThreadChecksSync());
   unsubs.push(pushEmitter.on("thread.attention", (data) => {
     const parsed = WS_CHANNELS["thread.attention"].safeParse(data);
     if (parsed.success) threadAttentionStore.getState().apply(parsed.data);
@@ -376,16 +378,16 @@ export function startPushListeners(): void {
   );
 
   // thread.checksUpdated: CI check status polled for a thread's PR
+  unsubs.push(pushEmitter.on("pullRequest.changed", (data) => {
+    const parsed = WS_CHANNELS["pullRequest.changed"].safeParse(data);
+    if (parsed.success) applyPullRequestChange(parsed.data);
+  }));
   unsubs.push(
     pushEmitter.on("thread.checksUpdated", (data) => {
       const parsed = WS_CHANNELS["thread.checksUpdated"].safeParse(data);
       if (!parsed.success) return;
-      const { threadId, prNumber, checks } = parsed.data;
-      const thread = useWorkspaceStore.getState().threads.find((candidate) => candidate.id === threadId);
-      if (!thread || rankPullRequests(thread.pull_requests)[0]?.number !== prNumber) return;
-      useWorkspaceStore.setState((ws) => ({
-        checksById: { ...ws.checksById, [threadId]: checks },
-      }));
+      const { threadId, ...linkChecks } = parsed.data;
+      useWorkspaceStore.getState().applyLinkChecks(threadId, linkChecks);
     }),
   );
 
@@ -437,12 +439,10 @@ export function startPushListeners(): void {
       noteCheckoutMoved();
       useWorkspaceStore.setState((ws) => {
         const prUrlsByThreadId = { ...ws.prUrlsByThreadId };
-        const checksById = { ...ws.checksById };
-        // A detached HEAD that only moved to another commit keeps its PR link and checks.
+        // A link's checks belong to its PR, not to the checkout, so only the cached URL is dropped.
         const previous = ws.threads.find((t) => t.id === threadId);
         if (!previous || previous.branch !== branch || previous.checkout_state !== checkoutState) {
           delete prUrlsByThreadId[threadId];
-          delete checksById[threadId];
         }
         return {
           threads: ws.threads.map((t) =>
@@ -457,7 +457,6 @@ export function startPushListeners(): void {
               : t,
           ),
           prUrlsByThreadId,
-          checksById,
         };
       });
     }),

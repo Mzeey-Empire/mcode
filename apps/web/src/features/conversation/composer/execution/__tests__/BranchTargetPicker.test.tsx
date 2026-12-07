@@ -38,7 +38,7 @@ function ref(shortName: string, overrides: Partial<GitRef> = {}): GitRef {
 }
 
 function pullRequest(number: number, title: string, headRefName: string): PullRequestTarget {
-  return { number, title, headRefName, author: "octo", isCrossRepository: false, url: `https://github.com/acme/app/pull/${number}` };
+  return { number, title, headRefName, author: "octo", isCrossRepository: false, url: `https://github.com/acme/app/pull/${number}`, state: "open" };
 }
 
 const REFS: readonly GitRef[] = [
@@ -56,7 +56,7 @@ const WORKTREE_TARGETS: readonly (GitRef | DetachedWorktreeTarget)[] = [
 
 const PULL_REQUESTS: readonly PullRequestTarget[] = [
   pullRequest(1804, "Resize the sidebar", "feat/sidebar-resize"),
-  pullRequest(1805, "Collapse the sidebar", "feat/sidebar-collapse"),
+  { ...pullRequest(1805, "Collapse the sidebar", "feat/sidebar-collapse"), state: "draft" },
   pullRequest(1806, "Guard feature flags", "fix/feature-flags"),
 ];
 
@@ -384,6 +384,7 @@ describe("BranchTargetPicker", () => {
       number: 1804,
       title: "Resize the sidebar",
       headRefName: "feat/sidebar-resize",
+      repository: "acme/app",
     });
   });
 

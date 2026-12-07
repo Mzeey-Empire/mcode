@@ -98,8 +98,7 @@ vi.mock("../../features/server-runtime/index.js", () => ({
   },
 }));
 vi.mock("../../features/application-updates/index.js", () => ({
-  initializeApplicationUpdates: vi.fn(),
-  cleanupApplicationUpdates: vi.fn(),
+  createApplicationUpdates: vi.fn(() => ({ initialize: vi.fn(), cleanup: vi.fn(), subscribe: vi.fn(() => () => {}) })),
 }));
 vi.mock("../spellcheck.js", () => ({ setupSpellcheck: vi.fn() }));
 vi.mock("../../features/preview/index.js", () => ({

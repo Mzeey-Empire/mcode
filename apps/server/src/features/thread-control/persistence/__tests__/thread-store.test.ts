@@ -28,19 +28,35 @@ it.runIf(process.platform === "win32")("finds another thread at a Windows worktr
 });
 
 describe("whole thread index", () => {
-  it("reads a legacy-only PR as unresolved regardless of its legacy status", () => {
+  it("hides unrepaired links from thread reads while retaining identified links", () => {
+    const db = openMemoryDatabase();
+    try {
+      const workspace = new WorkspaceStore(db).create("Repair", "/fixture");
+      const threads = new ThreadStore(db);
+      const thread = threads.create(workspace.id, "Pending repair", "direct", "main");
+      db.query(`INSERT INTO thread_pull_requests (thread_id, number, state, observed_at, repository, link_generation, source, url)
+        VALUES (?, 42, 'unresolved', 'now', 'o/r', 1, 'imported', 'https://github.com/o/r/pull/42'),
+          (?, 43, 'open', 'now', 'o/r', 2, 'manual', 'https://github.com/o/r/pull/43')`)
+        .run(thread.id, thread.id);
+      // Retained rows predate the trigger that rejects new links without an identity.
+      db.query("UPDATE thread_pull_requests SET repository = NULL WHERE thread_id = ? AND number = 42").run(thread.id);
+
+      expect(threads.findById(thread.id)?.pull_requests.map((link) => link.number)).toEqual([43]);
+      expect(threads.listAll()[0]?.pull_requests.map((link) => link.number)).toEqual([43]);
+    } finally {
+      db.close(true);
+    }
+  });
+
+  it("ignores legacy mirror writes after cutover", () => {
     const db = openMemoryDatabase();
     try {
       const workspace = new WorkspaceStore(db).create("Legacy", "/legacy");
       const threads = new ThreadStore(db);
       const thread = threads.create(workspace.id, "Legacy PR", "worktree", "feature");
       db.query("UPDATE threads SET pr_number = ?, pr_status = ? WHERE id = ?").run(42, "MERGED", thread.id);
-      expect(threads.findById(thread.id)?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null },
-      ]);
-      expect(threads.listAll()[0]?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null },
-      ]);
+      expect(threads.findById(thread.id)?.pull_requests).toEqual([]);
+      expect(threads.listAll()[0]?.pull_requests).toEqual([]);
     } finally {
       db.close(true);
     }

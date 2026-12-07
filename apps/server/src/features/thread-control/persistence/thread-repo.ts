@@ -47,6 +47,21 @@ export class ThreadRepo {
     return this.reader.listAll();
   }
 
+  /** Reconcile all thread kinds after startup or a setting change. */
+  listAutoCompleteCandidates(): Thread[] {
+    return this.reader.listAutoCompleteCandidates();
+  }
+
+  /** Read durable pending and claimed PR notices. */
+  hasPendingPullRequestNotices(id: string): boolean {
+    return this.reader.hasPendingPullRequestNotices(id);
+  }
+
+  /** Keep links awaiting launch repair in the automatic completion decision. */
+  hasUnrepairedPullRequestLinks(id: string): boolean {
+    return this.reader.hasUnrepairedPullRequestLinks(id);
+  }
+
   findById(id: Parameters<ThreadStore["findById"]>[0], options: Parameters<ThreadStore["findById"]>[1] = {}): ReturnType<ThreadStore["findById"]> {
     return this.reader.findById(id, options);
   }
@@ -83,6 +98,7 @@ export class ThreadRepo {
   async complete(id: Parameters<ThreadStore["complete"]>[0], completedAt: Parameters<ThreadStore["complete"]>[1], scheduledDeletionAt: Parameters<ThreadStore["complete"]>[2], completedBy?: ThreadCompletedBy): Promise<ReturnType<ThreadStore["complete"]>> {
     const previous = this.findById(id);
     const thread = await this.writer.execute(threadWriteOperations.complete, [id, completedAt, scheduledDeletionAt]);
+    if (thread && previous?.user_completed_at === null) this.pullRequests?.publishCommitted(id, thread.pull_requests);
     if (thread && previous?.user_completed_at === null) broadcast("thread.lifecycleChanged", completedBy ? { thread, completedBy } : { thread });
     return thread;
   }

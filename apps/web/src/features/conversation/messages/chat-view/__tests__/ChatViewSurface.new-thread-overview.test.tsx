@@ -129,6 +129,14 @@ function toggleOverview(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("new-thread Overview", () => {
+  it("marks a rejected pull request in the From row", async () => {
+    renderColumn();
+    const card = await screen.findByTestId("thread-overview-card");
+    await act(async () => useWorkspaceStore.setState({ newThreadBranchSource: "pr", newThreadPullRequestNumber: 412, newThreadPullRequestRepository: "other/repo", newThreadPullRequestRejected: true }));
+    const row = within(card).getByTestId("overview-target-branch");
+    expect(row).toHaveTextContent("From #412");
+    expect(within(row).getByLabelText(/pick.*again/i)).toBeVisible();
+  });
   beforeAll(() => {
     if (typeof window.ResizeObserver === "undefined") {
       window.ResizeObserver = class ResizeObserver {

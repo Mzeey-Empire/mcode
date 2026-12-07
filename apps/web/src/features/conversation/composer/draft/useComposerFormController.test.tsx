@@ -353,3 +353,32 @@ describe("useComposerFormController new-thread drafts", () => {
     expect(useThreadDraftStore.getState().drafts[idA]?.target.branch).toBe("branch-a");
   });
 });
+
+describe("useComposerFormController append requests", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useComposerDraftStore.setState({ drafts: {}, pendingPrefill: null, pendingAppend: null });
+    useWorkspaceStore.setState({ threads: [] });
+  });
+
+  it("adds text after the thread's half-written message instead of replacing it", async () => {
+    const { result } = renderHook(() => useComposerFormController({ threadId: "thread-1", isNewThread: false }));
+    act(() => result.current.updateDraft("Please look at this.", []));
+
+    act(() => useComposerDraftStore.getState().appendToComposer("thread-1", "> quoted"));
+
+    await waitFor(() => expect(result.current.state.text).toBe("Please look at this.\n\n> quoted"));
+    expect(useComposerDraftStore.getState().pendingAppend).toBeNull();
+  });
+
+  it("fills an empty draft without a leading gap, and leaves another thread's request alone", async () => {
+    const { result } = renderHook(() => useComposerFormController({ threadId: "thread-1", isNewThread: false }));
+
+    act(() => useComposerDraftStore.getState().appendToComposer("thread-2", "not mine"));
+    expect(result.current.state.text).toBe("");
+    expect(useComposerDraftStore.getState().pendingAppend).toEqual({ threadId: "thread-2", text: "not mine" });
+
+    act(() => useComposerDraftStore.getState().appendToComposer("thread-1", "mine"));
+    await waitFor(() => expect(result.current.state.text).toBe("mine"));
+  });
+});

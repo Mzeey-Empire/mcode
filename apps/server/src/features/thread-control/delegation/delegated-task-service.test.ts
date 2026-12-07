@@ -1,4 +1,10 @@
 import "reflect-metadata";
+import { createMockPullRequestObservation } from "@mcode/contracts/testing";
+import { PullRequestLinkFunnel, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
+import { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
+import { PullRequestWatchService } from "../../pull-requests/status/pull-request-watch-service.js";
+import type { WatchObservation } from "../../pull-requests/status/pull-request-watch-state.js";
+import { threadContinuationSettings } from "../../agents/recovery/turn-recovery-service.js";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -321,7 +327,9 @@ async function wakeHarness(f: Fixture) {
       state.directives.push(result.threadControl);
     }
   };
-  const deps = { tasks: f.service, threads: f.threads, canonical: f.canonical, messages: f.messages,
+  const funnel = new PullRequestLinkFunnel(f.runtime.writer, () => {}, () => {});
+  const pullRequests = new PullRequestWakeService(f.runtime.reader, f.runtime.writer, funnel);
+  const deps = { pullRequests, tasks: f.service, threads: f.threads, canonical: f.canonical, messages: f.messages,
     steers, steer, plannedRestart: f.plannedRestart, runtime: { runningTurn, isActive: (id: string) => f.active.has(id), sendMessage } };
   const wake = new CoordinatorWakeService(deps, clock);
   disposables.push(() => wake.dispose());
@@ -332,10 +340,91 @@ async function wakeHarness(f: Fixture) {
   const messages = () => f.runtime.database.query<{ content: string; system_notice: string }, [string]>(
     "SELECT content, system_notice FROM messages WHERE thread_id = ? AND json_extract(system_notice, '$.kind') = 'delegated-task' ORDER BY rowid",
   ).all(f.coordinator.id);
-  return { wake, state, timers, tick, messages, deps, clock, steers, sendMessage, occupancy };
+  return { wake, state, timers, tick, messages, deps, clock, steers, sendMessage, occupancy, funnel, pullRequests };
 }
 
 describe("Coordinator task notices", { timeout: 30_000 }, () => {
+  async function pendingPr(f: Fixture, w: Awaited<ReturnType<typeof wakeHarness>>, number: number) {
+    await w.funnel.link(f.coordinator.id, createMockPullRequestObservation({ number, url: `https://github.com/o/r/pull/${number}` }), "agent");
+    let observation: WatchObservation = { state: "open", head: "head", conflicted: false, viewer: "me", checks: "pending", checkFingerprint: "pending", failedNames: [], remarks: [] };
+    const watches = new PullRequestWatchService(f.runtime.reader, f.runtime.writer, { getWatchObservation: async () => observation }, w.funnel);
+    await watches.watch(f.coordinator.id, { number });
+    observation = { ...observation, checks: "failed", checkFingerprint: "failed", failedNames: ["lint"] };
+    const link = readLinks(f.runtime.reader, f.coordinator.id).find((entry) => entry.number === number);
+    await watches.poll([{ threadId: f.coordinator.id, prNumber: number, repository: "o/r", linkVersion: link?.linkVersion ?? null, repoPath: f.workspace.path, cache: null }]);
+    return watches;
+  }
+
+  it.each([false, true])("PR failures wait while delegated results can steer then admit once (delegated: %s)", async (delegated) => {
+    const f = await harness();
+    const w = await wakeHarness(f);
+    await pendingPr(f, w, 42);
+    await startCoordinator(f);
+    if (delegated) {
+      const task = requireTask(await f.service.delegate(f.source, { ...f.input, isolation: "shared" }));
+      if (!task.threadId) throw new Error("Missing child");
+      await finish(f, task.threadId, task.taskId);
+    }
+    w.wake.nudge(f.coordinator.id);
+    await w.tick();
+    expect(w.messages()).toHaveLength(delegated ? 1 : 0);
+    expect(w.messages().some((message) => message.content.includes("PR #42"))).toBe(false);
+    const turn = f.canonical.loadLatestTurn(f.coordinator.id);
+    if (!turn) throw new Error("Missing turn");
+    await finish(f, f.coordinator.id, turn.id);
+    w.wake.nudge(f.coordinator.id);
+    await w.tick();
+    expect(w.messages()).toHaveLength(delegated ? 2 : 1);
+    expect(w.messages().at(-1)?.content).toContain("PR #42: checks-failed");
+    expect(w.pullRequests.receipts()).toEqual([]);
+    w.wake.nudge(f.coordinator.id);
+    await w.tick();
+    expect(w.messages()).toHaveLength(delegated ? 2 : 1);
+  });
+
+  it.each([false, true])("aborts a two-PR claim and returns every source on an admission race (mixed: %s)", async (mixed) => {
+    const f = await harness();
+    const w = await wakeHarness(f);
+    if (mixed) {
+      const task = requireTask(await f.service.delegate(f.source, { ...f.input, isolation: "shared" }));
+      if (!task.threadId) throw new Error("Missing child");
+      await finish(f, task.threadId, task.taskId);
+    }
+    const first = await pendingPr(f, w, 42);
+    await pendingPr(f, w, 43);
+    let release: (() => void) | undefined;
+    w.state.sendGate = new Promise<void>((resolve) => { release = resolve; });
+    w.wake.nudge(f.coordinator.id);
+    const sending = w.tick();
+    await vi.waitFor(() => expect(w.state.sends).toBe(1));
+    await first.unwatch(f.coordinator.id, { number: 42 });
+    release?.();
+    await sending;
+    expect(w.messages()).toEqual([]);
+    expect(f.canonical.loadLatestTurn(f.coordinator.id)).toBeNull();
+    w.state.sendGate = null;
+    await w.tick();
+    expect(w.messages()).toHaveLength(1);
+    expect(w.messages()[0]?.content).toContain("PR #43: checks-failed");
+    expect(w.messages()[0]?.content).not.toContain("PR #42");
+    if (mixed) expect(w.messages()[0]?.content).toContain(FRAMING);
+  });
+
+  it.each([false, true])("recovers PR claims from durable admission evidence (stored: %s)", async (stored) => {
+    const f = await harness();
+    const w = await wakeHarness(f);
+    await pendingPr(f, w, 42);
+    const wakeId = NodeCrypto.randomUUID();
+    const batch = await w.pullRequests.claim(f.coordinator.id, wakeId);
+    if (stored) await w.sendMessage({ ...threadContinuationSettings(f.coordinator), messageId: wakeId, content: batch.content,
+      systemNotice: { kind: "delegated-task", presentation: "timeline" }, pullRequestWake: batch.entries, delegationWake: true });
+    await w.wake.recoverAtStartup();
+    await w.tick();
+    expect(w.messages()).toHaveLength(1);
+    expect(w.pullRequests.receipts()).toEqual([]);
+    expect(w.state.sends).toBe(1);
+    expect(w.messages()[0]?.content).toContain("PR #42: checks-failed");
+  });
   it("grants full thread-control on a wake with default permission and preserves saved selections", async () => {
     const f = await harness();
     await f.threads.updateSettings(f.coordinator.id, { permission_mode: "full", model: "gpt-test", reasoning_level: "high" });

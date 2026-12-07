@@ -599,12 +599,10 @@ describe("workspaceStore.recordPrCreated", () => {
     });
   });
 
-  it("records a created PR on the matching thread", () => {
+  it("leaves the link itself to the server's push, which alone knows its repository, source and version", () => {
     useWorkspaceStore.getState().recordPrCreated("t1", 42, "https://github.com/o/r/pull/42");
 
-    const thread = useWorkspaceStore.getState().threads.find((t) => t.id === "t1");
-    expect(thread?.pull_requests[0]?.number).toBe(42);
-    expect(thread?.pull_requests[0]?.state).toBe("open");
+    expect(useWorkspaceStore.getState().threads.find((t) => t.id === "t1")?.pull_requests).toEqual([]);
   });
 
   it("stores the pr url in prUrlsByThreadId keyed by thread id", () => {
@@ -622,7 +620,7 @@ describe("workspaceStore.recordPrCreated", () => {
     useWorkspaceStore.getState().recordPrCreated("t1", 42, "https://github.com/o/r/pull/42");
 
     const unchanged = useWorkspaceStore.getState().threads.find((t) => t.id === "t2");
-    expect(unchanged?.pull_requests[0]?.number).toBeUndefined();
+    expect(unchanged).toEqual(other);
   });
 
   it("is a no-op when the thread id is not found", () => {
@@ -656,19 +654,22 @@ describe("workspaceStore.recordPullRequestLink", () => {
     expect(useWorkspaceStore.getState().threads).toEqual([]);
   });
 
-  it("updates an already loaded thread with the remote PR state", () => {
-    useWorkspaceStore.setState({ threads: [baseThread] });
+  it("moves the link an already loaded thread holds to the remote PR state and keeps its identity", () => {
+    const held = createMockThreadPullRequest({ number: 42, state: "open", repository: "o/r", source: "agent", linkVersion: "g4" });
+    useWorkspaceStore.setState({ threads: [{ ...baseThread, pull_requests: [held] }] });
 
-    useWorkspaceStore.getState().recordPullRequestLink(
-      "t1",
-      42,
-      "https://github.com/o/r/pull/42",
-      "merged",
-    );
+    useWorkspaceStore.getState().recordPullRequestLink("t1", 42, "https://github.com/o/r/pull/42", "merged");
 
-    expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
-      pull_requests: [createMockThreadPullRequest({ number: 42, state: "merged", url: "https://github.com/o/r/pull/42" })],
-    });
+    expect(useWorkspaceStore.getState().threads[0]?.pull_requests).toEqual([{ ...held, state: "merged" }]);
+  });
+
+  it("never moves a merged link back", () => {
+    const held = createMockThreadPullRequest({ number: 42, state: "merged" });
+    useWorkspaceStore.setState({ threads: [{ ...baseThread, pull_requests: [held] }] });
+
+    useWorkspaceStore.getState().recordPullRequestLink("t1", 42, "https://github.com/o/r/pull/42", "open");
+
+    expect(useWorkspaceStore.getState().threads[0]?.pull_requests).toEqual([held]);
   });
 });
 

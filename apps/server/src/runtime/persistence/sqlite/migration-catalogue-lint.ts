@@ -13,8 +13,10 @@ import {
   RECREATE_PREFIX,
   RENAME_COLUMN,
   RENAME_TABLE,
+  hashesOf,
   journalSchema,
   loadMigrationCatalogue,
+  supersededFingerprintsSchema,
   unquote,
   type CatalogueMigration,
   type MigrationCatalogue,
@@ -449,6 +451,33 @@ function lintFloorRules(catalogue: MigrationCatalogue, policy: LintPolicy, probl
   });
 }
 
+function lintSupersededFingerprints(directory: string, entries: readonly CatalogueEntry[], problems: string[]): void {
+  const path = NodePath.join(directory, "superseded-fingerprints.json");
+  if (!NodeFS.existsSync(path)) return;
+  const raw = readJson(path, problems);
+  if (raw === undefined) return;
+  const parsed = supersededFingerprintsSchema().safeParse(raw);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      problems.push(`superseded-fingerprints.json ${issue.path.join(".")}: ${issue.message}; fix this entry`);
+    }
+    return;
+  }
+  for (const [tag, fingerprints] of Object.entries(parsed.data)) {
+    if (!entries.some((entry) => entry.tag === tag)) {
+      problems.push(`${tag} in superseded-fingerprints.json is not in the journal; remove the entry or correct its tag`);
+      continue;
+    }
+    const current = hashesOf(NodeFS.readFileSync(NodePath.join(directory, `${tag}.sql`), "utf8"));
+    const seen = new Set<string>();
+    for (const { hash } of fingerprints) {
+      if (current.has(hash)) problems.push(`${tag} lists a current SQL fingerprint in superseded-fingerprints.json; remove the pointless entry`);
+      if (seen.has(hash)) problems.push(`${tag} repeats ${hash} in superseded-fingerprints.json; remove the duplicate entry`);
+      seen.add(hash);
+    }
+  }
+}
+
 /**
  * Statically checks the generated Drizzle catalogue for the damage parallel branches do to it:
  * repeated or skipped migration numbers, timestamps that go backwards, and snapshots that
@@ -471,6 +500,8 @@ export function lintMigrationCatalogue(directory: string, policy: LintPolicy = R
   lintSequence(entries, problems);
   const snapshots = readSnapshots(directory, entries, problems);
   lintSnapshotChain(snapshots, problems);
+  if (problems.length > 0) return problems;
+  lintSupersededFingerprints(directory, entries, problems);
   if (problems.length > 0) return problems;
   const catalogue = loadMigrationCatalogue(directory);
   lintBreaks(catalogue, snapshots, policy, problems);

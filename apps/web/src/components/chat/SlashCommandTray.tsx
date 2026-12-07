@@ -16,9 +16,9 @@ const ATTACHED_TRAY_SURFACE_CLASS = "rounded-t-[14px] bg-page dark:bg-panel";
  * In the capsule the menu takes the attachment tray's place and look: the tray's inset, measured inside the capsule's
  * 1px border, and its bottom edge on that border, so the menu and an open tray share one footprint.
  */
-const CAPSULE_DOCK_CLASS =
+export const CAPSULE_DOCK_CLASS =
   "absolute inset-x-[calc(var(--tray-inset)-1px)] bottom-[calc(100%+1px)] z-(--layer-dropdown) cursor-default rounded-t-[14px] bg-panel p-2";
-const LIST_CLASS =
+export const LIST_CLASS =
   "scroll-fade-y relative max-h-[262px] [&>[data-slot=sliding-highlight]]:rounded-full [&>[data-slot=sliding-highlight]]:bg-ink/7";
 
 function commandDisplayLabel(command: Command): string {

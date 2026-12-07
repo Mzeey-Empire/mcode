@@ -3,6 +3,7 @@ import {
   getPullRequestMutationIdentityKey,
   getPullRequestMutationLaneKey,
   getPullRequestOutcomeUnknownLane,
+  type PullRequestCommentFile,
   type PullRequestMutationEffect,
   type PullRequestMutationLane,
   type PullRequestMutationStoreState,
@@ -13,7 +14,17 @@ const EMPTY_LANES: Record<PullRequestMutationEffect, PullRequestMutationLane> = 
   review: emptyLane("review"),
   readiness: emptyLane("readiness"),
   close: emptyLane("close"),
+  reopen: emptyLane("reopen"),
+  threadResolution: emptyLane("threadResolution"),
+  threadReply: emptyLane("threadReply"),
+  enableAutoMerge: emptyLane("enableAutoMerge"),
+  disableAutoMerge: emptyLane("disableAutoMerge"),
   merge: emptyLane("merge"),
+  requestReview: emptyLane("requestReview"),
+  removeReviewRequest: emptyLane("removeReviewRequest"),
+  addLabel: emptyLane("addLabel"),
+  removeLabel: emptyLane("removeLabel"),
+  mergeStack: emptyLane("mergeStack"),
 };
 
 function emptyLane(effect: PullRequestMutationEffect): PullRequestMutationLane {
@@ -29,12 +40,13 @@ function emptyLane(effect: PullRequestMutationEffect): PullRequestMutationLane {
   };
 }
 
-/** Select exactly one explicit remote-effect lane. */
+/** Select exactly one explicit remote-effect lane; thread effects pass their thread as `scope`. */
 export function selectPullRequestMutationLane(
   identity: PullRequestIdentity,
   effect: PullRequestMutationEffect,
+  scope?: string,
 ): (state: PullRequestMutationStoreState) => PullRequestMutationLane {
-  const key = getPullRequestMutationLaneKey(identity, effect);
+  const key = getPullRequestMutationLaneKey(identity, effect, scope);
   return (state) => state.lanes[key] ?? EMPTY_LANES[effect];
 }
 
@@ -44,6 +56,16 @@ export function selectPullRequestCommentDraft(
 ): (state: PullRequestMutationStoreState) => string {
   const key = getPullRequestMutationIdentityKey(identity);
   return (state) => state.commentDrafts[key] ?? "";
+}
+
+const NO_FILES: readonly PullRequestCommentFile[] = [];
+
+/** Select the files chosen for one pull request's next comment. */
+export function selectPullRequestCommentFiles(
+  identity: PullRequestIdentity,
+): (state: PullRequestMutationStoreState) => readonly PullRequestCommentFile[] {
+  const key = getPullRequestMutationIdentityKey(identity);
+  return (state) => state.commentFiles[key] ?? NO_FILES;
 }
 
 /** Select the identity-level unknown-outcome receipt blocking every remote effect. */

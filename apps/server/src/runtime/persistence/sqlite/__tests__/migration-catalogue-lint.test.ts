@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -61,6 +62,30 @@ describe("lintMigrationCatalogue", () => {
 
   it("accepts a catalogue where each migration follows the last", () => {
     expect(lintMigrationCatalogue(writeCatalogue(root, cleanCatalogue()), NEUTRAL_POLICY)).toEqual([]);
+  });
+
+  it.each([
+    { name: "unknown tag", tag: "9999_unknown", hashes: ["a".repeat(64)], reason: "Reviewed fix.", fix: "remove the entry or correct its tag" },
+    { name: "malformed hash", tag: "0000_base", hashes: ["ABC"], reason: "Reviewed fix.", fix: "use a 64 lowercase hex sha256 hash" },
+    { name: "empty reason", tag: "0000_base", hashes: ["a".repeat(64)], reason: "   ", fix: "add a reason" },
+    { name: "duplicate hash", tag: "0000_base", hashes: ["a".repeat(64), "a".repeat(64)], reason: "Reviewed fix.", fix: "remove the duplicate entry" },
+    { name: "current hash", tag: "0000_base", hashes: [NodeCrypto.createHash("sha256").update("SELECT 1;").digest("hex")], reason: "Reviewed fix.", fix: "remove the pointless entry" },
+  ])("rejects a superseded fingerprint with $name and names the fix", ({ tag, hashes, reason, fix }) => {
+    writeCatalogue(root, cleanCatalogue());
+    NodeFS.writeFileSync(NodePath.join(root, "superseded-fingerprints.json"), JSON.stringify({
+      [tag]: hashes.map((hash) => ({ hash, reason })),
+    }));
+
+    expect(lintMigrationCatalogue(root, NEUTRAL_POLICY)).toEqual([expect.stringContaining(fix)]);
+  });
+
+  it("accepts a reviewed superseded fingerprint", () => {
+    writeCatalogue(root, cleanCatalogue());
+    NodeFS.writeFileSync(NodePath.join(root, "superseded-fingerprints.json"), JSON.stringify({
+      "0000_base": [{ hash: "a".repeat(64), reason: "Fix SQL that could not run." }],
+    }));
+
+    expect(lintMigrationCatalogue(root, NEUTRAL_POLICY)).toEqual([]);
   });
 
   it.each<{ name: string; damage: (catalogue: Catalogue) => void; expected: unknown[] }>([
