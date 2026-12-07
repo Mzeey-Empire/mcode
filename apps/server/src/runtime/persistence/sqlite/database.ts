@@ -269,12 +269,7 @@ function backUpBeforeMigrating(
   return backupPath;
 }
 
-/**
- * Runs inside the write transaction. SQLite's own write lock is the only cross-process lock: the
- * inspection is repeated here because the earlier read-only one may be stale by the time the lock
- * is won. The backup is a separate read-only connection, which in WAL mode reads the last
- * committed state, so it holds the pre-migration database even though this transaction is open.
- */
+/** A link whose folder could not be read at an earlier launch is retried on every later one, not only when migrating. */
 function retryPendingLinkRepair(db: Database, opts: OpenDatabaseOptions | undefined): PullRequestLinkRepair | undefined {
   const repair = opts?.repairPullRequestLinks;
   if (!repair || !db.query("SELECT 1 FROM thread_pull_requests WHERE repository IS NULL LIMIT 1").get()) {
@@ -284,6 +279,12 @@ function retryPendingLinkRepair(db: Database, opts: OpenDatabaseOptions | undefi
   return repair(db, (done, total) => opts?.onWork?.({ kind: "working", stage: "repairing", done, total }));
 }
 
+/**
+ * Runs inside the write transaction. SQLite's own write lock is the only cross-process lock: the
+ * inspection is repeated here because the earlier read-only one may be stale by the time the lock
+ * is won. The backup is a separate read-only connection, which in WAL mode reads the last
+ * committed state, so it holds the pre-migration database even though this transaction is open.
+ */
 function applyUnderWriteLock(
   db: Database,
   catalogue: MigrationCatalogue,
