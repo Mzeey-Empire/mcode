@@ -62,7 +62,8 @@ describe("launch pull request link repair", () => {
       NodeFS.mkdirSync(missing);
       expect(Bun.spawnSync(["git", "-C", missing, "init"]).exitCode).toBe(0);
       expect(Bun.spawnSync(["git", "-C", missing, "remote", "add", "origin", "https://github.com/owner/recovered.git"]).exitCode).toBe(0);
-      vi.stubEnv("PATH", "");
+      // An empty PATH falls back to the system's default search path on Linux, which still finds git.
+      vi.stubEnv("PATH", NodePath.join(missing, "no-git-here"));
       expect(repairPullRequestLinks(db, () => {})).toEqual({ repaired: 0, removed: 0 });
       expect(db.query("SELECT repository, state FROM thread_pull_requests WHERE thread_id = 'missing'").get()).toEqual({ repository: null, state: "unresolved" });
       vi.unstubAllEnvs();
