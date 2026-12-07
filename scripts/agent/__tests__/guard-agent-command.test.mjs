@@ -1,0 +1,28 @@
+import { describe, expect, it } from "bun:test";
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
+
+const script = NodePath.resolve("scripts/agent/hooks/guard-agent-command.mjs");
+function run(command, run_in_background = false) {
+  return NodeChildProcess.spawnSync(process.execPath, [script], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command, run_in_background } }),
+    encoding: "utf8", windowsHide: true,
+  });
+}
+describe("agent command guard", () => {
+  for (const command of ["pkill -f server", "killall node", "taskkill /IM node.exe", "taskkill /FI PID", "Stop-Process -Name node", "Stop-Process -ProcessName node", "Get-Process node | Stop-Process", "wmic process where x delete", "wmic process call terminate", "echo ok && pkill node", "echo ok; killall node", "echo ok\npkill node", "bun run dev", "bun run dev:web", "bun dev", "bunx tsc", "bun x tsc", "npx tsc"]) {
+    it(`blocks ${command}`, () => {
+      const result = run(command);
+      expect(result.status).toBe(2);
+      expect(result.stderr.trim().split("\n")).toHaveLength(1);
+      expect(result.stderr).toContain(command.includes("tsc") ? "Typecheck with" : command.includes("bun") ? "agent:up" : "Kill only PIDs");
+    });
+  }
+  for (const command of ["kill 123", "taskkill /PID 123", "Stop-Process -Id 123", "Get-Process; Stop-Process -Id 123", 'echo "pkill node; killall node"', 'git commit -m "pkill node"', "bun run agent:up"]) {
+    it(`allows ${command}`, () => expect(run(command).status).toBe(0));
+  }
+  it("allows background dev", () => expect(run("bun run dev:web", true).status).toBe(0));
+  it("fails open for invalid input", () => {
+    expect(NodeChildProcess.spawnSync(process.execPath, [script], { input: "invalid", windowsHide: true }).status).toBe(0);
+  });
+});
