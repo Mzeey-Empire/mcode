@@ -712,7 +712,7 @@ app.whenReady().then(async () => {
       },
       failed: (error) => controller.dispatch({ type: "failed", failure: startupFailure(error) }),
     });
-    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getCardState(), resize: (height) => { if (card && !card.isDestroyed()) resizeLaunchWindow(card, height, hostRuntime.platform); }, quit: () => app.quit(), retry: () => connection.retry(), installUpdate: () => { void fixDriver?.installUpdate(); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
+    registerLaunchIpc({ ipc: ipcMain, getContents: () => card?.webContents, getState: () => controller.getCardState(), resize: (height) => { if (card && !card.isDestroyed() && resizeLaunchWindow(card, height, hostRuntime.platform)) controller.cardVisible(); }, quit: () => app.quit(), retry: () => connection.retry(), installUpdate: () => { void fixDriver?.installUpdate(); }, dataDir: getMcodeDir(), writeClipboard: (text) => clipboard.writeText(text), openPath: (path) => shell.openPath(path) });
     const stopObservingStartup = serverRuntime.observeStartup((event) => controller.dispatch(event));
 
     // macOS: re-create window when dock icon is clicked

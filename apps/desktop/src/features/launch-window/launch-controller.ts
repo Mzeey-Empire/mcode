@@ -9,8 +9,9 @@ export const SHOW_CARD_DELAY_MS = 400;
  */
 export const SHOW_UNANSWERED_CARD_MS = 2000;
 /**
- * How long the card keeps a pull request link repair summary on screen. The summary is the only place a removed link is
- * reported, so a server that answers right after the repair must not take it away before the user can read it.
+ * How long the card keeps a pull request link repair summary on screen, counted from when the card is visible. The
+ * summary is the only place a removed link is reported, so a server that answers right after the repair must not take
+ * it away before the user can read it. It is also how long a card that never becomes visible may wait to be closed.
  */
 export const SUMMARY_MIN_VISIBLE_MS = 2500;
 /** Native operations used by the launch state machine. */
@@ -31,12 +32,22 @@ export class LaunchController {
   private cardState: LaunchState = this.machine.state;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private unansweredTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Set while the card must keep showing the repair summary; the server's answer waits for it. */
+  /**
+   * The repair summary hold: "awaiting-card" until the card paints, then "timed" for SUMMARY_MIN_VISIBLE_MS. While it
+   * is not "none", the server's answer waits for it.
+   */
+  private summaryHold: "none" | "awaiting-card" | "timed" = "none";
+  /** Runs the bound on waiting for the card to paint while "awaiting-card", then the visible hold while "timed". */
   private summaryTimer: ReturnType<typeof setTimeout> | undefined;
   private completed = false;
   private cardShown = false;
+  private cardCreatedAt = 0;
+  private cardIsVisible = false;
+  /** Main is revealed only if it was hidden: showing a visible main would raise it over the card. */
+  private mainHidden: boolean;
   constructor(private readonly options: LaunchControllerOptions) {
-    options.createMain(options.classification !== "updated");
+    this.mainHidden = options.classification === "updated";
+    options.createMain(!this.mainHidden);
     if (options.classification === "updated") {
       this.unansweredTimer = setTimeout(() => this.showCardOnce(), SHOW_UNANSWERED_CARD_MS);
     }
@@ -50,6 +61,12 @@ export class LaunchController {
   getCardState(): LaunchState { return this.cardState; }
   /** Whether the launch is done, so closing the card is not a quit even while it still holds the summary. */
   isReady(): boolean { return this.machine.state.kind === "ready"; }
+  /** The card window has painted for the user; a held summary is timed from now. */
+  cardVisible(): void {
+    if (this.cardIsVisible) return;
+    this.cardIsVisible = true;
+    if (this.summaryHold === "awaiting-card") this.startVisibleHold();
+  }
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
@@ -61,7 +78,7 @@ export class LaunchController {
     if (next === this.machine) return;
     this.machine = next;
     // The card fades out on "ready", so while it holds a summary the fade waits for the hold to end.
-    if (!(this.machine.state.kind === "ready" && this.summaryTimer !== undefined)) this.publishState();
+    if (!(this.machine.state.kind === "ready" && this.summaryHold !== "none")) this.publishState();
     this.followState();
   }
   private publishState(): void {
@@ -77,6 +94,7 @@ export class LaunchController {
       clearTimeout(this.unansweredTimer);
       this.endSummaryHold();
       this.options.hideMain();
+      this.mainHidden = true;
       this.showCardOnce();
     } else if (kind === "updating") this.scheduleCard();
     else if (this.reportsChangedLinks()) this.holdSummary();
@@ -86,27 +104,44 @@ export class LaunchController {
     this.cancelPendingCard();
     clearTimeout(this.unansweredTimer);
     this.options.writeVersion();
-    if (this.options.classification === "updated" || this.cardShown) this.options.revealMain();
-    if (this.summaryTimer === undefined) this.options.closeCard();
+    if (this.mainHidden) this.options.revealMain();
+    this.mainHidden = false;
+    if (this.summaryHold === "none") this.options.closeCard();
   }
   private reportsChangedLinks(): boolean {
     const state = this.machine.state;
-    if (this.options.classification !== "updated" || state.kind !== "updated") return false;
+    if (state.kind !== "updated") return false;
     return state.pullRequestLinks.repaired + state.pullRequestLinks.removed > 0;
   }
-  /** Show the card now, even before its delay, and keep it for at least SUMMARY_MIN_VISIBLE_MS. */
+  /**
+   * Show the card now, even before its delay, and keep it for SUMMARY_MIN_VISIBLE_MS once it is visible. A card that
+   * has not painted by SUMMARY_MIN_VISIBLE_MS after its creation is closed anyway, so one that never paints cannot
+   * keep a hidden window alive.
+   */
   private holdSummary(): void {
+    if (this.summaryHold !== "none") return;
     this.showCardOnce();
-    this.summaryTimer = setTimeout(() => {
-      this.summaryTimer = undefined;
-      if (!this.completed) return;
-      this.publishState();
-      this.options.closeCard();
-    }, SUMMARY_MIN_VISIBLE_MS);
+    if (this.cardIsVisible) return this.startVisibleHold();
+    this.summaryHold = "awaiting-card";
+    const waited = Date.now() - this.cardCreatedAt;
+    this.summaryTimer = setTimeout(() => this.endSummaryHoldOnSchedule(), Math.max(0, SUMMARY_MIN_VISIBLE_MS - waited));
+  }
+  private startVisibleHold(): void {
+    clearTimeout(this.summaryTimer);
+    this.summaryHold = "timed";
+    this.summaryTimer = setTimeout(() => this.endSummaryHoldOnSchedule(), SUMMARY_MIN_VISIBLE_MS);
+  }
+  /** Until the launch completes, the hold ends quietly: completion then closes the card at once. */
+  private endSummaryHoldOnSchedule(): void {
+    this.endSummaryHold();
+    if (!this.completed) return;
+    this.publishState();
+    this.options.closeCard();
   }
   private endSummaryHold(): void {
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
+    this.summaryHold = "none";
   }
   private cancelPendingCard(): void {
     clearTimeout(this.timer);
@@ -121,6 +156,7 @@ export class LaunchController {
   private showCardOnce(): void {
     if (this.completed || this.cardShown) return;
     this.cardShown = true;
+    this.cardCreatedAt = Date.now();
     this.options.showCard();
   }
 }

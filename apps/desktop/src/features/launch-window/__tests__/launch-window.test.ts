@@ -66,6 +66,12 @@ it("waits for a valid size, centres after every resize, and shows after sizing",
   expect(native.window.setBounds).toHaveBeenLastCalledWith({ width: 480, height: 900, x: 580, y: 40 }, process.platform === "darwin");
 });
 
+it("reports that a resize showed the card only the first time, so the controller times the hold from then", () => {
+  const window = createLaunchWindow({ themeHintPath: "", quit: vi.fn(), isReady: () => false });
+  expect(resizeLaunchWindow(window, 120, process.platform)).toBe(true);
+  expect(resizeLaunchWindow(window, 200, process.platform)).toBe(false);
+});
+
 it.each(["darwin", "win32", "linux"] as const)("grows and shrinks centred, animating only on darwin (%s)", (platform) => {
   const window = createLaunchWindow({ themeHintPath: "", quit: vi.fn(), isReady: () => false });
   resizeLaunchWindow(window, 500, platform);
