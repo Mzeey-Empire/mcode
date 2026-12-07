@@ -246,7 +246,7 @@ describe("desktop packaging workflow wiring", () => {
     expect(stable).not.toContain("types: [published]");
   });
 
-  it("keeps Nightly unsigned while Stable requires production signing", () => {
+  it("keeps Nightly and Stable unsigned until the signing secrets exist", () => {
     const nightly = NodeFS.readFileSync(
       NodePath.join(repoRoot, ".github/workflows/nightly-desktop.yml"),
       "utf8",
@@ -267,7 +267,7 @@ describe("desktop packaging workflow wiring", () => {
     const terminalSkipFlag = "MCODE" + "_SKIP_TERMINAL_ATTESTATION";
     expect(nightly).not.toContain(terminalSkipFlag);
     expect(afterPack).not.toContain(terminalSkipFlag);
-    expect(stable).toContain("signing-required: true");
+    expect(stable).toContain("signing-required: false");
   });
 
   it("avoids empty Bash arrays when packaging unsigned macOS targets", () => {
