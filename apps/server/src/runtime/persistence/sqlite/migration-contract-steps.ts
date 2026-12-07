@@ -100,6 +100,9 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
 
 /** Migrations after the floor migration that are not auto-additive but do not break older builds. */
 export const COMPATIBLE_STEPS: Readonly<Record<string, CompatibleStep>> = {
+  "0122_pr_links_convert": {
+    reason: "Release N accepts imported sources; its explicit links supply repositories and its source-null observation inserts are already ignored after cutover.",
+  },
   "0118_unknown_green_goblin": {
     reason: "Backfills nullable link identity columns and seeds a new counter. Older builds ignore the added columns and tables; their delete and insert writes remain valid until the later cutover.",
   },

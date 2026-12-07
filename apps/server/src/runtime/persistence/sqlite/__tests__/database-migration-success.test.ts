@@ -101,6 +101,83 @@ describe("successful database migration recovery", () => {
   let databasePath: string;
   const originalMigrationsDirectory = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR;
 
+  function previousLinkDatabase(): void {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    const previous = NodePath.join(directory, "before-conversion");
+    copyMigrationsThrough(current, previous, "0121_overconfident_pixie");
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    const db = openDatabase({ dbPath: databasePath });
+    db.query("INSERT INTO workspaces (id, name, path) VALUES ('ws', 'Fixture', '/fixture')").run();
+    db.query("INSERT INTO threads (id, workspace_id, title, branch) VALUES ('thread', 'ws', 'Fixture', 'main')").run();
+    db.query("INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at) VALUES ('thread', 1, 'unresolved', 'manual', 'now')").run();
+    db.query("INSERT INTO thread_pull_requests (thread_id, number, state, source, url, observed_at) VALUES ('thread', 2, 'open', 'manual', 'https://github.com/Owner/Repo/pull/2', 'now')").run();
+    db.query("UPDATE thread_pull_requests SET source = NULL").run();
+    db.query("UPDATE pull_request_link_generation SET generation = 100 WHERE id = 1").run();
+    db.close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+  }
+
+  it("converts legacy sources, URL identities and generations and ignores new unresolved inserts", () => {
+    previousLinkDatabase();
+    const db = openDatabase({ dbPath: databasePath });
+    try {
+      expect(db.query("SELECT number, repository, source, link_generation FROM thread_pull_requests ORDER BY number").all()).toEqual([
+        { number: 1, repository: null, source: "imported", link_generation: 101 },
+        { number: 2, repository: "owner/repo", source: "imported", link_generation: 102 },
+      ]);
+      expect(db.query("SELECT generation FROM pull_request_link_generation WHERE id = 1").get()).toEqual({ generation: 102 });
+      db.exec("INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at) VALUES ('thread', 3, 'unresolved', 'manual', 'now')");
+      expect(db.query("SELECT number FROM thread_pull_requests ORDER BY number").all()).toEqual([{ number: 1 }, { number: 2 }]);
+    } finally { db.close(true); }
+  });
+
+  it("reports repair between applying and checking, with counts only after commit, and skips current opens", () => {
+    previousLinkDatabase();
+    const work: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, repairPullRequestLinks: (db, progress) => {
+      expect(db.inTransaction).toBe(true);
+      progress(0, 1);
+      db.exec("UPDATE thread_pull_requests SET repository = 'owner/repo' WHERE number = 1");
+      progress(1, 1);
+      return { repaired: 1, removed: 0 };
+    }, onWork: (event) => {
+      if (event.kind === "done") {
+        const reader = new Database(databasePath, { readonly: true });
+        try { expect(reader.query("SELECT repository FROM thread_pull_requests WHERE number = 1").get()).toEqual({ repository: "owner/repo" }); }
+        finally { reader.close(); }
+      }
+      work.push(event);
+    } }).close(true);
+    expect(work).toEqual([
+      { kind: "working", stage: "saving", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 1, total: 1 },
+      { kind: "working", stage: "repairing", done: 0, total: 1 },
+      { kind: "working", stage: "repairing", done: 1, total: 1 },
+      { kind: "working", stage: "checking", done: 1, total: 1 },
+      { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } },
+    ]);
+    openDatabase({ dbPath: databasePath, repairPullRequestLinks: () => { throw new Error("must not repair current database"); } }).close(true);
+  });
+
+  it("rolls back the migration ledger and link changes when repair throws", () => {
+    previousLinkDatabase();
+    const before = new Database(databasePath, { readonly: true });
+    const ledger = before.query("SELECT * FROM __drizzle_migrations").all();
+    before.close();
+    expect(() => openDatabase({ dbPath: databasePath, repairPullRequestLinks: (db) => {
+      db.exec("UPDATE thread_pull_requests SET repository = 'owner/repo' WHERE number = 1");
+      throw new Error("repair failed");
+    } })).toThrow(expect.objectContaining({ refusal: expect.objectContaining({ kind: "migration-failed" }) }));
+    const after = new Database(databasePath, { readonly: true });
+    try {
+      expect(after.query("SELECT * FROM __drizzle_migrations").all()).toEqual(ledger);
+      expect(after.query("SELECT repository, source, link_generation FROM thread_pull_requests ORDER BY number").all()).toEqual([
+        { repository: null, source: null, link_generation: null }, { repository: null, source: null, link_generation: null },
+      ]);
+    } finally { after.close(); }
+  });
+
   beforeEach(() => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-migration-success-"));
     databasePath = NodePath.join(directory, "mcode.db");
