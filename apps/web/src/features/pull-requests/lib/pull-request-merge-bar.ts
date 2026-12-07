@@ -1,3 +1,10 @@
+import {
+  liveStackEntries,
+  stackMergeNumbers,
+  type PullRequestStack,
+  type StackEntry,
+  type StackMergeScope,
+} from "@mcode/contracts/models/pull-request-stack";
 import type {
   PullRequestCheck,
   PullRequestDetail,
@@ -76,7 +83,7 @@ export function pullRequestArmedMergeLabel(label: string, now: boolean): string 
 }
 
 /** The glyph the bar's left side draws. */
-export type PullRequestMergeBarGlyph = "ready" | "failed" | "running" | "draft" | "info";
+export type PullRequestMergeBarGlyph = "ready" | "stack" | "failed" | "running" | "draft" | "info";
 
 /** The bar's left side: an icon, one line, and an optional line beneath. */
 export interface PullRequestMergeBarStatus {
@@ -104,12 +111,35 @@ export type PullRequestMergeBarAction =
   | { readonly kind: "merge-now"; readonly label: string }
   | { readonly kind: "cancel-auto-merge" };
 
+/**
+ * What a merge from a GitHub stack takes and what the menu says about it. GitHub merges every unmerged pull
+ * request below the one it is asked to merge, so even "This pull request" can take more than one.
+ */
+export interface PullRequestMergeBarStack {
+  /** The scope in force: the whole stack falls back to this pull request while a draft is in it. */
+  readonly scope: StackMergeScope;
+  /** What the merge takes, bottom first. The last one is the pull request the merge is asked for. */
+  readonly members: readonly number[];
+  /** The unmerged pull request this one sits on, or null at the bottom. */
+  readonly parent: number | null;
+  /** A member other than this pull request that GitHub says cannot merge now, or null. */
+  readonly blocked: number | null;
+  /** The menu row for merging this pull request, with the pull requests it takes below it. */
+  readonly ownText: string;
+  /** The menu row for merging every unmerged pull request of the stack. */
+  readonly wholeText: string;
+  /** Why the whole stack cannot be chosen, or null when it can. */
+  readonly wholeDisabledReason: string | null;
+}
+
 /** Everything the bar shows for one open pull request. */
 export interface PullRequestMergeBar {
   readonly status: PullRequestMergeBarStatus;
   readonly action: PullRequestMergeBarAction;
   /** The method the action uses. */
   readonly method: PullRequestMergeMethod;
+  /** Set when the pull request is in a GitHub stack: every merge of it goes through the stack merge. */
+  readonly stack: PullRequestMergeBarStack | null;
 }
 
 /** The facts the bar chooses its row from. */
@@ -127,12 +157,25 @@ export interface PullRequestMergeBarInput {
   readonly merging: boolean;
   /** The view could not refresh, so a bypass reads as the plain merge it is held back to. */
   readonly stale?: boolean;
+  /**
+   * The stack GitHub reports for this pull request. A chain derived from branches is never merged: it orders
+   * rows, but only GitHub merges a stack all or nothing.
+   */
+  readonly stack?: PullRequestStack | null;
+  /** The scope the viewer picked. */
+  readonly stackScope?: StackMergeScope;
+  /** GitHub's merge queue took the merge, and the pull request has not merged yet. */
+  readonly queued?: boolean;
 }
 
 const NO_ACTION = { kind: "none" } as const;
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function sequence(numbers: readonly number[]): string {
+  return numbers.map((number) => `#${number}`).join(", then ");
 }
 
 function nameList(names: readonly string[]): string {
@@ -192,6 +235,60 @@ function readySubText(detail: PullRequestDetail, failures: BlockingFailures): st
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function blockedMember(stack: PullRequestStack, members: readonly number[], number: number): number | null {
+  const blocked = stack.entries.find(
+    (entry) => entry.number !== number && members.includes(entry.number) && entry.readiness === "blocked",
+  );
+  return blocked?.number ?? null;
+}
+
+function ownScopeText(own: readonly number[], number: number, base: string): string {
+  return own.length > 1 ? `${sequence(own)} · all or nothing` : `#${number} into ${base}`;
+}
+
+function liveMembers(
+  stack: PullRequestStack | null | undefined,
+  number: number,
+): { stack: PullRequestStack; live: StackEntry[]; index: number } | null {
+  if (!stack || stack.source !== "github") return null;
+  const live = liveStackEntries(stack);
+  const index = live.findIndex((entry) => entry.number === number);
+  return index < 0 || live.length < 2 ? null : { stack, live, index };
+}
+
+/**
+ * Plan a merge from a GitHub stack, or null when the pull request is not one of two or more unmerged members.
+ * The whole stack is refused while any member is a draft, so a draft never merges by being swept in.
+ */
+export function planStackMerge(
+  source: PullRequestStack | null | undefined,
+  number: number,
+  requested: StackMergeScope,
+  base: string,
+): PullRequestMergeBarStack | null {
+  const found = liveMembers(source, number);
+  if (!found) return null;
+  const { stack, live, index } = found;
+  const own = stackMergeNumbers(stack, number, "pull-request");
+  const whole = stackMergeNumbers(stack, number, "stack");
+  const draft = live.find((entry) => entry.state === "draft" && whole.includes(entry.number));
+  const scope = requested === "stack" && !draft ? "stack" : "pull-request";
+  const members = scope === "stack" ? whole : own;
+  return {
+    scope,
+    members,
+    parent: live[index - 1]?.number ?? null,
+    blocked: blockedMember(stack, members, number),
+    ownText: ownScopeText(own, number, base),
+    wholeText: `${sequence(whole)} · all or nothing`,
+    wholeDisabledReason: draft ? `#${draft.number} is a draft` : null,
+  };
+}
+
+function takesMany(stack: PullRequestMergeBarStack | null): stack is PullRequestMergeBarStack {
+  return stack !== null && stack.members.length > 1;
+}
+
 interface Viewer {
   readonly canMerge: boolean;
   readonly canBypass: boolean;
@@ -199,14 +296,20 @@ interface Viewer {
   readonly canCancel: boolean;
 }
 
-function viewerOf(input: PullRequestMergeBarInput, mergeState: PullRequestMergeState): Viewer {
+function viewerOf(
+  input: PullRequestMergeBarInput,
+  mergeState: PullRequestMergeState,
+  stack: PullRequestMergeBarStack | null,
+): Viewer {
   const merge = input.mergeCapabilityAllowed;
   const canMerge = merge && mergeState.viewerCanMerge;
   return {
     canMerge,
-    canBypass: canMerge && input.detail.viewerCanBypassMergeRequirements === true,
-    // Scheduling is a merge action too, so a viewer without merge permission gets no Merge when ready.
-    canSchedule: canMerge && mergeState.viewerCanEnableAutoMerge && mergeState.autoMergeAllowed,
+    // The stack merge has no bypass, so even a viewer who may bypass gets no "anyway" for a stacked pull request.
+    canBypass: canMerge && stack === null && input.detail.viewerCanBypassMergeRequirements === true,
+    // Scheduling is a merge action too, so a viewer without merge permission gets no Merge when ready. GitHub's
+    // auto-merge is not known to take a stack, so a merge of several pull requests is never scheduled.
+    canSchedule: canMerge && !takesMany(stack) && mergeState.viewerCanEnableAutoMerge && mergeState.autoMergeAllowed,
     canCancel: merge && mergeState.viewerCanDisableAutoMerge,
   };
 }
@@ -251,12 +354,26 @@ function failingRow(
   return { status: status("failed", "error", blockedByText(failures)), action };
 }
 
+function stackReadyRow(
+  stack: PullRequestMergeBarStack,
+  methodAction: string,
+  viewer: Viewer,
+): Pick<PullRequestMergeBar, "status" | "action"> {
+  if (stack.blocked !== null) return { status: status("failed", "error", `Blocked by #${stack.blocked}`), action: NO_ACTION };
+  return {
+    status: status("stack", "ok", `Stack of ${stack.members.length} ready`, `${sequence(stack.members)} · all or nothing`),
+    action: viewer.canMerge ? mergeAction(methodAction, "primary") : NO_ACTION,
+  };
+}
+
 function readyRow(
   input: PullRequestMergeBarInput,
   failures: BlockingFailures,
   methodAction: string,
   viewer: Viewer,
+  stack: PullRequestMergeBarStack | null,
 ): Pick<PullRequestMergeBar, "status" | "action"> {
+  if (takesMany(stack)) return stackReadyRow(stack, methodAction, viewer);
   return {
     status: status("ready", "ok", "Ready to merge", readySubText(input.detail, failures)),
     action: viewer.canMerge ? mergeAction(methodAction, "primary") : NO_ACTION,
@@ -267,14 +384,15 @@ function rowFor(
   input: PullRequestMergeBarInput,
   mergeState: PullRequestMergeState,
   methodAction: string,
+  stack: PullRequestMergeBarStack | null,
 ): Pick<PullRequestMergeBar, "status" | "action"> {
-  const viewer = viewerOf(input, mergeState);
+  const viewer = viewerOf(input, mergeState, stack);
   const failures = blockingFailures(input.detail, input.checks);
   switch (mergeState.status) {
     case "clean":
     case "has_hooks":
     case "unstable":
-      return readyRow(input, failures, methodAction, viewer);
+      return readyRow(input, failures, methodAction, viewer, stack);
     case "behind":
       return { status: status("info", "neutral", "Behind the base branch"), action: NO_ACTION };
     case "dirty":
@@ -293,10 +411,42 @@ function rowFor(
   }
 }
 
+function mergingSubText(number: number, stack: PullRequestMergeBarStack | null): string {
+  return takesMany(stack) ? sequence(stack.members) : `#${number}`;
+}
+
+/**
+ * What a merge in flight says it merges into. A pull request above the bottom of its stack has its parent's branch
+ * as its base, which is not where the stack lands, and the stack does not carry the bottom's base.
+ */
+function mergingText(base: string, stack: PullRequestMergeBarStack | null): string {
+  return stack !== null && stack.parent !== null ? "Merging stack" : `Merging into ${base}`;
+}
+
 function scheduledRow(viewer: Viewer, method: PullRequestMergeMethod): Pick<PullRequestMergeBar, "status" | "action"> {
   return {
     status: status("running", "neutral", "Auto-merge is on", `${METHOD_COPY[method].verb} when checks pass`),
     action: viewer.canCancel ? { kind: "cancel-auto-merge" } : NO_ACTION,
+  };
+}
+
+function inFlightOrDraftBar(
+  input: PullRequestMergeBarInput,
+  stack: PullRequestMergeBarStack | null,
+): Pick<PullRequestMergeBar, "status" | "action"> | null {
+  const { detail } = input;
+  const number = detail.identity.number;
+  if (input.merging) {
+    return { status: status("running", "neutral", mergingText(detail.base.name, stack), mergingSubText(number, stack)), action: NO_ACTION };
+  }
+  if (input.queued) {
+    return { status: status("running", "neutral", "In the merge queue", mergingSubText(number, stack)), action: NO_ACTION };
+  }
+  if (detail.readiness !== "draft") return null;
+  const after = stack?.parent ?? null;
+  return {
+    status: status("draft", "neutral", "Draft", after === null ? null : `Merges after #${after}`),
+    action: input.readinessCapabilityAllowed ? { kind: "ready-for-review" } : NO_ACTION,
   };
 }
 
@@ -313,28 +463,17 @@ export function derivePullRequestMergeBar(input: PullRequestMergeBarInput): Pull
   const { detail } = input;
   if (detail.state !== "open") return null;
   const method = resolvePullRequestMergeMethod(detail, input.selectedMethod);
-  const copy = METHOD_COPY[method];
-  if (input.merging) {
-    return {
-      method,
-      status: status("running", "neutral", `Merging into ${detail.base.name}`, `#${detail.identity.number}`),
-      action: NO_ACTION,
-    };
-  }
-  if (detail.readiness === "draft") {
-    return {
-      method,
-      status: status("draft", "neutral", "Draft"),
-      action: input.readinessCapabilityAllowed ? { kind: "ready-for-review" } : NO_ACTION,
-    };
-  }
+  const stack = planStackMerge(input.stack, detail.identity.number, input.stackScope ?? "pull-request", detail.base.name);
+  const early = inFlightOrDraftBar(input, stack);
+  if (early) return { method, stack, ...early };
   const mergeState = detail.mergeState;
   if (!mergeState) return null;
   if (mergeState.autoMerge && !mergeState.queueRequired) {
-    return { method, ...scheduledRow(viewerOf(input, mergeState), method) };
+    return { method, stack, ...scheduledRow(viewerOf(input, mergeState, stack), method) };
   }
-  const row = rowFor(input, mergeState, copy.action);
-  // A queue-required base takes merges only through the queue (native stack scope aside, ticket 23).
-  return { method, ...row, action: mergeState.queueRequired ? NO_ACTION : row.action };
+  const action = METHOD_COPY[method].action;
+  const row = rowFor(input, mergeState, takesMany(stack) ? `${action} stack` : action, stack);
+  // A queue-required base takes a merge only through the queue. Only GitHub's stack merge reaches it, and it
+  // queues the whole group or none, so a pull request in a GitHub stack keeps its action.
+  return { method, stack, ...row, action: mergeState.queueRequired && stack === null ? NO_ACTION : row.action };
 }
-

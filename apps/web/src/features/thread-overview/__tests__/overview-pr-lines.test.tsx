@@ -1,6 +1,7 @@
 import {
   createMockChecksStatus,
   createMockLinkChecks,
+  createMockPullRequestStackMembership,
   createMockThread,
   createMockThreadPullRequest,
   createMockWorkspace,
@@ -9,6 +10,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { ThreadOverview } from "@/components/chat/ThreadOverview";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { usePullRequestStackStore } from "@/features/pull-requests/stacks/pullRequestStackStore";
 import { useOverviewStore } from "@/stores/overviewStore";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useThreadStore } from "@/stores/threadStore";
@@ -59,6 +61,8 @@ describe("thread overview pull request lines", () => {
       prUrlsByThreadId: {},
       linkChecks: {},
     });
+    usePullRequestStackStore.setState({ byThread: {}, asked: {} });
+    vi.mocked(mockTransport.readPullRequestStacks).mockResolvedValue({ ok: true, stacks: [] });
     useOverviewStore.setState({ closedSubjects: new Set(), overlaySubject: null, requestedSubject: null });
     useThreadStore.setState({ records: new Map([[thread.id, createEmptyThreadRecord()]]), recapByThread: {}, runningThreadIds: new Set() });
   });
@@ -79,6 +83,24 @@ describe("thread overview pull request lines", () => {
     expect(summaryOf(124)).toHaveAccessibleName("1 failing · 3 running · 9 passing");
     expect(summaryOf(130)).toHaveAccessibleName("2 passing");
     expect(line(124)).toHaveTextContent("Add per-link checks");
+  });
+
+  it("lists a GitHub stack together, bottom first, in the order the panel's list uses", async () => {
+    const stacked = {
+      ...thread,
+      pull_requests: thread.pull_requests.map((pr) => ({ ...pr, repository: "o/r" })),
+    };
+    useWorkspaceStore.setState({ threads: [stacked] });
+    vi.mocked(mockTransport.readPullRequestStacks).mockResolvedValue({
+      ok: true,
+      stacks: [{ owner: "o", repository: "r", stack: createMockPullRequestStackMembership([130, 124]) }],
+    });
+    render(<ThreadOverview thread={stacked} threadPaneWidth={1400} />);
+    const numbers = () => [...document.querySelectorAll("[data-testid='thread-overview-pr']")].map((row) => row.getAttribute("data-pr-number"));
+    // Open ranks ahead of draft, so #124 leads until GitHub says #130 sits below it.
+    expect(numbers()).toEqual(["124", "130", "99"]);
+
+    await waitFor(() => expect(numbers()).toEqual(["130", "124", "99"]));
   });
 
   it("shows no checks on a merged PR even when checks were read before it merged", async () => {

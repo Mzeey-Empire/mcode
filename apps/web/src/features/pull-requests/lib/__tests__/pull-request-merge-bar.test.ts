@@ -1,7 +1,8 @@
+import type { PullRequestStack, StackEntry } from "@mcode/contracts/models/pull-request-stack";
 import type { PullRequestCheck, PullRequestDetail } from "@mcode/contracts/pull-requests";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 import { describe, expect, it } from "vitest";
-import { createPullRequestDetail, createPullRequestMergeState } from "../../__tests__/fixtures";
+import { FIXTURE_IDENTITY, createPullRequestDetail, createPullRequestMergeState } from "../../__tests__/fixtures";
 import {
   allowedPullRequestMergeMethods,
   derivePullRequestMergeBar,
@@ -235,6 +236,110 @@ describe("derivePullRequestMergeBar", () => {
     });
     expect(bar({ mergeState: createPullRequestMergeState({ status: "blocked", ...queue }), checks: failing, viewerCanBypassMergeRequirements: true })?.action).toEqual({ kind: "none" });
     expect(bar({ mergeState: createPullRequestMergeState({ status: "blocked", autoMerge: { method: "squash" }, ...queue }) })?.action).toEqual({ kind: "none" });
+  });
+});
+
+describe("derivePullRequestMergeBar in a stack", () => {
+  const github = (...entries: Array<Partial<StackEntry> & { number: number }>): PullRequestStack => ({
+    source: "github",
+    githubNumber: 9,
+    entries: entries.map((entry) => ({ state: "open", linked: true, readiness: "ready", ...entry })),
+  });
+  const trio = github({ number: 412 }, { number: 415 }, { number: 417 });
+  const stacked = (number: number, input: Partial<Omit<PullRequestMergeBarInput, "detail">> = {}, detail: Partial<PullRequestDetail> = {}) =>
+    bar(
+      { identity: { ...FIXTURE_IDENTITY, number }, mergeState: createPullRequestMergeState(), ...detail },
+      { stack: trio, ...input },
+    );
+
+  it("says the whole stack is ready, names its pull requests, and words the button as a stack", () => {
+    const result = stacked(415, { stackScope: "stack" });
+    expect(result?.status).toMatchObject({
+      glyph: "stack",
+      text: "Stack of 3 ready",
+      subText: "#412, then #415, then #417 · all or nothing",
+    });
+    expect(result?.action).toEqual({ kind: "merge", style: "primary", label: "Squash and merge stack", disabledReason: null });
+    expect(result?.stack).toMatchObject({ scope: "stack", members: [412, 415, 417], parent: 412 });
+  });
+
+  it("takes the pull requests below a mid-stack pull request and names them in the menu", () => {
+    const result = stacked(415);
+    expect(result?.stack).toMatchObject({
+      scope: "pull-request",
+      members: [412, 415],
+      ownText: "#412, then #415 · all or nothing",
+      wholeText: "#412, then #415, then #417 · all or nothing",
+    });
+    expect(result?.status).toMatchObject({ text: "Stack of 2 ready", subText: "#412, then #415 · all or nothing" });
+    expect(result?.action).toMatchObject({ label: "Squash and merge stack" });
+  });
+
+  it("keeps the plain wording for the bottom pull request merged alone", () => {
+    const result = stacked(412);
+    expect(result?.status).toMatchObject({ text: "Ready to merge", glyph: "ready" });
+    expect(result?.action).toMatchObject({ label: "Squash and merge" });
+    expect(result?.stack).toMatchObject({ members: [412], parent: null, ownText: "#412 into main" });
+  });
+
+  it("refuses the whole stack while a pull request in it is a draft and says which", () => {
+    const withDraft = github({ number: 412 }, { number: 415 }, { number: 417, state: "draft" });
+    const result = stacked(412, { stack: withDraft, stackScope: "stack" });
+    expect(result?.stack).toMatchObject({ scope: "pull-request", members: [412], wholeDisabledReason: "#417 is a draft" });
+  });
+
+  it("says a stacked draft merges after the pull request below it", () => {
+    const result = stacked(415, {}, { readiness: "draft" });
+    expect(result?.status).toMatchObject({ text: "Draft", subText: "Merges after #412" });
+    expect(stacked(412, {}, { readiness: "draft" })?.status.subText).toBeNull();
+  });
+
+  it("names the pull request GitHub says cannot merge, and offers no action", () => {
+    const blocked = github({ number: 412, readiness: "blocked" }, { number: 415 }, { number: 417 });
+    expect(stacked(415, { stack: blocked })).toMatchObject({
+      status: { text: "Blocked by #412", tone: "error" },
+      action: { kind: "none" },
+    });
+    expect(stacked(412, { stack: blocked })?.action).toMatchObject({ kind: "merge" });
+  });
+
+  it("gives even a viewer who can bypass no merge anyway, and no scheduled merge for several pull requests", () => {
+    const failingDetail = {
+      mergeState: createPullRequestMergeState({ status: "blocked" }),
+      checks: failing,
+      viewerCanBypassMergeRequirements: true,
+    };
+    const mid = stacked(415, { checks: [check("lint")] }, failingDetail);
+    expect(mid?.status).toMatchObject({ text: "Blocked by lint" });
+    expect(mid?.action).toEqual({ kind: "none" });
+    const bottom = stacked(412, { checks: [check("lint")] }, failingDetail);
+    expect(bottom?.action).toEqual({ kind: "schedule", label: "Merge when ready", allowMergeNow: false });
+  });
+
+  it("keeps a queue-required base's action only for a pull request in a GitHub stack", () => {
+    const queue = { mergeState: createPullRequestMergeState({ queueRequired: true }) };
+    expect(stacked(415, {}, queue)?.action).toMatchObject({ kind: "merge" });
+    expect(bar(queue)?.action).toEqual({ kind: "none" });
+  });
+
+  it("never merges a chain derived from branches as a stack", () => {
+    const derived: PullRequestStack = { ...trio, source: "derived", githubNumber: null };
+    const result = stacked(415, { stack: derived, stackScope: "stack" });
+    expect(result?.stack).toBeNull();
+    expect(result?.status.text).toBe("Ready to merge");
+  });
+
+  it("names the stack while it merges, and says when GitHub's merge queue took it", () => {
+    expect(stacked(412, { merging: true, stackScope: "stack" })?.status).toEqual({
+      glyph: "running", tone: "neutral", text: "Merging into main", subText: "#412, then #415, then #417",
+    });
+    expect(stacked(415, { merging: true })?.status.text).toBe("Merging stack");
+    expect(stacked(415, { queued: true })?.status).toMatchObject({ text: "In the merge queue", subText: "#412, then #415" });
+  });
+
+  it("is not stacked once only one pull request is left to merge", () => {
+    const alone = github({ number: 412, state: "merged" }, { number: 415 });
+    expect(stacked(415, { stack: alone })?.stack).toBeNull();
   });
 });
 

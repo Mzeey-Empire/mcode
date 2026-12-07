@@ -50,6 +50,7 @@ function mutations(overrides: Partial<PullRequestMutationTransport> = {}): PullR
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    mergeStack: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,

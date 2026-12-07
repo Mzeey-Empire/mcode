@@ -206,6 +206,7 @@ function commentMutations(postComment: PullRequestMutationTransport["postComment
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    mergeStack: unavailable,
     enableAutoMerge: unavailable,
     disableAutoMerge: unavailable,
     requestReview: unavailable,

@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -30,6 +29,8 @@ export interface PullRequestRowProps {
   setSize?: number;
   /** Drop the author from the meta line where the section already implies it, such as Authored. */
   hideAuthor?: boolean;
+  depth?: number;
+  parent?: number | null;
 }
 
 const statePresentation = {
@@ -85,15 +86,17 @@ function safeRemoteImageUrl(value: string | null | undefined): string | null {
 function PullRequestRowMeta({
   item,
   hideAuthor,
+  parent,
 }: {
   item: PullRequestSummary;
   hideAuthor: boolean;
+  parent: number | null;
 }) {
   const author = hideAuthor ? null : item.author;
   const avatarUrl = safeRemoteImageUrl(author?.avatarUrl);
-  const namedBase = item.baseIsDefault ? null : item.base.name;
+  const namedBase = parent !== null ? `#${parent}` : item.baseIsDefault ? null : item.base.name;
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs font-normal leading-4 text-muted">
+    <span className="text-fade min-w-0 text-xs font-normal leading-4 text-muted">
       {author && (
         <span className="flex shrink-0 items-center gap-1.5">
           {avatarUrl && (
@@ -108,14 +111,13 @@ function PullRequestRowMeta({
           <span>{author.login}</span>
         </span>
       )}
-      <span className="text-fade">
+      {parent === null && <span>
         {item.identity.owner}/{item.identity.repository}
-      </span>
-      <span className="text-fade font-mono">{item.head.name}</span>
+      </span>}
+      {" "}<span className="font-mono">{item.head.name}</span>
       {namedBase && (
         <>
-          <ArrowRight size={12} aria-hidden className="shrink-0" />
-          <span className="text-fade font-mono">{namedBase}</span>
+          {" → "}<span className="font-mono">{namedBase}</span>
         </>
       )}
     </span>
@@ -145,6 +147,8 @@ function PullRequestRowComponent({
   positionInSet,
   setSize,
   hideAuthor = false,
+  depth = 0,
+  parent = null,
 }: PullRequestRowProps) {
   const item = usePullRequestStore(selectPullRequestByKey(identityKey));
   const selected = usePullRequestStore(
@@ -181,6 +185,8 @@ function PullRequestRowComponent({
       aria-describedby={describedBy}
       aria-posinset={positionInSet}
       aria-setsize={setSize}
+      aria-level={depth + 1}
+      style={{ paddingLeft: 4 + depth * 20 }}
       variant="ghost"
       data-testid="pull-request-row"
       onMouseDown={(event) => event.preventDefault()}
@@ -217,7 +223,7 @@ function PullRequestRowComponent({
           </span>
           <span className="text-fade">{item.title}</span>
         </span>
-        <PullRequestRowMeta item={item} hideAuthor={hideAuthor} />
+        <PullRequestRowMeta item={item} hideAuthor={hideAuthor} parent={parent} />
       </span>
       <PullRequestRowTrail item={item} />
     </Button>

@@ -1,4 +1,4 @@
-import { PULL_REQUEST_LABELS_MAX, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEWERS_MAX, type PullRequestDetail, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult, type PullRequestRequestReviewRequest, type PullRequestRequestReviewResult, type PullRequestRemoveReviewRequestRequest, type PullRequestRemoveReviewRequestResult, type PullRequestAddLabelRequest, type PullRequestAddLabelResult, type PullRequestRemoveLabelRequest, type PullRequestRemoveLabelResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_LABELS_MAX, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEWERS_MAX, type PullRequestDetail, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult, type PullRequestRequestReviewRequest, type PullRequestRequestReviewResult, type PullRequestRemoveReviewRequestRequest, type PullRequestRemoveReviewRequestResult, type PullRequestAddLabelRequest, type PullRequestAddLabelResult, type PullRequestRemoveLabelRequest, type PullRequestRemoveLabelResult, type PullRequestMergeStackRequest, type PullRequestMergeStackResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   checkPullRequestCommentFile,
@@ -29,6 +29,7 @@ export type PullRequestMutationEffect =
   | "threadResolution"
   | "threadReply"
   | "merge"
+  | "mergeStack"
   | "enableAutoMerge"
   | "disableAutoMerge"
   | "requestReview"
@@ -48,6 +49,7 @@ type PullRequestMutationRequest =
   | PullRequestSetThreadResolvedRequest
   | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest
+  | PullRequestMergeStackRequest
   | PullRequestEnableAutoMergeRequest
   | PullRequestDisableAutoMergeRequest
   | PullRequestRequestReviewRequest
@@ -65,6 +67,7 @@ export type PullRequestMutationResult =
   | PullRequestSetThreadResolvedResult
   | PullRequestReplyToThreadResult
   | PullRequestMergeResult
+  | PullRequestMergeStackResult
   | PullRequestEnableAutoMergeResult
   | PullRequestDisableAutoMergeResult
   | PullRequestRequestReviewResult
@@ -161,6 +164,16 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestMergeResult>;
+  /**
+   * Merge a stack all or nothing. The request names the highest pull request being merged, which may not be the
+   * one the user is looking at, so the lane belongs to `shownOn`: the pull request whose bar shows the progress
+   * and the failure. It defaults to the request's own pull request.
+   */
+  mergeStack: (
+    request: Omit<PullRequestMergeStackRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+    shownOn?: PullRequestIdentity,
+  ) => Promise<PullRequestMergeStackResult>;
   enableAutoMerge: (
     request: Omit<PullRequestEnableAutoMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
@@ -307,6 +320,7 @@ const MUTATION_CALLS: Record<PullRequestMutationEffect, PullRequestMutationCall>
     transport.setThreadResolved(request as PullRequestSetThreadResolvedRequest),
   threadReply: (transport, request) => transport.replyToThread(request as PullRequestReplyToThreadRequest),
   merge: (transport, request) => transport.merge(request as PullRequestMergeRequest),
+  mergeStack: (transport, request) => transport.mergeStack(request as PullRequestMergeStackRequest),
   enableAutoMerge: (transport, request) =>
     transport.enableAutoMerge(request as PullRequestEnableAutoMergeRequest),
   disableAutoMerge: (transport, request) =>
@@ -522,6 +536,11 @@ function finishAccepted(
 ): void {
   applyAcceptedResult(identity, request, result, draftSnapshotKey);
   invalidateReadCaches(identity, readTransport);
+  if (result.ok && result.effect === "mergeStack") {
+    for (const number of result.members) {
+      if (number !== identity.number) invalidateReadCaches({ ...identity, number }, readTransport);
+    }
+  }
 }
 
 async function dispatchMutation(
@@ -736,6 +755,15 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         null,
         dependencies,
       ) as Promise<PullRequestMergeResult>,
+
+    mergeStack: (request, dependencies, shownOn) =>
+      dispatchMutation(
+        shownOn ?? request.identity,
+        "mergeStack",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestMergeStackResult>,
 
     enableAutoMerge: (request, dependencies) =>
       dispatchMutation(

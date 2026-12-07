@@ -3,6 +3,7 @@ import type { Key, KeyboardEvent, ReactNode, RefObject, MutableRefObject } from 
 import type { PullRequestError, PullRequestState } from "@mcode/contracts/pull-requests";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RefreshCw } from "lucide-react";
+import { arrangeByStack } from "@mcode/contracts/models/pull-request-stack";
 import { ErrorIcon } from "@/components/ui/icon-map";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -498,6 +499,39 @@ export function PullRequestInbox({
     () => buildPullRequestInboxListItems(relationship, visibleKeys, entities),
     [entities, relationship, visibleKeys],
   );
+  const stackRows = useMemo(() => {
+    const candidates = visibleKeys.flatMap((key) => {
+      const pr = entities[key];
+      if (!pr) return [];
+      return [{
+        key,
+        number: pr.identity.number,
+        repository: `${pr.identity.owner}/${pr.identity.repository}`,
+        headRepository: `${pr.head.owner}/${pr.head.repository}`,
+        headBranch: pr.head.name,
+        baseBranch: pr.base.name,
+        state: pr.state,
+      }];
+    });
+    const byRepository = new Map<string, typeof candidates>();
+    for (const candidate of candidates) {
+      const group = byRepository.get(candidate.repository) ?? [];
+      group.push(candidate);
+      byRepository.set(candidate.repository, group);
+    }
+    return new Map([...byRepository.values()].flatMap((group) => arrangeByStack(group).map((row) => [row.item.key, row] as const)));
+  }, [entities, visibleKeys]);
+  const nestedDepths = useMemo(() => {
+    const depths = new Map<string, number>();
+    let aboveStack: object | null = null;
+    for (const item of listItems) {
+      const row = item.type === "row" ? stackRows.get(item.key) : undefined;
+      // Sections can split a stack, so indent a row only under a row of its own stack directly above it.
+      if (item.type === "row" && row && row.depth > 0 && row.stack !== null && row.stack === aboveStack) depths.set(item.key, row.depth);
+      aboveStack = row?.stack ?? null;
+    }
+    return depths;
+  }, [listItems, stackRows]);
   const rowKeys = useMemo(
     () => listItems.flatMap((item) => (item.type === "row" ? [item.key] : [])),
     [listItems],
@@ -718,6 +752,8 @@ export function PullRequestInbox({
     if (item.type === "row") {
       return (
         <PullRequestRow
+          depth={nestedDepths.get(item.key) ?? 0}
+          parent={stackRows.get(item.key)?.parent ?? null}
           identityKey={item.key}
           onSelect={onActivate}
           describedBy={item.describedBy}

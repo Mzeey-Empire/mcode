@@ -1,5 +1,6 @@
+import type { StackMergeScope } from "@mcode/contracts/models/pull-request-stack";
 import type { PullRequestMergeMethod } from "@mcode/contracts/pull-requests";
-import { CircleCheck, CircleX, GitPullRequestDraft, Info, Shield } from "lucide-react";
+import { CircleCheck, CircleX, GitPullRequestDraft, Info, Layers, Shield } from "lucide-react";
 import { useId, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +17,7 @@ import type { ArmedMerge } from "../hooks/useMergeArming";
 import {
   pullRequestArmedMergeLabel,
   type PullRequestMergeBarAction,
+  type PullRequestMergeBarStack,
   type PullRequestMergeBarStatus,
   type PullRequestMergeMethodCopy,
 } from "../lib/pull-request-merge-bar";
@@ -26,6 +28,7 @@ function Glyph({ glyph, tone }: Pick<PullRequestMergeBarStatus, "glyph" | "tone"
   if (glyph === "draft") return <GitPullRequestDraft aria-hidden className={cn(base, "text-muted")} />;
   if (glyph === "info") return <Info aria-hidden className={cn(base, "text-muted")} />;
   if (glyph === "ready") return <CircleCheck aria-hidden className={cn(base, "text-success")} />;
+  if (glyph === "stack") return <Layers aria-hidden className={cn(base, "text-success")} />;
   return <CircleX aria-hidden className={cn(base, tone === "error" ? "text-(--pr-fail)" : "text-muted")} />;
 }
 
@@ -74,11 +77,39 @@ interface MergeMenuProps {
   onSelectMethod: (method: PullRequestMergeMethod) => void;
   /** Present only for a viewer who can bypass while Merge when ready is the button. */
   onMergeNow: (() => void) | null;
+  /** Present only for a merge of a pull request in a GitHub stack, which can take this pull request or the stack. */
+  scope: { stack: PullRequestMergeBarStack; onSelect: (scope: StackMergeScope) => void } | null;
 }
 
-function MergeMenu({ methods, method, onSelectMethod, onMergeNow }: MergeMenuProps): ReactElement {
+/** The choice of what a stacked merge takes. Naming the pull requests lets the viewer confirm them before the click. */
+function ScopeGroup({ stack, onSelect }: { stack: PullRequestMergeBarStack; onSelect: (scope: StackMergeScope) => void }): ReactElement {
   return (
     <>
+      <DropdownMenuGroup>
+        <DropdownMenuGroupLabel>Merge</DropdownMenuGroupLabel>
+        <DropdownMenuItem
+          label="This pull request"
+          description={stack.ownText}
+          checked={stack.scope === "pull-request"}
+          onClick={() => onSelect("pull-request")}
+        />
+        <DropdownMenuItem
+          label="The whole stack"
+          description={stack.wholeDisabledReason ?? stack.wholeText}
+          checked={stack.scope === "stack"}
+          disabledReason={stack.wholeDisabledReason}
+          onClick={() => onSelect("stack")}
+        />
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+function MergeMenu({ methods, method, onSelectMethod, onMergeNow, scope }: MergeMenuProps): ReactElement {
+  return (
+    <>
+      {scope ? <ScopeGroup stack={scope.stack} onSelect={scope.onSelect} /> : null}
       <DropdownMenuGroup>
         <DropdownMenuGroupLabel>Method</DropdownMenuGroupLabel>
         {methods.map((entry) => (
@@ -130,6 +161,9 @@ export interface PullRequestMergeBarActionViewProps {
   mainRef: Ref<HTMLButtonElement>;
   onMain: () => void;
   onSelectMethod: (method: PullRequestMergeMethod) => void;
+  /** What a merge of a stacked pull request takes, or null when it is not stacked. */
+  stack: PullRequestMergeBarStack | null;
+  onSelectScope: (scope: StackMergeScope) => void;
   onMergeNow: () => void;
   onCancelAutoMerge: () => void;
   onReadyForReview: () => void;
@@ -158,6 +192,7 @@ function SplitAction(props: PullRequestMergeBarActionViewProps & { action: Split
                 method={props.method}
                 onSelectMethod={props.onSelectMethod}
                 onMergeNow={action.kind === "schedule" && action.allowMergeNow ? props.onMergeNow : null}
+                scope={action.kind === "merge" && props.stack ? { stack: props.stack, onSelect: props.onSelectScope } : null}
               />
             }
           >
