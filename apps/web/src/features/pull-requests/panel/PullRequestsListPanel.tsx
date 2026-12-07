@@ -1,4 +1,4 @@
-import { ArrowRight, CircleDashed, GitPullRequest } from "lucide-react";
+import { ArrowRight, CircleDashed, GitPullRequest, Unlink } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { PanelHeaderSlot, PanelTitle } from "@/components/panels/shell/PanelHeader";
@@ -13,8 +13,10 @@ import { paintedChecksFor } from "../checks/link-checks";
 import { PullRequestCheckSummary, summaryFromChecks } from "../checks/PullRequestCheckSummary";
 import { PullRequestStaleStrip } from "../surfaces/PullRequestStaleStrip";
 import { orderPullRequestList, rowBaseBranch, type PullRequestListEntry } from "./pull-request-list-model";
-import { linkTabEntryId } from "./pull-request-tab-id";
+import { PullRequestLinkRow } from "./PullRequestLinkRow";
+import { linkTabEntryId, threadOwnRepository } from "./pull-request-tab-id";
 import { usePullRequestPanelStore } from "./pullRequestPanelStore";
+import { unlinkPullRequestFromThread } from "./thread-link-actions";
 
 /** Props for {@link PullRequestsListPanel}. */
 export interface PullRequestsListPanelProps {
@@ -42,15 +44,17 @@ function PullRequestRow({
   entry,
   threadBaseBranch,
   onOpen,
+  onUnlink,
 }: {
   entry: PullRequestListEntry;
   threadBaseBranch: string | null;
   onOpen: (entryId: string) => void;
+  onUnlink: (number: number) => void;
 }) {
   const { link, checks } = entry;
   const entryId = linkTabEntryId(link);
   const { Icon, color } = getPullRequestStateVisual(link.state);
-  if (entryId === null) return <NumberOnlyRow number={link.number} />;
+  if (entryId === null) return <NumberOnlyRow number={link.number} onUnlink={onUnlink} />;
   return (
     <li>
       <Button
@@ -76,13 +80,16 @@ function PullRequestRow({
   );
 }
 
-/** A link made by number alone names no repository, so nothing can be looked up or opened for it. */
-function NumberOnlyRow({ number }: { number: number }) {
+/**
+ * A link made by number alone names no repository, so nothing can be looked up or opened for it. Unlink is the
+ * only thing it offers, and it shows with the pointer or keyboard focus on the row.
+ */
+function NumberOnlyRow({ number, onUnlink }: { number: number; onUnlink: (number: number) => void }) {
   return (
     <li>
       <div
         aria-label={`#${number}, unknown repository, linked by number only`}
-        className="flex min-h-13 items-center gap-2.5 rounded-lg px-2.5 py-2 text-muted"
+        className="group/row flex min-h-13 items-center gap-2.5 rounded-lg px-2.5 py-2 text-muted hover:bg-hover"
       >
         <span className="grid size-5 shrink-0 place-items-center self-start">
           <CircleDashed aria-hidden className="size-4" />
@@ -94,6 +101,17 @@ function NumberOnlyRow({ number }: { number: number }) {
           </span>
           <span className="text-caption">Linked by number only</span>
         </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          aria-label={`Unlink #${number}`}
+          onClick={() => onUnlink(number)}
+          className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) ease-(--ease-standard) group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+        >
+          <Unlink aria-hidden className="size-3" />
+          Unlink
+        </Button>
       </div>
     </li>
   );
@@ -131,16 +149,16 @@ function ListSkeleton() {
   );
 }
 
+const NO_LINKS: readonly ThreadPullRequest[] = [];
+
 function useListEntries(threadId: string) {
-  const links = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.pull_requests);
+  const links = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.pull_requests) ?? NO_LINKS;
   const linkChecks = useWorkspaceStore((state) => state.linkChecks);
-  return useMemo(
-    () =>
-      orderPullRequestList(
-        (links ?? []).map((link) => ({ link, checks: paintedChecksFor(linkChecks, threadId, link) })),
-      ),
+  const entries = useMemo(
+    () => orderPullRequestList(links.map((link) => ({ link, checks: paintedChecksFor(linkChecks, threadId, link) }))),
     [links, linkChecks, threadId],
   );
+  return { links, entries };
 }
 
 /**
@@ -149,7 +167,8 @@ function useListEntries(threadId: string) {
  * Couldn't refresh states never depend on how any pull request tab is doing.
  */
 export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsListPanelProps) {
-  const entries = useListEntries(threadId);
+  const { links, entries } = useListEntries(threadId);
+  const ownRepository = threadOwnRepository(links);
   const threadBaseBranch = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === threadId)?.base_branch ?? null);
   const load = usePullRequestPanelStore((state) => state.lists[threadId]);
   const loadList = usePullRequestPanelStore((state) => state.loadList);
@@ -168,17 +187,24 @@ export function PullRequestsListPanel({ workspaceId, threadId }: PullRequestsLis
         <PullRequestStaleStrip fetchedAt={load.refreshedAt} onRetry={() => void loadList(threadId)} />
       ) : null}
       {loading ? <ListSkeleton /> : null}
-      {!loading && entries.length === 0 ? (
-        <p data-testid="pull-requests-empty" className="px-4 py-6 text-body-small text-muted">
-          No pull requests are linked to this thread.
-        </p>
-      ) : null}
-      {!loading && entries.length > 0 ? (
+      {!loading ? (
         <ScrollArea className="min-h-0 flex-1">
+          {entries.length === 0 ? (
+            <p data-testid="pull-requests-empty" className="px-4 pt-6 pb-2 text-body-small text-muted">
+              No pull requests are linked to this thread.
+            </p>
+          ) : null}
           <ul className="flex flex-col gap-0.5 px-2 pt-1 pb-2">
             {entries.map((entry) => (
-              <PullRequestRow key={entry.link.number} entry={entry} threadBaseBranch={threadBaseBranch} onOpen={open} />
+              <PullRequestRow
+                key={entry.link.number}
+                entry={entry}
+                threadBaseBranch={threadBaseBranch}
+                onOpen={open}
+                onUnlink={(number) => void unlinkPullRequestFromThread(threadId, number)}
+              />
             ))}
+            <PullRequestLinkRow workspaceId={workspaceId} threadId={threadId} links={links} ownRepository={ownRepository} />
           </ul>
         </ScrollArea>
       ) : null}

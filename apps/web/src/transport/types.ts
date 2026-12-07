@@ -24,7 +24,8 @@ import type { PaginatedMessages } from "@mcode/contracts/models/message";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
 import type { GitRefsListParams, GitRefsListResult, BranchComparison, WorktreeInfo, GitRemoteUrl } from "@mcode/contracts/git";
 import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
-import type { ProviderCatalogRequest, ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
+import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
+import type { ProviderCatalogRequest,ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
 import type { PermissionMode, InteractionMode, OrchestrationMode, DevinMode } from "@mcode/contracts/models/enums";
 import type { ReasoningLevel, Settings, PartialSettings } from "@mcode/contracts/models/settings";
 import type { BackgroundCommand, ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
@@ -336,6 +337,10 @@ export interface McodeTransport {
   listRefs(params: GitRefsListParams): Promise<GitRefsListResult>;
   /** List repository pull request targets with a GitHub total. */
   listPullRequestTargets(params: PullRequestTargetsListParams): Promise<PullRequestTargetsListResult>;
+  /** Link one pull request URL to a thread as a manual link; the outcome says why a refused one was refused. */
+  linkThreadPullRequest(threadId: string, url: string): Promise<ThreadPullRequestLinkResult>;
+  /** Remove a thread's link by number, which also clears a link made by number alone. */
+  unlinkThreadPullRequest(threadId: string, number: number): Promise<{ outcome: "wasLinked" | "notLinked" }>;
   getCurrentBranch(workspaceId: string): Promise<string | null>;
   checkoutBranch(workspaceId: string, branch: string): Promise<void>;
   createBranch(workspaceId: string, name: string, threadId?: string): Promise<{ branch: string }>;
