@@ -26,6 +26,8 @@ import {
   type LinkSettings,
 } from "@/features/links/link-destinations";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
+import { pullRequestOfUrl } from "@/features/pull-requests/pull-request-url";
+import { PullRequestToken } from "@/features/pull-requests/tokens/PullRequestToken";
 import { openLink } from "@/features/links/open-link";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { EntityToken, type EntityKind } from "./EntityToken";
@@ -244,6 +246,7 @@ interface MarkdownLinkProps {
   href?: string;
   children?: React.ReactNode;
   workspacePath: string | null;
+  tone: "assistant" | "user";
 }
 
 interface MarkdownLinkAnchorProps {
@@ -325,11 +328,16 @@ function MarkdownLinkAnchor({
   );
 }
 
-function MarkdownLink({
-  href,
-  children,
-  workspacePath,
-}: MarkdownLinkProps) {
+function isBarePullRequestLink(href: string | undefined, childText: string | null): href is string {
+  return !!href && childText !== null && childText.trim() === href.trim() && pullRequestOfUrl(href) !== null;
+}
+
+function MarkdownLink({ href, children, workspacePath, tone }: MarkdownLinkProps) {
+  if (isBarePullRequestLink(href, getPlainTextChild(children))) return <PullRequestToken url={href.trim()} tone={tone} />;
+  return <TextMarkdownLink href={href} workspacePath={workspacePath}>{children}</TextMarkdownLink>;
+}
+
+function TextMarkdownLink({ href, children, workspacePath }: Omit<MarkdownLinkProps, "tone">) {
   const safeHref = resolveMarkdownHref(href, workspacePath);
   const isPreviewable = !!safeHref && isPreviewableUrl(safeHref);
   const links = useSettingsStore((state) => state.settings.links);
@@ -367,7 +375,7 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-      <MarkdownLink href={href} workspacePath={workspacePath}>
+      <MarkdownLink href={href} workspacePath={workspacePath} tone={variant}>
         {children}
       </MarkdownLink>
     ),
