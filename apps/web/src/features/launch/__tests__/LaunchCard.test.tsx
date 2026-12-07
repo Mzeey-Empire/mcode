@@ -24,6 +24,30 @@ describe("LaunchCard", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
   });
 
+  it("names the PR link repair stage with its count", () => {
+    render(<LaunchCard state={{ kind: "updating", stage: "repairing", done: 3, total: 20 }} controls={createControls()} />);
+
+    expect(screen.getByText("Repairing PR links")).toBeInTheDocument();
+    expect(screen.getByText("3 of 20")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "3");
+  });
+
+  it.each([
+    [{ repaired: 20, removed: 0 }, "Repaired 20 PR links"],
+    [{ repaired: 1, removed: 0 }, "Repaired 1 PR link"],
+    [{ repaired: 18, removed: 2 }, "Repaired 18 PR links, removed 2 with no GitHub remote"],
+    [{ repaired: 1, removed: 1 }, "Repaired 1 PR link, removed 1 with no GitHub remote"],
+    [{ repaired: 0, removed: 2 }, "Removed 2 PR links with no GitHub remote"],
+    [{ repaired: 0, removed: 1 }, "Removed 1 PR link with no GitHub remote"],
+  ])("sums up the repair of %j as %s with a full bar and no count", (pullRequestLinks, sentence) => {
+    render(<LaunchCard state={{ kind: "updated", pullRequestLinks }} controls={createControls()} />);
+
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+    expect(screen.queryByText(/ of /)).not.toBeInTheDocument();
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", bar.getAttribute("aria-valuemax"));
+  });
+
   it("gives the progress bar no value before the first report, so it reads as indeterminate", () => {
     render(<LaunchCard state={{ kind: "starting" }} controls={createControls()} />);
 

@@ -3,6 +3,7 @@ import type { CSSProperties, Ref } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { FailureView, type FailureControls } from "./LaunchFailure";
+import { describePullRequestLinkRepair } from "./link-repair-summary";
 
 /** A launch state the card can show. "ready" has no content of its own: the card holds its last content and leaves. */
 export type LaunchCardState = Exclude<LaunchState, { kind: "ready" }>;
@@ -10,6 +11,7 @@ export type LaunchCardState = Exclude<LaunchState, { kind: "ready" }>;
 const STAGE_LABEL = {
   saving: "Saving a copy of your data",
   applying: "Applying changes",
+  repairing: "Repairing PR links",
   checking: "Checking",
 } as const;
 
@@ -26,10 +28,17 @@ interface LaunchCardProps {
   readonly ref?: Ref<HTMLElement>;
 }
 
+function progressLabel(state: Exclude<LaunchCardState, { kind: "failed" }>): string {
+  if (state.kind === "updating") return STAGE_LABEL[state.stage];
+  return state.kind === "updated" ? describePullRequestLinkRepair(state.pullRequestLinks) : "Starting";
+}
+
 function ProgressView({ state }: { readonly state: Exclude<LaunchCardState, { kind: "failed" }> }) {
   const updating = state.kind === "updating";
-  const done = updating ? state.done : 0;
-  const total = updating ? state.total : 0;
+  const hasBar = state.kind !== "starting";
+  // A finished update has no count of its own: its bar is simply full.
+  const done = updating ? state.done : 1;
+  const total = updating ? state.total : 1;
   return (
     <>
       <h1 className="text-lg font-semibold">Mcode is updating your data</h1>
@@ -37,24 +46,24 @@ function ProgressView({ state }: { readonly state: Exclude<LaunchCardState, { ki
         <div
           role="progressbar"
           aria-label="Changes applied"
-          aria-valuemin={updating ? 0 : undefined}
-          aria-valuemax={updating ? total : undefined}
-          aria-valuenow={updating ? done : undefined}
+          aria-valuemin={hasBar ? 0 : undefined}
+          aria-valuemax={hasBar ? total : undefined}
+          aria-valuenow={hasBar ? done : undefined}
           className="h-1.5 overflow-hidden rounded-[9999px] bg-[color-mix(in_oklch,var(--control-border)_70%,transparent)]"
         >
           {/* A full-width fill slides in under the track's rounded clip, so progress moves by transform and costs no layout. */}
           <div
             className="h-full w-full rounded-[9999px] bg-ink [transform:translateX(calc((var(--p)-1)*100%))] [transition-property:transform] duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none"
-            style={{ "--p": fillFraction(done, total) } as CSSProperties}
+            style={{ "--p": hasBar ? fillFraction(done, total) : 0 } as CSSProperties}
           />
         </div>
         <p className="flex justify-between gap-4 text-body-small text-muted">
-          <span>{updating ? STAGE_LABEL[state.stage] : "Starting"}</span>
+          <span>{progressLabel(state)}</span>
           {updating ? (
             <span className="font-mono tabular-nums [font-variant-ligatures:none]">{done} of {total}</span>
-          ) : (
+          ) : state.kind === "starting" ? (
             <Spinner size={16} aria-label="Starting" />
-          )}
+          ) : null}
         </p>
       </div>
     </>

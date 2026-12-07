@@ -4,10 +4,12 @@ import { initialLaunchFix, type DatabaseUpdateStage, type LaunchFailure, type La
 export type LaunchMachine = { startupId: string | null; state: LaunchState };
 /** Inputs from the server process and its authenticated connection. */
 export type LaunchEvent = { type: "spawned"; startupId: string } | { type: "work"; startupId: string; work: StartupWork } | { type: "ready" } | { type: "retry" } | { type: "failed"; failure: LaunchFailure } | { type: "fix"; fix: LaunchFix };
-const stageOrder: Record<DatabaseUpdateStage, number> = { saving: 0, applying: 1, checking: 2 };
+const stageOrder: Record<DatabaseUpdateStage, number> = { saving: 0, applying: 1, repairing: 2, checking: 3 };
 
 function wouldRegress(previous: LaunchState, work: Extract<StartupWork, { kind: "working" }>): boolean {
-  return previous.kind === "updating" && (stageOrder[work.stage] < stageOrder[previous.stage] || work.done < previous.done);
+  if (previous.kind !== "updating") return false;
+  // A later stage counts its own work from zero, so only the same stage's count is held monotonic.
+  return stageOrder[work.stage] < stageOrder[previous.stage] || (work.stage === previous.stage && work.done < previous.done);
 }
 
 function retryLaunch(machine: LaunchMachine): LaunchMachine {
@@ -21,15 +23,24 @@ function replaceFix(machine: LaunchMachine, fix: LaunchFix): LaunchMachine {
 }
 
 function applyWork(machine: LaunchMachine, event: Extract<LaunchEvent, { type: "work" }>): LaunchMachine {
-  if (event.startupId !== machine.startupId || event.work.kind !== "working") return machine;
+  if (event.startupId !== machine.startupId) return machine;
   const work = event.work;
+  if (work.kind === "done") return finishWork(machine, work);
+  // Once the database work is reported finished, a late progress report is stale.
+  if (work.kind !== "working" || machine.state.kind === "updated") return machine;
   if (wouldRegress(machine.state, work)) return machine;
   return { ...machine, state: { kind: "updating", stage: work.stage, done: Math.min(work.done, work.total), total: work.total } };
 }
 
+function finishWork(machine: LaunchMachine, work: Extract<StartupWork, { kind: "done" }>): LaunchMachine {
+  if (machine.state.kind !== "updating" || work.pullRequestLinks === undefined) return machine;
+  return { ...machine, state: { kind: "updated", pullRequestLinks: work.pullRequestLinks } };
+}
+
 /**
  * Ignore stale reports and keep progress monotonic until a new process starts. Only the server's answer ends a launch,
- * so finished database work leaves the progress where it is. The total follows the server, which lowers it when a
+ * so finished database work leaves the progress where it is, unless the startup repaired pull request links: then the
+ * card reports what the repair did until the server answers. The total follows the server, which lowers it when a
  * repair records migrations as applied.
  */
 export function reduceLaunch(machine: LaunchMachine, event: LaunchEvent): LaunchMachine {
