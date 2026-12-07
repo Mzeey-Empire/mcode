@@ -335,7 +335,7 @@ export class PullRequestLinkFunnel {
   /** Publish a link set returned by a committed compound write. */
   publishCommitted(threadId: string, prs: ThreadPullRequest[]): void {
     this.publish(threadId, prs);
-    this.setWatchSet(threadId, prs.filter((pr) => pr.state === "open" || pr.state === "draft").map((pr) => pr.number));
+    this.setWatchSet(threadId, prs.filter((pr) => pr.state === "open" || pr.state === "draft" || (pr.state === "unresolved" && pr.repository && pr.linkVersion)).map((pr) => pr.number));
     for (const listener of this.listeners) listener(threadId);
   }
 }

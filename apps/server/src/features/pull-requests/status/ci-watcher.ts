@@ -6,10 +6,7 @@ import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-requ
 import { launchTelemetry } from "../../../runtime/diagnostics/launch-telemetry.js";
 import type { WatchChange } from "./pull-request-changes.js";
 
-/**
- * Internal tracking entry for one thread and linked PR. `repository` and `linkVersion` are null on a link an
- * older build wrote and nothing has repaired yet; such an entry stays watched so the repair runs, but reads nothing.
- */
+/** Internal tracking entry for one thread and linked PR. */
 export interface WatchEntry {
   threadId: string;
   prNumber: number;
@@ -220,7 +217,8 @@ export class CiWatcherService {
 
   private seedThread(thread: Pick<Thread, "id" | "pull_requests">, repoPath: string, entries: WatchEntry[]): void {
     for (const pr of thread.pull_requests) {
-      if (pr.state !== "open" && pr.state !== "draft") continue;
+      if (pr.state !== "open" && pr.state !== "draft" && pr.state !== "unresolved") continue;
+      if (pr.state === "unresolved" && (!pr.repository || !pr.linkVersion)) continue;
       this.watch(thread.id, pr.number, repoPath, linkIdentity(pr), { skipInitialFetch: true });
       const entry = this.getEntry(thread.id, pr.number);
       if (entry) entries.push(entry);

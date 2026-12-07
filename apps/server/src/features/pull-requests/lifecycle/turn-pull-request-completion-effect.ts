@@ -28,7 +28,7 @@ export class TurnPullRequestCompletionEffect {
     const target = this.target(threadId);
     if (!target) return;
     const snapshots = await this.github.getPullRequestWatchSnapshots(target.links.flatMap((link) =>
-      link.repository && (link.state === "open" || link.state === "draft")
+      link.repository && (link.state === "open" || link.state === "draft" || (link.state === "unresolved" && link.linkVersion))
         ? [{ threadId, prNumber: link.number, repository: link.repository, repoPath: target.workspacePath }] : []));
     for (const snapshot of snapshots) {
       const version = target.links.find((link) => link.number === snapshot.prNumber)?.linkVersion ?? null;

@@ -384,12 +384,12 @@ function githubParams<T>(params: unknown): T {
   return params as T;
 }
 
-/** A link whose checks the server can read: open or draft, with a stored repository and a generation. */
+/** A nonterminal link whose checks the server can read, with a stored repository and a generation. */
 type ReadableLink = { number: number; repository: string; linkVersion: string };
 
 function readableLinks(links: readonly ThreadPullRequest[]): ReadableLink[] {
   return links.flatMap((link) => {
-    const live = link.state === "open" || link.state === "draft";
+    const live = link.state === "open" || link.state === "draft" || link.state === "unresolved";
     return live && link.repository && link.linkVersion
       ? [{ number: link.number, repository: link.repository, linkVersion: link.linkVersion }]
       : [];

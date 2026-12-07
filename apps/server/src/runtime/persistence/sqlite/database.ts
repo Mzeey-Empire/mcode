@@ -142,7 +142,10 @@ export type DatabaseLaunchObservations = { migrated: boolean; marks: LaunchMark[
 /** Options for a file-backed application database connection. */
 export interface OpenDatabaseOptions {
   onWork?: (work: StartupWork) => void;
-  /** Injected because resolving old links reads git remotes, which persistence does not own. */
+  /**
+   * Injected because resolving old links reads git remotes, which persistence does not own.
+   * Required on any open that can apply migration 0122 or later: readers skip unrepaired rows.
+   */
   repairPullRequestLinks?: (db: Database, onProgress: (done: number, total: number) => void) => PullRequestLinkRepair;
   dbPath?: string;
   /** Filled while opening, then returned to the worker host. */
@@ -272,6 +275,15 @@ function backUpBeforeMigrating(
  * is won. The backup is a separate read-only connection, which in WAL mode reads the last
  * committed state, so it holds the pre-migration database even though this transaction is open.
  */
+function retryPendingLinkRepair(db: Database, opts: OpenDatabaseOptions | undefined): PullRequestLinkRepair | undefined {
+  const repair = opts?.repairPullRequestLinks;
+  if (!repair || !db.query("SELECT 1 FROM thread_pull_requests WHERE repository IS NULL LIMIT 1").get()) {
+    opts?.onWork?.({ kind: "no-work" });
+    return;
+  }
+  return repair(db, (done, total) => opts?.onWork?.({ kind: "working", stage: "repairing", done, total }));
+}
+
 function applyUnderWriteLock(
   db: Database,
   catalogue: MigrationCatalogue,
@@ -291,8 +303,10 @@ function applyUnderWriteLock(
   progress.backupPath = backUpBeforeMigrating(inspection, plan, catalogue, databasePath, opts);
   progress.migrating = plan.kind === "migrate";
   if (telemetry) telemetry.migrated = progress.migrating;
-  if (!progress.migrating) opts?.onWork?.({ kind: "no-work" });
-  progress.pullRequestLinks = applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork, opts?.repairPullRequestLinks);
+  if (!progress.migrating) {
+    progress.pullRequestLinks = retryPendingLinkRepair(db, opts);
+  }
+  progress.pullRequestLinks = applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork, opts?.repairPullRequestLinks) ?? progress.pullRequestLinks;
 }
 
 /** Only a failure of the migration itself is `migration-failed`: the file is as it was, and the backup is the way back. */
@@ -339,7 +353,7 @@ function migrateUnderWriteLock(
   db.run(`PRAGMA busy_timeout = ${opts?.writeLockWaitMs ?? WRITE_LOCK_WAIT_MS}`);
   try {
     db.transaction(() => applyUnderWriteLock(db, catalogue, databasePath, opts, progress)).immediate();
-    if (progress.migrating) {
+    if (progress.migrating || progress.pullRequestLinks !== undefined) {
       const counts = progress.pullRequestLinks;
       opts?.onWork?.(counts && counts.repaired + counts.removed > 0 ? { kind: "done", pullRequestLinks: counts } : { kind: "done" });
     }

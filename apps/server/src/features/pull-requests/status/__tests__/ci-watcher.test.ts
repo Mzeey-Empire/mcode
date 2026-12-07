@@ -274,7 +274,7 @@ describe("CiWatcherService", () => {
     ]);
   });
 
-  it("seeds every open and draft PR while excluding terminal and unresolved links", async () => {
+  it("seeds repaired unresolved links along with open and draft PRs, excluding terminal links", async () => {
     await watcher.seed([createMockThread({ id: "t1", branch: "feature", pull_requests: [
       versioned(1),
       { ...versioned(2), state: "draft" },
@@ -284,7 +284,8 @@ describe("CiWatcherService", () => {
     expect(watcher.getEntry("t1", 1)?.cache?.aggregate).toBe("no_checks");
     expect(watcher.getEntry("t1", 2)?.cache?.aggregate).toBe("no_checks");
     expect(watcher.getEntry("t1", 3)).toBeNull();
-    expect(watcher.getEntry("t1", 4)).toBeNull();
+    expect(watcher.getEntry("t1", 4)?.snapshot?.state).toBe("open");
+    expect(mockPullRequestStateChange).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 4, state: "open", linkVersion: "g4" }));
   });
 
   it("stops polling and publishes a merged pull request state", async () => {

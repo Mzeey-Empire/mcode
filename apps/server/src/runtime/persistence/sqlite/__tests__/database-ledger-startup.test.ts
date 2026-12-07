@@ -13,6 +13,7 @@ import { assertLedgerUsable, classifyLedger, inspectDatabase } from "../ledger-g
 import { getMigrationCatalogue, loadMigrationCatalogue, migrationsFolderForDrizzle } from "../migration-catalogue.js";
 import { floorUpsertStatement } from "../migration-contract-steps.js";
 import { DatabaseStartupRefusal } from "../startup-refusal.js";
+import type { StartupWork } from "@mcode/contracts/launch";
 
 const sourceCatalogue = NodePath.join(process.cwd(), "drizzle");
 const catalogue = loadMigrationCatalogue(sourceCatalogue);
@@ -126,6 +127,33 @@ describe("openDatabase ledger guard", () => {
     vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", sourceCatalogue);
     return oldPath;
   }
+
+  it("retries pending link repair on a current database and commits before reporting done", () => {
+    const db = openDatabase({ dbPath });
+    db.exec("DROP TRIGGER pr_links_ignore_unresolved_insert");
+    db.exec("INSERT INTO workspaces (id, name, path) VALUES ('repair-ws', 'Fixture', '/fixture')");
+    db.exec("INSERT INTO threads (id, workspace_id, title, branch) VALUES ('repair-thread', 'repair-ws', 'Fixture', 'main')");
+    db.exec("INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at) VALUES ('repair-thread', 1, 'unresolved', 'imported', 'now')");
+    db.close(true);
+    const reports: StartupWork[] = [];
+    const repair = vi.fn((connection: Database, progress: (done: number, total: number) => void) => {
+      progress(0, 1);
+      connection.query("UPDATE thread_pull_requests SET repository = 'owner/repo' WHERE thread_id = 'repair-thread'").run();
+      progress(1, 1);
+      return { repaired: 1, removed: 0 };
+    });
+    openDatabase({ dbPath, repairPullRequestLinks: repair, onWork: (work) => reports.push(work) }).close(true);
+    expect(reports).toEqual([
+      { kind: "working", stage: "repairing", done: 0, total: 1 },
+      { kind: "working", stage: "repairing", done: 1, total: 1 },
+      { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } },
+    ]);
+    const reopened = openDatabase({ dbPath, repairPullRequestLinks: repair, onWork: (work) => reports.push(work) });
+    expect(reopened.query("SELECT repository FROM thread_pull_requests WHERE thread_id = 'repair-thread'").get()).toEqual({ repository: "owner/repo" });
+    reopened.close(true);
+    expect(repair).toHaveBeenCalledTimes(1);
+    expect(reports.slice(3)).toEqual([{ kind: "no-work" }]);
+  });
 
   it.each(["\n", "\r\n"])("opens a released SQL receipt superseded by fixed SQL with %j line endings", (ending) => {
     const oldSql = `${NEWER_TABLE_SQL}${ending}`;
