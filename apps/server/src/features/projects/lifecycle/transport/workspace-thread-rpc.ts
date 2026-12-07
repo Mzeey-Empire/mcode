@@ -372,7 +372,7 @@ async function syncWorkspacePullRequests(
 ): Promise<void> {
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const targets = threads.flatMap((thread) => thread.pull_requests
-    .filter((pr) => (pr.state === "open" || pr.state === "draft") && pr.repository !== null)
+    .filter((pr) => pr.repository !== null && (pr.state === "open" || pr.state === "draft" || (pr.state === "unresolved" && pr.linkVersion !== null)))
     .map((pr) => ({ threadId: thread.id, prNumber: pr.number, repoPath, repository: pr.repository })));
   const snapshots = targets.length > 0 ? await deps.githubService.getPullRequestWatchSnapshots(targets) : [];
   for (const snapshot of snapshots) {

@@ -4,7 +4,7 @@
 
 import { Database } from "bun:sqlite";
 import { sleepSync } from "bun";
-import type { StartupWork } from "@mcode/contracts/launch";
+import type { PullRequestLinkRepair, StartupWork } from "@mcode/contracts/launch";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { logger } from "@mcode/shared";
@@ -142,6 +142,11 @@ export type DatabaseLaunchObservations = { migrated: boolean; marks: LaunchMark[
 /** Options for a file-backed application database connection. */
 export interface OpenDatabaseOptions {
   onWork?: (work: StartupWork) => void;
+  /**
+   * Injected because resolving old links reads git remotes, which persistence does not own.
+   * Required on any open that can apply migration 0122 or later: readers skip unrepaired rows.
+   */
+  repairPullRequestLinks?: (db: Database, onProgress: (done: number, total: number) => void) => PullRequestLinkRepair;
   dbPath?: string;
   /** Filled while opening, then returned to the worker host. */
   launchTelemetry?: DatabaseLaunchObservations;
@@ -198,8 +203,9 @@ export function applyPendingMigrations(db: Database, source: string | ReturnType
 }
 
 /** The steps of a plan. The caller supplies the transaction: nothing restores the file, so a failure at any step must leave the ledger as it was. */
-function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations, onWork?: (work: StartupWork) => void): void {
+function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string, telemetry?: DatabaseLaunchObservations, onWork?: (work: StartupWork) => void, repairPullRequestLinks?: OpenDatabaseOptions["repairPullRequestLinks"]): PullRequestLinkRepair | undefined {
   const dir = catalogue.directory;
+  let pullRequestLinks: PullRequestLinkRepair | undefined;
   if (plan.kind === "migrate") {
     if (plan.baseline) bootstrapDrizzle(db, dir);
     if (plan.repair) {
@@ -208,6 +214,7 @@ function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: Migration
     }
     const pending = pendingMigrations(db, dir);
     applyPendingMigrations(db, pending, onWork);
+    pullRequestLinks = repairPullRequestLinks?.(db, (done, total) => onWork?.({ kind: "working", stage: "repairing", done, total }));
     onWork?.({ kind: "working", stage: "checking", done: pending.length, total: pending.length });
     telemetry?.marks.push({ name: "migrations applied", at: Date.now() });
   }
@@ -217,6 +224,7 @@ function applyPlanSteps(db: Database, plan: ExecutablePlan, catalogue: Migration
     assertLedgerUsable(db, catalogue, databasePath);
     telemetry?.marks.push({ name: "ledger verified", at: Date.now() });
   }
+  return pullRequestLinks;
 }
 
 function applyPlan(db: Database, plan: ExecutablePlan, catalogue: MigrationCatalogue, databasePath: string): void {
@@ -232,6 +240,7 @@ function planFor(inspection: DatabaseInspection, catalogue: MigrationCatalogue, 
 
 /** What the write transaction reached, for turning its failure into the right refusal. */
 interface WriteTransactionProgress {
+  pullRequestLinks?: PullRequestLinkRepair;
   /** False while `BEGIN IMMEDIATE` is still waiting for another connection's write lock. */
   began: boolean;
   /** True once the backup is taken and migration steps may have run. */
@@ -260,6 +269,16 @@ function backUpBeforeMigrating(
   return backupPath;
 }
 
+/** A link whose folder could not be read at an earlier launch is retried on every later one, not only when migrating. */
+function retryPendingLinkRepair(db: Database, opts: OpenDatabaseOptions | undefined): PullRequestLinkRepair | undefined {
+  const repair = opts?.repairPullRequestLinks;
+  if (!repair || !db.query("SELECT 1 FROM thread_pull_requests WHERE repository IS NULL LIMIT 1").get()) {
+    opts?.onWork?.({ kind: "no-work" });
+    return;
+  }
+  return repair(db, (done, total) => opts?.onWork?.({ kind: "working", stage: "repairing", done, total }));
+}
+
 /**
  * Runs inside the write transaction. SQLite's own write lock is the only cross-process lock: the
  * inspection is repeated here because the earlier read-only one may be stale by the time the lock
@@ -285,8 +304,10 @@ function applyUnderWriteLock(
   progress.backupPath = backUpBeforeMigrating(inspection, plan, catalogue, databasePath, opts);
   progress.migrating = plan.kind === "migrate";
   if (telemetry) telemetry.migrated = progress.migrating;
-  if (!progress.migrating) opts?.onWork?.({ kind: "no-work" });
-  applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork);
+  if (!progress.migrating) {
+    progress.pullRequestLinks = retryPendingLinkRepair(db, opts);
+  }
+  progress.pullRequestLinks = applyPlanSteps(db, plan, catalogue, databasePath, telemetry, opts?.onWork, opts?.repairPullRequestLinks) ?? progress.pullRequestLinks;
 }
 
 /** Only a failure of the migration itself is `migration-failed`: the file is as it was, and the backup is the way back. */
@@ -333,7 +354,10 @@ function migrateUnderWriteLock(
   db.run(`PRAGMA busy_timeout = ${opts?.writeLockWaitMs ?? WRITE_LOCK_WAIT_MS}`);
   try {
     db.transaction(() => applyUnderWriteLock(db, catalogue, databasePath, opts, progress)).immediate();
-    if (progress.migrating) opts?.onWork?.({ kind: "done" });
+    if (progress.migrating || progress.pullRequestLinks !== undefined) {
+      const counts = progress.pullRequestLinks;
+      opts?.onWork?.(counts && counts.repaired + counts.removed > 0 ? { kind: "done", pullRequestLinks: counts } : { kind: "done" });
+    }
   } catch (error) {
     throw writeTransactionFailure(error, progress, databasePath, !db.inTransaction);
   }

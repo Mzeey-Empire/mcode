@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";
 import { GitPushService } from "../../../projects/git/git-push-service.js";
+import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
 
 type PushDeps = ConstructorParameters<typeof GitPushService>;
 
@@ -31,6 +32,18 @@ function pushRouterDeps(deps: {
 }
 
 describe("pull request WebSocket routing", () => {
+  it("returns checks for a repaired unresolved link", async () => {
+    const checks = { aggregate: "passing", runs: [], fetchedAt: 1 };
+    const deps = {
+      threadRepo: { findById: () => createMockThread({ id: "t1", workspace_id: "ws", pull_requests: [createMockThreadPullRequest({ number: 41, state: "unresolved", repository: "acme/app", linkVersion: "g41" })] }) },
+      workspaceRepo: { findById: () => ({ id: "ws", path: "/fixture" }) },
+      ciWatcherService: { getFreshCache: () => null, refresh: vi.fn() },
+      githubService: { getPullRequestWatchSnapshots: async () => [{ threadId: "t1", prNumber: 41, state: "open", title: "PR", url: "https://github.com/acme/app/pull/41", checks }] },
+      pullRequestLinkFunnel: { refresh: async () => true },
+    } as unknown as RouterDeps;
+    const response = await routeMessage(JSON.stringify({ id: "checks", method: "github.checkStatus", params: { threadId: "t1" } }), deps);
+    expect(response.result).toEqual({ threadId: "t1", links: [{ prNumber: 41, linkVersion: "g41", checks }] });
+  });
   it("routes legacy pull-request lookups and draft generation", async () => {
     const getBranchPr = vi.fn().mockResolvedValue(null);
     const generateDraft = vi.fn().mockResolvedValue({ title: "Draft", body: "Body" });

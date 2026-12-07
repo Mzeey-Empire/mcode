@@ -16,7 +16,7 @@ const databasePathSchema = z.object({ file: z.string() });
 
 async function setup() {
   const runtime = createThreadPersistenceTestRuntime();
-  runtime.database.exec("DELETE FROM pull_request_link_cutover; DROP TRIGGER pr_links_ignore_legacy_insert; DROP TRIGGER pr_links_ignore_legacy_delete;");
+  runtime.database.exec("DELETE FROM pull_request_link_cutover; DROP TRIGGER pr_links_ignore_legacy_insert; DROP TRIGGER pr_links_ignore_legacy_delete; DROP TRIGGER pr_links_ignore_unresolved_insert;");
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspace = await new WorkspaceRepo(runtime.reader, runtime.writer).create("PR links", "/fixture");
   const thread = await threads.create(workspace.id, "Feature", "worktree", "feature");

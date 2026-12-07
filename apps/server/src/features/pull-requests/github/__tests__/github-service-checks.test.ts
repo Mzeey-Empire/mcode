@@ -152,6 +152,50 @@ describe("GithubService.getPullRequestWatchSnapshots", () => {
     });
   });
 
+  it.each([
+    { output: JSON.stringify({ data: { repository: { pr0: githubWatchPr(41, "OPEN"), pr1: null } }, errors: [{ type: "NOT_FOUND", path: ["repository", "pr1"] }] }), numbers: [41] },
+    { output: "not JSON", numbers: [] },
+    { output: JSON.stringify({ errors: [{ type: "FORBIDDEN" }] }), numbers: [] },
+  ])("keeps only resolved snapshots after a failed gh batch: $numbers", async ({ output, numbers }) => {
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: CallbackFn) => {
+      cb(new Error("gh exited 1"), output, "failed");
+    });
+    const snapshots = await ghService.getPullRequestWatchSnapshots([
+      { threadId: "thread-1", prNumber: 41, repoPath: "/repo" },
+      { threadId: "thread-2", prNumber: 42, repoPath: "/repo" },
+    ]);
+    expect(snapshots.map(({ prNumber }) => prNumber)).toEqual(numbers);
+    if (numbers.length > 0) expect(snapshots[0]).toMatchObject({ state: "open", title: "PR 41", threadId: "thread-1" });
+  });
+
+  it.each([
+    { path: ["repository", "pr1", "commits", "nodes", 0, "commit", "statusCheckRollup"], numbers: [41] },
+    { path: undefined, numbers: [] },
+    { path: ["viewer", "pr1"], numbers: [] },
+  ])("omits errored aliases and rejects batches with unknown error scope: $path", async ({ path, numbers }) => {
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: CallbackFn) => {
+      cb(new Error("gh exited 1"), JSON.stringify({
+        data: {
+          repository: {
+            pr0: githubWatchPr(41, "OPEN"),
+            pr1: {
+              ...githubWatchPr(42, "OPEN"),
+              commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+            },
+          },
+        },
+        errors: [{ type: "FORBIDDEN", path }],
+      }), "failed");
+    });
+
+    const snapshots = await ghService.getPullRequestWatchSnapshots([
+      { threadId: "thread-1", prNumber: 41, repoPath: "/repo" },
+      { threadId: "thread-2", prNumber: 42, repoPath: "/repo" },
+    ]);
+
+    expect(snapshots.map(({ prNumber }) => prNumber)).toEqual(numbers);
+  });
+
   it("queries a duplicated pull request once and fans the snapshot out to both threads", async () => {
     mockExecFile.mockImplementation(
       (_cmd: string, args: string[], _opts: unknown, cb: CallbackFn) => {
