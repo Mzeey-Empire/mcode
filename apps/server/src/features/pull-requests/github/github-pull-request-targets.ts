@@ -8,9 +8,11 @@ export type RepositoryPullRequestTargetsRequest = Omit<PullRequestTargetsListPar
   signal: AbortSignal;
 };
 
-const targetFields = "number title headRefName author { login } isCrossRepository url";
+const targetFields = "number title headRefName author { login } isCrossRepository url state isDraft";
 const targetNodeSchema = PullRequestTargetSchema().extend({
   author: z.object({ login: z.string().max(100) }).nullable(),
+  state: z.enum(["OPEN", "CLOSED", "MERGED"]),
+  isDraft: z.boolean(),
 });
 const exactTargetSchema = z.object({ repository: z.object({
   pullRequest: targetNodeSchema.extend({ state: z.enum(["OPEN", "CLOSED", "MERGED"]) }).nullable(),
@@ -18,14 +20,36 @@ const exactTargetSchema = z.object({ repository: z.object({
 
 /** Exact-number lookup used before the first numeric search page. */
 export const exactPullRequestTargetQuery = `query ExactPullRequestTarget($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { state ${targetFields} } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${targetFields} } }
 }`;
 
-/** Return an exact-number target only while the pull request is open. */
-export function parseExactPullRequestTarget(data: unknown) {
+/** Return an exact-number target only when its lifecycle is allowed. */
+export function parseExactPullRequestTarget(data: unknown, states: RepositoryPullRequestTargetsRequest["states"]) {
   const node = exactTargetSchema.parse(data).repository.pullRequest;
-  if (!node || node.state !== "OPEN") return null;
-  return PullRequestTargetSchema().parse({ ...node, author: node.author?.login ?? null });
+  if (!node) return null;
+  const target = normalizeTarget(node);
+  if (!(states ?? ["open"]).includes(target.state === "draft" ? "open" : target.state)) return null;
+  return target;
+}
+
+function normalizeTarget(node: z.infer<typeof targetNodeSchema>) {
+  let state: "open" | "draft" | "closed" | "merged";
+  switch (node.state) {
+    case "OPEN":
+      state = node.isDraft ? "draft" : "open";
+      break;
+    case "CLOSED":
+      state = "closed";
+      break;
+    case "MERGED":
+      state = "merged";
+      break;
+    default: {
+      const exhaustive: never = node.state;
+      return exhaustive;
+    }
+  }
+  return PullRequestTargetSchema().parse({ ...node, state, author: node.author?.login ?? null });
 }
 const connectionSchema = z.object({
   nodes: z.array(targetNodeSchema),
@@ -36,12 +60,12 @@ const repositoryPageSchema = z.object({ repository: z.object({
   pullRequests: connectionSchema.extend({ totalCount: z.number().int().nonnegative() }),
 }) });
 
-/** GraphQL repository connection for an unfiltered open-PR page. */
+/** GraphQL repository connection for a lifecycle-filtered PR page. */
 export const repositoryPullRequestTargetsQuery = `query RepositoryPullRequestTargets(
-  $owner: String!, $name: String!, $first: Int!, $after: String
+  $owner: String!, $name: String!, $first: Int!, $after: String, $states: [PullRequestState!]!
 ) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: $states, first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       totalCount pageInfo { hasNextPage endCursor } nodes { ${targetFields} }
     }
   }
@@ -64,7 +88,7 @@ export function parsePullRequestTargetPage(data: unknown, searched: boolean) {
   }
   return {
     ok: true as const,
-    items: connection.nodes.map((node) => ({ ...node, author: node.author?.login ?? null })),
+    items: connection.nodes.map(normalizeTarget),
     total: "issueCount" in connection ? connection.issueCount : connection.totalCount,
     nextCursor: connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null,
   };
