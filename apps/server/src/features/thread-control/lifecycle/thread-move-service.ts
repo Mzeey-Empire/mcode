@@ -34,7 +34,7 @@ export class ThreadMoveService {
     private readonly threads: ThreadRepo,
     private readonly workspaces: WorkspaceRepo,
     private readonly reservations: ThreadControlMutationReservationService,
-    private readonly git: Pick<GitRepositoryService, "getCurrentBranchAt" | "fetchBranch" | "resolveLocalBranchCommit" | "fetchOriginTrackingBranch">,
+    private readonly git: Pick<GitRepositoryService, "getCurrentBranchAt" | "resolveOriginRepository" | "fetchPullRequestHead" | "resolveLocalBranchCommit" | "fetchOriginTrackingBranch">,
     private readonly branching: Pick<ThreadBranchingService, "resolveExistingWorktree">,
     private readonly runtime: Pick<TurnRuntimeController, "evictThreadProviderSessions">,
     private readonly backgroundCommands: Pick<BackgroundCommandStore, "list">,
@@ -179,7 +179,11 @@ export class ThreadMoveService {
 
   private async resolveNewWorktreeCommit(project: Workspace, source: NewWorktreeSource): Promise<string> {
     if (source.kind === "pr") {
-      await this.git.fetchBranch(project.id, source.branch, source.pullRequestNumber);
+      const origin = await this.git.resolveOriginRepository(project.path);
+      if (!origin) throw new Error("The project's origin is not a GitHub repository");
+      await this.git.fetchPullRequestHead(project.id, {
+        remoteUrl: origin.remoteUrl, number: source.pullRequestNumber, branch: source.branch,
+      });
     }
     const branch = source.kind === "pr" ? source.branch : source.baseBranch;
     const commit = await resolveWorktreeStartCommit(this.git, project.path, {

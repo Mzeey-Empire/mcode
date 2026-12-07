@@ -128,12 +128,6 @@ function displayDestinationPath(
 
 async function openReviewTask(reviewLink: PullRequestReviewLink): Promise<void> {
   const workspace = useWorkspaceStore.getState();
-  workspace.recordPullRequestLink(
-    reviewLink.threadId,
-    reviewLink.identity.number,
-    reviewLink.pullRequestUrl,
-    reviewLink.pullRequestState,
-  );
 
   if (workspace.activeWorkspaceId !== reviewLink.workspaceId) {
     workspace.setActiveWorkspace(reviewLink.workspaceId);

@@ -11,8 +11,6 @@ export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 544;
 /** Width the sidebar opens at and returns to on a double-click of the seam. */
 export const SIDEBAR_DEFAULT_WIDTH = 304;
-/** Pixels one arrow-key press on the focused seam moves the edge. */
-export const SIDEBAR_RESIZE_STEP = 8;
 
 /**
  * Widest the sidebar may be in a window `viewportWidth` px wide. The clamp

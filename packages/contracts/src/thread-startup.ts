@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "./utils/lazySchema.js";
+import { PullRequestRepositorySchema } from "./models/thread-pull-request.js";
 import { WORKSPACE_ENVIRONMENT_STARTUP_ACTIONS_MAX, WorkspaceEnvironmentActionIdSchema } from "./models/workspace-environment.js";
 
 /** Maximum retained output entries for one thread startup. */
@@ -65,6 +66,8 @@ export type ThreadStartupCancellation = z.infer<typeof ThreadStartupCancellation
 const fetchFields = {
   ref: z.string().trim().min(1).max(256),
   pullRequestNumber: z.number().int().positive().optional(),
+  /** Absent on startups recorded before a pick carried its repository; a retry of one needs a new pick. */
+  pullRequestRepository: PullRequestRepositorySchema.optional(),
   branch: z.string().trim().min(1).max(256).optional(),
 };
 

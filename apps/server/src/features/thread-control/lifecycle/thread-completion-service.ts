@@ -26,6 +26,12 @@ function completionFailureMessage(result: PromiseRejectedResult): string {
 @injectable()
 export class ThreadCompletionService {
   private retentionRecalculation: Promise<void> = Promise.resolve();
+  private autoCompletionGuard: ((threadId: string) => boolean) | null = null;
+
+  /** Recheck automatic completion facts while the completion reservation is held. */
+  setAutoCompletionGuard(guard: (threadId: string) => boolean): void {
+    this.autoCompletionGuard = guard;
+  }
   private readonly resourceOwners = new Map<string, (threadId: string) => Promise<ThreadResourceOwnerRelease>>();
   private deadlineChangesListener: ((threads: readonly Thread[]) => void) | null = null;
   private lastRetentionDays: CompletedThreadRetentionDays | undefined;
@@ -114,6 +120,9 @@ export class ThreadCompletionService {
       if (thread.user_completed_at !== null) return { ok: true, thread };
       const refusal = this.assertCompletable(threadId);
       if (refusal) return { ok: false, refusal };
+      if (completedBy === "auto" && this.autoCompletionGuard && !this.autoCompletionGuard(threadId)) {
+        return { ok: false, refusal: "busy" };
+      }
       const completed = await this.persistCompletion(thread, completedBy);
       return { ok: true, thread: await this.releaseResourcesBeforeAdmissionReopens(completed) };
     } finally {

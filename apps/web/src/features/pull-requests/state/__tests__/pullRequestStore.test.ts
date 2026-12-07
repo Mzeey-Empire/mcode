@@ -10,6 +10,7 @@ import {
   getRelationshipsForInboxTab,
   usePullRequestStore,
 } from "../pullRequestStore";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 function summary(
   number: number,
@@ -45,8 +46,9 @@ function summary(
       name: "main",
       oid: null,
     },
+    baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 0,
     additions: number,
     deletions: 0,
@@ -371,7 +373,8 @@ describe("pullRequestStore", () => {
       operationId: firstOperationId,
     });
     expect(usePullRequestStore.getState().viewer).toMatchObject({
-      login: "viewer-new",
+      status: "ready",
+      viewer: { login: "viewer-new" },
     });
   });
 
@@ -408,7 +411,8 @@ describe("pullRequestStore", () => {
     await capabilitiesLoad;
 
     expect(usePullRequestStore.getState().viewer).toMatchObject({
-      login: "viewer",
+      status: "ready",
+      viewer: { login: "viewer" },
     });
     expect(usePullRequestStore.getState().capabilities?.merge).toEqual({
       allowed: true,
@@ -431,7 +435,7 @@ describe("pullRequestStore", () => {
         avatarUrl: null,
         profileUrl: null,
       },
-      checks: { state: "failing" },
+      checks: createMockPullRequestChecks("failing"),
     };
     const firstKey = getPullRequestKey(first);
     const secondKey = getPullRequestKey(second);

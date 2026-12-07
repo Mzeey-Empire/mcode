@@ -10,15 +10,39 @@ import { usePullRequestReviewDraftStore } from "./pullRequestReviewDraftStore";
 const FILE_PAGE_SIZE = 100;
 const MAX_CODE_SNAPSHOTS = 25;
 
-/** Maximum raw, parsed, and token bytes retained for pull request Code. */
+/** Maximum raw, parsed, and token bytes retained for pull request Code, counted by {@link patchRetainedBytes}. */
 export const PULL_REQUEST_CODE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * How many bytes a loaded patch holds in all once the Code tab has parsed and drawn it, per byte of its text.
+ * The raw text is 1. The parsed diff the viewer keeps for it measured about 4.3 more (40 patches of 5.7 MiB
+ * held 24.7 MiB parsed), and 1 more covers the highlighted tokens, so a patch is counted at 6 times its text.
+ * It is an estimate, not a measurement, because the heap cannot be read per patch. It errs high on purpose, and
+ * it counts a patch whose file is folded too, though a folded file keeps no parsed diff. Evicting the patch is
+ * what releases the parsed diff, as an evicted file draws as an empty note.
+ */
+export const PULL_REQUEST_RETAINED_BYTES_PER_PATCH_BYTE = 6;
+
+/** The bytes a loaded patch of this many text bytes counts against {@link PULL_REQUEST_CODE_CACHE_MAX_BYTES}. */
+export function patchRetainedBytes(rawBytes: number): number {
+  return rawBytes * PULL_REQUEST_RETAINED_BYTES_PER_PATCH_BYTE;
+}
 
 /** Status for one independently cancellable Code read lane. */
 export type PullRequestCodeLaneStatus =
   | "idle"
   | "loading"
   | "ready"
-  | "error";
+  | "error"
+  /** The file list is a copy saved in the browser, and the live read that replaces it has not landed. */
+  | "saved-refreshing"
+  /** The live read failed, so the saved file list stays on screen. */
+  | "saved-error";
+
+/** Whether a Code files lane shows a copy saved in the browser rather than a read from this session. */
+export function isSavedFilesLane(status: PullRequestCodeLaneStatus): boolean {
+  return status === "saved-refreshing" || status === "saved-error";
+}
 
 /** Unified or split presentation selected for pull request patches. */
 export type PullRequestCodeViewMode = "unified" | "split";
@@ -51,37 +75,58 @@ export interface PullRequestCodeEntry {
   snapshotKey: string;
   baseOid: string;
   headOid: string;
+  /** The picked commit when this snapshot compares one commit; null for All commits. */
+  commitOid: string | null;
+  /** True when this snapshot compares the net range from the viewer's last review to the head. */
+  sinceReview: boolean;
   query: PullRequestFileQuery;
   files: PullRequestFile[];
   filesLane: PullRequestFilesLaneState;
   expandedPaths: Record<string, true>;
+  /**
+   * Files already folded because they are marked Viewed. Each folds at most once per snapshot, so a file the
+   * viewer reopens stays open when they leave Code and come back.
+   */
+  foldedViewedPaths: Record<string, true>;
   activePath: string | null;
   viewMode: PullRequestCodeViewMode;
-  fileTreeVisible: boolean;
   lastAccessedAt: number;
 }
 
 /** Successful immutable patch result retained by the web LRU. */
 export type PullRequestPatchSuccess = Extract<PullRequestPatchResult, { ok: true }>;
 
-/** Independent read and memory-accounting lane for one immutable file patch. */
-export interface PullRequestPatchLaneState {
+/** What every patch lane records about its file, whatever state the read is in. */
+interface PullRequestPatchLaneIdentity {
   patchKey: string;
   snapshotKey: string;
   locator: string;
   path: string;
   blobOid: string;
-  status: PullRequestCodeLaneStatus;
-  operationId: string | null;
   generation: number;
-  error: PullRequestError | null;
-  result: PullRequestPatchSuccess | null;
-  rawBytes: number;
-  parsedBytes: number;
-  tokenBytes: number;
-  estimatedBytes: number;
   lastAccessedAt: number;
 }
+
+/**
+ * Independent read and memory-accounting lane for one immutable file patch. Each state carries only what is true
+ * in it. A file with no lane at all has never been asked for.
+ * - `idle`: a read was cancelled with the snapshot before it landed, so nothing is held.
+ * - `loading`: the read named by `operationId` is on its way.
+ * - `ready`: the patch is held, and `rawBytes` is what it counts against the memory limit.
+ * - `error`: the read failed, and the lane keeps why.
+ * - `evicted`: the memory limit dropped a patch that was held, so the file can load it again.
+ */
+export type PullRequestPatchLaneState = PullRequestPatchLaneIdentity &
+  (
+    | { status: "idle" }
+    | { status: "loading"; operationId: string }
+    | { status: "ready"; result: PullRequestPatchSuccess; rawBytes: number }
+    | { status: "error"; error: PullRequestError }
+    | { status: "evicted" }
+  );
+
+type LoadingPatchLane = Extract<PullRequestPatchLaneState, { status: "loading" }>;
+type ReadyPatchLane = Extract<PullRequestPatchLaneState, { status: "ready" }>;
 
 /** Input used to activate one immutable pull request Code snapshot. */
 export interface ActivatePullRequestCodeSnapshotInput {
@@ -89,6 +134,10 @@ export interface ActivatePullRequestCodeSnapshotInput {
   identity: PullRequestIdentity;
   baseOid: string;
   headOid: string;
+  /** Set to compare one commit: baseOid is its first parent and headOid is the commit. */
+  commitOid?: string | null;
+  /** Set to compare the net range from the last review: baseOid is the reviewed commit and headOid the head. */
+  sinceReview?: boolean;
 }
 
 /** Options for loading one changed-file page. */
@@ -97,10 +146,16 @@ export interface PullRequestFilesLoadOptions {
   transport?: PullRequestTransport;
 }
 
-/** Absolute derived-cache sizes reported by the virtual diff renderer. */
-export interface PullRequestPatchDerivedBytes {
-  parsedBytes?: number;
-  tokenBytes?: number;
+/** One All commits snapshot as saved in the browser: its complete file list and the patches that were loaded. */
+export interface SavedCodeSnapshot {
+  viewerNodeId: string;
+  identity: PullRequestIdentity;
+  baseOid: string;
+  headOid: string;
+  /** When the copy was written, in epoch milliseconds. */
+  savedAt: number;
+  files: PullRequestFile[];
+  patches: PullRequestPatchSuccess[];
 }
 
 /** Public state and actions for pull request Code reads. */
@@ -123,18 +178,32 @@ export interface PullRequestCodeStoreState {
     file: PullRequestFile,
     transport?: PullRequestTransport,
   ) => Promise<void>;
-  reportPatchDerivedBytes: (
-    patchKey: string,
-    bytes: PullRequestPatchDerivedBytes,
-  ) => boolean;
-  clearPatchDerivedBytes: (patchKey: string) => void;
   touchPatch: (patchKey: string) => void;
   toggleFileExpanded: (path: string) => void;
   expandAll: (paths: readonly string[]) => void;
   collapseAll: () => void;
   setActivePath: (path: string | null) => void;
   setViewMode: (mode: PullRequestCodeViewMode) => void;
-  setFileTreeVisible: (visible: boolean) => void;
+  /** Fold the given files without changing which file is active. */
+  collapsePaths: (paths: readonly string[]) => void;
+  /**
+   * Fold files marked Viewed that have not been folded for this reason yet, and remember them. A path already
+   * remembered is left as the viewer has it.
+   */
+  foldViewedPathsOnce: (paths: readonly string[]) => void;
+  /** Open one file and make it active, leaving the other files as they are. */
+  revealPath: (path: string) => void;
+  /**
+   * Show a copy of the All commits file list, saved in the browser, with the patches saved beside it, so Code opens
+   * on content after a restart. Does nothing for a snapshot that already holds files from this session. The snapshot
+   * is made if it does not exist yet but not activated, so a later activation finds it.
+   */
+  hydrateSavedSnapshot: (saved: SavedCodeSnapshot) => boolean;
+  /**
+   * Remove what saved copies put in Code for one pull request, after GitHub said the viewer may no longer see it.
+   * Snapshots with a list read in this session stay.
+   */
+  discardSavedSnapshots: (identity: PullRequestIdentity, transport?: PullRequestTransport) => void;
   /** Invalidate remote Code data for one identity while preserving its view choices. */
   invalidateAfterMutation: (
     identity: PullRequestIdentity,
@@ -191,7 +260,11 @@ export function getPullRequestCodeSnapshotKey(
   identity: PullRequestIdentity,
   baseOid: string,
   headOid: string,
+  commitOid: string | null = null,
+  sinceReview = false,
 ): string {
+  // A one-commit PR compares the same oid pair as All commits, so the commit is part of the key. A range reads
+  // the net diff through another endpoint, so it never shares a snapshot with a commit pair that matches it.
   return JSON.stringify([
     viewerNodeId,
     identity.provider,
@@ -199,6 +272,8 @@ export function getPullRequestCodeSnapshotKey(
     identity.number,
     baseOid,
     headOid,
+    commitOid,
+    sinceReview,
   ]);
 }
 
@@ -209,6 +284,8 @@ export function getPullRequestPatchKey(
   baseOid: string,
   headOid: string,
   locator: string,
+  commitOid: string | null = null,
+  sinceReview = false,
 ): string {
   return JSON.stringify([
     viewerNodeId,
@@ -218,6 +295,8 @@ export function getPullRequestPatchKey(
     baseOid,
     headOid,
     locator,
+    commitOid,
+    sinceReview,
   ]);
 }
 
@@ -269,6 +348,8 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     input.identity,
     input.baseOid,
     input.headOid,
+    input.commitOid ?? null,
+    input.sinceReview ?? false,
   );
   return {
     viewerNodeId: input.viewerNodeId,
@@ -277,13 +358,15 @@ function createEntry(input: ActivatePullRequestCodeSnapshotInput): PullRequestCo
     snapshotKey: key,
     baseOid: input.baseOid,
     headOid: input.headOid,
+    commitOid: input.commitOid ?? null,
+    sinceReview: input.sinceReview ?? false,
     query: { search: "", changeTypes: [] },
     files: [],
     filesLane: emptyFilesLane(),
     expandedPaths: {},
+    foldedViewedPaths: {},
     activePath: null,
     viewMode: "unified",
-    fileTreeVisible: true,
     lastAccessedAt: nextAccess(),
   };
 }
@@ -305,7 +388,7 @@ function activeOperationIds(
   if (!entry) return [];
   const ids = entry.filesLane.operationId ? [entry.filesLane.operationId] : [];
   for (const patch of Object.values(patches)) {
-    if (patch.snapshotKey === entry.snapshotKey && patch.operationId) {
+    if (patch.snapshotKey === entry.snapshotKey && patch.status === "loading") {
       ids.push(patch.operationId);
     }
   }
@@ -327,6 +410,12 @@ async function cancelOperationIds(
   );
 }
 
+/** The status of a files lane with no read running: a saved list stays saved until a live read replaces it. */
+function settledFilesStatus(lane: PullRequestFilesLaneState): PullRequestCodeLaneStatus {
+  if (lane.fetchedAt === null) return "idle";
+  return isSavedFilesLane(lane.status) ? "saved-refreshing" : "ready";
+}
+
 function clearSnapshotOperations(
   entry: PullRequestCodeEntry,
   patches: Record<string, PullRequestPatchLaneState>,
@@ -336,20 +425,15 @@ function clearSnapshotOperations(
 } {
   const nextPatches = { ...patches };
   for (const [patchKey, patch] of Object.entries(nextPatches)) {
-    if (patch.snapshotKey !== entry.snapshotKey || !patch.operationId) continue;
-    nextPatches[patchKey] = {
-      ...patch,
-      status: patch.result ? "ready" : "idle",
-      operationId: null,
-      generation: patch.generation + 1,
-    };
+    if (patch.snapshotKey !== entry.snapshotKey || patch.status !== "loading") continue;
+    nextPatches[patchKey] = { ...patchIdentity(patch), status: "idle", generation: patch.generation + 1 };
   }
   return {
     entry: {
       ...entry,
       filesLane: {
         ...entry.filesLane,
-        status: entry.filesLane.fetchedAt === null ? "idle" : "ready",
+        status: settledFilesStatus(entry.filesLane),
         operationId: null,
         generation:
           entry.filesLane.generation + (entry.filesLane.operationId ? 1 : 0),
@@ -389,7 +473,7 @@ function patchCacheBytes(
   patches: Record<string, PullRequestPatchLaneState>,
 ): number {
   return Object.values(patches).reduce(
-    (total, patch) => total + patch.estimatedBytes,
+    (total, patch) => (patch.status === "ready" ? total + patchRetainedBytes(patch.rawBytes) : total),
     0,
   );
 }
@@ -401,13 +485,11 @@ function evictPatchLru(
   const next = { ...patches };
   while (patchCacheBytes(next) > PULL_REQUEST_CODE_CACHE_MAX_BYTES) {
     const oldest = Object.values(next)
-      .filter(
-        (patch) =>
-          patch.patchKey !== protectedKey && patch.operationId === null,
-      )
+      .filter((patch): patch is ReadyPatchLane => patch.status === "ready" && patch.patchKey !== protectedKey)
       .sort((left, right) => left.lastAccessedAt - right.lastAccessedAt)[0];
     if (!oldest) break;
-    delete next[oldest.patchKey];
+    // The lane stays, as evicted, so the file can say its patch was dropped and offer to load it again.
+    next[oldest.patchKey] = { ...patchIdentity(oldest), status: "evicted" };
   }
   return next;
 }
@@ -429,7 +511,7 @@ function beginFilesLane(append: boolean): StartedFilesLane | null {
         lastAccessedAt: nextAccess(),
         filesLane: {
           ...entry.filesLane,
-          status: "loading",
+          status: isSavedFilesLane(entry.filesLane.status) ? "saved-refreshing" : "loading",
           operationId,
           generation,
           error: null,
@@ -473,7 +555,7 @@ function failFilesLane(started: StartedFilesLane, error: PullRequestError): void
         ...entry,
         filesLane: {
           ...entry.filesLane,
-          status: "error",
+          status: isSavedFilesLane(entry.filesLane.status) ? "saved-error" : "error",
           operationId: null,
           error,
         },
@@ -496,44 +578,23 @@ function patchLaneKey(entry: PullRequestCodeEntry, file: PullRequestFile): strin
     entry.baseOid,
     entry.headOid,
     file.locator,
+    entry.commitOid,
+    entry.sinceReview,
   );
 }
 
-type RetainedPatchFields = Pick<
-  PullRequestPatchLaneState,
-  "result" | "rawBytes" | "parsedBytes" | "tokenBytes" | "estimatedBytes"
->;
-
-const EMPTY_RETAINED_PATCH_FIELDS: RetainedPatchFields = {
-  result: null,
-  rawBytes: 0,
-  parsedBytes: 0,
-  tokenBytes: 0,
-  estimatedBytes: 0,
-};
-
-function retainedPatchFields(
-  current: PullRequestPatchLaneState | undefined,
-): RetainedPatchFields {
-  if (!current) return EMPTY_RETAINED_PATCH_FIELDS;
-  return {
-    result: current.result,
-    rawBytes: current.rawBytes,
-    parsedBytes: current.parsedBytes,
-    tokenBytes: current.tokenBytes,
-    estimatedBytes: current.estimatedBytes,
-  };
+function patchIdentity(lane: PullRequestPatchLaneIdentity): PullRequestPatchLaneIdentity {
+  const { patchKey, snapshotKey, locator, path, blobOid, generation, lastAccessedAt } = lane;
+  return { patchKey, snapshotKey, locator, path, blobOid, generation, lastAccessedAt };
 }
 
-function patchLaneState(
+function loadingPatchLane(
   patchKey: string,
   snapshotKey: string,
   file: PullRequestFile,
-  current: PullRequestPatchLaneState | undefined,
   operationId: string,
   generation: number,
-): PullRequestPatchLaneState {
-  const retained = retainedPatchFields(current);
+): LoadingPatchLane {
   return {
     patchKey,
     snapshotKey,
@@ -543,8 +604,6 @@ function patchLaneState(
     status: "loading",
     operationId,
     generation,
-    error: null,
-    ...retained,
     lastAccessedAt: nextAccess(),
   };
 }
@@ -556,10 +615,10 @@ function beginPatchLane(file: PullRequestFile): StartedPatchLane | null {
   const { snapshotKey, entry } = active;
   const patchKey = patchLaneKey(entry, file);
   const current = state.patches[patchKey];
-  if (current?.status === "ready" || current?.operationId) return null;
+  if (current?.status === "ready" || current?.status === "loading") return null;
   const operationId = nextOperationId("patch");
   const generation = (current?.generation ?? 0) + 1;
-  const lane = patchLaneState(patchKey, snapshotKey, file, current, operationId, generation);
+  const lane = loadingPatchLane(patchKey, snapshotKey, file, operationId, generation);
   usePullRequestCodeStore.setState({
     patches: { ...state.patches, [patchKey]: lane },
     patchPresentationRevision: state.patchPresentationRevision + 1,
@@ -573,10 +632,10 @@ function beginPatchLane(file: PullRequestFile): StartedPatchLane | null {
   };
 }
 
-function ownedPatchLane(started: StartedPatchLane): PullRequestPatchLaneState | null {
+function ownedPatchLane(started: StartedPatchLane): LoadingPatchLane | null {
   const lane = usePullRequestCodeStore.getState().patches[started.patchKey];
   if (
-    !lane ||
+    lane?.status !== "loading" ||
     lane.operationId !== started.operationId ||
     lane.generation !== started.generation
   ) {
@@ -592,12 +651,7 @@ function failPatchLane(started: StartedPatchLane, error: PullRequestError): void
   usePullRequestCodeStore.setState({
     patches: {
       ...state.patches,
-      [started.patchKey]: {
-        ...lane,
-        status: "error",
-        operationId: null,
-        error,
-      },
+      [started.patchKey]: { ...patchIdentity(lane), status: "error", error },
     },
     patchPresentationRevision: state.patchPresentationRevision + 1,
   });
@@ -684,14 +738,22 @@ function removeSupersededSnapshots(
   viewerNodeId: string,
   identity: PullRequestIdentity,
   snapshotKey: string,
+  commitOid: string | null,
+  sinceReview: boolean,
 ): SnapshotMutation {
   const entries = { ...mutation.entries };
   const patches = { ...mutation.patches };
   const operationIds = [...mutation.operationIds];
   const nextIdentityKey = identityKey(identity);
   for (const [key, entry] of Object.entries(entries)) {
-    const sameViewerIdentity = entry.viewerNodeId === viewerNodeId && entry.identityKey === nextIdentityKey;
-    if (!sameViewerIdentity || key === snapshotKey) continue;
+    // Picking a commit or Since your last review must not drop the All commits snapshot: returning to it
+    // restores the full diff.
+    const sameScope =
+      entry.viewerNodeId === viewerNodeId &&
+      entry.identityKey === nextIdentityKey &&
+      entry.commitOid === commitOid &&
+      entry.sinceReview === sinceReview;
+    if (!sameScope || key === snapshotKey) continue;
     operationIds.push(...activeOperationIds(entry, patches));
     delete entries[key];
     for (const [patchKey, patch] of Object.entries(patches)) {
@@ -716,6 +778,8 @@ function requestFiles(
     identity: entry.identity,
     baseOid: entry.baseOid,
     headOid: entry.headOid,
+    ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
+    ...(entry.sinceReview ? { range: true as const } : {}),
     search: started.query.search || undefined,
     changeTypes: started.query.changeTypes,
     limit: FILE_PAGE_SIZE,
@@ -793,6 +857,26 @@ function commitFilesPage(started: StartedFilesLane, result: PullRequestFilesResp
   });
 }
 
+function hasTextPatch(file: PullRequestFile): boolean {
+  return file.patchStatus === "available" || file.patchStatus === "generated";
+}
+
+/**
+ * Reads the patches of the files that are open the moment the file list lands, instead of waiting for each open
+ * file's header to mount, which on a cold pane means waiting for the diff workers first. Only open files: a folded
+ * file loads its patch when it opens, and each patch read is several GitHub requests on the server, so a patch
+ * nobody is looking at would spend the viewer's rate limit for nothing.
+ */
+function prefetchOpenPatches(started: StartedFilesLane, transport: PullRequestTransport): void {
+  const state = usePullRequestCodeStore.getState();
+  if (started.append || state.activeSnapshotKey !== started.snapshotKey) return;
+  const entry = state.entries[started.snapshotKey];
+  if (!entry) return;
+  for (const file of entry.files) {
+    if (entry.expandedPaths[file.path] && hasTextPatch(file)) void state.ensurePatch(file, transport);
+  }
+}
+
 async function loadFilesLane(
   started: StartedFilesLane,
   transport: PullRequestTransport,
@@ -811,6 +895,7 @@ async function loadFilesLane(
       });
     }
     commitFilesPage(started, result);
+    prefetchOpenPatches(started, transport);
   } catch (error) {
     failFilesLane(started, normalizeError(error));
   }
@@ -862,7 +947,7 @@ function existingPatchPromise(file: PullRequestFile): Promise<void> | null {
     usePullRequestCodeStore.getState().touchPatch(patchKey);
     return Promise.resolve();
   }
-  return existing?.operationId ? (patchPromises.get(patchKey) ?? Promise.resolve()) : null;
+  return existing?.status === "loading" ? (patchPromises.get(patchKey) ?? Promise.resolve()) : null;
 }
 
 function requestPatch(
@@ -875,6 +960,8 @@ function requestPatch(
     identity: entry.identity,
     baseOid: entry.baseOid,
     headOid: entry.headOid,
+    ...(entry.commitOid ? { commitOid: entry.commitOid } : {}),
+    ...(entry.sinceReview ? { range: true as const } : {}),
     locator: started.file.locator,
   });
 }
@@ -891,16 +978,11 @@ function completePatchLane(started: StartedPatchLane, result: PullRequestPatchSu
   const latest = usePullRequestCodeStore.getState();
   const lane = ownedPatchLane(started);
   if (!lane) return;
-  const completed: PullRequestPatchLaneState = {
-    ...lane,
+  const completed: ReadyPatchLane = {
+    ...patchIdentity(lane),
     status: "ready",
-    operationId: null,
-    error: null,
     result: boundedResult,
     rawBytes,
-    parsedBytes: 0,
-    tokenBytes: 0,
-    estimatedBytes: rawBytes,
     lastAccessedAt: nextAccess(),
   };
   const patches = evictPatchLru({ ...latest.patches, [started.patchKey]: completed }, started.patchKey);
@@ -934,6 +1016,47 @@ async function loadPatchLane(
   }
 }
 
+function canHoldSavedFiles(entry: PullRequestCodeEntry): boolean {
+  return (
+    entry.commitOid === null &&
+    !entry.sinceReview &&
+    entry.files.length === 0 &&
+    entry.filesLane.fetchedAt === null &&
+    queriesMatch(entry.query, { search: "", changeTypes: [] })
+  );
+}
+
+// A saved patch is immutable per base, head and file, so a live files read leaves it in place. It is held to the same
+// bounds as a live patch, and a patch that does not match its file in the saved list is dropped.
+function savedPatchLanes(
+  entry: PullRequestCodeEntry,
+  saved: SavedCodeSnapshot,
+  existing: Record<string, PullRequestPatchLaneState>,
+): Record<string, PullRequestPatchLaneState> {
+  const filesByLocator = new Map(saved.files.map((file) => [file.locator, file]));
+  const lanes: Record<string, PullRequestPatchLaneState> = {};
+  for (const result of saved.patches) {
+    const file = filesByLocator.get(result.locator);
+    if (!file || !patchMatchesFile(result, entry, file)) continue;
+    const patchKey = patchLaneKey(entry, file);
+    if (existing[patchKey]) continue;
+    const bounded = patchWithinWebBounds(result) ? result : tooLargePatchResult(result);
+    lanes[patchKey] = {
+      patchKey,
+      snapshotKey: entry.snapshotKey,
+      locator: file.locator,
+      path: file.path,
+      blobOid: file.blobOid,
+      generation: 1,
+      lastAccessedAt: nextAccess(),
+      status: "ready",
+      result: bounded,
+      rawBytes: patchResultBytes(bounded),
+    };
+  }
+  return lanes;
+}
+
 /** Bounded immutable-head store for pull request files and patches. */
 export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
   (set, get) => ({
@@ -948,6 +1071,8 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.identity,
         input.baseOid,
         input.headOid,
+        input.commitOid ?? null,
+        input.sinceReview ?? false,
       );
       const state = get();
       const nextIdentityKey = identityKey(input.identity);
@@ -962,6 +1087,8 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         input.viewerNodeId,
         input.identity,
         snapshotKey,
+        input.commitOid ?? null,
+        input.sinceReview ?? false,
       );
       const entry = retained.entries[snapshotKey] ?? createEntry(input);
       retained.entries[snapshotKey] = { ...entry, lastAccessedAt: nextAccess() };
@@ -973,11 +1100,14 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         activeSnapshotKey: snapshotKey,
         patchPresentationRevision: state.patchPresentationRevision + 1,
       });
-      usePullRequestReviewDraftStore.getState().reconcileActiveSnapshot({
-        identityKey: nextIdentityKey,
-        baseOid: input.baseOid,
-        headOid: input.headOid,
-      });
+      // Drafts anchor to the pull request's own snapshot; a one-commit or since-review view must not reconcile them.
+      if (!input.commitOid && !input.sinceReview) {
+        usePullRequestReviewDraftStore.getState().reconcileActiveSnapshot({
+          identityKey: nextIdentityKey,
+          baseOid: input.baseOid,
+          headOid: input.headOid,
+        });
+      }
       if (operationIds.length > 0) {
         void cancelOperationIds(
           operationIds,
@@ -1064,54 +1194,6 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         if (patchPromises.get(started.patchKey) === promise) patchPromises.delete(started.patchKey);
       });
       return promise;
-    },
-
-    reportPatchDerivedBytes: (patchKey, bytes) => {
-      const state = get();
-      const lane = state.patches[patchKey];
-      if (!lane || lane.status !== "ready") return false;
-      const parsedBytes = Math.max(0, Math.floor(bytes.parsedBytes ?? lane.parsedBytes));
-      const tokenBytes = Math.max(0, Math.floor(bytes.tokenBytes ?? lane.tokenBytes));
-      const estimatedBytes = lane.rawBytes + parsedBytes + tokenBytes;
-      if (estimatedBytes > PULL_REQUEST_CODE_CACHE_MAX_BYTES) return false;
-      const candidate: PullRequestPatchLaneState = {
-        ...lane,
-        parsedBytes,
-        tokenBytes,
-        estimatedBytes,
-        lastAccessedAt: nextAccess(),
-      };
-      const patches = evictPatchLru(
-        { ...state.patches, [patchKey]: candidate },
-        patchKey,
-      );
-      if (patchCacheBytes(patches) > PULL_REQUEST_CODE_CACHE_MAX_BYTES) return false;
-      set({
-        patches,
-        patchPresentationRevision:
-          Object.keys(patches).length === Object.keys(state.patches).length
-            ? state.patchPresentationRevision
-            : state.patchPresentationRevision + 1,
-      });
-      return true;
-    },
-
-    clearPatchDerivedBytes: (patchKey) => {
-      const state = get();
-      const lane = state.patches[patchKey];
-      if (!lane) return;
-      set({
-        patches: {
-          ...state.patches,
-          [patchKey]: {
-            ...lane,
-            parsedBytes: 0,
-            tokenBytes: 0,
-            estimatedBytes: lane.rawBytes,
-            lastAccessedAt: nextAccess(),
-          },
-        },
-      });
     },
 
     touchPatch: (patchKey) => {
@@ -1205,21 +1287,120 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
       });
     },
 
-    setFileTreeVisible: (visible) => {
+    collapsePaths: (paths) => {
       const state = get();
       const key = state.activeSnapshotKey;
       const entry = key ? state.entries[key] : undefined;
-      if (!key || !entry || entry.fileTreeVisible === visible) return;
+      if (!key || !entry) return;
+      const open = paths.filter((path) => entry.expandedPaths[path]);
+      if (open.length === 0) return;
+      const expandedPaths = { ...entry.expandedPaths };
+      for (const path of open) delete expandedPaths[path];
+      set({
+        entries: {
+          ...state.entries,
+          [key]: { ...entry, expandedPaths, lastAccessedAt: nextAccess() },
+        },
+      });
+    },
+
+    foldViewedPathsOnce: (paths) => {
+      const state = get();
+      const key = state.activeSnapshotKey;
+      const entry = key ? state.entries[key] : undefined;
+      if (!key || !entry) return;
+      const fresh = paths.filter((path) => !entry.foldedViewedPaths[path]);
+      if (fresh.length === 0) return;
+      const expandedPaths = { ...entry.expandedPaths };
+      for (const path of fresh) delete expandedPaths[path];
       set({
         entries: {
           ...state.entries,
           [key]: {
             ...entry,
-            fileTreeVisible: visible,
+            expandedPaths,
+            foldedViewedPaths: { ...entry.foldedViewedPaths, ...Object.fromEntries(fresh.map((path) => [path, true] as const)) },
             lastAccessedAt: nextAccess(),
           },
         },
       });
+    },
+
+    revealPath: (path) => {
+      const state = get();
+      const key = state.activeSnapshotKey;
+      const entry = key ? state.entries[key] : undefined;
+      if (!key || !entry) return;
+      set({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...entry,
+            expandedPaths: { ...entry.expandedPaths, [path]: true },
+            activePath: path,
+            lastAccessedAt: nextAccess(),
+          },
+        },
+      });
+    },
+
+    hydrateSavedSnapshot: (saved) => {
+      const state = get();
+      const snapshotKey = getPullRequestCodeSnapshotKey(saved.viewerNodeId, saved.identity, saved.baseOid, saved.headOid);
+      const entry = state.entries[snapshotKey] ?? createEntry({ ...saved, commitOid: null, sinceReview: false });
+      const first = saved.files[0];
+      if (!first || !canHoldSavedFiles(entry)) return false;
+      const filled: PullRequestCodeEntry = {
+        ...entry,
+        files: saved.files,
+        activePath: entry.activePath ?? first.path,
+        expandedPaths: Object.keys(entry.expandedPaths).length === 0 ? { [first.path]: true } : entry.expandedPaths,
+        filesLane: {
+          ...entry.filesLane,
+          status: entry.filesLane.status === "error" ? "saved-error" : "saved-refreshing",
+          fetchedAt: saved.savedAt,
+          staleAt: saved.savedAt,
+          nextCursor: null,
+          boundedData: null,
+          complete: true,
+          partialReason: null,
+        },
+      };
+      const entries = { ...state.entries, [snapshotKey]: filled };
+      const patches = evictPatchLru({ ...state.patches, ...savedPatchLanes(filled, saved, state.patches) }, "");
+      const evicted = evictSnapshots(entries, patches, state.activeSnapshotKey ?? snapshotKey);
+      set({
+        entries: evicted.entries,
+        patches: evicted.patches,
+        patchPresentationRevision: state.patchPresentationRevision + 1,
+      });
+      if (evicted.operationIds.length > 0) void cancelOperationIds(evicted.operationIds, getPullRequestTransport());
+      return true;
+    },
+
+    discardSavedSnapshots: (identity, transportOverride) => {
+      const state = get();
+      const targetIdentityKey = identityKey(identity);
+      const entries = { ...state.entries };
+      const patches = { ...state.patches };
+      const operationIds: string[] = [];
+      for (const [snapshotKey, entry] of Object.entries(state.entries)) {
+        if (entry.identityKey !== targetIdentityKey || !isSavedFilesLane(entry.filesLane.status)) continue;
+        operationIds.push(...activeOperationIds(entry, patches));
+        delete entries[snapshotKey];
+        filePromises.delete(snapshotKey);
+        for (const [patchKey, patch] of Object.entries(patches)) {
+          if (patch.snapshotKey === snapshotKey) delete patches[patchKey];
+        }
+      }
+      if (Object.keys(entries).length === Object.keys(state.entries).length) return;
+      set({
+        entries,
+        patches,
+        activeSnapshotKey: state.activeSnapshotKey && entries[state.activeSnapshotKey] ? state.activeSnapshotKey : null,
+        patchPresentationRevision: state.patchPresentationRevision + 1,
+      });
+      void cancelOperationIds(operationIds, transportOverride ?? getPullRequestTransport());
     },
 
     invalidateAfterMutation: async (identity, transportOverride) => {

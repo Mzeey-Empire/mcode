@@ -10,6 +10,8 @@ import { type EditorState, type LexicalEditor } from "lexical";
 import type { MessageMention } from "@mcode/contracts/models/mention";
 import { MentionNode } from "./MentionNode";
 import { SlashCommandNode } from "./SlashCommandNode";
+import { PullRequestNode } from "./PullRequestNode";
+import { PullRequestPlugin } from "./PullRequestPlugin";
 import { MentionPlugin } from "./MentionPlugin";
 import { SlashCommandPlugin } from "./SlashCommandPlugin";
 import { KeyboardPlugin } from "./KeyboardPlugin";
@@ -28,6 +30,10 @@ interface ComposerEditorProps {
   onSlashDismiss: () => void;
   /** Called when `/name` is closed by a space; return true to consume the typed command. */
   onInlineSlashCommand?: (commandName: string) => boolean;
+  /** Called when a `#` word is under the caret - drives the pull request menu. Omit where no such menu exists. */
+  onPullRequestTrigger?: (textBeforeCaret: string, nodeKey: string) => void;
+  /** Called whenever the caret is not on a `#` word. */
+  onPullRequestDismiss?: () => void;
   /** Ref callback to expose the LexicalEditor instance */
   editorRef?: React.MutableRefObject<LexicalEditor | null>;
   /** Ref for the rendered editable element. */
@@ -187,6 +193,8 @@ export function ComposerEditor({
   onSlashTrigger,
   onSlashDismiss,
   onInlineSlashCommand,
+  onPullRequestTrigger,
+  onPullRequestDismiss,
   editorRef,
   contentEditableRef,
   autoFocus,
@@ -209,7 +217,7 @@ export function ComposerEditor({
   const initialConfig = useRef({
     namespace: "McodeComposer",
     theme: sizing === "card" ? EDITOR_THEME : COMPACT_EDITOR_THEME,
-    nodes: [MentionNode, SlashCommandNode],
+    nodes: [MentionNode, SlashCommandNode, PullRequestNode],
     onError: (error: Error) => {
       console.error("[ComposerEditor]", error);
     },
@@ -263,6 +271,9 @@ export function ComposerEditor({
           onDismiss={onSlashDismiss}
           onInlineCommand={onInlineSlashCommand}
         />
+        {onPullRequestTrigger && onPullRequestDismiss ? (
+          <PullRequestPlugin onTrigger={onPullRequestTrigger} onDismiss={onPullRequestDismiss} />
+        ) : null}
         <KeyboardPlugin
           onSubmit={onSubmit}
           disabled={disabled}

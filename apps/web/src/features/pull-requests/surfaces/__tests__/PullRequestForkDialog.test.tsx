@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestReviewTaskTransport } from "@/transport/pull-request-review-task";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const { workspaceState, draftState } = vi.hoisted(() => ({
   workspaceState: {
@@ -119,7 +120,7 @@ const detail: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "approved",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,
@@ -215,7 +216,7 @@ describe("PullRequestForkDialog", () => {
     expect(workspaceState.setNewThreadMode).toHaveBeenCalledWith("worktree");
     expect(workspaceState.setNewThreadBranchFromPr).toHaveBeenCalledWith(
       "feature/review",
-      42,
+      { number: 42, repository: "Mzeey-Empire/mcode" },
     );
     expect(draftState.setPendingPrefill).toHaveBeenCalledWith(
       "Review PR #42: Refine pull request workspace",
@@ -316,12 +317,7 @@ describe("PullRequestForkDialog", () => {
     expect(workspaceState.setSelectedWorktree).toHaveBeenCalledWith(
       expect.objectContaining({ path: "C:/src/worktrees/review-existing" }),
     );
-    expect(workspaceState.recordPullRequestLink).toHaveBeenCalledWith(
-      "thread-created",
-      42,
-      detail.url,
-      "open",
-    );
+    expect(workspaceState.recordPullRequestLink).not.toHaveBeenCalled();
     expect(workspaceState.setActiveWorkspace).toHaveBeenCalledWith("workspace-previous");
     expect(workspaceState.setActiveThread).toHaveBeenCalledWith(
       "thread-previous",

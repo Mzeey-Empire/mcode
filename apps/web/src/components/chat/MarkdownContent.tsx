@@ -17,6 +17,19 @@ import {
   openUrlInPreview,
 } from "@/features/preview/navigation/open-url-in-preview";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import {
+  destinationOf,
+  hasInAppBrowser,
+  isWebLink,
+  linkKindOf,
+  type LinkDestination,
+  type LinkSettings,
+} from "@/features/links/link-destinations";
+import { useLinkContextMenu } from "@/features/links/link-context-menu";
+import { pullRequestOfUrl } from "@/features/pull-requests/pull-request-url";
+import { PullRequestToken } from "@/features/pull-requests/tokens/PullRequestToken";
+import { openLink } from "@/features/links/open-link";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { EntityToken, type EntityKind } from "./EntityToken";
 import { MarkdownTreeCache } from "./markdown-tree-cache";
 import { InlineVisualMarker } from "@/features/conversation/html-visual/InlineVisualMarker";
@@ -89,12 +102,26 @@ function resolveInlineEntity(value: string): { kind: EntityKind; label: string }
   return null;
 }
 
-/** Tooltip label for the Ctrl/Cmd+click preview hint. */
-const previewHint = `${isMac ? "\u2318" : "Ctrl"}+click to open in preview`;
+const MODIFIER_LABEL = isMac ? "\u2318" : "Ctrl";
 
-/** Whether the desktop preview bridge is available. */
-function hasPreview(): boolean {
-  return !!window.desktopBridge?.preview;
+const previewHint = `${MODIFIER_LABEL}+click to open in preview`;
+
+const DESTINATION_PHRASE: Record<LinkDestination, string> = {
+  panel: "in the right panel",
+  browser: "in the in-app Browser",
+  system: "in the system browser",
+};
+
+
+/**
+ * The tooltip for a link's Ctrl/Cmd+click, or null when it says nothing a person could not already see: in the
+ * web app the in-app Browser and the system browser are both a new tab. A project file keeps its preview hint.
+ */
+function modifiedClickHint(url: string, links: LinkSettings): string | null {
+  if (!isWebLink(url)) return hasInAppBrowser() ? previewHint : null;
+  const destination = destinationOf(linkKindOf(url), "modifiedClick", links);
+  if (destination !== "panel" && !hasInAppBrowser()) return null;
+  return `${MODIFIER_LABEL}+click to open ${DESTINATION_PHRASE[destination]}`;
 }
 
 /** Active workspace path for resolving preview URLs. */
@@ -105,15 +132,21 @@ function getActiveWorkspacePath(): string | null {
 }
 
 /**
- * Handles a click on a previewable URL. Ctrl/Cmd+click opens in a new embedded
- * preview tab when available; a normal click opens in the system default browser.
+ * Handles a click on a previewable URL. A web link follows the Links settings. A project file keeps its own
+ * rule: Ctrl/Cmd+click opens a new embedded preview tab when available, and a normal click opens the system
+ * default browser.
  */
 function handleLinkClick(e: React.MouseEvent | React.KeyboardEvent, url: string): void {
   e.preventDefault();
 
+  if (isWebLink(url)) {
+    openLink({ url, threadId: useWorkspaceStore.getState().activeThreadId, event: e });
+    return;
+  }
+
   const workspacePath = getActiveWorkspacePath();
 
-  if (isModifierClick(e) && hasPreview()) {
+  if (isModifierClick(e) && hasInAppBrowser()) {
     const threadId = useWorkspaceStore.getState().activeThreadId;
     if (threadId) {
       // No workspacePath: the preview scope resolves against the thread's own
@@ -213,6 +246,7 @@ interface MarkdownLinkProps {
   href?: string;
   children?: React.ReactNode;
   workspacePath: string | null;
+  tone: "assistant" | "user";
 }
 
 interface MarkdownLinkAnchorProps {
@@ -221,6 +255,8 @@ interface MarkdownLinkAnchorProps {
   faviconUrl: string | null;
   fileIconPath: string | null;
   label: React.ReactNode;
+  /** What Ctrl/Cmd+click does here, or null when it says nothing the link does not already. */
+  hint: string | null;
 }
 
 function handleMarkdownAnchorClick(
@@ -248,13 +284,18 @@ function MarkdownLinkAnchor({
   faviconUrl,
   fileIconPath,
   label,
+  hint,
 }: MarkdownLinkAnchorProps) {
+  const threadId = useWorkspaceStore((state) => state.activeThreadId);
+  const { onContextMenu, menu } = useLinkContextMenu(safeHref, threadId);
   return (
+    <>
     <Tooltip>
       <TooltipTrigger
         render={
           <a
             href={safeHref}
+            onContextMenu={onContextMenu}
             className="inline-flex max-w-full items-center gap-1 align-baseline text-link no-underline transition-colors hover:underline"
             target="_blank"
             rel="noopener noreferrer"
@@ -277,38 +318,42 @@ function MarkdownLinkAnchor({
           </a>
         }
       />
-      <TooltipContent>{safeHref}</TooltipContent>
+      <TooltipContent>
+        {safeHref}
+        {hint && <div className="text-xs text-muted">{hint}</div>}
+      </TooltipContent>
     </Tooltip>
+    {menu}
+    </>
   );
 }
 
-function MarkdownLink({
-  href,
-  children,
-  workspacePath,
-}: MarkdownLinkProps) {
+function isBarePullRequestLink(href: string | undefined, childText: string | null): href is string {
+  return !!href && childText !== null && childText.trim() === href.trim() && pullRequestOfUrl(href) !== null;
+}
+
+function MarkdownLink({ href, children, workspacePath, tone }: MarkdownLinkProps) {
+  if (isBarePullRequestLink(href, getPlainTextChild(children))) return <PullRequestToken url={href.trim()} tone={tone} />;
+  return <TextMarkdownLink href={href} workspacePath={workspacePath}>{children}</TextMarkdownLink>;
+}
+
+function TextMarkdownLink({ href, children, workspacePath }: Omit<MarkdownLinkProps, "tone">) {
   const safeHref = resolveMarkdownHref(href, workspacePath);
   const isPreviewable = !!safeHref && isPreviewableUrl(safeHref);
-  const showHint = isPreviewable && hasPreview();
+  const links = useSettingsStore((state) => state.settings.links);
+  const hint = safeHref && isPreviewable ? modifiedClickHint(safeHref, links) : null;
   const faviconUrl = getLinkFaviconUrl(safeHref);
   const childText = getPlainTextChild(children);
   const fileIconPath = getMarkdownFileIconPath({ href, safeHref, childText });
-  const anchor = (
+  return (
     <MarkdownLinkAnchor
       safeHref={safeHref}
       isPreviewable={isPreviewable}
       faviconUrl={faviconUrl}
       fileIconPath={fileIconPath}
       label={children}
+      hint={hint}
     />
-  );
-
-  if (!showHint) return anchor;
-  return (
-    <Tooltip>
-      <TooltipTrigger render={anchor} />
-      <TooltipContent side="top" className="text-xs">{previewHint}</TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -330,7 +375,7 @@ function makeStaticComponents(variant: "assistant" | "user", workspacePath: stri
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }: { children?: React.ReactNode }) => <em className="italic">{children}</em>,
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-      <MarkdownLink href={href} workspacePath={workspacePath}>
+      <MarkdownLink href={href} workspacePath={workspacePath} tone={variant}>
         {children}
       </MarkdownLink>
     ),
@@ -380,21 +425,26 @@ interface InlineMarkdownCodeProps {
   workspacePath: string | null;
 }
 
-function PreviewHint({ children }: { children: React.ReactElement }) {
-  if (!hasPreview()) return children;
+function PreviewHint({ url, children }: { url: string; children: React.ReactElement }) {
+  const links = useSettingsStore((state) => state.settings.links);
+  const hint = modifiedClickHint(url, links);
+  if (!hint) return children;
   return (
     <Tooltip>
       <TooltipTrigger render={children} />
-      <TooltipContent side="top" className="text-xs">{previewHint}</TooltipContent>
+      <TooltipContent side="top" className="text-xs">{hint}</TooltipContent>
     </Tooltip>
   );
 }
 
 function InlineUrlCode({ children, text, codeClass }: { children?: React.ReactNode; text: string; codeClass: string }) {
+  const threadId = useWorkspaceStore((state) => state.activeThreadId);
+  const { onContextMenu, menu } = useLinkContextMenu(text, threadId);
   const code = (
     <code
       role="link"
       tabIndex={0}
+      onContextMenu={onContextMenu}
       className={`${codeClass} text-link underline decoration-dotted hover:opacity-80 cursor-pointer whitespace-nowrap`}
       onClick={(event) => handleLinkClick(event, text)}
       onKeyDown={(event) => { if (event.key === "Enter") handleLinkClick(event, text); }}
@@ -402,7 +452,12 @@ function InlineUrlCode({ children, text, codeClass }: { children?: React.ReactNo
       {children}
     </code>
   );
-  return <PreviewHint>{code}</PreviewHint>;
+  return (
+    <>
+      <PreviewHint url={text}>{code}</PreviewHint>
+      {menu}
+    </>
+  );
 }
 
 function InlineWorkspaceFileCode({
@@ -427,7 +482,7 @@ function InlineWorkspaceFileCode({
       onKeyDown={(event) => { if (event.key === "Enter") handleLinkClick(event, previewUrl); }}
     />
   );
-  return <PreviewHint>{file}</PreviewHint>;
+  return <PreviewHint url={previewUrl}>{file}</PreviewHint>;
 }
 
 function InlineMarkdownCode({ children, rawContent, isUser, workspacePath }: InlineMarkdownCodeProps) {

@@ -4,6 +4,7 @@ import {
   CancelProjectMoveInputSchema, CancelProjectMoveResultSchema,
   WorkspaceMoveFrameSchema, WorkspaceMoveStatusInputSchema,
 } from "./workspace-move.js";
+import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestLinkResultSchema, ThreadPullRequestUnlinkParamsSchema, ThreadPullRequestUnlinkResultSchema, ThreadPullRequestWatchParamsSchema, ThreadPullRequestWatchResultSchema } from "../thread-pull-request-links.js";
 import { HandoffAuditMetadataSchema } from "../handoff.js";
 import { BuildStageSchema } from "../build-stage.js";
 import { GitSearchCommitsParamsSchema, GitSearchCommitsResultSchema } from "../git.js";
@@ -53,6 +54,7 @@ import type {
   WorkspaceEnvironmentActionStartInput,
 } from "../models/workspace-environment.js";
 import { ThreadSchema, RecentThreadSchema } from "../models/thread.js";
+import { PullRequestPickSchema } from "../models/thread-pull-request.js";
 import { ApprovalReviewModeSchema, DevinModeSchema, ThreadModeSchema, PermissionModeSchema, InteractionModeSchema, OrchestrationModeSchema } from "../models/enums.js";
 import { MessageSchema, PaginatedMessagesSchema, type PaginatedMessages } from "../models/message.js";
 import { MessageMentionsSchema } from "../models/mention.js";
@@ -80,6 +82,7 @@ import {
   ConversationTailSchema,
 } from "../models/conversation-tail.js";
 import { AttachmentMetaSchema } from "../models/attachment.js";
+import { PullRequestStageAttachmentRequestSchema, PullRequestStageAttachmentResultSchema } from "../pull-request-attachments.js";
 import { StagedDraftImageSchema } from "../models/next-message-draft.js";
 import { MAX_ATTACHMENTS } from "../models/file-types.js";
 import { BackgroundCommandSchema, ToolCallRecordSchema } from "../models/tool-call-record.js";
@@ -92,7 +95,7 @@ import {
   GitGenerateCommitMessageParamsSchema,
   GitGenerateCommitMessageResultSchema,
 } from "../git-commit.js";
-import { PrInfoSchema, PrDraftSchema, CreatePrResultSchema, ChecksStatusSchema, PullRequestTargetsListParamsSchema, PullRequestTargetsListResultSchema } from "../github.js";
+import { PrInfoSchema, PrDraftSchema, CreatePrResultSchema, ThreadChecksSchema, PullRequestTargetsListParamsSchema, PullRequestTargetsListResultSchema } from "../github.js";
 import { TurnSnapshotSchema } from "../models/turn-snapshot.js";
 import { TurnRevertScopeSchema, TurnRevertPreviewSchema, TurnRevertResultSchema } from "../models/turn-revert.js";
 import { AgentStopResultSchema, TurnRuntimeSnapshotSchema } from "../models/turn-runtime.js";
@@ -158,6 +161,14 @@ import {
   PullRequestFilesResultSchema,
   PullRequestPatchRequestSchema,
   PullRequestPatchResultSchema,
+  PullRequestCommitsRequestSchema,
+  PullRequestCommitsResultSchema,
+  PullRequestSinceReviewRequestSchema,
+  PullRequestSinceReviewResultSchema,
+  PullRequestViewedFilesRequestSchema,
+  PullRequestViewedFilesResultSchema,
+  PullRequestSetFileViewedRequestSchema,
+  PullRequestSetFileViewedResultSchema,
   PullRequestCancelRequestSchema,
   PullRequestCancelResultSchema,
   PullRequestCreateReviewTaskRequestSchema,
@@ -172,8 +183,35 @@ import {
   PullRequestSetReadinessResultSchema,
   PullRequestCloseRequestSchema,
   PullRequestCloseResultSchema,
+  PullRequestReopenRequestSchema,
+  PullRequestReopenResultSchema,
+  PullRequestResolveRequestSchema,
+  PullRequestResolveResultSchema,
+  PullRequestSetThreadResolvedRequestSchema,
+  PullRequestSetThreadResolvedResultSchema,
+  PullRequestReplyToThreadRequestSchema,
+  PullRequestReplyToThreadResultSchema,
   PullRequestMergeRequestSchema,
   PullRequestMergeResultSchema,
+  PullRequestMergeStackRequestSchema,
+  PullRequestMergeStackResultSchema,
+  PullRequestStacksRequestSchema,
+  PullRequestStacksResultSchema,
+  PullRequestEnableAutoMergeRequestSchema,
+  PullRequestEnableAutoMergeResultSchema,
+  PullRequestDisableAutoMergeRequestSchema,
+  PullRequestDisableAutoMergeResultSchema,
+  PullRequestCandidatesRequestSchema,
+  PullRequestReviewerCandidatesResultSchema,
+  PullRequestLabelCandidatesResultSchema,
+  PullRequestRequestReviewRequestSchema,
+  PullRequestRequestReviewResultSchema,
+  PullRequestRemoveReviewRequestRequestSchema,
+  PullRequestRemoveReviewRequestResultSchema,
+  PullRequestAddLabelRequestSchema,
+  PullRequestAddLabelResultSchema,
+  PullRequestRemoveLabelRequestSchema,
+  PullRequestRemoveLabelResultSchema,
 } from "../pull-requests.js";
 import {
   ThreadStartupAcknowledgeFailureInputSchema,
@@ -463,8 +501,11 @@ const createAndSendFields = lazySchema(() =>
     branch: z.string().optional(),
     /** Fetch the selected origin branch before creating a new detached worktree. */
     startFromOrigin: z.boolean().optional(),
-    /** Pull request identity used to fetch its head before the thread prepares. */
-    pullRequestNumber: z.number().int().positive().optional(),
+    /**
+     * Pull request the thread starts from. Its head is fetched before the thread prepares, and the thread
+     * links it as a manual link before its first turn.
+     */
+    pullRequest: PullRequestPickSchema().optional(),
     worktreeBranchMode: z.enum(["branchless", "named"]).optional(),
     existingWorktreePath: z.string().min(1).optional(),
     existingWorktreeBaseBranch: GitBranchNameSchema.optional(),
@@ -515,9 +556,14 @@ export const CreateAndSendSchema: () => z.ZodType<CreateAndSendInput, z.ZodTypeD
   }).superRefine((d, context) => {
     if (!d.startFromOrigin) return;
     if (d.mode !== "worktree") context.addIssue({ code: "custom", message: "Start from origin requires worktree mode", path: ["mode"] });
-    if (d.pullRequestNumber !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot target a pull request", path: ["pullRequestNumber"] });
+    if (d.pullRequest !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot target a pull request", path: ["pullRequest"] });
     if (d.existingWorktreePath !== undefined) context.addIssue({ code: "custom", message: "Start from origin requires a new worktree", path: ["existingWorktreePath"] });
     if (d.parentThreadId !== undefined) context.addIssue({ code: "custom", message: "Start from origin cannot branch from a parent thread", path: ["parentThreadId"] });
+  }).superRefine((d, context) => {
+    if (d.pullRequest === undefined) return;
+    // A pick fetches its head into a new checkout; an attached worktree or a fork has no fetch step to carry it.
+    if (d.existingWorktreePath !== undefined) context.addIssue({ code: "custom", message: "A pull request needs a new checkout", path: ["existingWorktreePath"] });
+    if (d.parentThreadId !== undefined) context.addIssue({ code: "custom", message: "A pull request cannot start a branched thread", path: ["parentThreadId"] });
   }),
 );
 
@@ -1433,6 +1479,22 @@ export const WS_METHODS = lazySchema(() => ({
     }),
     result: z.void(),
   },
+  "thread.pullRequest.link": {
+    params: ThreadPullRequestLinkParamsSchema(),
+    result: ThreadPullRequestLinkResultSchema(),
+  },
+  "thread.pullRequest.unlink": {
+    params: ThreadPullRequestUnlinkParamsSchema(),
+    result: ThreadPullRequestUnlinkResultSchema(),
+  },
+  "thread.pullRequest.watch": {
+    params: ThreadPullRequestWatchParamsSchema(),
+    result: ThreadPullRequestWatchResultSchema(),
+  },
+  "thread.pullRequest.unwatch": {
+    params: ThreadPullRequestUnlinkParamsSchema(),
+    result: ThreadPullRequestWatchResultSchema(),
+  },
   "github.branchPr": {
     params: z.object({ branch: z.string(), cwd: z.string() }),
     result: PrInfoSchema().nullable(),
@@ -1453,6 +1515,10 @@ export const WS_METHODS = lazySchema(() => ({
     params: PullRequestGetRequestSchema(),
     result: PullRequestGetResultSchema(),
   },
+  "pullRequest.resolve": {
+    params: PullRequestResolveRequestSchema(),
+    result: PullRequestResolveResultSchema(),
+  },
   "pullRequest.timeline": {
     params: PullRequestTimelineRequestSchema(),
     result: PullRequestTimelineResultSchema(),
@@ -1464,6 +1530,22 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.patch": {
     params: PullRequestPatchRequestSchema(),
     result: PullRequestPatchResultSchema(),
+  },
+  "pullRequest.commits": {
+    params: PullRequestCommitsRequestSchema(),
+    result: PullRequestCommitsResultSchema(),
+  },
+  "pullRequest.sinceReview": {
+    params: PullRequestSinceReviewRequestSchema(),
+    result: PullRequestSinceReviewResultSchema(),
+  },
+  "pullRequest.viewedFiles": {
+    params: PullRequestViewedFilesRequestSchema(),
+    result: PullRequestViewedFilesResultSchema(),
+  },
+  "pullRequest.setFileViewed": {
+    params: PullRequestSetFileViewedRequestSchema(),
+    result: PullRequestSetFileViewedResultSchema(),
   },
   "pullRequest.cancel": {
     params: PullRequestCancelRequestSchema(),
@@ -1481,6 +1563,11 @@ export const WS_METHODS = lazySchema(() => ({
     params: PullRequestPostCommentRequestSchema(),
     result: PullRequestPostCommentResultSchema(),
   },
+  /** Binary upload: one frame of a file staged for the next comment. Answers on the upload's request id. */
+  "pullRequest.stageAttachment": {
+    params: PullRequestStageAttachmentRequestSchema(),
+    result: PullRequestStageAttachmentResultSchema(),
+  },
   "pullRequest.submitReview": {
     params: PullRequestSubmitReviewRequestSchema(),
     result: PullRequestSubmitReviewResultSchema(),
@@ -1493,9 +1580,61 @@ export const WS_METHODS = lazySchema(() => ({
     params: PullRequestCloseRequestSchema(),
     result: PullRequestCloseResultSchema(),
   },
+  "pullRequest.reopen": {
+    params: PullRequestReopenRequestSchema(),
+    result: PullRequestReopenResultSchema(),
+  },
+  "pullRequest.setThreadResolved": {
+    params: PullRequestSetThreadResolvedRequestSchema(),
+    result: PullRequestSetThreadResolvedResultSchema(),
+  },
+  "pullRequest.replyToThread": {
+    params: PullRequestReplyToThreadRequestSchema(),
+    result: PullRequestReplyToThreadResultSchema(),
+  },
   "pullRequest.merge": {
     params: PullRequestMergeRequestSchema(),
     result: PullRequestMergeResultSchema(),
+  },
+  "pullRequest.mergeStack": {
+    params: PullRequestMergeStackRequestSchema(),
+    result: PullRequestMergeStackResultSchema(),
+  },
+  "pullRequest.stacks": {
+    params: PullRequestStacksRequestSchema(),
+    result: PullRequestStacksResultSchema(),
+  },
+  "pullRequest.enableAutoMerge": {
+    params: PullRequestEnableAutoMergeRequestSchema(),
+    result: PullRequestEnableAutoMergeResultSchema(),
+  },
+  "pullRequest.disableAutoMerge": {
+    params: PullRequestDisableAutoMergeRequestSchema(),
+    result: PullRequestDisableAutoMergeResultSchema(),
+  },
+  "pullRequest.reviewerCandidates": {
+    params: PullRequestCandidatesRequestSchema(),
+    result: PullRequestReviewerCandidatesResultSchema(),
+  },
+  "pullRequest.labelCandidates": {
+    params: PullRequestCandidatesRequestSchema(),
+    result: PullRequestLabelCandidatesResultSchema(),
+  },
+  "pullRequest.requestReview": {
+    params: PullRequestRequestReviewRequestSchema(),
+    result: PullRequestRequestReviewResultSchema(),
+  },
+  "pullRequest.removeReviewRequest": {
+    params: PullRequestRemoveReviewRequestRequestSchema(),
+    result: PullRequestRemoveReviewRequestResultSchema(),
+  },
+  "pullRequest.addLabel": {
+    params: PullRequestAddLabelRequestSchema(),
+    result: PullRequestAddLabelResultSchema(),
+  },
+  "pullRequest.removeLabel": {
+    params: PullRequestRemoveLabelRequestSchema(),
+    result: PullRequestRemoveLabelResultSchema(),
   },
   "git.push": {
     params: z.object({
@@ -1538,10 +1677,10 @@ export const WS_METHODS = lazySchema(() => ({
   "github.checkStatus": {
     params: z.object({
       threadId: z.string(),
-      /** Bypass the watcher's staleness guard and always perform a live `gh pr checks` fetch. */
+      /** Bypass the watcher's staleness guard and read every link's checks live. */
       force: z.boolean().optional(),
     }),
-    result: ChecksStatusSchema(),
+    result: ThreadChecksSchema(),
   },
   "config.discover": {
     params: z.object({ workspacePath: z.string() }),

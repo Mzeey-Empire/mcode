@@ -1,5 +1,6 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
+import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { FileChangedLines, FileReadResult, WorkspaceFileChanges, WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
 import type { FilesystemBrowseResult, WorkspaceCreateResult, ThreadCompletionResult, ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
@@ -38,7 +39,8 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
 import type { CreateAndSendResult, SendMessageInput, CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ThreadStartup, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestCandidatesRequest, PullRequestReviewerCandidatesResult, PullRequestLabelCandidatesResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestMergeStackRequest, PullRequestMergeStackResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
@@ -54,7 +56,7 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
 import type { SetThreadSubscriptionsInput, SetThreadSubscriptionsResult } from "@mcode/contracts/ws/methods";
 import type { TurnSnapshot } from "@mcode/contracts/models/turn-snapshot";
-import type { PrDraft, CreatePrResult, ChecksStatus } from "@mcode/contracts/github";
+import type { PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
 import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import type { ProviderStatus } from "@mcode/contracts/providers/provider-status";
@@ -1121,6 +1123,13 @@ export function createWsTransport(
     // Git
     listRefs: (params) => rpc<GitRefsListResult>("git.refs.list", params),
     listPullRequestTargets: (params) => rpc<PullRequestTargetsListResult>("github.pullRequestTargets.list", params),
+    linkThreadPullRequest: (threadId, url) => rpc<ThreadPullRequestLinkResult>("thread.pullRequest.link", { threadId, url }),
+    unlinkThreadPullRequest: (threadId, number) =>
+      rpc<{ outcome: "wasLinked" | "notLinked" }>("thread.pullRequest.unlink", { threadId, number }),
+    watchThreadPullRequest: (threadId, number) =>
+      rpc<ThreadPullRequestWatchResult>("thread.pullRequest.watch", { threadId, number }),
+    unwatchThreadPullRequest: (threadId, number) =>
+      rpc<ThreadPullRequestWatchResult>("thread.pullRequest.unwatch", { threadId, number }),
     getCurrentBranch: (workspaceId) => rpc<string | null>("git.currentBranch", { workspaceId }),
     checkoutBranch: (workspaceId, branch) =>
       rpc<void>("git.checkout", { workspaceId, branch }),
@@ -1282,24 +1291,62 @@ export function createWsTransport(
       rpc<PullRequestFilesResult>("pullRequest.files", request),
     getPullRequestPatch: (request: PullRequestPatchRequest) =>
       rpc<PullRequestPatchResult>("pullRequest.patch", request),
+    getPullRequestCommits: (request: PullRequestCommitsRequest) =>
+      rpc<PullRequestCommitsResult>("pullRequest.commits", request),
+    getPullRequestViewedFiles: (request: PullRequestViewedFilesRequest) =>
+      rpc<PullRequestViewedFilesResult>("pullRequest.viewedFiles", request),
+    getPullRequestSinceReview: (request: PullRequestSinceReviewRequest) =>
+      rpc<PullRequestSinceReviewResult>("pullRequest.sinceReview", request),
+    setPullRequestFileViewed: (request: PullRequestSetFileViewedRequest) =>
+      rpc<PullRequestSetFileViewedResult>("pullRequest.setFileViewed", request),
     createPullRequestReviewTask: (request: PullRequestCreateReviewTaskRequest) =>
       rpc<PullRequestCreateReviewTaskResult>("pullRequest.createReviewTask", request),
     getPullRequestReviewLink: (request: PullRequestReviewLinkRequest) =>
       rpc<PullRequestReviewLinkResult>("pullRequest.reviewLink", request),
     postPullRequestComment: (request: PullRequestPostCommentRequest) =>
       rpc<PullRequestPostCommentResult>("pullRequest.postComment", request),
+    stagePullRequestAttachment: (request: PullRequestStageAttachmentRequest, bytes: ArrayBuffer) =>
+      rpcBinary<PullRequestStageAttachmentResult>("pullRequest.stageAttachment", request, bytes),
     submitPullRequestReview: (request: PullRequestSubmitReviewRequest) =>
       rpc<PullRequestSubmitReviewResult>("pullRequest.submitReview", request),
     setPullRequestReadiness: (request: PullRequestSetReadinessRequest) =>
       rpc<PullRequestSetReadinessResult>("pullRequest.setReadiness", request),
     closePullRequest: (request: PullRequestCloseRequest) =>
       rpc<PullRequestCloseResult>("pullRequest.close", request),
+    reopenPullRequest: (request: PullRequestReopenRequest) =>
+      rpc<PullRequestReopenResult>("pullRequest.reopen", request),
+    setPullRequestThreadResolved: (request: PullRequestSetThreadResolvedRequest) =>
+      rpc<PullRequestSetThreadResolvedResult>("pullRequest.setThreadResolved", request),
+    replyToPullRequestThread: (request: PullRequestReplyToThreadRequest) =>
+      rpc<PullRequestReplyToThreadResult>("pullRequest.replyToThread", request),
+    resolvePullRequest: (request: PullRequestResolveRequest) =>
+      rpc<PullRequestResolveResult>("pullRequest.resolve", request),
     mergePullRequest: (request: PullRequestMergeRequest) =>
       rpc<PullRequestMergeResult>("pullRequest.merge", request),
+    mergePullRequestStack: (request: PullRequestMergeStackRequest) =>
+      rpc<PullRequestMergeStackResult>("pullRequest.mergeStack", request),
+    readPullRequestStacks: (request: PullRequestStacksRequest) =>
+      rpc<PullRequestStacksResult>("pullRequest.stacks", request),
+    enableAutoMergePullRequest: (request: PullRequestEnableAutoMergeRequest) =>
+      rpc<PullRequestEnableAutoMergeResult>("pullRequest.enableAutoMerge", request),
+    disableAutoMergePullRequest: (request: PullRequestDisableAutoMergeRequest) =>
+      rpc<PullRequestDisableAutoMergeResult>("pullRequest.disableAutoMerge", request),
+    requestPullRequestReview: (request: PullRequestRequestReviewRequest) =>
+      rpc<PullRequestRequestReviewResult>("pullRequest.requestReview", request),
+    removePullRequestReviewRequest: (request: PullRequestRemoveReviewRequestRequest) =>
+      rpc<PullRequestRemoveReviewRequestResult>("pullRequest.removeReviewRequest", request),
+    addPullRequestLabel: (request: PullRequestAddLabelRequest) =>
+      rpc<PullRequestAddLabelResult>("pullRequest.addLabel", request),
+    removePullRequestLabel: (request: PullRequestRemoveLabelRequest) =>
+      rpc<PullRequestRemoveLabelResult>("pullRequest.removeLabel", request),
+    getPullRequestReviewerCandidates: (request: PullRequestCandidatesRequest) =>
+      rpc<PullRequestReviewerCandidatesResult>("pullRequest.reviewerCandidates", request),
+    getPullRequestLabelCandidates: (request: PullRequestCandidatesRequest) =>
+      rpc<PullRequestLabelCandidatesResult>("pullRequest.labelCandidates", request),
     cancelPullRequestOperation: (request: PullRequestCancelRequest) =>
       rpc<PullRequestCancelResult>("pullRequest.cancel", request),
     checkStatus: (threadId, force) =>
-      rpc<ChecksStatus>("github.checkStatus", { threadId, force }),
+      rpc<ThreadChecks>("github.checkStatus", { threadId, force }),
 
     // Skills
     getProviderCatalog: (request: ProviderCatalogRequest) =>

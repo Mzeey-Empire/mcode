@@ -1,4 +1,4 @@
-import type { PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestError, PullRequestGetResource, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestError, PullRequestGetResource, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestTransport,
@@ -27,7 +27,16 @@ export type PullRequestDetailLaneStatus =
   | "loading"
   | "ready"
   | "refreshing"
-  | "error";
+  | "error"
+  /** The lane shows a copy saved in the browser, and the live read that replaces it has not landed. No spinner. */
+  | "saved-refreshing"
+  /** The live read failed, so the saved copy stays on screen under the stale strip. */
+  | "saved-error";
+
+/** Whether a lane's data came from the browser's saved copy rather than a read in this session. */
+export function isSavedLaneStatus(status: PullRequestDetailLaneStatus): boolean {
+  return status === "saved-refreshing" || status === "saved-error";
+}
 
 /** Freshness, cancellation, and bounded-data state owned by one read lane. */
 export interface PullRequestDetailLaneState {
@@ -39,6 +48,13 @@ export interface PullRequestDetailLaneState {
   fetchedAt: number | null;
   staleAt: number | null;
   boundedData: PullRequestBoundedDataMarker | null;
+  /**
+   * The head commit the lane's data belongs to: the entry's detail head when the read that landed it started, or the
+   * saved detail's head for a restored lane. Null when no detail was known then. A lane's status says nothing about
+   * this: a cancelled or failed re-read leaves old data in a `ready` lane, so only this tells whether it matches the
+   * detail beside it.
+   */
+  readForHead: string | null;
 }
 
 /** Incremental UTF-8 byte estimates for one cached pull request identity. */
@@ -69,41 +85,117 @@ export interface PullRequestDetailEntry {
   estimatedBytes: number;
 }
 
-/** Public state and actions for bounded pull request detail reads. */
+/**
+ * A place that shows one pull request at a time: the full Pull requests screen,
+ * or the right panel of one thread. Each surface opens and closes only its own
+ * pull request.
+ */
+export type PullRequestSurfaceId = "screen" | `thread:${string}`;
+
+/** The pull request entry key each surface shows; a surface with no key shows none. */
+export type PullRequestSurfaceKeys = Partial<Record<PullRequestSurfaceId, string>>;
+
+/** The full-width Pull requests screen. */
+export const PULL_REQUEST_SCREEN_SURFACE: PullRequestSurfaceId = "screen";
+
+/**
+ * Public state and actions for bounded pull request detail reads.
+ *
+ * Entries are shared by identity, so two surfaces showing one pull request read
+ * and paint the same entry. Whether an entry's reads may continue is derived from
+ * `surfaces`: they run while any surface shows the entry and are cancelled only
+ * when the last one lets go. No separate counter exists to drift from the truth.
+ * The load actions address an entry by key and only start while a surface shows it.
+ */
 export interface PullRequestDetailStoreState {
   entries: Record<string, PullRequestDetailEntry>;
-  activeKey: string | null;
-  /** Open one identity and cancel only operations owned by the previously open identity. */
-  open: (identity: PullRequestIdentity, transport?: PullRequestTransport) => void;
-  /** Close detail and cancel only operations owned by the open identity. */
-  close: (transport?: PullRequestTransport) => void;
-  /** Mark an entry as recently used without changing the active identity. */
+  surfaces: PullRequestSurfaceKeys;
+  /** Show one identity on a surface; cancel the surface's previous reads only if no other surface shows that pull request. */
+  open: (
+    surface: PullRequestSurfaceId,
+    identity: PullRequestIdentity,
+    transport?: PullRequestTransport,
+  ) => void;
+  /** Clear one surface's pull request; cancel its reads only if no other surface shows it. */
+  close: (surface: PullRequestSurfaceId, transport?: PullRequestTransport) => void;
+  /** Mark an entry as recently used without changing what any surface shows. */
   touch: (key: string) => void;
-  /** Load or refresh the persistent detail core for the open identity. */
-  loadDetail: (transport?: PullRequestTransport) => Promise<void>;
-  /** Load or append the checks lane for the open identity. */
-  loadChecks: (options?: PullRequestPageLoadOptions) => Promise<void>;
-  /** Load or append the comments lane for the open identity. */
-  loadComments: (options?: PullRequestPageLoadOptions) => Promise<void>;
-  /** Load the most recent Timeline page for the open identity. */
-  loadTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Prepend one older Timeline page for the open identity. */
-  loadOlderTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Catch up newer Timeline pages, capped at four pages per active refresh. */
-  catchUpTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Refresh stale loaded lanes for the open identity without overlapping a lane. */
-  refreshActive: (options?: PullRequestRefreshOptions) => Promise<void>;
+  /** Load or refresh the persistent detail core for one shown entry. */
+  loadDetail: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Load or append the checks lane for one shown entry. */
+  loadChecks: (key: string, options?: PullRequestPageLoadOptions) => Promise<void>;
+  /** Load or append the comments lane for one shown entry. */
+  loadComments: (key: string, options?: PullRequestPageLoadOptions) => Promise<void>;
+  /** Load the most recent Timeline page for one shown entry. */
+  loadTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Prepend one older Timeline page for one shown entry. */
+  loadOlderTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Catch up newer Timeline pages, capped at four pages per refresh. */
+  catchUpTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Refresh stale loaded lanes for one shown entry without overlapping a lane; `includeTimeline: false` leaves the Timeline out. */
+  refreshEntry: (key: string, options?: PullRequestRefreshOptions) => Promise<void>;
   /** Mark one identity stale and refresh every loaded lane after a remote mutation. */
   invalidateAfterMutation: (
     identity: PullRequestIdentity,
     transport?: PullRequestTransport,
   ) => Promise<void>;
-  /** Cancel every active lane owned by the open identity. */
-  cancelActive: (transport?: PullRequestTransport) => Promise<void>;
-  /** Cancel every active lane owned by one cached identity. */
+  /**
+   * Show a confirmed review thread resolution at once, before the forced comments refresh lands.
+   * Does nothing when the thread is not in the loaded comments.
+   */
+  patchThreadResolution: (
+    identity: PullRequestIdentity,
+    thread: { providerNodeId: string; isResolved: boolean; resolvedBy: PullRequestActor | null },
+  ) => void;
+  /**
+   * Show a confirmed change to the cached detail core at once, before the forced detail refresh lands. Does
+   * nothing when the detail is not loaded.
+   */
+  patchDetail: (
+    identity: PullRequestIdentity,
+    update: (detail: PullRequestDetail) => PullRequestDetail,
+  ) => void;
+  /**
+   * Show a copy saved in the browser in each lane that holds nothing from this session, so a restart paints at
+   * once. A lane whose live read already answered is never touched, and a copy from another base or head fills
+   * only the lane it names, never the lanes that depend on the head.
+   */
+  hydrateSaved: (key: string, saved: PullRequestSavedLanes) => PullRequestHydrationOutcome;
+  /**
+   * Remove what a saved copy put on screen, after GitHub said the viewer may no longer see this pull request.
+   * The detail lane shows `error` the way a pull request that never loaded does.
+   */
+  discardSaved: (key: string, error: PullRequestError, transport?: PullRequestTransport) => void;
+  /** Cancel every active lane owned by one cached identity, for every surface that shows it. */
   cancelEntry: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Clear the bounded detail cache and cancel its active operations. */
   reset: (transport?: PullRequestTransport) => void;
+}
+
+/** What a saved copy can put on screen for one pull request: contract results and their cursors only. */
+export interface PullRequestSavedLanes {
+  /** When the copy was written, in epoch milliseconds; the age the stale strip shows. */
+  savedAt: number;
+  detail: PullRequestDetail;
+  checks: { items: PullRequestCheck[]; nextCursor: string | null } | null;
+  comments: { items: PullRequestConversationItem[]; nextCursor: string | null } | null;
+  timeline: {
+    items: PullRequestTimelineItem[];
+    olderCursor: string | null;
+    newerCursor: string | null;
+    hasMoreOlder: boolean;
+    hasMoreNewer: boolean;
+  } | null;
+}
+
+/** Which lanes {@link PullRequestDetailStoreState.hydrateSaved} filled, and whether GitHub already refused the viewer. */
+export interface PullRequestHydrationOutcome {
+  detail: boolean;
+  checks: boolean;
+  comments: boolean;
+  timeline: boolean;
+  /** The live detail read said forbidden or not found, so the copy must not be shown and should be deleted. */
+  denied: boolean;
 }
 
 /** Options for a checks or comments page load. */
@@ -112,9 +204,14 @@ export interface PullRequestPageLoadOptions {
   transport?: PullRequestTransport;
 }
 
-/** Options for refreshing the selected pull request detail. */
+/** Options for refreshing one shown pull request. */
 export interface PullRequestRefreshOptions {
   force?: boolean;
+  /**
+   * Whether a loaded Timeline is refreshed with the rest. Defaults to true. A caller whose viewer is not on the
+   * Timeline tab passes false: each Timeline refresh is one or more GitHub requests for a page nobody is looking at.
+   */
+  includeTimeline?: boolean;
   transport?: PullRequestTransport;
 }
 
@@ -123,6 +220,8 @@ interface StartedLane {
   identity: PullRequestIdentity;
   operationId: string;
   generation: number;
+  /** The entry's detail head when the read started; a detail landing meanwhile does not change what this read was for. */
+  headOid: string | null;
 }
 
 interface Freshness {
@@ -170,6 +269,7 @@ function emptyLane(): PullRequestDetailLaneState {
     fetchedAt: null,
     staleAt: null,
     boundedData: null,
+    readForHead: null,
   };
 }
 
@@ -199,6 +299,32 @@ function createEntry(identity: PullRequestIdentity): PullRequestDetailEntry {
     estimatedBytes: 0,
   };
   return withByteSizes(entry);
+}
+
+/** Whether any surface currently shows the pull request entry for `key`. */
+export function isPullRequestKeyShown(surfaces: PullRequestSurfaceKeys, key: string): boolean {
+  return Object.values(surfaces).includes(key);
+}
+
+function shownKeys(surfaces: PullRequestSurfaceKeys): Set<string> {
+  return new Set(Object.values(surfaces).filter((key) => key !== undefined));
+}
+
+/**
+ * Stop the reads of an entry that `surfaces` (already without the releasing
+ * surface) no longer shows. An entry another surface still shows keeps its reads.
+ */
+function releaseEntry(
+  entries: Record<string, PullRequestDetailEntry>,
+  surfaces: PullRequestSurfaceKeys,
+  key: string,
+): { entries: Record<string, PullRequestDetailEntry>; operationIds: string[] } {
+  const entry = entries[key];
+  if (!entry || isPullRequestKeyShown(surfaces, key)) return { entries, operationIds: [] };
+  return {
+    entries: { ...entries, [key]: clearOperations(entry) },
+    operationIds: activeOperationIds(entry),
+  };
 }
 
 function operationId(lane: PullRequestDetailLane): string {
@@ -287,55 +413,94 @@ function clearOperations(entry: PullRequestDetailEntry): PullRequestDetailEntry 
         ...lane,
         operationId: null,
         generation: lane.generation + (lane.operationId ? 1 : 0),
-        status: laneHasData(entry, name as PullRequestDetailLane) ? "ready" : "idle",
+        status: settledStatus(entry, name as PullRequestDetailLane),
       },
     ]),
   ) as Record<PullRequestDetailLane, PullRequestDetailLaneState>;
   return { ...entry, lanes };
 }
 
+/** The status of a lane with no read running: saved data stays saved until a live read replaces it. */
+function settledStatus(entry: PullRequestDetailEntry, laneName: PullRequestDetailLane): PullRequestDetailLaneStatus {
+  if (!laneHasData(entry, laneName)) return "idle";
+  return isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-refreshing" : "ready";
+}
+
+const HEAD_DEPENDENT_LANES: readonly PullRequestDetailLane[] = [
+  "checks",
+  "comments",
+  "timelineInitial",
+  "timelineOlder",
+  "timelineNewer",
+];
+
+const TIMELINE_LANES: readonly PullRequestDetailLane[] = ["timelineInitial", "timelineOlder", "timelineNewer"];
+
+/**
+ * Retire what was read for the head the detail is leaving. When that detail was itself a saved copy, a lane that
+ * already landed live stays on screen, because a live read may answer for either head: the saved-copy sync starts the
+ * detail, checks and comments reads together, so checks may have answered before a push that the detail then reports.
+ * Those lanes are read again by the caller, and a kept lane whose read is still running has that read cancelled and its
+ * generation bumped so a late answer is dropped. The three timeline lanes share one list, so they go together.
+ */
 function invalidateHeadDependentLanes(entry: PullRequestDetailEntry): {
   entry: PullRequestDetailEntry;
   operationIds: string[];
+  /** Lanes with data that may belong to the old head, which the caller reads again once the new head is committed. */
+  reloadLanes: ("checks" | "comments")[];
 } {
-  const dependentLanes: PullRequestDetailLane[] = [
-    "checks",
-    "comments",
-    "timelineInitial",
-    "timelineOlder",
-    "timelineNewer",
-  ];
-  const operationIds = dependentLanes.flatMap((name) => {
+  const detailWasSaved = isSavedLaneStatus(entry.lanes.detail.status);
+  const staleLane = (name: PullRequestDetailLane): boolean =>
+    !detailWasSaved || isSavedLaneStatus(entry.lanes[name].status);
+  const dropsTimeline = TIMELINE_LANES.some(staleLane);
+  const dropped = HEAD_DEPENDENT_LANES.filter((name) =>
+    TIMELINE_LANES.includes(name) ? dropsTimeline : staleLane(name),
+  );
+  const drops = (name: PullRequestDetailLane): boolean => dropped.includes(name);
+  // A kept live read still running may answer for the old head, and beginLane refuses a lane with a read in flight.
+  const keptInFlight = detailWasSaved
+    ? (["checks", "comments"] as const).filter((name) => !drops(name) && entry.lanes[name].operationId !== null)
+    : [];
+  const operationIds = [...dropped, ...keptInFlight].flatMap((name) => {
     const id = entry.lanes[name].operationId;
     return id ? [id] : [];
   });
+  const reloadLanes = (["checks", "comments"] as const).filter((name) =>
+    detailWasSaved
+      ? entry.lanes[name].fetchedAt !== null || entry.lanes[name].operationId !== null
+      : entry.lanes[name].fetchedAt !== null && isSavedLaneStatus(entry.lanes[name].status),
+  );
   const lanes = { ...entry.lanes };
-  for (const name of dependentLanes) {
+  for (const name of dropped) {
     lanes[name] = {
       ...emptyLane(),
       generation: entry.lanes[name].generation + 1,
     };
   }
+  for (const name of keptInFlight) {
+    lanes[name] = {
+      ...entry.lanes[name],
+      operationId: null,
+      generation: entry.lanes[name].generation + 1,
+      status: settledStatus(entry, name),
+    };
+  }
   const invalidated: PullRequestDetailEntry = {
     ...entry,
-    checks: [],
-    checksNextCursor: null,
-    comments: [],
-    commentsNextCursor: null,
-    timeline: [],
-    olderCursor: null,
-    newerCursor: null,
-    hasMoreOlder: false,
-    hasMoreNewer: false,
+    ...(drops("checks") ? { checks: [], checksNextCursor: null } : {}),
+    ...(drops("comments") ? { comments: [], commentsNextCursor: null } : {}),
+    ...(dropsTimeline
+      ? { timeline: [], olderCursor: null, newerCursor: null, hasMoreOlder: false, hasMoreNewer: false }
+      : {}),
     lanes,
     byteSizes: {
       ...entry.byteSizes,
-      checks: 2,
-      comments: 2,
-      timeline: 2,
+      ...(drops("checks") ? { checks: 2 } : {}),
+      ...(drops("comments") ? { comments: 2 } : {}),
+      ...(dropsTimeline ? { timeline: 2 } : {}),
     },
   };
-  return { entry: withByteSizes(invalidated), operationIds };
+  return { entry: withByteSizes(invalidated), operationIds, reloadLanes };
 }
 
 async function cancelOperations(
@@ -355,7 +520,7 @@ async function cancelOperations(
 
 function evictEntries(
   entries: Record<string, PullRequestDetailEntry>,
-  protectedKey: string | null,
+  protectedKeys: ReadonlySet<string>,
 ): { entries: Record<string, PullRequestDetailEntry>; operationIds: string[] } {
   const next = { ...entries };
   const operationIds: string[] = [];
@@ -365,7 +530,7 @@ function evictEntries(
     Object.values(next).reduce((total, entry) => total + entryRecordCount(entry), 0);
   const candidates = () =>
     Object.entries(next)
-      .filter(([key]) => key !== protectedKey)
+      .filter(([key]) => !protectedKeys.has(key))
       .sort((left, right) => left[1].lastAccessedAt - right[1].lastAccessedAt);
 
   while (
@@ -404,11 +569,17 @@ function laneStillOwns(
   );
 }
 
-function beginLane(laneName: PullRequestDetailLane): StartedLane | null {
+function startedStatus(entry: PullRequestDetailEntry, laneName: PullRequestDetailLane): PullRequestDetailLaneStatus {
+  if (!laneHasData(entry, laneName)) return "loading";
+  return isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-refreshing" : "refreshing";
+}
+
+function beginLane(key: string, laneName: PullRequestDetailLane): StartedLane | null {
   const state = usePullRequestDetailStore.getState();
-  const key = state.activeKey;
-  const entry = key ? state.entries[key] : undefined;
-  if (!key || !entry || entry.lanes[laneName].operationId) return null;
+  const entry = state.entries[key];
+  if (!entry || !isPullRequestKeyShown(state.surfaces, key) || entry.lanes[laneName].operationId) {
+    return null;
+  }
 
   const id = operationId(laneName);
   const generation = entry.lanes[laneName].generation + 1;
@@ -422,7 +593,7 @@ function beginLane(laneName: PullRequestDetailLane): StartedLane | null {
           ...entry.lanes,
           [laneName]: {
             ...entry.lanes[laneName],
-            status: laneHasData(entry, laneName) ? "refreshing" : "loading",
+            status: startedStatus(entry, laneName),
             operationId: id,
             generation,
             error: null,
@@ -431,7 +602,7 @@ function beginLane(laneName: PullRequestDetailLane): StartedLane | null {
       },
     },
   });
-  return { key, identity: entry.identity, operationId: id, generation };
+  return { key, identity: entry.identity, operationId: id, generation, headOid: entry.detail?.head.oid ?? null };
 }
 
 function currentLane(
@@ -479,18 +650,36 @@ function stoppedEntry(
   return withByteSizes(stopped);
 }
 
+// The detail names its own head; every other lane belongs to the head the entry knew when its read started, unless the
+// caller knows better.
+function landedHead(
+  started: StartedLane,
+  laneName: PullRequestDetailLane,
+  candidate: PullRequestDetailEntry,
+  override: string | null | undefined,
+): string | null {
+  if (laneName === "detail") return candidate.detail?.head.oid ?? null;
+  return override === undefined ? started.headOid : override;
+}
+
 function commitCandidate(
   started: StartedLane,
   laneName: PullRequestDetailLane,
   candidate: PullRequestDetailEntry,
   freshness: Freshness,
-  options: { keepOperation?: boolean; forceMarker?: PullRequestBoundedDataMarker | null } = {},
+  options: {
+    keepOperation?: boolean;
+    forceMarker?: PullRequestBoundedDataMarker | null;
+    /** The head the landed data belongs to when that is not the head this read started at, as when a page is appended. */
+    readForHead?: string | null;
+  } = {},
 ): boolean {
   const current = currentLane(started, laneName);
   if (!current) return false;
   const marker = options.forceMarker === undefined
     ? freshness.boundedData
     : options.forceMarker;
+  const readForHead = landedHead(started, laneName, candidate, options.readForHead);
   const completed = withByteSizes({
     ...candidate,
     lastAccessedAt: Date.now(),
@@ -505,6 +694,7 @@ function commitCandidate(
         fetchedAt: Date.parse(freshness.fetchedAt),
         staleAt: Date.parse(freshness.staleAt),
         boundedData: marker,
+        readForHead,
       },
     },
   });
@@ -523,7 +713,7 @@ function commitCandidate(
 
   const bounded = evictEntries(
     { ...current.state.entries, [started.key]: completed },
-    current.state.activeKey,
+    shownKeys(current.state.surfaces),
   );
   usePullRequestDetailStore.setState({ entries: bounded.entries });
   if (bounded.operationIds.length > 0) {
@@ -549,7 +739,7 @@ function failLane(
           ...entry.lanes,
           [laneName]: {
             ...entry.lanes[laneName],
-            status: "error",
+            status: isSavedLaneStatus(entry.lanes[laneName].status) ? "saved-error" : "error",
             operationId: null,
             error,
             stale: laneHasData(entry, laneName),
@@ -601,6 +791,10 @@ function compareTimeline(left: PullRequestTimelineItem, right: PullRequestTimeli
   );
 }
 
+function compareChecks(left: PullRequestCheck, right: PullRequestCheck): number {
+  return left.name.localeCompare(right.name) || left.providerNodeId.localeCompare(right.providerNodeId);
+}
+
 function compareConversation(
   left: PullRequestConversationItem,
   right: PullRequestConversationItem,
@@ -622,6 +816,8 @@ type PullRequestResourceResponse = Awaited<ReturnType<PullRequestTransport["get"
 interface ResourceCandidate {
   entry: PullRequestDetailEntry;
   invalidatedOperationIds: string[];
+  /** Lanes whose data may belong to the old head, to read again once the new head is committed. */
+  reloadLanes: ("checks" | "comments")[];
 }
 
 function resourceCursor(
@@ -656,13 +852,14 @@ function detailResourceCandidate(
 ): ResourceCandidate {
   const invalidated = entry.detail && entry.detail.head.oid !== result.item.head.oid
     ? invalidateHeadDependentLanes(entry)
-    : { entry, operationIds: [] };
+    : { entry, operationIds: [], reloadLanes: [] };
   return {
     entry: withByteSizes(
       { ...invalidated.entry, detail: result.item },
       { detail: estimateValueBytes(result.item) },
     ),
     invalidatedOperationIds: invalidated.operationIds,
+    reloadLanes: invalidated.reloadLanes,
   };
 }
 
@@ -677,7 +874,7 @@ function checksResourceCandidate(
     entry.byteSizes.checks,
     !append,
     (item) => item.providerNodeId,
-    (left, right) => left.name.localeCompare(right.name) || left.providerNodeId.localeCompare(right.providerNodeId),
+    compareChecks,
   );
   return {
     entry: withByteSizes(
@@ -685,6 +882,7 @@ function checksResourceCandidate(
       { checks: merged.bytes },
     ),
     invalidatedOperationIds: [],
+    reloadLanes: [],
   };
 }
 
@@ -707,6 +905,7 @@ function commentsResourceCandidate(
       { comments: merged.bytes },
     ),
     invalidatedOperationIds: [],
+    reloadLanes: [],
   };
 }
 
@@ -747,25 +946,30 @@ function processResourceResponse(
     forceMarker: append
       ? strongerBoundedData(current.entry.lanes[laneName].boundedData, result.boundedData)
       : result.boundedData,
+    // A page appended to a list read for an older head does not make that list belong to the head this read started at.
+    ...(append ? { readForHead: current.entry.lanes[laneName].readForHead } : {}),
   });
   if (committed && candidate.invalidatedOperationIds.length > 0) {
     void cancelOperations(candidate.invalidatedOperationIds, transport);
+  }
+  if (committed) {
+    for (const lane of candidate.reloadLanes) void loadResource(lane, false, started.key, transport);
   }
 }
 
 async function loadResource(
   resource: PullRequestGetResource,
   append: boolean,
+  key: string,
   transportOverride?: PullRequestTransport,
 ): Promise<void> {
   const laneName = resource;
-  const before = usePullRequestDetailStore.getState();
-  const entry = before.activeKey ? before.entries[before.activeKey] : undefined;
+  const entry = usePullRequestDetailStore.getState().entries[key];
   if (!entry) return;
   const cursor = resourceCursor(resource, entry);
   if (append && !cursor) return;
 
-  const started = beginLane(laneName);
+  const started = beginLane(key, laneName);
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -776,8 +980,11 @@ async function loadResource(
   }
 }
 
-async function loadTimelineInitial(transportOverride?: PullRequestTransport): Promise<void> {
-  const started = beginLane("timelineInitial");
+async function loadTimelineInitial(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const started = beginLane(key, "timelineInitial");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -828,16 +1035,18 @@ function hasOlderTimelineCursor(
   );
 }
 
-function olderTimelineEntry(): OlderTimelineEntry | null {
-  const state = usePullRequestDetailStore.getState();
-  const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
+function olderTimelineEntry(key: string): OlderTimelineEntry | null {
+  const entry = usePullRequestDetailStore.getState().entries[key];
   return hasOlderTimelineCursor(entry) ? entry : null;
 }
 
-async function loadTimelineOlder(transportOverride?: PullRequestTransport): Promise<void> {
-  const entry = olderTimelineEntry();
+async function loadTimelineOlder(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const entry = olderTimelineEntry(key);
   if (!entry) return;
-  const started = beginLane("timelineOlder");
+  const started = beginLane(key, "timelineOlder");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -886,10 +1095,8 @@ interface TimelineCatchUpState {
   freshness: PullRequestTimelineResult | null;
 }
 
-function currentTimelineEntry(): PullRequestDetailEntry | null {
-  const state = usePullRequestDetailStore.getState();
-  const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
-  return entry ?? null;
+function currentTimelineEntry(key: string): PullRequestDetailEntry | null {
+  return usePullRequestDetailStore.getState().entries[key] ?? null;
 }
 
 function timelineCatchUpCandidate(
@@ -985,14 +1192,17 @@ function processTimelineCatchUpPage(
   return true;
 }
 
-async function catchUpTimeline(transportOverride?: PullRequestTransport): Promise<void> {
-  const initialEntry = currentTimelineEntry();
+async function catchUpTimeline(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const initialEntry = currentTimelineEntry(key);
   if (!initialEntry) return;
   if (!initialEntry.newerCursor) {
-    await loadTimelineInitial(transportOverride);
+    await loadTimelineInitial(key, transportOverride);
     return;
   }
-  const started = beginLane("timelineNewer");
+  const started = beginLane(key, "timelineNewer");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   const state: TimelineCatchUpState = {
@@ -1028,10 +1238,6 @@ function laneIsStale(lane: PullRequestDetailLaneState, now: number): boolean {
   return lane.stale || lane.staleAt === null || now >= lane.staleAt;
 }
 
-function activeDetailEntry(state: PullRequestDetailStoreState): PullRequestDetailEntry | null {
-  return state.activeKey ? (state.entries[state.activeKey] ?? null) : null;
-}
-
 function refreshableResourceLoaded(
   resource: "detail" | "checks" | "comments",
   entry: PullRequestDetailEntry,
@@ -1040,6 +1246,7 @@ function refreshableResourceLoaded(
 }
 
 function refreshResourceTasks(
+  key: string,
   entry: PullRequestDetailEntry,
   force: boolean,
   now: number,
@@ -1048,61 +1255,235 @@ function refreshResourceTasks(
   const tasks: Promise<void>[] = [];
   for (const resource of ["detail", "checks", "comments"] as const) {
     if (refreshableResourceLoaded(resource, entry) && (force || laneIsStale(entry.lanes[resource], now))) {
-      tasks.push(loadResource(resource, false, transport));
+      tasks.push(loadResource(resource, false, key, transport));
     }
   }
   return tasks;
 }
 
 function refreshTimelineTask(
+  key: string,
   entry: PullRequestDetailEntry,
   force: boolean,
   now: number,
   transport: PullRequestTransport | undefined,
 ): Promise<void>[] {
-  const timelineStale = laneIsStale(entry.lanes.timelineInitial, now) || laneIsStale(entry.lanes.timelineNewer, now);
-  return entry.lanes.timelineInitial.fetchedAt !== null && (force || timelineStale)
-    ? [catchUpTimeline(transport)]
-    : [];
+  const { timelineInitial, timelineNewer } = entry.lanes;
+  // A newer lane that has never run has nothing to go stale: the first page is what it would catch up from, so the
+  // first page's age decides. Counting it stale would send one catch-up read for every Timeline opened on a page
+  // read seconds ago.
+  const newerNeverRun = timelineNewer.staleAt === null && !timelineNewer.stale;
+  const timelineStale = laneIsStale(timelineInitial, now) || (!newerNeverRun && laneIsStale(timelineNewer, now));
+  if (entry.lanes.timelineInitial.fetchedAt === null || !(force || timelineStale)) return [];
+  // Catching up from a saved page's cursor would graft live items onto a copy that may be days old, so a saved
+  // Timeline is read again from the most recent page.
+  return isSavedLaneStatus(timelineInitial.status)
+    ? [loadTimelineInitial(key, transport)]
+    : [catchUpTimeline(key, transport)];
+}
+
+/** Whether a read failed because GitHub no longer lets this viewer see the pull request. */
+export function isPullRequestDeniedError(error: PullRequestError | null): boolean {
+  return error?.code === "forbidden" || error?.code === "not_found";
+}
+
+const NOT_HYDRATED: PullRequestHydrationOutcome = {
+  detail: false,
+  checks: false,
+  comments: false,
+  timeline: false,
+  denied: false,
+};
+
+// A lane with an operation in flight keeps it: the live read it is running replaces the saved content when it lands.
+function savedLaneState(saved: SavedLaneSource, lane: PullRequestDetailLaneState): PullRequestDetailLaneState {
+  const failed = lane.status === "error";
+  return {
+    ...lane,
+    status: failed ? "saved-error" : "saved-refreshing",
+    stale: failed,
+    fetchedAt: saved.savedAt,
+    staleAt: saved.savedAt,
+    boundedData: null,
+    readForHead: saved.headOid,
+  };
+}
+
+/** When a saved copy was written and the head its detail names, which every lane restored from it belongs to. */
+interface SavedLaneSource {
+  savedAt: number;
+  headOid: string | null;
+}
+
+function savedLaneSource(saved: PullRequestSavedLanes): SavedLaneSource {
+  return { savedAt: saved.savedAt, headOid: saved.detail.head.oid };
+}
+
+function withSavedLane(
+  entry: PullRequestDetailEntry,
+  laneName: PullRequestDetailLane,
+  saved: SavedLaneSource,
+  fields: Partial<PullRequestDetailEntry>,
+  byteSizes: Partial<Omit<PullRequestDetailByteSizes, "base">>,
+): PullRequestDetailEntry {
+  return withByteSizes(
+    {
+      ...entry,
+      ...fields,
+      lanes: { ...entry.lanes, [laneName]: savedLaneState(saved, entry.lanes[laneName]) },
+    },
+    byteSizes,
+  );
+}
+
+interface SavedLaneFiller {
+  lane: keyof Omit<PullRequestHydrationOutcome, "denied">;
+  laneName: PullRequestDetailLane;
+  fill: (entry: PullRequestDetailEntry) => PullRequestDetailEntry;
+}
+
+function savedLaneFillers(saved: PullRequestSavedLanes): SavedLaneFiller[] {
+  const source = savedLaneSource(saved);
+  const fillers: SavedLaneFiller[] = [];
+  if (saved.checks) {
+    const { items, nextCursor } = saved.checks;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareChecks);
+    fillers.push({
+      lane: "checks",
+      laneName: "checks",
+      fill: (entry) =>
+        withSavedLane(entry, "checks", source, { checks: merged.items, checksNextCursor: nextCursor }, { checks: merged.bytes }),
+    });
+  }
+  if (saved.comments) {
+    const { items, nextCursor } = saved.comments;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareConversation);
+    fillers.push({
+      lane: "comments",
+      laneName: "comments",
+      fill: (entry) =>
+        withSavedLane(entry, "comments", source, { comments: merged.items, commentsNextCursor: nextCursor }, { comments: merged.bytes }),
+    });
+  }
+  if (saved.timeline) {
+    const { items, olderCursor, newerCursor, hasMoreOlder, hasMoreNewer } = saved.timeline;
+    const merged = mergeByIdWithBytes([], items, 2, true, (item) => item.providerNodeId, compareTimeline);
+    fillers.push({
+      lane: "timeline",
+      laneName: "timelineInitial",
+      fill: (entry) =>
+        withSavedLane(
+          entry,
+          "timelineInitial",
+          source,
+          { timeline: merged.items, olderCursor, newerCursor, hasMoreOlder, hasMoreNewer },
+          { timeline: merged.bytes },
+        ),
+    });
+  }
+  return fillers;
+}
+
+/**
+ * Put a saved copy into every lane of `entry` that holds nothing from this session. The head-dependent lanes are
+ * filled only when the live detail, if it has already landed, is on the same head the copy was saved at.
+ */
+function hydrateSavedEntry(
+  entry: PullRequestDetailEntry,
+  saved: PullRequestSavedLanes,
+): { entry: PullRequestDetailEntry; outcome: PullRequestHydrationOutcome } {
+  if (isPullRequestDeniedError(entry.lanes.detail.error)) return { entry, outcome: { ...NOT_HYDRATED, denied: true } };
+  let next = entry;
+  const outcome = { ...NOT_HYDRATED };
+  if (entry.detail === null && entry.lanes.detail.fetchedAt === null) {
+    next = withSavedLane(next, "detail", savedLaneSource(saved), { detail: saved.detail }, { detail: estimateValueBytes(saved.detail) });
+    outcome.detail = true;
+  }
+  const sameHead = next.detail !== null && next.detail.head.oid === saved.detail.head.oid;
+  if (!sameHead) return { entry: next, outcome };
+  for (const filler of savedLaneFillers(saved)) {
+    if (next.lanes[filler.laneName].fetchedAt !== null) continue;
+    const filled = filler.fill(next);
+    // A copy never pushes an entry over the limits a live read is held to; that lane just waits for its live read.
+    if (entryLimitReason(filled) !== null) continue;
+    next = filled;
+    outcome[filler.lane] = true;
+  }
+  return { entry: next, outcome };
+}
+
+// Takes saved lanes off the entry: their data goes, their in-flight reads are fenced out and returned to cancel.
+function discardSavedEntry(
+  entry: PullRequestDetailEntry,
+  error: PullRequestError,
+): { entry: PullRequestDetailEntry; operationIds: string[] } {
+  const operationIds: string[] = [];
+  const lanes = { ...entry.lanes };
+  const cleared: Partial<PullRequestDetailEntry> = {};
+  for (const name of Object.keys(lanes) as PullRequestDetailLane[]) {
+    if (!isSavedLaneStatus(lanes[name].status)) continue;
+    const lane = lanes[name];
+    if (lane.operationId) operationIds.push(lane.operationId);
+    lanes[name] = { ...emptyLane(), generation: lane.generation + 1, ...(name === "detail" ? { status: "error", error } : {}) };
+    Object.assign(cleared, SAVED_LANE_EMPTY_FIELDS[name]);
+  }
+  return { entry: withByteSizes({ ...entry, ...cleared, lanes }, discardedByteSizes(cleared)), operationIds };
+}
+
+const SAVED_LANE_EMPTY_FIELDS: Record<PullRequestDetailLane, Partial<PullRequestDetailEntry>> = {
+  detail: { detail: null },
+  checks: { checks: [], checksNextCursor: null },
+  comments: { comments: [], commentsNextCursor: null },
+  timelineInitial: { timeline: [], olderCursor: null, newerCursor: null, hasMoreOlder: false, hasMoreNewer: false },
+  timelineOlder: {},
+  timelineNewer: {},
+};
+
+function discardedByteSizes(cleared: Partial<PullRequestDetailEntry>): Partial<Omit<PullRequestDetailByteSizes, "base">> {
+  return {
+    ...("detail" in cleared ? { detail: 0 } : {}),
+    ...("checks" in cleared ? { checks: 2 } : {}),
+    ...("comments" in cleared ? { comments: 2 } : {}),
+    ...("timeline" in cleared ? { timeline: 2 } : {}),
+  };
 }
 
 /** Normalized byte-bounded cache for pull request Summary and Timeline reads. */
 export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((set, get) => ({
   entries: {},
-  activeKey: null,
-  open: (identity, transportOverride) => {
+  surfaces: {},
+  open: (surface, identity, transportOverride) => {
     const state = get();
     const key = getPullRequestDetailKey(identity);
-    const previous = state.activeKey ? state.entries[state.activeKey] : undefined;
-    const cancelIds = state.activeKey === key ? [] : activeOperationIds(previous);
-    const nextEntries = { ...state.entries };
-    if (state.activeKey && state.activeKey !== key && previous) {
-      nextEntries[state.activeKey] = clearOperations(previous);
-    }
+    const previousKey = state.surfaces[surface];
+    const surfaces = { ...state.surfaces, [surface]: key };
+    const released =
+      previousKey && previousKey !== key
+        ? releaseEntry(state.entries, surfaces, previousKey)
+        : { entries: state.entries, operationIds: [] };
+    const nextEntries = { ...released.entries };
     const current = nextEntries[key] ?? createEntry(identity);
     nextEntries[key] = { ...current, identity, lastAccessedAt: Date.now() };
-    const bounded = evictEntries(nextEntries, key);
-    set({ activeKey: key, entries: bounded.entries });
-    if (cancelIds.length > 0 || bounded.operationIds.length > 0) {
-      void cancelOperations(
-        [...cancelIds, ...bounded.operationIds],
-        transportOverride ?? getPullRequestTransport(),
-      );
-    }
-  },
-  close: (transportOverride) => {
-    const state = get();
-    const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
-    const cancelIds = activeOperationIds(entry);
-    set({
-      activeKey: null,
-      entries:
-        state.activeKey && entry
-          ? { ...state.entries, [state.activeKey]: clearOperations(entry) }
-          : state.entries,
-    });
+    const bounded = evictEntries(nextEntries, shownKeys(surfaces));
+    set({ surfaces, entries: bounded.entries });
+    const cancelIds = [...released.operationIds, ...bounded.operationIds];
     if (cancelIds.length > 0) {
       void cancelOperations(cancelIds, transportOverride ?? getPullRequestTransport());
+    }
+  },
+  close: (surface, transportOverride) => {
+    const state = get();
+    const key = state.surfaces[surface];
+    if (!key) return;
+    const surfaces = { ...state.surfaces };
+    delete surfaces[surface];
+    const released = releaseEntry(state.entries, surfaces, key);
+    set({ surfaces, entries: released.entries });
+    if (released.operationIds.length > 0) {
+      void cancelOperations(
+        released.operationIds,
+        transportOverride ?? getPullRequestTransport(),
+      );
     }
   },
   touch: (key) =>
@@ -1112,23 +1493,23 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
         ? { entries: { ...state.entries, [key]: { ...entry, lastAccessedAt: Date.now() } } }
         : state;
     }),
-  loadDetail: (transport) => loadResource("detail", false, transport),
-  loadChecks: (options) =>
-    loadResource("checks", options?.append ?? false, options?.transport),
-  loadComments: (options) =>
-    loadResource("comments", options?.append ?? false, options?.transport),
-  loadTimeline: (transport) => loadTimelineInitial(transport),
-  loadOlderTimeline: (transport) => loadTimelineOlder(transport),
-  catchUpTimeline: (transport) => catchUpTimeline(transport),
-  refreshActive: async (options) => {
-    const entry = activeDetailEntry(get());
+  loadDetail: (key, transport) => loadResource("detail", false, key, transport),
+  loadChecks: (key, options) =>
+    loadResource("checks", options?.append ?? false, key, options?.transport),
+  loadComments: (key, options) =>
+    loadResource("comments", options?.append ?? false, key, options?.transport),
+  loadTimeline: (key, transport) => loadTimelineInitial(key, transport),
+  loadOlderTimeline: (key, transport) => loadTimelineOlder(key, transport),
+  catchUpTimeline: (key, transport) => catchUpTimeline(key, transport),
+  refreshEntry: async (key, options) => {
+    const entry = get().entries[key];
     if (!entry) return;
     const now = Date.now();
     const force = options?.force ?? false;
     const transport = options?.transport;
     await Promise.all([
-      ...refreshResourceTasks(entry, force, now, transport),
-      ...refreshTimelineTask(entry, force, now, transport),
+      ...refreshResourceTasks(key, entry, force, now, transport),
+      ...(options?.includeTimeline === false ? [] : refreshTimelineTask(key, entry, force, now, transport)),
     ]);
   },
   invalidateAfterMutation: async (identity, transport) => {
@@ -1149,14 +1530,58 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
         },
       },
     }));
-    if (get().activeKey === key) {
-      await get().refreshActive({ force: true, transport });
+    if (isPullRequestKeyShown(get().surfaces, key)) {
+      await get().refreshEntry(key, { force: true, transport });
     }
   },
-  cancelActive: async (transportOverride) => {
+  patchThreadResolution: (identity, thread) => {
+    const key = getPullRequestDetailKey(identity);
+    const entry = get().entries[key];
+    if (!entry?.comments.some((item) => item.kind === "review_thread" && item.providerNodeId === thread.providerNodeId)) {
+      return;
+    }
+    set((state) => ({
+      entries: {
+        ...state.entries,
+        [key]: {
+          ...entry,
+          comments: entry.comments.map((item) =>
+            item.kind === "review_thread" && item.providerNodeId === thread.providerNodeId
+              ? { ...item, isResolved: thread.isResolved, resolvedBy: thread.resolvedBy }
+              : item),
+        },
+      },
+    }));
+  },
+  patchDetail: (identity, update) => {
+    const key = getPullRequestDetailKey(identity);
+    const entry = get().entries[key];
+    if (!entry?.detail) return;
+    const detail = update(entry.detail);
+    set((state) => ({
+      entries: {
+        ...state.entries,
+        [key]: withByteSizes({ ...entry, detail }, { detail: estimateValueBytes(detail) }),
+      },
+    }));
+  },
+  hydrateSaved: (key, saved) => {
     const state = get();
-    if (!state.activeKey) return;
-    await get().cancelEntry(state.activeKey, transportOverride);
+    const entry = state.entries[key];
+    if (!entry || !isPullRequestKeyShown(state.surfaces, key)) return NOT_HYDRATED;
+    const hydrated = hydrateSavedEntry(entry, saved);
+    if (hydrated.entry !== entry) set({ entries: { ...state.entries, [key]: hydrated.entry } });
+    return hydrated.outcome;
+  },
+  discardSaved: (key, error, transportOverride) => {
+    const state = get();
+    const entry = state.entries[key];
+    if (!entry) return;
+    const discarded = discardSavedEntry(entry, error);
+    set({ entries: { ...state.entries, [key]: discarded.entry } });
+    if (discarded.operationIds.length > 0) {
+      void cancelOperations(discarded.operationIds, transportOverride ?? getPullRequestTransport());
+    }
   },
   cancelEntry: async (key, transportOverride) => {
     const state = get();
@@ -1169,7 +1594,7 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
   reset: (transportOverride) => {
     const state = get();
     const ids = Object.values(state.entries).flatMap(activeOperationIds);
-    set({ entries: {}, activeKey: null });
+    set({ entries: {}, surfaces: {} });
     if (ids.length > 0) {
       void cancelOperations(ids, transportOverride ?? getPullRequestTransport());
     }

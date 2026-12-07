@@ -1,4 +1,7 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo, type MouseEvent } from "react";
+import { useLinkMenu } from "@/features/links/link-context-menu";
+import { isWebLink } from "@/features/links/link-destinations";
+import { openLink } from "@/features/links/open-link";
 import { reconstructWithChangeMap } from "@/lib/diff-preview-content";
 import type { ParsedDiffLine } from "@/lib/diff-parser";
 
@@ -13,6 +16,8 @@ const PreviewMarkdown = lazy(() => import("./DiffPreviewMarkdown"));
 interface DiffPreviewProps {
   /** Pre-parsed diff lines from the parent (avoids re-parsing the raw diff string). */
   lines: ParsedDiffLine[];
+  /** Thread that owns the Review; it hosts a link that opens in the right panel or the in-app Browser. */
+  threadId?: string | null;
 }
 
 /**
@@ -23,11 +28,20 @@ interface DiffPreviewProps {
  * renderer can tint it sage. Removed content is omitted from the preview
  * — the raw diff view shows it.
  */
-export function DiffPreview({ lines }: DiffPreviewProps) {
+export function DiffPreview({ lines, threadId = null }: DiffPreviewProps) {
   const { content, addedLines } = useMemo(
     () => reconstructWithChangeMap(lines),
     [lines],
   );
+  const onLinkClick = useCallback(
+    (href: string, event: MouseEvent<HTMLAnchorElement>) => {
+      if (!isWebLink(href)) return;
+      event.preventDefault();
+      openLink({ url: href, threadId, event });
+    },
+    [threadId],
+  );
+  const { openMenu, menu } = useLinkMenu(threadId);
 
   return (
     <div className="p-4 text-sm leading-relaxed text-ink/85">
@@ -36,8 +50,9 @@ export function DiffPreview({ lines }: DiffPreviewProps) {
           <span className="text-muted text-sm">Loading preview…</span>
         }
       >
-        <PreviewMarkdown content={content} addedLines={addedLines} />
+        <PreviewMarkdown content={content} addedLines={addedLines} onLinkClick={onLinkClick} onLinkContextMenu={openMenu} />
       </Suspense>
+      {menu}
     </div>
   );
 }

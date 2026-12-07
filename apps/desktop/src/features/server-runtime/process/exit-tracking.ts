@@ -8,7 +8,7 @@ export interface ServerExitHandlerOptions {
   plannedExitProcesses: Set<NodeChildProcess.ChildProcess>;
   isCurrentProcess: () => boolean;
   clearCurrentProcess: () => void;
-  onChildExit: () => void;
+  onChildExit: (code: number | null) => void;
   onUnexpectedExit: (code: number | null) => void;
 }
 
@@ -19,7 +19,7 @@ export function attachServerExitHandler(
   options.child.on("exit", (code) => {
     console.error(`Server process exited with code ${code}`);
     options.stderrStream?.end();
-    options.onChildExit();
+    options.onChildExit(code);
     const wasPlannedExit = options.plannedExitProcesses.delete(options.child);
     if (!options.isCurrentProcess()) return;
     options.clearCurrentProcess();

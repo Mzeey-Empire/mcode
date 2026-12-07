@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BuildStage } from "@mcode/contracts/build-stage";
 import type { InstallUpdateResult, UpdateStatus } from "@/transport/desktop-bridge";
 import { useUpdateStore } from "@/stores/updateStore";
+import { useWhatsNewStore } from "@/features/updates/whats-new-store";
+import { releaseNotesUrl } from "@/features/updates/update-button-state";
 import { ReleaseNotesCard } from "../ReleaseNotesCard";
 import { UP_TO_DATE_FLASH_MS, UpdateButton } from "../UpdateButton";
 
@@ -15,6 +18,8 @@ function createApp() {
     downloadUpdate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     installUpdate: vi.fn<(request?: { confirmed?: boolean }) => Promise<InstallUpdateResult>>().mockResolvedValue(STARTED),
     getUpdateStatus: vi.fn<() => Promise<UpdateStatus>>().mockResolvedValue({ state: "idle" }),
+    isFreshInstall: vi.fn<() => Promise<boolean>>().mockResolvedValue(false),
+    getInstalledReleaseNotes: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
     installWhenIdle: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     cancelInstallWhenIdle: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   };
@@ -34,6 +39,8 @@ beforeEach(() => {
   openExternalUrl.mockReset();
   vi.stubGlobal("desktopBridge", { app, openExternalUrl });
   useUpdateStore.setState({ status: { state: "idle" }, pendingVersion: null });
+  localStorage.clear();
+  useWhatsNewStore.setState({ freshInstall: undefined, notes: null, seenVersion: null, acknowledged: false });
 });
 
 afterEach(() => {
@@ -326,7 +333,7 @@ describe("ReleaseNotesCard", () => {
     await userEvent.tab();
     await screen.findByTestId("release-notes-card");
     await userEvent.tab();
-    expect(screen.getByRole("button", { name: "Full release notes" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: "Full release notes" })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: /Download/ })).toHaveFocus());
     await waitFor(() => expect(screen.queryByTestId("release-notes-card")).toBeNull());
@@ -335,9 +342,134 @@ describe("ReleaseNotesCard", () => {
   it("renders script and markdown links as inert text", async () => {
     const notes = '<ul><li>Fix<script>window.pwned = true</script></li></ul>\n- See [docs](javascript:alert(1))';
     const { container } = render(<ReleaseNotesCard version="0.10.0" notes={notes} />);
-    expect(container.querySelector("script, a, img")).toBeNull();
+    expect(container.querySelector("script, img, ul a, li a")).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.getByRole("listitem")).toHaveTextContent("Fix");
-    await userEvent.click(screen.getByRole("button", { name: "Full release notes" }));
+    await userEvent.click(screen.getByRole("link", { name: "Full release notes" }));
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/mzeey-empire/mcode/releases/tag/v0.10.0");
+  });
+});
+
+describe("Updated to pill", () => {
+  const SEEN_KEY = "mcode-whats-new-seen-version";
+  const NOTES = "<ul><li>Archived threads live under <b>Archived</b></li><li>Fixed a crash<script>window.pwned = true</script></li></ul>";
+
+  function launched({ fresh = false, notes = NOTES, version = "0.14.0", stage = "stable" }: { fresh?: boolean; notes?: string | null; version?: string; stage?: BuildStage } = {}) {
+    app.isFreshInstall.mockResolvedValue(fresh);
+    app.getInstalledReleaseNotes.mockResolvedValue(notes);
+    useUpdateStore.setState({ version, stage });
+  }
+
+  const pill = () => screen.findByRole("button", { name: "Updated to v0.14.0" });
+
+  it("shows after an update, lists the notes as text, links to the release page, and goes once the card has closed", async () => {
+    launched();
+    const { container } = render(<UpdateButton />);
+    await userEvent.hover(await pill());
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+    const card = await screen.findByTestId("release-notes-card");
+    expect(within(card).getByRole("heading")).toHaveTextContent("What’s new in v0.14.0");
+    expect(within(card).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Archived threads live under Archived", "Fixed a crash"]);
+    expect(container.ownerDocument.querySelector("script, b")).toBeNull();
+    await userEvent.click(within(card).getByRole("link", { name: "Full release notes" }));
+    expect(openExternalUrl).toHaveBeenCalledWith(releaseNotesUrl("0.14.0"));
+    expect(localStorage.getItem(SEEN_KEY)).toBe("0.14.0");
+    expect(screen.getByRole("button", { name: "Updated to v0.14.0" })).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check for updates" })).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Updated to/ })).toBeNull();
+  });
+
+  it("opens on keyboard focus and records the version", async () => {
+    launched();
+    render(<UpdateButton />);
+    await pill();
+    await userEvent.tab();
+    expect(await screen.findByTestId("release-notes-card")).toHaveTextContent("What’s new in v0.14.0");
+    expect(localStorage.getItem(SEEN_KEY)).toBe("0.14.0");
+  });
+
+  it("shows only the title and the link when the desktop kept no notes, as after a manual install", async () => {
+    launched({ notes: null });
+    render(<UpdateButton />);
+    await userEvent.hover(await pill());
+    const card = await screen.findByTestId("release-notes-card");
+    expect(within(card).queryByRole("listitem")).toBeNull();
+    expect(within(card).getByRole("link", { name: "Full release notes" })).toBeInTheDocument();
+  });
+
+  it("shows none on a fresh install and records its version", async () => {
+    launched({ fresh: true });
+    render(<UpdateButton />);
+    await waitFor(() => expect(localStorage.getItem(SEEN_KEY)).toBe("0.14.0"));
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Updated to/ })).toBeNull();
+  });
+
+  it("shows the pill on an existing user's first update, when no version was ever recorded", async () => {
+    launched();
+    render(<UpdateButton />);
+    expect(await pill()).toBeInTheDocument();
+    expect(localStorage.getItem(SEEN_KEY)).toBeNull();
+  });
+
+  it("shows the pill again after a relaunch before the card was opened", async () => {
+    launched();
+    const first = render(<UpdateButton />);
+    await pill();
+    first.unmount();
+    useWhatsNewStore.setState({ freshInstall: undefined, acknowledged: false, seenVersion: null });
+    render(<UpdateButton />);
+    expect(await pill()).toBeInTheDocument();
+  });
+
+  it("shows the pill while the recorded version is older than the running one", async () => {
+    localStorage.setItem(SEEN_KEY, "0.13.0");
+    useWhatsNewStore.setState({ seenVersion: "0.13.0" });
+    launched({ fresh: true });
+    render(<UpdateButton />);
+    expect(await pill()).toBeInTheDocument();
+    expect(localStorage.getItem(SEEN_KEY)).toBe("0.13.0");
+  });
+
+  it("shows none, and records nothing, in a dev build after a version change", async () => {
+    launched({ stage: "dev" });
+    render(<UpdateButton />);
+    expect(await screen.findByRole("button", { name: "Check for updates" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Updated to/ })).toBeNull();
+    expect(app.isFreshInstall).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SEEN_KEY)).toBeNull();
+  });
+
+  it("shows none when its notes were already seen", async () => {
+    localStorage.setItem(SEEN_KEY, "0.14.0");
+    useWhatsNewStore.setState({ seenVersion: "0.14.0" });
+    launched();
+    render(<UpdateButton />);
+    await waitFor(() => expect(app.isFreshInstall).toHaveBeenCalled());
+    expect(await screen.findByRole("button", { name: "Check for updates" })).toBeInTheDocument();
+  });
+
+  it("gives the slot to an available update and takes it back when the slot is at rest again", async () => {
+    launched();
+    render(<UpdateButton />);
+    await pill();
+    showStatus({ state: "available", version: "0.15.0" });
+    expect(screen.getByRole("button", { name: /Download/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Updated to/ })).toBeNull();
+    showStatus({ state: "idle" });
+    expect(await pill()).toBeInTheDocument();
+  });
+
+  it("keeps the pill and its open card through a background check", async () => {
+    launched();
+    render(<UpdateButton />);
+    await userEvent.hover(await pill());
+    await screen.findByTestId("release-notes-card");
+    showStatus({ state: "checking" });
+    expect(screen.getByRole("button", { name: "Updated to v0.14.0" })).toBeInTheDocument();
+    expect(screen.getByTestId("release-notes-card")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Checking for updates" })).toBeNull();
   });
 });

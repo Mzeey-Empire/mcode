@@ -1,4 +1,5 @@
 import { CanonicalAgentStore } from "./canonical-agent-store.js";
+import { assertPullRequestWakeAdmission } from "../../pull-requests/status/pull-request-wake-store.js";
 import { endingOutcome } from "./canonical-parent-turn-lifecycle.js";
 import { PlanImplementStore } from "../planning/persistence/plan-implement-store.js";
 import { PlanCommentStore } from "../planning/persistence/plan-comment-store.js";
@@ -68,6 +69,7 @@ export type ParentUserMessageWrite =
       origin?: CreateMessageArgument[11];
       selectedTextComments?: CreateMessageArgument[13];
       systemNotice?: CreateMessageArgument[14];
+      pullRequestWake?: CreateMessageArgument[15];
     };
 
 /** Project prepared user-message data on the transaction's SQLite connection. */
@@ -95,6 +97,7 @@ export function projectParentUserMessage(messages: MessageRepo, threadId: string
     userMessage.messageId,
     userMessage.selectedTextComments,
     userMessage.systemNotice,
+    userMessage.pullRequestWake,
   );
 }
 
@@ -298,6 +301,7 @@ export class CanonicalParentTurnWrite {
     return this.canonical.startParentTurn({
       ...input,
       projectUserMessage: () => {
+        this.admitPullRequestWake(input.thread.id, input.userMessage);
         // Claimed before the insert: a second window's copy carries the same replacement id and
         // would otherwise fail on the messages primary key instead of reporting the closed resend.
         this.claimSteerResend(input.resendOfSteerId, input.userMessage.messageId);
@@ -320,6 +324,12 @@ export class CanonicalParentTurnWrite {
         return message;
       },
     });
+  }
+
+  /** Admit a pull request wake once, in the same transaction as its message. */
+  private admitPullRequestWake(threadId: string, userMessage: ParentUserMessageWrite): void {
+    if (userMessage.kind !== "create" || !userMessage.pullRequestWake) return;
+    assertPullRequestWakeAdmission(this.db, threadId, userMessage.messageId ?? "", userMessage.pullRequestWake);
   }
 
   /** Admit a Send again resend once; any other window's copy fails here and starts no turn. */

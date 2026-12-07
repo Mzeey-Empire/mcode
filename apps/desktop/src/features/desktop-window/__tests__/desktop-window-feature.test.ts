@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const desktopWindowFeatureTest = vi.hoisted(() => {
   type Listener = (...args: any[]) => unknown;
-  type WindowOptions = { backgroundColor?: string; webPreferences?: { offscreen?: boolean } };
+  type WindowOptions = { show?: boolean; backgroundColor?: string; webPreferences?: { offscreen?: boolean } };
   type FakeWindow = {
     id: number;
     webContents: {
@@ -184,6 +184,15 @@ function dependencies() {
 }
 
 describe("Desktop Window feature entry point", () => {
+  it("keeps an update window hidden and does not duplicate it on activation", () => {
+    desktopWindowFeatureTest.reset();
+    const feature = createDesktopWindowFeature(dependencies());
+    feature.createWindow({ show: false });
+    expect(desktopWindowFeatureTest.windows[0].options.show).toBe(false);
+    expect(feature.recreateWindowIfNeeded()).toBeNull();
+    expect(desktopWindowFeatureTest.windows).toHaveLength(1);
+  });
+
   beforeEach(() => {
     const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-window-theme-"));
     themeHintPath = NodePath.join(directory, "window-theme.json");

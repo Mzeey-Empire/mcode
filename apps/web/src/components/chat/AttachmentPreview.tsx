@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { FileAttachmentTile } from "./FileAttachmentTile";
-import { ImageAttachmentLightbox } from "./ImageAttachmentLightbox";
+import { ImageAttachmentLightbox, type ImageLightboxSlide } from "./ImageAttachmentLightbox";
 
 /** Represents a user-selected file staged on the composer before send (preview URL may be an object URL). */
 export interface PendingAttachment {
@@ -78,7 +78,7 @@ export function AttachmentPreview({ attachments, onRemove }: AttachmentPreviewPr
   );
 
   const [imagePreview, setImagePreview] = useState<{
-    items: { src: string; title: string }[];
+    items: ImageLightboxSlide[];
     initialIndex: number;
   } | null>(null);
 
@@ -192,6 +192,7 @@ export function AttachmentPreview({ attachments, onRemove }: AttachmentPreviewPr
                     onClick={() =>
                       setImagePreview({
                         items: previewableImages.map((a) => ({
+                          kind: "image" as const,
                           src: a.previewUrl,
                           title: a.name,
                         })),

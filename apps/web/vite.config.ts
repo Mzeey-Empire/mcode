@@ -61,7 +61,8 @@ const PRELOADER_SLOT = "<!-- mcode:preloader -->";
 function mcodePreloaderPlugin(): Plugin {
   return {
     name: "mcode-preloader",
-    transformIndexHtml(html) {
+    transformIndexHtml(html, context) {
+      if (NodePath.basename(context.filename) !== "index.html") return html;
       if (!html.includes(PRELOADER_SLOT)) throw new Error(`index.html is missing the ${PRELOADER_SLOT} slot`);
       const css = NodeFS.readFileSync(NodePath.resolve(__dirname, "src/components/brand/mark/mcode-mark.css"), "utf8");
       return {
@@ -147,6 +148,12 @@ export default defineConfig({
     sourcemap: false,
     manifest: true,
     chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      input: {
+        index: NodePath.resolve(__dirname, "index.html"),
+        launch: NodePath.resolve(__dirname, "launch.html"),
+      },
+    },
   },
   test: {
     globals: true,

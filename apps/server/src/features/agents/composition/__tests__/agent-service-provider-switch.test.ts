@@ -832,6 +832,9 @@ describe("provider switch on send", () => {
     git(origin, "-c", "user.email=test@mcode.test", "-c", "user.name=Mcode Test", "commit", "--allow-empty", "-m", "PR only");
     git(origin, "update-ref", "refs/pull/412/head", "HEAD");
     git(project.path, "remote", "add", "origin", origin);
+    vi.spyOn(GitRepositoryService.prototype, "resolveOriginRepository").mockResolvedValue({
+      repository: "test/project", remoteUrl: origin,
+    });
 
     const result = await move(undefined, {
       kind: "new-worktree", source: { kind: "pr", branch: "contributor/feature", pullRequestNumber: 412 },

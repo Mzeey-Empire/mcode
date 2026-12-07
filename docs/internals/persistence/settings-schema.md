@@ -155,6 +155,16 @@ When adding a new setting, ask these questions in order:
       "clientLowBytes": 65536
     }
   },
+  "links": {
+    "pullRequest": {
+      "click": "panel",                // "panel" | "browser" | "system"
+      "modifiedClick": "browser"       // Ctrl or Cmd+click; same choices
+    },
+    "web": {
+      "click": "system",               // "browser" | "system"
+      "modifiedClick": "browser"
+    }
+  },
   "notifications": {
     "enabled": true
   },

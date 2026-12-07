@@ -1,4 +1,4 @@
-import type { PullRequestDetail, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCloseResult, PullRequestDetail } from "@mcode/contracts/pull-requests";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestLifecycleActions } from "../PullRequestLifecycleActions";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const detail: PullRequestDetail = {
   identity: {
@@ -48,7 +49,7 @@ const detail: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "approved",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,
@@ -80,7 +81,17 @@ function mutationTransport(
     submitReview: unavailable,
     setReadiness: unavailable,
     close: unavailable,
+    reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
     merge: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
+    requestReview: unavailable,
+    removeReviewRequest: unavailable,
+    addLabel: unavailable,
+    removeLabel: unavailable,
+    mergeStack: unavailable,
     ...overrides,
   };
 }
@@ -96,15 +107,10 @@ const capabilities = {
   reviewWorktree: { allowed: true },
 };
 
-async function chooseMergeMethod(
-  user: ReturnType<typeof userEvent.setup>,
-  name: string,
-): Promise<void> {
-  await user.click(
-    screen.getByRole("button", { name: "Pull request actions" }),
-  );
-  await user.hover(await screen.findByRole("menuitem", { name: "Merge" }));
-  await user.click(await screen.findByRole("menuitem", { name }));
+async function openCloseDialog(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: "Pull request actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Close pull request" }));
+  return screen.findByRole("dialog", { name: "Close pull request" });
 }
 
 describe("PullRequestLifecycleActions", () => {
@@ -112,12 +118,29 @@ describe("PullRequestLifecycleActions", () => {
     usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });
   });
 
-  it("renders only provider-enabled merge methods and blocks closing after dispatch", async () => {
+  it("has no Merge entry, because every merge is confirmed in the merge bar", async () => {
     const user = userEvent.setup();
-    let resolve!: (result: PullRequestMergeResult) => void;
-    const merge = vi.fn().mockImplementation(
+    render(
+      <PullRequestLifecycleActions
+        detail={{ ...detail, mergeMethods: ["merge", "squash", "rebase"], viewerCanBypassMergeRequirements: true }}
+        capabilities={capabilities}
+        mutationTransport={mutationTransport()}
+        readTransport={readTransport()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Pull request actions" }));
+    await screen.findByRole("menuitem", { name: "Close pull request" });
+    expect(screen.queryByRole("menuitem", { name: /merge/i })).not.toBeInTheDocument();
+  });
+
+  it("blocks closing again after dispatch until the close settles", async () => {
+    const user = userEvent.setup();
+    let resolve!: (result: PullRequestCloseResult) => void;
+    const close = vi.fn().mockImplementation(
       () =>
-        new Promise<PullRequestMergeResult>((done) => {
+        new Promise<PullRequestCloseResult>((done) => {
           resolve = done;
         }),
     );
@@ -125,148 +148,23 @@ describe("PullRequestLifecycleActions", () => {
       <PullRequestLifecycleActions
         detail={detail}
         capabilities={capabilities}
-        mutationTransport={mutationTransport({ merge })}
+        mutationTransport={mutationTransport({ close })}
         readTransport={readTransport()}
         onRefresh={vi.fn()}
       />,
     );
 
-    await chooseMergeMethod(user, "Squash and merge");
-    expect(screen.getByText("Mzeey-Empire/mcode #42")).toBeVisible();
-    expect(screen.getByText("Effect:").parentElement).toHaveTextContent(
-      "Merge pull request",
-    );
-    expect(
-      screen.getByRole("combobox", { name: "Merge method" }),
-    ).toHaveTextContent("Squash and merge");
-    expect(screen.queryByText("Merge commit")).not.toBeInTheDocument();
-    expect(screen.queryByText("Rebase and merge")).not.toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Merge pull request" }),
-    );
-    expect(merge).toHaveBeenCalledOnce();
-    const request = merge.mock.calls[0]![0];
-    expect(request).toMatchObject({
-      identity: detail.identity,
-      method: "squash",
-      expected: {
-        providerNodeId: "PR_42",
-        headOid: detail.head.oid,
-        baseOid: detail.base.oid,
-      },
-    });
-    expect(await screen.findByRole("dialog")).toHaveAttribute("aria-busy", "true");
-    expect(
-      screen.queryByRole("button", { name: "Close" }),
-    ).not.toBeInTheDocument();
+    const dialog = await openCloseDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Close pull request" }));
+    expect(close).toHaveBeenCalledOnce();
+    const request = close.mock.calls[0]![0];
+    expect(dialog).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
 
     await act(async () => {
-      resolve({
-        ok: true,
-        effect: "merge",
-        idempotencyKey: request.idempotencyKey,
-        state: "merged",
-        mergeCommit: {
-          oid: "c".repeat(40),
-          url: "https://github.com/Mzeey-Empire/mcode/commit/cccccccccccccccccccccccccccccccccccccccc",
-        },
-      });
+      resolve({ ok: true, effect: "close", idempotencyKey: request.idempotencyKey, state: "closed" });
     });
-    await vi.waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-  });
-
-  it("selects an enabled merge method from the toolbar and submits an explicit admin bypass", async () => {
-    const user = userEvent.setup();
-    const merge = vi.fn().mockImplementation(async (request) => ({
-      ok: true,
-      effect: "merge",
-      idempotencyKey: request.idempotencyKey,
-      state: "merged",
-      mergeCommit: null,
-    }));
-    render(
-      <PullRequestLifecycleActions
-        detail={{
-          ...detail,
-          mergeMethods: ["merge", "squash", "rebase"],
-          viewerCanBypassMergeRequirements: true,
-        }}
-        capabilities={capabilities}
-        mutationTransport={mutationTransport({ merge })}
-        readTransport={readTransport()}
-        onRefresh={vi.fn()}
-      />,
-    );
-
-    await chooseMergeMethod(user, "Rebase and merge");
-    const dialog = screen.getByRole("dialog", { name: "Merge pull request" });
-    expect(
-      within(dialog).getByRole("combobox", { name: "Merge method" }),
-    ).toHaveTextContent("Rebase and merge");
-    await user.click(
-      within(dialog).getByRole("checkbox", {
-        name: "Merge without waiting for requirements",
-      }),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Bypass and merge" }),
-    );
-
-    expect(merge).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "rebase",
-        bypassRequirements: true,
-      }),
-    );
-  });
-
-  it("disables merge while explaining draft restrictions", async () => {
-    const user = userEvent.setup();
-    render(
-      <PullRequestLifecycleActions
-        detail={{ ...detail, readiness: "draft" }}
-        capabilities={capabilities}
-        mutationTransport={mutationTransport()}
-        readTransport={readTransport()}
-        onRefresh={vi.fn()}
-      />,
-    );
-
-    await user.click(
-      screen.getByRole("button", { name: "Pull request actions" }),
-    );
-    const merge = await screen.findByRole("menuitem", { name: "Merge" });
-    expect(merge).toHaveAttribute("aria-disabled", "true");
-    expect(merge).toHaveAccessibleDescription(
-      "Mark this pull request ready before merging it.",
-    );
-    expect(
-      screen.queryByRole("dialog", { name: "Merge pull request" }),
-    ).toBeNull();
-  });
-
-  it("disables merge while conflicts remain", async () => {
-    const user = userEvent.setup();
-    render(
-      <PullRequestLifecycleActions
-        detail={{ ...detail, mergeability: "conflicting" }}
-        capabilities={capabilities}
-        mutationTransport={mutationTransport()}
-        readTransport={readTransport()}
-        onRefresh={vi.fn()}
-      />,
-    );
-
-    await user.click(
-      screen.getByRole("button", { name: "Pull request actions" }),
-    );
-    const merge = await screen.findByRole("menuitem", { name: "Merge" });
-    expect(merge).toHaveAttribute("aria-disabled", "true");
-    expect(merge).toHaveAccessibleDescription(
-      "Resolve merge conflicts before choosing a merge method.",
-    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("offers readiness through the keyboard-operable actions menu", async () => {
@@ -354,7 +252,7 @@ describe("PullRequestLifecycleActions", () => {
 
   it("blocks a new lifecycle confirmation after failure and keeps same-key Retry", async () => {
     const user = userEvent.setup();
-    const merge = vi.fn().mockResolvedValue({
+    const close = vi.fn().mockResolvedValue({
       ok: false,
       error: { code: "rate_limited", message: "Slow down" },
     });
@@ -362,31 +260,18 @@ describe("PullRequestLifecycleActions", () => {
       <PullRequestLifecycleActions
         detail={detail}
         capabilities={capabilities}
-        mutationTransport={mutationTransport({ merge })}
+        mutationTransport={mutationTransport({ close })}
         readTransport={readTransport()}
         onRefresh={vi.fn()}
       />,
     );
-    await chooseMergeMethod(user, "Squash and merge");
-    const dialog = screen.getByRole("dialog", { name: "Merge pull request" });
-    const confirm = within(dialog).getByRole("button", {
-      name: "Merge pull request",
-    });
+    const dialog = await openCloseDialog(user);
+    const confirm = within(dialog).getByRole("button", { name: "Close pull request" });
     await user.click(confirm);
 
-    expect(
-      await within(dialog).findByRole("button", {
-        name: "Retry confirmed effect",
-      }),
-    ).toBeVisible();
+    expect(await within(dialog).findByRole("button", { name: "Retry confirmed effect" })).toBeVisible();
     expect(confirm).toBeDisabled();
-    expect(
-      within(dialog).getByRole("combobox", { name: "Merge method" }),
-    ).toBeDisabled();
-    expect(
-      within(dialog).getByLabelText("Commit headline, optional"),
-    ).toBeDisabled();
-    expect(merge).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("blocks lifecycle effects for an unknown comment outcome until refresh succeeds", async () => {
@@ -406,67 +291,37 @@ describe("PullRequestLifecycleActions", () => {
       draftSnapshotKey: null,
       updatedAt: 1,
     };
-    const commentLaneKey = getPullRequestMutationLaneKey(
-      detail.identity,
-      "comment",
-    );
-    usePullRequestMutationStore.setState({
-      lanes: { [commentLaneKey]: commentLane },
-    });
-    const merge = vi.fn().mockImplementation(async (request) => ({
+    const commentLaneKey = getPullRequestMutationLaneKey(detail.identity, "comment");
+    usePullRequestMutationStore.setState({ lanes: { [commentLaneKey]: commentLane } });
+    const close = vi.fn().mockImplementation(async (request) => ({
       ok: true,
-      effect: "merge",
+      effect: "close",
       idempotencyKey: request.idempotencyKey,
-      state: "merged",
-      mergeCommit: null,
+      state: "closed",
     }));
     const onRefresh = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
     render(
       <PullRequestLifecycleActions
         detail={detail}
         capabilities={capabilities}
-        mutationTransport={mutationTransport({ merge })}
+        mutationTransport={mutationTransport({ close })}
         readTransport={readTransport()}
         onRefresh={onRefresh}
       />,
     );
 
-    await chooseMergeMethod(user, "Squash and merge");
-    const quarantinedDialog = screen.getByRole("dialog", {
-      name: "Merge pull request",
-    });
-    expect(
-      await within(quarantinedDialog).findByText(
-        /outcome could not be confirmed/i,
-      ),
-    ).toBeVisible();
-    expect(
-      within(quarantinedDialog).getByRole("combobox", { name: "Merge method" }),
-    ).toBeDisabled();
-    expect(
-      within(quarantinedDialog).getByRole("button", {
-        name: "Merge pull request",
-      }),
-    ).toBeDisabled();
-    expect(merge).not.toHaveBeenCalled();
+    const quarantinedDialog = await openCloseDialog(user);
+    expect(await within(quarantinedDialog).findByText(/outcome could not be confirmed/i)).toBeVisible();
+    expect(within(quarantinedDialog).getByRole("button", { name: "Close pull request" })).toBeDisabled();
+    expect(close).not.toHaveBeenCalled();
 
-    await user.click(
-      within(quarantinedDialog).getByRole("button", {
-        name: "Check remote state",
-      }),
-    );
-    await vi.waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
+    await user.click(within(quarantinedDialog).getByRole("button", { name: "Check remote state" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(onRefresh).toHaveBeenCalledOnce();
-    expect(
-      usePullRequestMutationStore.getState().lanes[commentLaneKey],
-    ).toBeUndefined();
+    expect(usePullRequestMutationStore.getState().lanes[commentLaneKey]).toBeUndefined();
 
-    await chooseMergeMethod(user, "Squash and merge");
-    await user.click(
-      screen.getByRole("button", { name: "Merge pull request" }),
-    );
-    await vi.waitFor(() => expect(merge).toHaveBeenCalledOnce());
+    const dialog = await openCloseDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Close pull request" }));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
   });
 });

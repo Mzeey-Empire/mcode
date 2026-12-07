@@ -18,6 +18,14 @@ const toolkitCombinations = [
 ];
 
 describe("Mcode runtime instruction sections", () => {
+  it("includes idle watch guidance with the PR toolkit", () => {
+    const text = renderMcodeInstructionSections(buildMcodeInstructionSections({
+      toolkits: { threadControl: true, browser: false, visuals: false },
+    }));
+    expect(text).toContain("link_pull_request");
+    expect(text).toContain("watch_pull_request");
+    expect(text).toContain("unwatch_pull_request");
+  });
   it.each(toolkitCombinations)("selects guidance for attached toolkits: %j", (toolkits) => {
     const sections = buildMcodeInstructionSections({ toolkits });
     const keys = sections.map((section) => section.key);
@@ -28,6 +36,7 @@ describe("Mcode runtime instruction sections", () => {
       "mcode_identity",
       "mcode_provider_subagents",
       ...(toolkits.threadControl ? ["mcode_thread_control"] : []),
+      ...(toolkits.threadControl ? ["mcode_pull_requests"] : []),
       ...(toolkits.browser ? ["mcode_browser"] : []),
       ...(toolkits.visuals ? ["mcode_visuals"] : []),
       "mcode_repository_search",

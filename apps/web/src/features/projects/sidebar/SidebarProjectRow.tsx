@@ -4,7 +4,8 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { KeyboardCode, useDndContext, useDroppable, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import { ChevronRight, GitBranchMinus, Plus, SquarePen } from "lucide-react";
-import type { ChecksStatus } from "@mcode/contracts/github";
+import { rankPullRequests } from "@mcode/contracts/models/thread-pull-request";
+import { paintedChecksFor, type LinkChecksCache } from "@/features/pull-requests/checks/link-checks";
 import { Button } from "@/components/ui/button";
 import { MoreIcon } from "@/components/ui/icon-map";
 import { Spinner } from "@/components/ui/spinner";
@@ -132,7 +133,7 @@ export const ProjectHeader = memo(function ProjectHeader({ item, ctx, isDragging
   const workspace = useWorkspaceStore((state) => state.workspaces.find((candidate) => candidate.id === item.workspaceId));
   const threads = useWorkspaceStore(useShallow((state) => workspaceThreads(state.threads, item.workspaceId)));
   // Only headers roll up CI, so only they subscribe; a checks poll must not re-render thread rows.
-  const checksById = useWorkspaceStore((state) => state.checksById);
+  const linkChecks = useWorkspaceStore((state) => state.linkChecks);
   const scope = useSidebarScope();
   const { scopedThreads, collapsedStatus } = useGroupRollup(threads, item.collapsed);
   if (!workspace) return null;
@@ -145,7 +146,7 @@ export const ProjectHeader = memo(function ProjectHeader({ item, ctx, isDragging
         moveTarget={moveTarget}
         sortableListeners={sortableListeners}
         sortableAttributes={sortableAttributes}
-        checksById={checksById}
+        linkChecks={linkChecks}
         collapsedStatus={collapsedStatus}
         scopedThreads={scopedThreads}
         ctx={ctx}
@@ -184,7 +185,7 @@ interface ProjectWorkspaceRowProps {
   moveTarget: boolean;
   sortableListeners: DraggableSyntheticListeners | undefined;
   sortableAttributes: SortableAttributes | undefined;
-  checksById: Readonly<Record<string, ChecksStatus>>;
+  linkChecks: LinkChecksCache;
   collapsedStatus: ThreadRowState;
   /** The project's threads in the current scope, as the rollup counts them. */
   scopedThreads: readonly WorkspaceThread[];
@@ -225,7 +226,7 @@ function ProjectWorkspaceRow({
   moveTarget,
   sortableListeners,
   sortableAttributes,
-  checksById,
+  linkChecks,
   collapsedStatus,
   scopedThreads,
   ctx,
@@ -256,7 +257,7 @@ function ProjectWorkspaceRow({
       <ProjectIcon workspaceId={workspace.id} name={workspace.name} size={16} />
       <ProjectTitle workspace={workspace} onClick={actions.toggle} />
       <ProjectGitStatus isGitRepository={workspace.is_git_repo} />
-      <WorkspaceCiRollupChip threads={scopedThreads} checksById={checksById} />
+      <WorkspaceCiRollupChip threads={scopedThreads} linkChecks={linkChecks} />
       <ProjectCollapsedStatus status={collapsedStatus} />
       {moveTarget ? <MoveDropHint /> : (
         <ProjectRowActions
@@ -291,12 +292,12 @@ function projectGroupLabel(workspace: Workspace, count: number): string {
  */
 const WorkspaceCiRollupChip = memo(function WorkspaceCiRollupChip({
   threads,
-  checksById,
+  linkChecks,
 }: {
   threads: readonly WorkspaceThread[];
-  checksById: Readonly<Record<string, ChecksStatus>>;
+  linkChecks: LinkChecksCache;
 }) {
-  const rollup = workspaceCiRollup(threads, checksById);
+  const rollup = workspaceCiRollup(threads, linkChecks);
   if (!rollup) return null;
   const { icon: Icon, chromeClass } = getCiVisual(rollup.aggregate);
 
@@ -328,12 +329,13 @@ const WorkspaceCiRollupChip = memo(function WorkspaceCiRollupChip({
 
 function workspaceCiRollup(
   threads: readonly WorkspaceThread[],
-  checksById: Readonly<Record<string, ChecksStatus>>,
+  linkChecks: LinkChecksCache,
 ): { aggregate: "failing" | "pending"; count: number; label: string } | null {
   let failingCount = 0;
   let pendingCount = 0;
   for (const thread of threads) {
-    const checks = checksById[thread.id];
+    // The chip keeps its ranking: the thread counts by the checks of its highest-ranked link.
+    const checks = paintedChecksFor(linkChecks, thread.id, rankPullRequests(thread.pull_requests)[0]);
     if (!checks || checks.aggregate === "no_checks") continue;
     if (checks.aggregate === "failing") failingCount += 1;
     if (checks.aggregate === "pending") pendingCount += 1;

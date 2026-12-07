@@ -46,6 +46,8 @@ export interface ApplicationUpdates {
   cleanup(): void;
   getVersion(): string;
   getUpdateStatus(): UpdateStatus;
+  /** Observe updater results, including automatic downloads. */
+  subscribe(listener: (status: UpdateStatus) => void): () => void;
   checkForUpdatesNow(): Promise<UpdateStatus>;
   downloadUpdate(): Promise<void>;
   /** Install the downloaded update; answers agents-running unless the request is confirmed. */
@@ -107,6 +109,7 @@ export function createApplicationUpdates(
     },
     getVersion: () => dependencies.application.getVersion(),
     getUpdateStatus: () => status.get(),
+    subscribe: (listener) => status.subscribe(listener),
     checkForUpdatesNow: () => updater.checkForUpdatesNow(),
     downloadUpdate: () => updater.downloadUpdate(),
     installUpdate: (request) => installation.installUpdate(request),
@@ -117,25 +120,6 @@ export function createApplicationUpdates(
   };
 
   return api;
-}
-
-let activeApplicationUpdates: ApplicationUpdates | null = null;
-
-/** Initialize the process-level feature after desktop dependencies exist. */
-export function initializeApplicationUpdates(
-  dependencies: ApplicationUpdatesDependencies,
-): ApplicationUpdates {
-  activeApplicationUpdates?.cleanup();
-  const feature = createApplicationUpdates(dependencies);
-  feature.initialize();
-  activeApplicationUpdates = feature;
-  return feature;
-}
-
-/** Clean up the process-level feature and release all owned resources. */
-export function cleanupApplicationUpdates(): void {
-  activeApplicationUpdates?.cleanup();
-  activeApplicationUpdates = null;
 }
 
 /** Public update status channel and state type. */

@@ -837,6 +837,101 @@ describe("diffStore", () => {
     });
   });
 
+  describe("pull request tabs", () => {
+    const ids = (threadId = "thread-1") =>
+      useDiffStore.getState().getRightPanel("ws-1", threadId).tabInstances.map((tab) => tab.id);
+
+    it("groups PR tabs after the Pull requests list, opens the list when absent, and keeps the groups apart", () => {
+      const { setRightPanelTab, openPullRequestTab, openSubagentTab, getRightPanel } = useDiffStore.getState();
+      setRightPanelTab("ws-1", "thread-1", "preview");
+      openSubagentTab("ws-1", "thread-1", "a");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#13");
+
+      expect(ids()).toEqual([
+        "singleton:preview",
+        "singleton:subagents",
+        "subagent:a",
+        "singleton:pull-requests",
+        "pull-request:acme/app#12",
+        "pull-request:acme/app#13",
+      ]);
+      const panel = getRightPanel("ws-1", "thread-1");
+      expect(panel.activeTabId).toBe("pull-request:acme/app#13");
+      expect(panel.activeTab).toBe("pull-requests");
+    });
+
+    it("focuses the tab a PR already has instead of adding a second", () => {
+      const { openPullRequestTab, setRightPanelTab, getRightPanel } = useDiffStore.getState();
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+      setRightPanelTab("ws-1", "thread-1", "preview");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+
+      expect(ids()).toEqual(["singleton:pull-requests", "pull-request:acme/app#12", "singleton:preview"]);
+      expect(getRightPanel("ws-1", "thread-1").activeTabId).toBe("pull-request:acme/app#12");
+    });
+
+    it("keeps its tabs when the user leaves the thread and returns", () => {
+      const { openPullRequestTab, getRightPanel } = useDiffStore.getState();
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+      openPullRequestTab("ws-1", "thread-2", "acme/app#99");
+
+      expect(getRightPanel("ws-1", "thread-2").tabInstances.map((tab) => tab.id))
+        .toEqual(["singleton:pull-requests", "pull-request:acme/app#99"]);
+      expect(ids("thread-1")).toEqual(["singleton:pull-requests", "pull-request:acme/app#12"]);
+      expect(getRightPanel("ws-1").tabInstances.some((tab) => tab.type === "pull-request")).toBe(false);
+    });
+
+    it("closes a PR tab but never the list, even when asked by id", () => {
+      const { openPullRequestTab, closeRightPanelTabInstance, closeRightPanelTab, getRightPanel } = useDiffStore.getState();
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#13");
+
+      closeRightPanelTabInstance("ws-1", "thread-1", "pull-request:acme/app#13");
+      expect(getRightPanel("ws-1", "thread-1").activeTabId).toBe("pull-request:acme/app#12");
+
+      closeRightPanelTabInstance("ws-1", "thread-1", "singleton:pull-requests");
+      closeRightPanelTab("ws-1", "thread-1", "pull-requests");
+      expect(ids()).toEqual(["singleton:pull-requests", "pull-request:acme/app#12"]);
+
+      closeRightPanelTabInstance("ws-1", "thread-1", "pull-request:acme/app#12");
+      expect(ids()).toEqual(["singleton:pull-requests"]);
+      expect(getRightPanel("ws-1", "thread-1").activeTabId).toBe("singleton:pull-requests");
+    });
+
+    it("caps the group at eight by dropping the oldest inactive PR tab", () => {
+      const { openPullRequestTab, setRightPanelTabInstance } = useDiffStore.getState();
+      for (let number = 1; number <= 8; number += 1) openPullRequestTab("ws-1", "thread-1", `acme/app#${number}`);
+      setRightPanelTabInstance("ws-1", "thread-1", "pull-request:acme/app#1");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#9");
+
+      expect(ids()).toEqual([
+        "singleton:pull-requests",
+        "pull-request:acme/app#1",
+        ...[3, 4, 5, 6, 7, 8, 9].map((number) => `pull-request:acme/app#${number}`),
+      ]);
+    });
+
+    it("reorders PR tabs only within their group", () => {
+      const { openPullRequestTab, openSubagentTab, reorderRightPanelTab } = useDiffStore.getState();
+      openSubagentTab("ws-1", "thread-1", "a");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#12");
+      openPullRequestTab("ws-1", "thread-1", "acme/app#13");
+
+      reorderRightPanelTab("ws-1", "thread-1", "pull-request:acme/app#13", -1);
+      expect(ids()).toEqual([
+        "singleton:subagents",
+        "subagent:a",
+        "singleton:pull-requests",
+        "pull-request:acme/app#13",
+        "pull-request:acme/app#12",
+      ]);
+      // Already first in its group: another step up must not leap past the list into the Subagents group.
+      reorderRightPanelTab("ws-1", "thread-1", "pull-request:acme/app#13", -1);
+      expect(ids()[3]).toBe("pull-request:acme/app#13");
+    });
+  });
+
   // The threadless Browser/Terminal shell writes to one workspace-level fallback
   // record, which must survive having no thread active and persist across
   // navigation. See ADR-0020.

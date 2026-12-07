@@ -100,7 +100,8 @@ describe("MarkdownContent link handling", () => {
   });
 
   it("renders a bare URL exactly as written with the site favicon", async () => {
-    const url = "https://github.com/Mzeey-Empire/mcode/pull/2";
+    // An issue address, because a bare pull request address draws as a pull request token instead.
+    const url = "https://github.com/Mzeey-Empire/mcode/issues/2";
     render(<MarkdownContent content={url} />);
     const link = screen.getByRole("link", { name: url });
 

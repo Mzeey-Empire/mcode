@@ -1,7 +1,7 @@
 // Imported first so the store binds the mocked transport: the real transport imports the thread
 // store, which imports this store, while the mock factory is still loading the original module.
 import { resetProviderUsageForTests, seedProviderUsageForTests } from "@/stores/providerUsageStore";
-import { createMockGitReviewState, createMockMessage, createMockThread } from "@mcode/contracts/testing";
+import { createMockChecksStatus, createMockGitReviewState, createMockLinkChecks, createMockMessage, createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -165,7 +165,6 @@ import {
   resetThreadRecapRequestStateForTest,
 } from "@/hooks/useThreadRecap";
 import { getRepositoryFaviconUrl, getSafeRepositoryWebUrl, resolveThreadOverviewRepository } from "@/features/thread-overview/entries/repository";
-import { getCiStatusRingStyle } from "@/features/thread-overview/entries/pull-request";
 import { getThreadOverviewCiDot } from "@/features/thread-overview/overview-state";
 import { formatThreadOverviewSessionCost, formatThreadOverviewUsage } from "@/features/thread-overview/use-overview-usage";
 import { hasVisibleThreadOverviewChangeSummary, resolveThreadOverviewChangeSummary, summarizeThreadChangeStats } from "@/features/thread-overview/entries/changes";
@@ -238,7 +237,7 @@ function defaultWorkspaceState() {
     pendingNewThread: false,
     threads: [makeThread()],
     prUrlsByThreadId: {} as Record<string, string>,
-    checksById: {} as Record<string, import("@mcode/contracts/github").ChecksStatus>,
+    linkChecks: {} as import("@/features/pull-requests/checks/link-checks").LinkChecksCache,
     loadWorkspaces: vi.fn(),
     hydrateThreads: vi.fn(),
     setActiveWorkspace: vi.fn(),
@@ -398,7 +397,9 @@ describe("HeaderActions - consolidated header", () => {
 
   it("uses the Settings2 Overview trigger without losing CI status", async () => {
     const state = defaultWorkspaceState();
-    state.checksById["thread-1"] = { aggregate: "passing", fetchedAt: 1, runs: [] };
+    const linked = makeThread({ pull_requests: [createMockThreadPullRequest({ number: 42, linkVersion: "g1" })] });
+    state.threads = [linked];
+    state.linkChecks = { "thread-1": { 42: createMockLinkChecks({ prNumber: 42, checks: createMockChecksStatus({ passing: 2 }) }) } };
     mockWorkspaceSelector.mockImplementation(
       (selector: (s: unknown) => unknown) => selector(state),
     );
@@ -408,7 +409,7 @@ describe("HeaderActions - consolidated header", () => {
       url: "https://github.com/Mzeey-Empire/mcode/pull/42",
     });
 
-    await renderHeaderActions();
+    await renderHeaderActions(linked);
 
     const trigger = screen.getByRole("button", { name: "Thread overview, CI checks passing" });
     expect(trigger.querySelector("svg.lucide-settings-2")).toBeInTheDocument();
@@ -1122,52 +1123,5 @@ describe("getThreadOverviewCiDot", () => {
       ),
     ).toBeNull();
     expect(getThreadOverviewCiDot(null, { ...baseChecks, aggregate: "passing" })).toBeNull();
-  });
-});
-
-describe("getCiStatusRingStyle", () => {
-  const completedRun = {
-    status: "completed" as const,
-    durationMs: 1,
-    startedAt: "2026-07-20T10:00:00.000Z",
-  };
-
-  it("renders all-passing checks as a hollow green ring", () => {
-    const style = getCiStatusRingStyle({
-      aggregate: "passing",
-      fetchedAt: 1,
-      runs: [
-        { ...completedRun, name: "Typecheck", conclusion: "success" },
-        { ...completedRun, name: "Tests", conclusion: "success" },
-      ],
-    });
-
-    expect(style.background).toBe(
-      "conic-gradient(var(--diff-add-strong) 0% 100%)",
-    );
-    expect(style.maskImage).toContain("transparent 42%");
-  });
-
-  it("allocates ring segments to failed, running, successful, and cancelled checks", () => {
-    const style = getCiStatusRingStyle({
-      aggregate: "failing",
-      fetchedAt: 1,
-      runs: [
-        { ...completedRun, name: "Lint", conclusion: "failure" },
-        {
-          name: "Build",
-          status: "in_progress",
-          conclusion: null,
-          durationMs: null,
-          startedAt: "2026-07-20T10:00:00.000Z",
-        },
-        { ...completedRun, name: "Tests", conclusion: "success" },
-        { ...completedRun, name: "Preview", conclusion: "cancelled" },
-      ],
-    });
-
-    expect(style.background).toBe(
-      "conic-gradient(var(--diff-remove-strong) 0% 25%, var(--primary) 25% 50%, var(--diff-add-strong) 50% 75%, var(--muted) 75% 100%)",
-    );
   });
 });

@@ -12,6 +12,7 @@ const refusals: StartupRefusal[] = [
   { kind: "database-unknown-history", databasePath, detail: "No receipts." },
   { kind: "migration-mismatch", databasePath, tag: "0042_example" },
   { kind: "ledger-damaged", databasePath, tags: ["0042_example", "0043_example"] },
+  { kind: "disk-full", databasePath, detail: "SQLITE_FULL: database or disk is full" },
   { kind: "migration-failed", databasePath, sqliteMessage: "disk full", backupPath: "/data/mcode.db.bak-1" },
   { kind: "migration-failed", databasePath, sqliteMessage: "disk full", backupPath: null },
 ];

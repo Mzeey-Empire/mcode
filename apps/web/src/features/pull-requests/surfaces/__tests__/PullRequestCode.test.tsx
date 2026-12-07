@@ -1,4 +1,4 @@
-import type { PullRequestFile, PullRequestDetail, PullRequestFilesResult, PullRequestGetResult, PullRequestIdentity, PullRequestPatchResult, PullRequestReviewThread } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesResult, PullRequestFile, PullRequestDetail, PullRequestFilesResult, PullRequestGetResult, PullRequestIdentity,PullRequestReviewThread } from "@mcode/contracts/pull-requests";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,12 +8,12 @@ import {
 } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestCodeStore } from "@/features/pull-requests/state/pullRequestCodeStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { mockTransport } from "@/__tests__/mocks/transport";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 
-const layout = vi.hoisted(() => ({ codeWidth: 0 }));
-
-vi.mock("@/hooks/useElementWidth", () => ({
-  useElementWidth: () => layout.codeWidth,
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
+  getTransport: () => mockTransport,
 }));
 
 vi.mock("../PullRequestDiffViewport", () => ({
@@ -42,6 +42,7 @@ vi.mock("../PullRequestDiffViewport", () => ({
 }));
 
 import { PullRequestCode } from "../PullRequestCode";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
 const IDENTITY: PullRequestIdentity = {
   provider: "github",
@@ -91,7 +92,7 @@ const DETAIL: PullRequestDetail = {
   defaultMergeMethod: "squash",
   reviewDecision: "review_required",
   reviewers: [],
-  checks: { state: "passing" },
+  checks: createMockPullRequestChecks("passing"),
   checkCount: 1,
   commentCount: 0,
   reviewThreadCount: 0,
@@ -161,34 +162,6 @@ function commentsResult(
   };
 }
 
-function patchResult(
-  item: PullRequestFile,
-  status: "available" | "generated" | "binary" | "unavailable" | "too_large",
-): PullRequestPatchResult {
-  const common = {
-    ok: true as const,
-    locator: item.locator,
-    path: item.path,
-    previousPath: item.previousPath,
-    changeType: item.changeType,
-    blobOid: item.blobOid,
-    baseOid: BASE_OID,
-    headOid: HEAD_OID,
-    fetchedAt: FRESHNESS.fetchedAt,
-    staleAt: FRESHNESS.staleAt,
-  };
-  if (status === "available" || status === "generated") {
-    const patch = "@@ -1 +1 @@\n-before\n+after";
-    return {
-      ...common,
-      status,
-      patch,
-      parsedLineCount: patch.split("\n").length,
-    };
-  }
-  return { ...common, status, patch: null, parsedLineCount: null };
-}
-
 function fakeTransport(
   overrides: Partial<PullRequestTransport> = {},
 ): PullRequestTransport {
@@ -205,7 +178,7 @@ function fakeTransport(
 }
 
 function renderCode(transport: PullRequestTransport, isNarrow = false) {
-  usePullRequestDetailStore.getState().open(IDENTITY, transport);
+  usePullRequestDetailStore.getState().open("screen", IDENTITY, transport);
   return render(
     <PullRequestCode
       identity={IDENTITY}
@@ -221,19 +194,21 @@ function renderCode(transport: PullRequestTransport, isNarrow = false) {
 
 describe("PullRequestCode", () => {
   beforeEach(() => {
-    layout.codeWidth = 0;
     usePullRequestCodeStore.setState({
       entries: {},
       patches: {},
       activeSnapshotKey: null,
     });
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestStore.setState({
       viewer: {
-        providerNodeId: "VIEWER_1",
-        login: "reviewer",
-        avatarUrl: null,
-        profileUrl: null,
+        status: "ready",
+        viewer: {
+          providerNodeId: "VIEWER_1",
+          login: "reviewer",
+          avatarUrl: null,
+          profileUrl: null,
+        },
       },
     });
   });
@@ -321,7 +296,7 @@ describe("PullRequestCode", () => {
 
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadComments({ transport });
+      await usePullRequestDetailStore.getState().loadComments(IDENTITY_KEY, { transport });
     });
 
     const viewport = await screen.findByTestId("code-viewport-seam");
@@ -351,7 +326,7 @@ describe("PullRequestCode", () => {
       ),
     ).toBeVisible();
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadComments({ transport });
+      await usePullRequestDetailStore.getState().loadComments(IDENTITY_KEY, { transport });
     });
 
     const viewport = await screen.findByTestId("code-viewport-seam");
@@ -362,176 +337,6 @@ describe("PullRequestCode", () => {
       screen.queryByText("Review thread loading stopped"),
     ).not.toBeInTheDocument();
     expect(get).toHaveBeenCalledTimes(4);
-  });
-
-  it("keeps the changed-files navigator right of the diff and restores it", async () => {
-    const transport = fakeTransport();
-    renderCode(transport);
-    await screen.findByTestId("code-viewport-seam");
-
-    expect(screen.getByTestId("pull-request-code-toolbar")).toHaveAttribute(
-      "data-layout",
-      "wide",
-    );
-    const navigator = screen.getByTestId("pull-request-changed-files-pane");
-    const viewport = screen.getByTestId("code-viewport-seam");
-    expect(viewport.compareDocumentPosition(navigator)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Hide changed files" }),
-    );
-    expect(
-      screen.queryByTestId("pull-request-changed-files-pane"),
-    ).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Show changed files" }),
-    );
-    expect(screen.getByTestId("pull-request-changed-files-pane")).toBeVisible();
-  });
-
-  it("uses one stateful control for the diff layout", async () => {
-    const transport = fakeTransport();
-    renderCode(transport);
-    await screen.findByTestId("code-viewport-seam");
-
-    expect(
-      screen.queryByRole("button", { name: "Use unified diff layout" }),
-    ).not.toBeInTheDocument();
-    const layoutButton = screen.getByRole("button", {
-      name: "Use split diff layout",
-    });
-    await userEvent.click(layoutButton);
-    expect(
-      screen.getByRole("button", { name: "Use unified diff layout" }),
-    ).toBeVisible();
-  });
-
-  it("toggles every file diff between expanded and collapsed", async () => {
-    const transport = fakeTransport();
-    renderCode(transport);
-    await screen.findByTestId("code-viewport-seam");
-
-    const collapseButton = screen.getByRole("button", {
-      name: "Collapse all file diffs",
-    });
-    await userEvent.click(collapseButton);
-    const expandButton = screen.getByRole("button", {
-      name: "Expand all file diffs",
-    });
-    await userEvent.click(expandButton);
-    expect(
-      screen.getByRole("button", { name: "Collapse all file diffs" }),
-    ).toBeVisible();
-  });
-
-  it("floats the reusable file view over the narrow Code workspace", async () => {
-    const transport = fakeTransport();
-    renderCode(transport, true);
-
-    expect(await screen.findByTestId("code-viewport-seam")).toBeInTheDocument();
-    const toolbar = screen.getByTestId("pull-request-code-toolbar");
-    const actionsRow = screen.getByTestId("pull-request-code-actions-row");
-    expect(toolbar).toHaveAttribute("data-layout", "compact");
-    expect(toolbar).toHaveTextContent("feature");
-    expect(toolbar).toHaveTextContent("main");
-    expect(actionsRow).toContainElement(
-      screen.getByRole("button", { name: "Collapse all file diffs" }),
-    );
-    expect(
-      screen.queryByRole("button", { name: "Submit review" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId("pull-request-review-footer"),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Choose a changed file" }),
-    ).not.toBeInTheDocument();
-    const navigator = screen.getByTestId("pull-request-changed-files-pane");
-    expect(navigator).toBeVisible();
-    const sheet = screen.getByRole("dialog", { name: "Changed files" });
-    expect(sheet).toContainElement(navigator);
-    expect(
-      screen.getByRole("textbox", { name: "Search changed files" }),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("button", {
-        name: "Filter changed files by status",
-      }),
-    ).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Hide changed files" }),
-    );
-    expect(
-      screen.queryByTestId("pull-request-changed-files-pane"),
-    ).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Show changed files" }),
-    );
-    expect(screen.getByTestId("pull-request-changed-files-pane")).toBeVisible();
-
-    // Escape belongs to whatever holds focus: the diff keeps it, the sheet closes on it.
-    await userEvent.keyboard("{Escape}");
-    expect(screen.getByTestId("pull-request-changed-files-pane")).toBeVisible();
-    await userEvent.click(screen.getByRole("textbox", { name: "Search changed files" }));
-    await userEvent.keyboard("{Escape}");
-    expect(
-      screen.queryByTestId("pull-request-changed-files-pane"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("docks the reusable file view when the Code workspace can fit it", async () => {
-    layout.codeWidth = 900;
-    const transport = fakeTransport();
-    renderCode(transport, true);
-
-    expect(await screen.findByTestId("code-viewport-seam")).toBeInTheDocument();
-    const toolbar = screen.getByTestId("pull-request-code-toolbar");
-    expect(toolbar).toHaveAttribute("data-layout", "wide");
-    expect(toolbar).toHaveTextContent("feature");
-    expect(toolbar).toHaveTextContent("main");
-    expect(
-      screen.queryByRole("button", { name: "Choose a changed file" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByTestId("pull-request-changed-files-pane")).toBeVisible();
-    expect(
-      screen.getByRole("separator", {
-        name: "Resize Pull request changed files",
-      }),
-    ).toBeVisible();
-  });
-
-  it("moves the file view between docked and floating layouts as the workspace resizes", async () => {
-    layout.codeWidth = 900;
-    const transport = fakeTransport();
-    const rendered = renderCode(transport, true);
-
-    expect(await screen.findByTestId("code-viewport-seam")).toBeInTheDocument();
-    expect(screen.getByTestId("pull-request-changed-files-pane")).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: "Changed files" })).not.toBeInTheDocument();
-
-    layout.codeWidth = 700;
-    rendered.rerender(
-      <PullRequestCode
-        identity={IDENTITY}
-        identityKey={IDENTITY_KEY}
-        baseOid={BASE_OID}
-        headOid={HEAD_OID}
-        isNarrow
-        transport={transport}
-        detail={DETAIL}
-      />,
-    );
-
-    await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "Changed files" })).toContainElement(
-        screen.getByTestId("pull-request-changed-files-pane"),
-      ),
-    );
-    expect(screen.getByTestId("pull-request-code-toolbar")).toHaveAttribute(
-      "data-layout",
-      "compact",
-    );
   });
 
   it("keeps orphan review context visible when the ready file view is empty", async () => {
@@ -555,72 +360,42 @@ describe("PullRequestCode", () => {
       "No changed files match this view.",
     );
   });
+  describe("when the GitHub viewer lookup fails", () => {
+    const allowed = { allowed: true } as const;
+    const viewerFound: PullRequestCapabilitiesResult = {
+      ok: true,
+      viewer: { providerNodeId: "VIEWER_2", login: "reviewer", avatarUrl: null, profileUrl: null },
+      capabilities: {
+        read: allowed,
+        teamRequests: allowed,
+        comment: allowed,
+        review: allowed,
+        readiness: allowed,
+        close: allowed,
+        merge: allowed,
+        reviewWorktree: allowed,
+      },
+      fetchedAt: FRESHNESS.fetchedAt,
+      staleAt: "2099-07-11T12:00:30.000Z",
+    };
 
-  it.each([
-    ["generated", "Generated"],
-    ["binary", "Binary"],
-    ["too_large", "Too large"],
-  ] as const)(
-    "updates the desktop file tree from %s patch evidence",
-    async (status, label) => {
-      const item = file(1);
-      const transport = fakeTransport({
-        patch: vi.fn().mockResolvedValue(patchResult(item, status)),
-      });
-      renderCode(transport);
+    it("says why instead of loading forever, and loads Code once Retry finds the viewer", async () => {
+      usePullRequestStore.getState().reset();
+      const getCapabilities = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: { code: "unauthenticated", message: "GitHub token expired" } })
+        .mockResolvedValueOnce(viewerFound);
+      renderCode(fakeTransport({ getCapabilities }));
 
-      await userEvent.click(
-        await screen.findByRole("treeitem", { name: `Modified ${item.path}` }),
-      );
+      expect(await screen.findByRole("alert")).toHaveTextContent("GitHub token expired");
+      expect(screen.queryByText("Loading GitHub viewer context")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("code-viewport-seam")).not.toBeInTheDocument();
 
-      expect(await screen.findByText(label, { exact: true })).toBeVisible();
-    },
-  );
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
 
-  it("updates the narrow floating file view from immutable patch evidence", async () => {
-    const item = file(1);
-    const transport = fakeTransport({
-      patch: vi.fn().mockResolvedValue(patchResult(item, "generated")),
+      expect(await screen.findByTestId("code-viewport-seam")).toBeVisible();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(getCapabilities).toHaveBeenCalledTimes(2);
     });
-    renderCode(transport, true);
-
-    await userEvent.click(
-      await screen.findByRole("treeitem", { name: `Modified ${item.path}` }),
-    );
-
-    expect(await screen.findByText("Generated", { exact: true })).toBeVisible();
-  });
-
-  it("offers explicit continuation until a filtered search is complete", async () => {
-    const files = vi.fn().mockImplementation(async (request) => {
-      if (request.search === "store" && request.cursor) {
-        return filesResult([file(2)]);
-      }
-      if (request.search === "store") return filesResult([file(1)], "search-2");
-      return filesResult([file(1)]);
-    });
-    const transport = fakeTransport({ files });
-    renderCode(transport);
-    await screen.findByTestId("code-viewport-seam");
-
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Search changed files" }),
-      "store",
-    );
-    const continueButton = await screen.findByRole("button", {
-      name: "Search remaining files",
-    });
-    await userEvent.click(continueButton);
-
-    await waitFor(() =>
-      expect(
-        files.mock.calls.some(([request]) => request.cursor === "search-2"),
-      ).toBe(true),
-    );
-    expect(
-      usePullRequestCodeStore.getState().entries[
-        usePullRequestCodeStore.getState().activeSnapshotKey!
-      ]?.filesLane.complete,
-    ).toBe(true);
   });
 });

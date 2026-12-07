@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { STARTUP_FAILURE_EXIT_CODE, STARTUP_FAILURE_FILE_NAME, type StartupFailureFile } from "@mcode/contracts/startup-failure";
+import { STARTUP_DISK_FULL_EXIT_CODE, STARTUP_FAILURE_EXIT_CODE, STARTUP_FAILURE_FILE_NAME, type StartupFailureFile } from "@mcode/contracts/startup-failure";
 import { logger } from "@mcode/shared";
 import { DatabaseStartupRefusal, rootCauseMessage } from "../../runtime/persistence/sqlite/startup-refusal.js";
 
@@ -66,7 +66,7 @@ function recordStartupFailure(error: unknown, target: StartupFailureTarget): voi
 }
 
 /**
- * Runs startup work. If it fails, records why and exits 78 so the desktop can read the record.
+ * Runs startup work. If it fails, records why and exits 78, or 79 for a full disk.
  * A success leaves any earlier record alone: the data directory is shared by channels, and the
  * desktop trusts a record only when its `startupId` matches the spawn it just made. Without a
  * startup id (CLI, dev) the failure is logged and rethrown, which keeps the exit behaviour those
@@ -78,6 +78,9 @@ export async function runStartupOrExit<T>(work: () => Promise<T>, options: Start
   } catch (error) {
     recordStartupFailure(error, options);
     if (!options.startupId) throw error;
-    return (options.exit ?? process.exit)(STARTUP_FAILURE_EXIT_CODE);
+    const exitCode = findRefusal(error)?.refusal.kind === "disk-full"
+      ? STARTUP_DISK_FULL_EXIT_CODE
+      : STARTUP_FAILURE_EXIT_CODE;
+    return (options.exit ?? process.exit)(exitCode);
   }
 }

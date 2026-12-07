@@ -1,4 +1,4 @@
-import { buildPullRequestFileTree, flattenPullRequestFileTree } from "@/features/pull-requests";
+import { buildPullRequestFileTree, flattenPullRequestFileTree } from "@/features/pull-requests/lib/pull-request-file-tree";
 
 /**
  * Orders changed files the way the Files tree lists them: folders before files,

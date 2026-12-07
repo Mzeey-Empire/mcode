@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import type { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
 import { logger } from "@mcode/shared";
 import { diag, type EventPayload } from "@mcode/shared/diagnostics";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -24,6 +25,7 @@ export interface CoordinatorWakeClock {
 /** Task state and delivery ports required by Coordinator wakes. */
 export interface CoordinatorWakeDeps {
   tasks: DelegatedTaskService;
+  pullRequests?: PullRequestWakeService;
   threads: Pick<ThreadRepo, "findById">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
   messages: Pick<MessageRepo, "findById">;
@@ -95,8 +97,12 @@ export class CoordinatorWakeService {
     const tasks = this.deps.tasks.noticeTasks();
     const claims = new Map(tasks.flatMap((task) => task.noticeClaim
       ? [[task.noticeClaim.wakeId, task.coordinatorThreadId] as const] : []));
+    for (const receipt of this.deps.pullRequests?.receipts() ?? []) {
+      if (receipt.wakeId) claims.set(receipt.wakeId, receipt.threadId);
+    }
     for (const [wakeId, coordinatorId] of claims) await this.finishFromEvidence(coordinatorId, wakeId);
     for (const coordinatorId of this.deps.tasks.coordinatorsWithUncoveredNotices()) this.nudge(coordinatorId);
+    for (const receipt of this.deps.pullRequests?.receipts() ?? []) this.nudge(receipt.threadId);
   }
 
   /** Stop timers and drain outstanding ledger writes before the database closes. */
@@ -138,15 +144,30 @@ export class CoordinatorWakeService {
     const ending = this.deps.canonical.loadLatestTurn(coordinatorId)?.ending;
     if (ending?.outcome === "cancelled" && ending.stop.by === "user") return this.hold(coordinatorId, "user-stopped");
     this.noSteer.delete(coordinatorId);
-    const batch = await this.deps.tasks.claimNotices(coordinatorId, NodeCrypto.randomUUID());
+    const batch = await this.claimIdle(coordinatorId);
     if (!batch) return;
-    if (this.disposed) return this.deps.tasks.returnNotices(batch.wakeId);
+    const { wakeId } = batch;
+    if (this.disposed) { await this.finishFromEvidence(coordinatorId, wakeId); return; }
     const delivered = await this.send({ ...threadContinuationSettings(thread),
-      content: batch.content, messageId: batch.wakeId, systemNotice: batch.systemNotice,
+      ...batch.command, messageId: wakeId,
       permissionMode: thread.permission_mode === "full" ? "full" : "supervised", delegationWake: true });
-    diag.emit("delegate.wake", { th: coordinatorId }, () => ({ outcome: "sent", wake: batch.wakeId, reached: delivered }));
+    diag.emit("delegate.wake", { th: coordinatorId }, () => ({ outcome: "sent", wake: wakeId, reached: delivered }));
     this.recordDelivery(coordinatorId, delivered);
-    if (batch.hasMore) this.nudge(coordinatorId);
+    if (batch.hasMore || !delivered) this.nudge(coordinatorId);
+  }
+
+  private async claimIdle(coordinatorId: string) {
+    const wakeId = NodeCrypto.randomUUID();
+    const batch = await this.deps.tasks.claimNotices(coordinatorId, wakeId);
+    const prs = this.deps.pullRequests ? await this.deps.pullRequests.claim(coordinatorId, wakeId) : { entries: [], content: "", hasMore: false };
+    if (!batch && !prs.entries.length) return null;
+    const tasks = batch ?? { content: "", systemNotice: { kind: "delegated-task", presentation: "timeline" } as const, hasMore: false };
+    const command: Pick<SendMessageCommand, "content" | "systemNotice" | "pullRequestWake"> = {
+      content: [tasks.content, prs.content].filter(Boolean).join("\n\n"),
+      systemNotice: tasks.systemNotice,
+      pullRequestWake: prs.entries.length ? prs.entries : undefined,
+    };
+    return { wakeId, command, hasMore: tasks.hasMore || prs.hasMore };
   }
 
   private async deliverSteer(coordinatorId: string, turnExecutionId: string): Promise<void> {
@@ -180,7 +201,10 @@ export class CoordinatorWakeService {
         if (finished) return;
         finished = true;
         try {
-          if (admitted) await this.deps.tasks.settleNotices(wakeId);
+          if (admitted) {
+            await this.deps.tasks.settleNotices(wakeId);
+            await this.deps.pullRequests?.finish(wakeId, true);
+          }
           resolve(admitted || await this.finishFromEvidence(command.threadId, wakeId));
         } catch (error) { reject(error); }
       };
@@ -200,6 +224,7 @@ export class CoordinatorWakeService {
     const reached = message?.thread_id === coordinatorId || (steer?.threadId === coordinatorId && steer.state !== "rejected");
     if (reached) await this.deps.tasks.settleNotices(wakeId);
     else await this.deps.tasks.returnNotices(wakeId);
+    await this.deps.pullRequests?.finish(wakeId, reached);
     return reached;
   }
 }

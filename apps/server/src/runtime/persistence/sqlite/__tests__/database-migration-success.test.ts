@@ -4,10 +4,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { migrate } from "../testing/migrate-test-database.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { openDatabase, type DatabaseLaunchObservations } from "../database.js";
+import type { StartupWork } from "@mcode/contracts/launch";
 
 const MIGRATIONS_THROUGH_0041 = "0041_index_completed_thread_cleanup";
 const SUBAGENT_IDENTITY_MIGRATION = "0042_supreme_terrax";
@@ -100,10 +101,150 @@ describe("successful database migration recovery", () => {
   let databasePath: string;
   const originalMigrationsDirectory = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR;
 
+  function previousLinkDatabase(): void {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    const previous = NodePath.join(directory, "before-conversion");
+    copyMigrationsThrough(current, previous, "0121_overconfident_pixie");
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    const db = openDatabase({ dbPath: databasePath });
+    db.query("INSERT INTO workspaces (id, name, path) VALUES ('ws', 'Fixture', '/fixture')").run();
+    db.query("INSERT INTO threads (id, workspace_id, title, branch) VALUES ('thread', 'ws', 'Fixture', 'main')").run();
+    db.query("INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at) VALUES ('thread', 1, 'unresolved', 'manual', 'now')").run();
+    db.query("INSERT INTO thread_pull_requests (thread_id, number, state, source, url, observed_at) VALUES ('thread', 2, 'open', 'manual', 'https://github.com/Owner/Repo/pull/2', 'now')").run();
+    db.query("UPDATE thread_pull_requests SET source = NULL").run();
+    db.query("UPDATE pull_request_link_generation SET generation = 100 WHERE id = 1").run();
+    db.close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+  }
+
+  it("converts legacy sources, URL identities and generations and ignores new unresolved inserts", () => {
+    previousLinkDatabase();
+    const db = openDatabase({ dbPath: databasePath });
+    try {
+      expect(db.query("SELECT number, repository, source, link_generation FROM thread_pull_requests ORDER BY number").all()).toEqual([
+        { number: 1, repository: null, source: "imported", link_generation: 101 },
+        { number: 2, repository: "owner/repo", source: "imported", link_generation: 102 },
+      ]);
+      expect(db.query("SELECT generation FROM pull_request_link_generation WHERE id = 1").get()).toEqual({ generation: 102 });
+      db.exec("INSERT INTO thread_pull_requests (thread_id, number, state, source, observed_at) VALUES ('thread', 3, 'unresolved', 'manual', 'now')");
+      expect(db.query("SELECT number FROM thread_pull_requests ORDER BY number").all()).toEqual([{ number: 1 }, { number: 2 }]);
+    } finally { db.close(true); }
+  });
+
+  it("reports repair between applying and checking, with counts only after commit, and skips current opens", () => {
+    previousLinkDatabase();
+    const work: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, repairPullRequestLinks: (db, progress) => {
+      expect(db.inTransaction).toBe(true);
+      progress(0, 1);
+      db.exec("UPDATE thread_pull_requests SET repository = 'owner/repo' WHERE number = 1");
+      progress(1, 1);
+      return { repaired: 1, removed: 0 };
+    }, onWork: (event) => {
+      if (event.kind === "done") {
+        const reader = new Database(databasePath, { readonly: true });
+        try { expect(reader.query("SELECT repository FROM thread_pull_requests WHERE number = 1").get()).toEqual({ repository: "owner/repo" }); }
+        finally { reader.close(); }
+      }
+      work.push(event);
+    } }).close(true);
+    expect(work).toEqual([
+      { kind: "working", stage: "saving", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 1, total: 1 },
+      { kind: "working", stage: "repairing", done: 0, total: 1 },
+      { kind: "working", stage: "repairing", done: 1, total: 1 },
+      { kind: "working", stage: "checking", done: 1, total: 1 },
+      { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } },
+    ]);
+    openDatabase({ dbPath: databasePath, repairPullRequestLinks: () => { throw new Error("must not repair current database"); } }).close(true);
+  });
+
+  it("rolls back the migration ledger and link changes when repair throws", () => {
+    previousLinkDatabase();
+    const before = new Database(databasePath, { readonly: true });
+    const ledger = before.query("SELECT * FROM __drizzle_migrations").all();
+    before.close();
+    expect(() => openDatabase({ dbPath: databasePath, repairPullRequestLinks: (db) => {
+      db.exec("UPDATE thread_pull_requests SET repository = 'owner/repo' WHERE number = 1");
+      throw new Error("repair failed");
+    } })).toThrow(expect.objectContaining({ refusal: expect.objectContaining({ kind: "migration-failed" }) }));
+    const after = new Database(databasePath, { readonly: true });
+    try {
+      expect(after.query("SELECT * FROM __drizzle_migrations").all()).toEqual(ledger);
+      expect(after.query("SELECT repository, source, link_generation FROM thread_pull_requests ORDER BY number").all()).toEqual([
+        { repository: null, source: null, link_generation: null }, { repository: null, source: null, link_generation: null },
+      ]);
+    } finally { after.close(); }
+  });
+
   beforeEach(() => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-migration-success-"));
     databasePath = NodePath.join(directory, "mcode.db");
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = NodePath.join(process.cwd(), "drizzle");
+  });
+
+  it("reports each pending migration, saving only an existing database, and no work on reopening", () => {
+    const current = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR ?? "";
+    const journal = readJournal(current);
+    const previous = NodePath.join(directory, "previous");
+    const previousEntry = journal.entries.at(-2);
+    if (!previousEntry) throw new Error("Expected at least two migration entries");
+    copyMigrationsThrough(current, previous, previousEntry.tag);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    const fresh: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => fresh.push(work) }).close(true);
+    const total = journal.entries.length - 1;
+    expect(fresh).toEqual([
+      { kind: "working", stage: "applying", done: 0, total },
+      ...Array.from({ length: total }, (_, index) => ({ kind: "working", stage: "applying", done: index + 1, total })),
+      { kind: "working", stage: "checking", done: total, total }, { kind: "done" },
+    ]);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const upgrade: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => upgrade.push(work) }).close(true);
+    expect(upgrade).toEqual([
+      { kind: "working", stage: "saving", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 0, total: 1 },
+      { kind: "working", stage: "applying", done: 1, total: 1 },
+      { kind: "working", stage: "checking", done: 1, total: 1 }, { kind: "done" },
+    ]);
+    const unchanged: StartupWork[] = [];
+    openDatabase({ dbPath: databasePath, onWork: (work) => unchanged.push(work) }).close(true);
+    expect(unchanged).toEqual([{ kind: "no-work" }]);
+  });
+
+  it("reports a backup that cannot fit as itself and leaves the ledger as it was", () => {
+    const current = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR ?? "";
+    const previousEntry = readJournal(current).entries.at(-2);
+    if (!previousEntry) throw new Error("Expected at least two migration entries");
+    const previous = NodePath.join(directory, "previous");
+    copyMigrationsThrough(current, previous, previousEntry.tag);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    openDatabase({ dbPath: databasePath }).close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const before = NodeFS.readFileSync(databasePath);
+
+    expect(() => openDatabase({ dbPath: databasePath, migrationBackupSpace: { availableBytes: 0n, retainedGenerations: 5 } }))
+      .toThrow(expect.objectContaining({ refusal: expect.objectContaining({ kind: "disk-full", databasePath }) }));
+    expect(NodeFS.readFileSync(databasePath).equals(before)).toBe(true);
+  });
+
+  it("records the expand marker when upgrading the link-storage release", () => {
+    const current = NodePath.join(process.cwd(), "drizzle");
+    const previous = NodePath.join(directory, "through-link-storage");
+    copyMigrationsThrough(current, previous, "0118_unknown_green_goblin");
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;
+    openDatabase({ dbPath: databasePath }).close(true);
+    process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = current;
+    const upgraded = openDatabase({ dbPath: databasePath });
+    try {
+      expect(upgraded.query("SELECT hash FROM __drizzle_migrations WHERE hash = ?")
+        .get(migrationHash(current, "0119_pr_links_expand_settled")))
+        .toEqual({ hash: migrationHash(current, "0119_pr_links_expand_settled") });
+    } finally {
+      upgraded.close(true);
+    }
   });
 
   it("keeps old startup failures seen when upgrading through 0110", () => {
@@ -172,6 +313,31 @@ describe("successful database migration recovery", () => {
     expect(current.marks.map((mark) => mark.name)).toEqual([
       "migration plan read", "schema patches applied",
     ]);
+  });
+
+  it("expands link identity while preserving older builds' delete-and-insert writes", () => {
+    const current = NodePath.join(directory, "drizzle-expand-release");
+    copyMigrationsThrough(NodePath.join(process.cwd(), "drizzle"), current, "0119_pr_links_expand_settled");
+    const previous = NodePath.join(directory, "drizzle-through-0112");
+    copyMigrationsThrough(current, previous, "0112_eminent_millenium_guard");
+    const db = new Database(databasePath, { strict: true });
+    try {
+      migrate(drizzle(db), { migrationsFolder: migrationsFolderForDrizzle(previous) });
+      db.query("INSERT INTO workspaces (id, name, path) VALUES ('ws', 'Workspace', '/fixture')").run();
+      db.query("INSERT INTO threads (id, workspace_id, title, branch) VALUES ('thread', 'ws', 'Thread', 'main')").run();
+      db.query("INSERT INTO thread_pull_requests (thread_id, number, state, url, observed_at) VALUES ('thread', 42, 'open', 'https://github.com/Owner/Repo/pull/42', 'now')").run();
+      migrate(drizzle(db), { migrationsFolder: migrationsFolderForDrizzle(current) });
+      expect(db.query("SELECT repository, link_generation, source FROM thread_pull_requests").all())
+        .toEqual([{ repository: "owner/repo", link_generation: 1, source: null }]);
+      expect(db.query("SELECT * FROM pull_request_link_cutover").all()).toEqual([]);
+      expect(db.query("SELECT * FROM pull_request_watches").all()).toEqual([]);
+      db.query("DELETE FROM thread_pull_requests WHERE thread_id = 'thread'").run();
+      db.query("INSERT INTO thread_pull_requests (thread_id, number, state, observed_at) VALUES ('thread', 43, 'unresolved', 'later')").run();
+      expect(db.query("SELECT number, repository, link_generation FROM thread_pull_requests").all())
+        .toEqual([{ number: 43, repository: null, link_generation: null }]);
+    } finally {
+      db.close(true);
+    }
   });
 
   it("adds nullable thread activity without a backfill", () => {

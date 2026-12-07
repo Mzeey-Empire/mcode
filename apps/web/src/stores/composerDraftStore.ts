@@ -180,6 +180,12 @@ interface ComposerDraftState {
   /** Prefill text set by the empty-state prompt chips, consumed once by the Composer. */
   pendingPrefill: string | null;
 
+  /**
+   * Text to add after what a thread's Composer already holds, consumed once by that thread's Composer.
+   * Unlike `pendingPrefill` it never replaces the draft, so a half-written message survives.
+   */
+  pendingAppend: PendingComposerAppend | null;
+
   /** Model chosen from a new-model announcement, consumed once by the next new-thread Composer. */
   pendingModel: PendingComposerModel | null;
 
@@ -210,6 +216,12 @@ interface ComposerDraftState {
   /** Clear the pending prefill after the Composer has consumed it. */
   clearPendingPrefill: () => void;
 
+  /** Ask the thread's Composer to add text after its current draft without sending it. */
+  appendToComposer: (threadId: string, text: string) => void;
+
+  /** Clear the pending append after the Composer has consumed it. */
+  clearPendingAppend: () => void;
+
   /** Set the model the next new-thread Composer starts on. */
   setPendingModel: (model: PendingComposerModel) => void;
 
@@ -218,6 +230,11 @@ interface ComposerDraftState {
 }
 
 /** A provider model handed to the next new-thread Composer. */
+export interface PendingComposerAppend {
+  threadId: string;
+  text: string;
+}
+
 export interface PendingComposerModel {
   provider: ProviderId;
   modelId: string;
@@ -294,6 +311,7 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
     (set, get) => ({
       drafts: {},
       pendingPrefill: null,
+      pendingAppend: null,
       pendingModel: null,
 
       saveDraft: (threadId, composerDraft) => {
@@ -353,6 +371,16 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
       setPendingPrefill: (text) => set({ pendingPrefill: text }),
 
       clearPendingPrefill: () => set({ pendingPrefill: null }),
+
+      // A second request before the Composer consumes the first joins it, so two quick sends lose nothing.
+      appendToComposer: (threadId, text) =>
+        set((state) => ({
+          pendingAppend: state.pendingAppend?.threadId === threadId
+            ? { threadId, text: `${state.pendingAppend.text}\n\n${text}` }
+            : { threadId, text },
+        })),
+
+      clearPendingAppend: () => set({ pendingAppend: null }),
 
       setPendingModel: (model) => set({ pendingModel: model }),
 

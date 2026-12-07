@@ -1,18 +1,39 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 import { z } from "zod";
+import { GithubDirectRunner } from "./github-direct-runner.js";
+import { mergeAsyncBody, mergeAsyncPath, parseMergeAsyncResponse, parseStacksData, stacksQuery, stacksVariables, type GithubRepositoryStack, type GithubStackRef, type StackMergeStatus } from "./github-pull-request-stack.js";
+import { readGithubWatchObservation } from "./github-watch-observation.js";
+import type { RemarkMarks } from "../status/pull-request-watch-state.js";
+import {
+  ADD_LABELS_MUTATION,
+  LABEL_CANDIDATES_QUERY,
+  REMOVE_LABELS_MUTATION,
+  REQUEST_REVIEWS_MUTATION,
+  REVIEWER_CANDIDATES_QUERY,
+  labelWriteReceiptSchema,
+  parseLabelCandidates,
+  parseReviewerCandidates,
+  removeReviewRequestBody,
+  removeReviewRequestReceiptSchema,
+  requestReviewsReceiptSchema,
+} from "./github-pull-request-candidates.js";
+import { parseResolvedPullRequest, resolvePullRequestQuery, ResolvePullRequestNotFoundError } from "./github-pull-request-resolve.js";
 import {
   repositoryPullRequestTargetsQuery, searchPullRequestTargetsQuery, parsePullRequestTargetPage,
   exactPullRequestTargetQuery, parseExactPullRequestTarget,
   type RepositoryPullRequestTargetsRequest,
 } from "./github-pull-request-targets.js";
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState, PULL_REQUEST_COMPARISON_FILE_LIMIT } from "@mcode/contracts/pull-requests";
 import {
   conversationBoundedData,
   normalizeGithubCheck,
   normalizeGithubIssueComment,
   normalizeGithubPullRequestDetail,
   normalizeGithubReviewThread,
-  normalizeGithubSyntheticChecks,
+  githubCommitChecksRollupSchema,
+  normalizeGithubCommitChecks,
+  normalizeGithubTimelineCommitChecks,
   normalizeGithubTimelineNode,
   normalizeGithubActor,
   normalizeGithubHttpUrl,
@@ -20,6 +41,18 @@ import {
   sortGithubTimelineItems,
   timelineBoundedData,
 } from "./github-pull-request-detail-normalizers.js";
+import {
+  GITHUB_COMMITS_QUERY,
+  GITHUB_MARK_FILE_VIEWED_MUTATION,
+  GITHUB_SINCE_REVIEW_QUERY,
+  GITHUB_UNMARK_FILE_VIEWED_MUTATION,
+  GITHUB_VIEWED_FILES_QUERY,
+  githubFileViewedMutationSchema,
+  parseGithubCommitsPage,
+  parseGithubComparisonSummary,
+  parseGithubSinceReview,
+  parseGithubViewedFilesPage,
+} from "./github-pull-request-commits.js";
 import {
   normalizeGithubPullRequest,
   normalizeGithubPullRequestState,
@@ -34,23 +67,35 @@ import type {
   PullRequestRemoteChecksRequest,
   PullRequestRemoteCommentsPage,
   PullRequestRemoteCommentsRequest,
+  PullRequestRemoteCommitsPage,
+  PullRequestRemoteCommitsRequest,
+  PullRequestRemoteSinceReview,
+  PullRequestRemoteSinceReviewRequest,
+  PullRequestRemoteViewedFilesPage,
+  PullRequestRemoteViewedFilesRequest,
   PullRequestRemoteDetailRequest,
   PullRequestRemoteDetailResult,
   PullRequestRemoteFilesPage,
   PullRequestRemoteFilesRequest,
   PullRequestRemoteListRequest,
   PullRequestRemotePage,
+  PullRequestRemoteResolveRequest,
+  PullRequestRemoteResolveResult,
   PullRequestRemotePatchRequest,
   PullRequestRemotePatchResult,
   PullRequestRemoteTimelinePage,
   PullRequestRemoteTimelineRequest,
   PullRequestViewerContext,
   PullRequestRemoteMutationClient,
+  PullRequestRemoteCandidateClient,
   PullRequestRemoteMutationPreflight,
   PullRequestRemoteMutationPreflightRequest,
   PullRequestRemoteCommentReceipt,
   PullRequestRemoteReviewReceipt,
   PullRequestRemoteMergeReceipt,
+  PullRequestRemoteThreadResolution,
+  PullRequestRemoteStackMergeRequest,
+  PullRequestRemoteStacksRequest,
 } from "./pull-request-remote.js";
 import {
   isGithubGeneratedPath,
@@ -62,6 +107,10 @@ import {
 
 const MAX_GITHUB_RESPONSE_BYTES = 8 * 1024 * 1024;
 const GITHUB_REQUEST_TIMEOUT_MS = 20_000;
+/** A 100 MB video upload through `gh pr comment --attach` outlasts an ordinary API request. */
+const GITHUB_ATTACHMENT_TIMEOUT_MS = 5 * 60_000;
+/** `gh pr comment --attach` first shipped in this GitHub CLI release. */
+const GH_ATTACH_MIN_VERSION: readonly [number, number, number] = [2, 99, 0];
 const MAX_VIEWER_ORGANIZATIONS = 50;
 const MAX_VIEWER_TEAMS_PER_ORGANIZATION = 50;
 const GITHUB_FILES_PER_PAGE = 100;
@@ -70,28 +119,52 @@ const MAX_GIT_ATTRIBUTE_FILES = 32;
 const MAX_GIT_ATTRIBUTE_BYTES = 64 * 1_024;
 const MAX_GITHUB_MUTATION_INPUT_BYTES = 2 * 1_024 * 1_024;
 
-const GITHUB_FILE_METADATA_PROJECTION = `map({
-  sha: .sha,
-  filename: .filename,
-  status: .status,
-  additions: .additions,
-  deletions: .deletions,
-  changes: .changes,
-  previous_filename: (.previous_filename // null),
-  has_patch: (.patch != null)
-})`;
+// The jq projection used to trim these replies inside gh, under the 8 MiB JSON limit; Mcode now trims them after
+// reading the whole reply, and a raw range comparison carries up to 300 files' patches rather than one page's.
+// Four times the old limit keeps real pull requests readable while eight requests in flight stay bounded in memory;
+// a larger reply still takes the existing oversized-response error.
+const MAX_GITHUB_FILES_RESPONSE_BYTES = 32 * 1024 * 1024;
+const githubRawFilesSchema = z.array(z.record(z.string(), z.unknown()));
+const githubRawComparisonSchema = z.object({ files: githubRawFilesSchema.nullish() });
+const githubRawComparisonSummarySchema = z.object({
+  status: z.unknown(),
+  total_commits: z.unknown(),
+  files: z.array(z.unknown()).nullish(),
+});
 
-const GITHUB_FILE_PATCH_PROJECTION = `map({
-  sha: .sha,
-  filename: .filename,
-  status: .status,
-  additions: .additions,
-  deletions: .deletions,
-  changes: .changes,
-  previous_filename: (.previous_filename // null),
-  has_patch: (.patch != null),
-  patch: (.patch // null)
-})`;
+function projectGithubFiles(
+  input: unknown,
+  page: number,
+  perPage: number,
+  includePatch: boolean,
+  comparison?: GithubFixedComparison,
+): unknown {
+  let files = input;
+  if (comparison) {
+    const parsed = githubRawComparisonSchema.safeParse(input);
+    if (!parsed.success) {
+      return null;
+    }
+    files = parsed.data.files ?? [];
+  }
+  const parsed = githubRawFilesSchema.safeParse(files);
+  if (!parsed.success) {
+    return null;
+  }
+  const start = (page - 1) * perPage;
+  const selected = comparison?.kind === "range" ? parsed.data.slice(start, start + perPage) : parsed.data;
+  return selected.map((file) => ({
+    sha: file.sha ?? null,
+    filename: file.filename ?? null,
+    status: file.status ?? null,
+    additions: file.additions ?? null,
+    deletions: file.deletions ?? null,
+    changes: file.changes ?? null,
+    previous_filename: file.previous_filename ?? null,
+    has_patch: file.patch != null,
+    ...(includePatch ? { patch: file.patch ?? null } : {}),
+  }));
+}
 
 const githubViewerSchema = z.object({
   node_id: z.string().min(1).max(256),
@@ -99,6 +172,79 @@ const githubViewerSchema = z.object({
   avatar_url: z.string().url().max(2_048).nullable(),
   html_url: z.string().url().max(2_048).nullable(),
 });
+
+const githubPlanSchema = z.object({
+  login: z.string().default(""),
+  plan: z.object({ name: z.string().optional() }).optional(),
+});
+
+const githubIssueCommentSchema = z.object({
+  node_id: z.string().min(1).max(256),
+  html_url: z.string().url().max(2_048),
+  created_at: z.string().datetime({ offset: true }),
+});
+
+function unknownCommentOutcome(): GithubPullRequestMutationClientError {
+  return new GithubPullRequestMutationClientError(
+    "remote_unavailable",
+    "The outcome of the GitHub pull request action is unknown.",
+    "unknown",
+    "other",
+  );
+}
+
+/**
+ * A failed `gh pr comment` may have uploaded files or even posted before it failed, so only GitHub's own
+ * refusals count as a definite failure; anything else leaves the outcome unknown.
+ */
+function attachCommandError(error: unknown, signal: AbortSignal): GithubPullRequestMutationClientError {
+  const normalized = normalizeCommandError(error, signal);
+  const refusal: Partial<Record<PullRequestErrorCode, GithubPullRequestMutationFailureKind>> = {
+    unauthenticated: "other",
+    forbidden: "permission",
+    not_found: "other",
+    rate_limited: "rate_limited",
+  };
+  const kind = refusal[normalized.code];
+  if (!kind) return unknownCommentOutcome();
+  return new GithubPullRequestMutationClientError(
+    normalized.code,
+    safeMutationErrorMessage(normalized.code, kind),
+    "definite",
+    kind,
+    normalized.retryAfterSeconds,
+    normalized.resetAt,
+  );
+}
+
+/**
+ * The GitHub host a profile URL belongs to. `gh api user` runs against whichever host the CLI is signed in to, and
+ * the profile URL is the one place that response names it.
+ */
+function hostOfProfileUrl(profileUrl: string | null): { host?: string } {
+  if (!profileUrl) return {};
+  const host = new URL(profileUrl).hostname.toLowerCase();
+  return host ? { host } : {};
+}
+
+function planTier(name: string | undefined): "free" | "paid" {
+  return name && name.toLowerCase() !== "free" ? "paid" : "free";
+}
+
+/** GitHub Enterprise Server stamps every API response with its version; github.com never does. */
+function isEnterpriseResponse(headers: string): boolean {
+  return /^x-github-enterprise-version:/im.test(headers);
+}
+
+function ghVersionAtLeast(output: string, minimum: readonly [number, number, number]): boolean {
+  const match = /gh version (\d+)\.(\d+)\.(\d+)/.exec(output);
+  if (!match) return false;
+  const found = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let index = 0; index < 3; index += 1) {
+    if (found[index]! !== minimum[index]!) return found[index]! > minimum[index]!;
+  }
+  return true;
+}
 
 const githubGraphqlEnvelopeSchema = z.object({
   data: z.record(z.unknown()).optional(),
@@ -253,19 +399,16 @@ const githubTimelinePageSchema = z.object({
         z.object({
           commit: z.object({
             oid: z.string().regex(/^[0-9a-f]{40,64}$/i),
-            committedDate: z.string().datetime({ offset: true }),
-            statusCheckRollup: z
-              .object({
-                state: z.string().max(64),
-                contexts: z.object({ totalCount: z.number().int().nonnegative() }),
-              })
-              .nullable(),
+            statusCheckRollup: githubCommitChecksRollupSchema.nullable(),
           }),
         }),
       )
       .max(1),
   }),
 });
+
+/** The per-state counts of a rollup's contexts, read without loading any context. */
+const GITHUB_CHECK_COUNTS_SELECTION = "checkRunCountsByState { state count } statusContextCountsByState { state count }";
 
 const GITHUB_ACTOR_FIELDS = `fragment PullRequestActorFields on Actor {
   login
@@ -284,6 +427,9 @@ const GITHUB_COMMENT_FIELDS = `fragment PullRequestCommentFields on PullRequestR
   id
   author { ...PullRequestActorFields }
   body
+  bodyHTML
+  isMinimized
+  minimizedReason
   createdAt
   updatedAt
   url
@@ -302,6 +448,10 @@ const GITHUB_REVIEW_THREAD_FIELDS = `fragment PullRequestReviewThreadFields on P
   originalStartLine
   subjectType
   isResolved
+  resolvedBy { ...PullRequestActorFields }
+  viewerCanResolve
+  viewerCanUnresolve
+  viewerCanReply
   isOutdated
   comments(first: 20) {
     totalCount
@@ -339,6 +489,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         url
         title
         body
+        bodyHTML
         state
         isDraft
         additions
@@ -346,14 +497,24 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         changedFiles
         createdAt
         updatedAt
+        closedAt
+        mergedAt
+        mergeCommit { oid url }
         mergeable
+        mergeStateStatus
         viewerCanMergeAsAdmin
+        viewerCanEnableAutoMerge
+        viewerCanDisableAutoMerge
+        isMergeQueueEnabled
+        autoMergeRequest { mergeMethod }
         reviewDecision
         repository {
           mergeCommitAllowed
           squashMergeAllowed
           rebaseMergeAllowed
           viewerDefaultMergeMethod
+          viewerPermission
+          autoMergeAllowed
         }
         author { ...PullRequestActorFields }
         headRefName
@@ -366,6 +527,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
         reviewRequests(first: 50) {
           nodes { requestedReviewer { ...PullRequestReviewerFields } }
         }
+        labels(first: 100) { nodes { id name } }
         latestReviews(first: 50) {
           nodes {
             state
@@ -379,7 +541,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
               oid
               statusCheckRollup {
                 state
-                contexts(first: 1) { totalCount }
+                contexts(first: 1) { totalCount ${GITHUB_CHECK_COUNTS_SELECTION} }
               }
             }
           }
@@ -470,6 +632,9 @@ const GITHUB_COMMENTS_QUERY = `query PullRequestComments(
             id
             author { ...PullRequestActorFields }
             body
+            bodyHTML
+            isMinimized
+            minimizedReason
             createdAt
             updatedAt
             url
@@ -500,10 +665,30 @@ const GITHUB_TIMELINE_ITEM_TYPES = `[
   READY_FOR_REVIEW_EVENT
   REVIEW_REQUESTED_EVENT
   REVIEW_REQUEST_REMOVED_EVENT
+  HEAD_REF_FORCE_PUSHED_EVENT
+  LABELED_EVENT
+  UNLABELED_EVENT
+  RENAMED_TITLE_EVENT
   MERGED_EVENT
   CLOSED_EVENT
   REOPENED_EVENT
 ]`;
+
+/**
+ * The checks of one commit, read with the commit so its Timeline row carries that commit's own failure and
+ * start times. At most 100 checks are read: more are reported as a record limit rather than guessed at.
+ */
+const GITHUB_COMMIT_CHECKS_SELECTION = `statusCheckRollup {
+  state
+  contexts(first: 100) {
+    totalCount
+    nodes {
+      __typename
+      ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt }
+      ... on StatusContext { id context state targetUrl createdAt }
+    }
+  }
+}`;
 
 const GITHUB_TIMELINE_SELECTION = `
   nodes {
@@ -516,6 +701,7 @@ const GITHUB_TIMELINE_SELECTION = `
         committedDate
         url
         author { user { id login avatarUrl url } }
+        ${GITHUB_COMMIT_CHECKS_SELECTION}
       }
     }
     ... on PullRequestReview {
@@ -532,6 +718,9 @@ const GITHUB_TIMELINE_SELECTION = `
       id
       author { ...PullRequestActorFields }
       body
+      bodyHTML
+      isMinimized
+      minimizedReason
       createdAt
       updatedAt
       url
@@ -550,6 +739,22 @@ const GITHUB_TIMELINE_SELECTION = `
       createdAt
       actor { ...PullRequestActorFields }
       requestedReviewer { ...PullRequestReviewerFields }
+    }
+    ... on HeadRefForcePushedEvent {
+      id
+      createdAt
+      actor { ...PullRequestActorFields }
+      beforeCommit { oid }
+      afterCommit { oid }
+    }
+    ... on LabeledEvent { id createdAt actor { ...PullRequestActorFields } label { name } }
+    ... on UnlabeledEvent { id createdAt actor { ...PullRequestActorFields } label { name } }
+    ... on RenamedTitleEvent {
+      id
+      createdAt
+      actor { ...PullRequestActorFields }
+      previousTitle
+      currentTitle
     }
     ... on MergedEvent {
       id
@@ -592,16 +797,7 @@ function timelineQuery(direction: "backward" | "forward"): string {
             itemTypes: ${GITHUB_TIMELINE_ITEM_TYPES}
           ) { ${GITHUB_TIMELINE_SELECTION} }
           commits(last: 1) {
-            nodes {
-              commit {
-                oid
-                committedDate
-                statusCheckRollup {
-                  state
-                  contexts(first: 1) { totalCount }
-                }
-              }
-            }
+            nodes { commit { oid ${GITHUB_COMMIT_CHECKS_SELECTION} } }
           }
         }
       }
@@ -627,6 +823,7 @@ const githubMutationPreflightSchema = z.object({
       mergeCommitAllowed: z.boolean(),
       squashMergeAllowed: z.boolean(),
       rebaseMergeAllowed: z.boolean(),
+      autoMergeAllowed: z.boolean(),
       pullRequest: z
         .object({
           id: z.string().min(1).max(256),
@@ -640,7 +837,11 @@ const githubMutationPreflightSchema = z.object({
           mergeStateStatus: z.string().min(1).max(64),
           viewerCanUpdate: z.boolean(),
           viewerCanClose: z.boolean(),
+          viewerCanReopen: z.boolean(),
           viewerCanMergeAsAdmin: z.boolean(),
+          viewerCanEnableAutoMerge: z.boolean(),
+          viewerCanDisableAutoMerge: z.boolean(),
+          isMergeQueueEnabled: z.boolean(),
           viewerDidAuthor: z.boolean(),
         })
         .nullable(),
@@ -652,8 +853,27 @@ const githubMutationPreflightSchema = z.object({
 const githubMutationReplyThreadSchema = z.object({
   id: z.string().min(1).max(256),
   isOutdated: z.boolean(),
+  isResolved: z.boolean(),
   viewerCanReply: z.boolean(),
+  viewerCanResolve: z.boolean(),
+  viewerCanUnresolve: z.boolean(),
   pullRequest: z.object({ id: z.string().min(1).max(256) }),
+});
+
+const githubThreadResolutionMutationSchema = z.object({
+  thread: z.object({
+    id: z.string().min(1).max(256),
+    isResolved: z.boolean(),
+    // Parsed by normalizeGithubActor, which treats a malformed actor as absent.
+    resolvedBy: z.unknown(),
+  }),
+});
+const githubThreadReplyMutationSchema = z.object({
+  comment: z.object({
+    id: z.string().min(1).max(256),
+    url: z.string().max(4_096),
+    createdAt: z.string().datetime({ offset: true }),
+  }),
 });
 
 const githubCommentMutationSchema = z.object({
@@ -695,6 +915,12 @@ const githubLifecycleMutationSchema = z.object({
     isDraft: z.boolean(),
   }),
 });
+const githubAutoMergeMutationSchema = z.object({
+  pullRequest: z.object({
+    id: z.string().min(1).max(256),
+    autoMergeRequest: z.object({ mergeMethod: z.enum(["MERGE", "SQUASH", "REBASE"]) }).nullable(),
+  }),
+});
 const githubMergeMutationSchema = z.object({
   pullRequest: z.object({
     id: z.string().min(1).max(256),
@@ -723,6 +949,7 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
       mergeCommitAllowed
       squashMergeAllowed
       rebaseMergeAllowed
+      autoMergeAllowed
       pullRequest(number: $number) {
         id
         number
@@ -735,7 +962,11 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
         mergeStateStatus
         viewerCanUpdate
         viewerCanClose
+        viewerCanReopen
         viewerCanMergeAsAdmin
+        viewerCanEnableAutoMerge
+        viewerCanDisableAutoMerge
+        isMergeQueueEnabled
         viewerDidAuthor
       }
     }
@@ -744,7 +975,10 @@ const GITHUB_MUTATION_PREFLIGHT_QUERY = `query PullRequestMutationPreflight(
     ... on PullRequestReviewThread {
       id
       isOutdated
+      isResolved
       viewerCanReply
+      viewerCanResolve
+      viewerCanUnresolve
       pullRequest { id }
     }
   }
@@ -755,7 +989,23 @@ const GITHUB_POST_COMMENT_MUTATION = `mutation PostPullRequestComment($input: Ad
     commentEdge { node { id url createdAt } }
   }
 }`;
-const GITHUB_BEGIN_REVIEW_MUTATION = `mutation BeginPullRequestReview($input: AddPullRequestReviewInput!) {
+const GITHUB_RESOLVE_THREAD_MUTATION = `mutation ResolveReviewThread($input: ResolveReviewThreadInput!) {
+  resolveReviewThread(input: $input) {
+    thread { id isResolved resolvedBy { ...PullRequestActorFields } }
+  }
+}
+${GITHUB_ACTOR_FIELDS}`;
+const GITHUB_UNRESOLVE_THREAD_MUTATION = `mutation UnresolveReviewThread($input: UnresolveReviewThreadInput!) {
+  unresolveReviewThread(input: $input) {
+    thread { id isResolved resolvedBy { ...PullRequestActorFields } }
+  }
+}
+${GITHUB_ACTOR_FIELDS}`;
+// With no pullRequestReviewId the reply is posted at once instead of joining a pending review.
+const GITHUB_REPLY_TO_THREAD_MUTATION = `mutation ReplyToPullRequestReviewThread($input: AddPullRequestReviewThreadReplyInput!) {
+  addPullRequestReviewThreadReply(input: $input) { comment { id url createdAt } }
+}`;
+const GITHUB_BEGIN_REVIEW_MUTATION =`mutation BeginPullRequestReview($input: AddPullRequestReviewInput!) {
   addPullRequestReview(input: $input) { pullRequestReview { id pullRequest { id } } }
 }`;
 const GITHUB_SUBMIT_REVIEW_MUTATION = `mutation SubmitPullRequestReview($input: SubmitPullRequestReviewInput!) {
@@ -775,6 +1025,19 @@ const GITHUB_DRAFT_MUTATION = `mutation ConvertPullRequestToDraft($input: Conver
 const GITHUB_CLOSE_MUTATION = `mutation ClosePullRequest($input: ClosePullRequestInput!) {
   closePullRequest(input: $input) { pullRequest { id state isDraft } }
 }`;
+const GITHUB_REOPEN_MUTATION = `mutation ReopenPullRequest($input: ReopenPullRequestInput!) {
+  reopenPullRequest(input: $input) { pullRequest { id state isDraft } }
+}`;
+const GITHUB_ENABLE_AUTO_MERGE_MUTATION = `mutation EnablePullRequestAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) {
+    pullRequest { id autoMergeRequest { mergeMethod } }
+  }
+}`;
+const GITHUB_DISABLE_AUTO_MERGE_MUTATION = `mutation DisablePullRequestAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+  disablePullRequestAutoMerge(input: $input) {
+    pullRequest { id autoMergeRequest { mergeMethod } }
+  }
+}`;
 const GITHUB_MERGE_MUTATION = `mutation MergePullRequest($input: MergePullRequestInput!) {
   mergePullRequest(input: $input) {
     pullRequest { id state mergeCommit { oid url } }
@@ -789,6 +1052,8 @@ export interface GithubPullRequestCommandResult {
 
 /** Command runner seam used to test GitHub requests without remote writes. */
 export interface GithubPullRequestCommandRunner {
+  /** Invalidate remote reads for one observed pull request. */
+  invalidatePullRequestCache?: (owner: string, repository: string, number: number) => void;
   run(
     args: readonly string[],
     options: {
@@ -796,6 +1061,7 @@ export interface GithubPullRequestCommandRunner {
       timeoutMs: number;
       maxBuffer: number;
       stdin?: string;
+      cwd?: string;
     },
   ): Promise<GithubPullRequestCommandResult>;
 }
@@ -829,6 +1095,63 @@ export type GithubPullRequestMutationFailureKind =
   | "rate_limited"
   | "other";
 
+/** How a definite HTTP 4xx refusal of a REST write reaches the viewer, by status. */
+function restRefusal(status: number, rateLimited: boolean): {
+  code: PullRequestErrorCode;
+  message: string;
+  kind: GithubPullRequestMutationFailureKind;
+} {
+  if (status === 429 || rateLimited) {
+    return { code: "rate_limited", message: safeMutationErrorMessage("rate_limited", "rate_limited"), kind: "rate_limited" };
+  }
+  switch (status) {
+    case 403:
+      return { code: "forbidden", message: safeMutationErrorMessage("forbidden", "permission"), kind: "permission" };
+    case 401:
+      return { code: "unauthenticated", message: safeErrorMessage("unauthenticated"), kind: "other" };
+    case 404:
+      return { code: "not_found", message: "GitHub could not find the pull request.", kind: "other" };
+    default:
+      return { code: "invalid_input", message: "GitHub refused the review request withdrawal.", kind: "other" };
+  }
+}
+
+/**
+ * A failed `gh api` REST write. Only an HTTP 4xx answer proves GitHub refused it; a timeout, a cancel, a
+ * 5xx, or no status at all may have applied the change, so those stay an unknown outcome.
+ */
+function restMutationError(error: unknown, signal: AbortSignal): GithubPullRequestMutationClientError {
+  const normalized = normalizeCommandError(error, signal);
+  const parsed = commandErrorSchema.safeParse(error);
+  const diagnostic = parsed.success ? commandErrorDiagnostic(parsed.data) : "";
+  const status = Number(/\(HTTP (\d{3})\)/.exec(diagnostic)?.[1] ?? 0);
+  if (status < 400 || status >= 500) {
+    return new GithubPullRequestMutationClientError(
+      normalized.code,
+      "The outcome of the GitHub pull request action is unknown.",
+      "unknown",
+      "other",
+      normalized.retryAfterSeconds,
+      normalized.resetAt,
+    );
+  }
+  const refusal = restRefusal(status, status === 403 && mutationFailureKind(diagnostic) === "rate_limited");
+  return new GithubPullRequestMutationClientError(
+    refusal.code, refusal.message, "definite", refusal.kind,
+    refusal.kind === "rate_limited" ? normalized.retryAfterSeconds : undefined,
+    refusal.kind === "rate_limited" ? normalized.resetAt : undefined,
+  );
+}
+
+function unknownMutationOutcome(): GithubPullRequestMutationClientError {
+  return new GithubPullRequestMutationClientError(
+    "remote_unavailable",
+    "The outcome of the GitHub pull request action is unknown.",
+    "unknown",
+    "other",
+  );
+}
+
 /** Typed mutation failure that distinguishes definite rejection from an unknown outcome. */
 export class GithubPullRequestMutationClientError extends GithubPullRequestClientError {
   constructor(
@@ -852,6 +1175,7 @@ class ExecFileGithubCommandRunner implements GithubPullRequestCommandRunner {
       timeoutMs: number;
       maxBuffer: number;
       stdin?: string;
+      cwd?: string;
     },
   ): Promise<GithubPullRequestCommandResult> {
     return new Promise((resolve, reject) => {
@@ -864,6 +1188,7 @@ class ExecFileGithubCommandRunner implements GithubPullRequestCommandRunner {
           timeout: options.timeoutMs,
           maxBuffer: options.maxBuffer,
           signal: options.signal,
+          cwd: options.cwd,
         },
         (error, stdout, stderr) => {
           if (error) {
@@ -920,6 +1245,24 @@ function stateQualifier(states: readonly PullRequestState[]): string {
   if (!selected.has("open")) return "is:closed";
   if (!selected.has("merged")) return "is:unmerged";
   return "(is:open OR is:merged)";
+}
+
+function targetQueryVariables(request: RepositoryPullRequestTargetsRequest): GithubGraphqlVariables {
+  const query = request.query?.trim();
+  const paging = { first: request.limit ?? 30, after: request.cursor ?? null };
+  const states = request.states ?? ["open"];
+  if (query) {
+    return {
+      ...paging,
+      query: [`repo:${request.owner}/${request.name}`, "is:pr", stateQualifier(states), query].filter(Boolean).join(" "),
+    };
+  }
+  return {
+    ...paging,
+    owner: request.owner,
+    name: request.name,
+    states: states.map((state) => state.toUpperCase()),
+  };
 }
 
 function bucketField(bucket: PullRequestRemoteBucket): string {
@@ -1022,9 +1365,10 @@ export function buildGithubPullRequestQuery(
     headRepository { name owner { login } }
     baseRefName
     baseRefOid
+    baseRepository { defaultBranchRef { name } }
     comments { totalCount }
     commits(last: 1) {
-      nodes { commit { statusCheckRollup { state } } }
+      nodes { commit { statusCheckRollup { state contexts(first: 0) { ${GITHUB_CHECK_COUNTS_SELECTION} } } } }
     }
     reviewRequests(first: 50) {
       nodes {
@@ -1138,6 +1482,16 @@ function normalizeCommandError(error: unknown, signal: AbortSignal): GithubPullR
   );
 }
 
+/**
+ * GitHub answers a comparison of commits that no longer share history, or of an unreachable commit, with 404 or
+ * 422. Both mean the compared commit is gone from the pull request, which is a normal answer rather than a failure.
+ */
+function isMissingComparison(error: unknown): boolean {
+  const parsed = commandErrorSchema.safeParse(error);
+  if (!parsed.success) return false;
+  return /\bhttp (404|422)\b/i.test(commandErrorDiagnostic(parsed.data));
+}
+
 function rateLimitResetAt(headers: string): string | undefined {
   const seconds = /^x-ratelimit-reset:\s*(\d+)\s*$/im.exec(headers)?.[1];
   if (!seconds) return undefined;
@@ -1195,11 +1549,15 @@ function parseViewerTeamNodeIds(
   );
 }
 
-type GithubGraphqlVariables = Readonly<Record<string, string | number | boolean | null>>;
+type GithubGraphqlVariables = Readonly<Record<string, string | number | boolean | null | readonly string[]>>;
 
 function graphqlArgs(query: string, variables: GithubGraphqlVariables): string[] {
   const args = ["api", "graphql", "-i", "-f", `query=${query}`];
   for (const [name, value] of Object.entries(variables)) {
+    if (Array.isArray(value)) {
+      for (const item of value) args.push("-f", `${name}[]=${item}`);
+      continue;
+    }
     args.push(
       typeof value === "string" ? "-f" : "-F",
       `${name}=${value === null ? "null" : String(value)}`,
@@ -1282,36 +1640,86 @@ function detailVariables(request: PullRequestRemoteDetailRequest): GithubGraphql
   };
 }
 
-function githubFilesEndpoint(identity: PullRequestRemoteFilesRequest["identity"]): string {
-  const owner = encodeURIComponent(identity.owner);
-  const repository = encodeURIComponent(identity.repository);
-  return `repos/${owner}/${repository}/pulls/${identity.number}/files`;
+/** A comparison fixed by its oids, read from its own endpoint instead of the pull request's file list. */
+type GithubFixedComparison =
+  | { kind: "commit"; oid: string }
+  | { kind: "range"; baseOid: string; headOid: string };
+
+function githubRepositoryPath(identity: PullRequestRemoteFilesRequest["identity"]): string {
+  return `repos/${encodeURIComponent(identity.owner)}/${encodeURIComponent(identity.repository)}`;
 }
 
+/**
+ * Arguments for one page of changed files. A commit's own endpoint returns an object that holds the page
+ * under `files`, which is selected after parsing the raw response.
+ *
+ * GitHub's comparison endpoint lists all of its files (at most 300) on its first page of commits and pages only
+ * the commits. A range therefore asks for one commit on page 1 and slices the files in TypeScript.
+ */
 function githubFilesArgs(
   identity: PullRequestRemoteFilesRequest["identity"],
   page: number,
   perPage: number,
-  projection: string,
+  comparison?: GithubFixedComparison,
 ): string[] {
+  const repository = githubRepositoryPath(identity);
+  if (comparison?.kind === "range") {
+    return [
+      "api",
+      "--method",
+      "GET",
+      `${repository}/compare/${encodeURIComponent(comparison.baseOid)}...${encodeURIComponent(comparison.headOid)}`,
+      "-F",
+      "per_page=1",
+      "-F",
+      "page=1",
+    ];
+  }
   return [
     "api",
     "--method",
     "GET",
-    githubFilesEndpoint(identity),
+    comparison
+      ? `${repository}/commits/${encodeURIComponent(comparison.oid)}`
+      : `${repository}/pulls/${identity.number}/files`,
     "-F",
     `per_page=${perPage}`,
     "-F",
     `page=${page}`,
-    "--jq",
-    projection,
   ];
+}
+
+/**
+ * The fixed comparison of a single-commit or net range request, or null for a pull request comparison. Commits
+ * never change, so the pull request's own base and head have no bearing on the answer.
+ */
+function commitComparison(
+  request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
+): { baseOid: string; headOid: string } | null {
+  if ("commit" in request && request.commit) return request.commit;
+  if ("range" in request && request.range) return request.range;
+  if (("commitScoped" in request && request.commitScoped) || ("rangeScoped" in request && request.rangeScoped)) {
+    return { baseOid: request.baseOid, headOid: request.headOid };
+  }
+  return null;
+}
+
+/** Which endpoint lists the files of a files or patch request, or undefined for the pull request's own list. */
+function fixedComparisonOf(
+  request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
+): GithubFixedComparison | undefined {
+  if ("commit" in request && request.commit) return { kind: "commit", oid: request.commit.headOid };
+  if ("commitScoped" in request && request.commitScoped) return { kind: "commit", oid: request.headOid };
+  const range = commitComparison(request);
+  return range ? { kind: "range", baseOid: range.baseOid, headOid: range.headOid } : undefined;
 }
 
 function parseCodeSnapshot(
   data: Record<string, unknown>,
   request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
 ): { baseOid: string; headOid: string } {
+  const commit = commitComparison(request);
+  if (commit) return commit;
   const rawPullRequest = pullRequestRepository(data, request);
   const snapshot = githubCodeSnapshotSchema.safeParse(rawPullRequest);
   if (!snapshot.success) {
@@ -1600,66 +2008,75 @@ function githubCommentPageCursors(
   };
 }
 
+type TimelinePageItems = {
+  items: PullRequestRemoteTimelinePage["items"];
+  boundedData: PullRequestRemoteTimelinePage["boundedData"];
+};
+
 function normalizeGithubTimelinePageItems(
   page: z.infer<typeof githubTimelinePageSchema>,
   headOid: string,
-): { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] } {
-  const items = page.timelineItems.nodes.flatMap((node) => {
-    const item = normalizeGithubTimelineNode(node, headOid);
-    if (!item) return [];
-    const validated = PullRequestTimelineItemSchema().safeParse(item);
-    return validated.success ? [validated.data] : [];
-  });
-  let boundedData: PullRequestRemoteTimelinePage["boundedData"] =
-    items.length < page.timelineItems.nodes.length ? { reason: "record_limit" } : null;
+): TimelinePageItems {
+  const items: PullRequestRemoteTimelinePage["items"] = [];
+  let dropped = false;
+  let boundedData: PullRequestRemoteTimelinePage["boundedData"] = null;
   for (const node of page.timelineItems.nodes) {
+    const item = normalizeGithubTimelineNode(node, headOid);
+    const validated = item ? PullRequestTimelineItemSchema().safeParse(item) : null;
+    if (!validated?.success) {
+      dropped = true;
+      continue;
+    }
+    items.push(validated.data);
     boundedData = mergeBoundedData(boundedData, timelineBoundedData(node));
+    if (validated.data.kind === "commit") {
+      const checks = normalizeGithubTimelineCommitChecks(node, { pullRequestUrl: page.url, fallbackAt: page.updatedAt });
+      if (checks.item) items.push(checks.item);
+      if (checks.truncated) boundedData = mergeBoundedData(boundedData, { reason: "record_limit" });
+    }
   }
-  return { items, boundedData };
+  return { items, boundedData: dropped ? mergeBoundedData(boundedData, { reason: "record_limit" }) : boundedData };
 }
 
 function appendGithubTimelineSyntheticItems(
   page: z.infer<typeof githubTimelinePageSchema>,
   request: PullRequestRemoteTimelineRequest,
-  normalized: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] } {
-  const result = { ...normalized, items: [...normalized.items] };
+  normalized: TimelinePageItems,
+): TimelinePageItems {
+  const items = [...normalized.items];
   if (request.lane !== "newer" && !page.timelineItems.pageInfo.hasPreviousPage) {
-    appendGithubOpenedTimelineItem(page, request.limit, result);
+    const opened = githubOpenedTimelineItem(page);
+    if (opened) items.push(opened);
   }
-  if (request.lane !== "older") appendGithubChecksTimelineItem(page, request.limit, result);
-  return result;
+  // A newer page re-reads the head commit's checks, so a check that finishes after the commit was listed
+  // updates its row; the store keeps one row per commit by its stable ID.
+  if (request.lane !== "older") {
+    const headChecks = githubHeadChecksTimelineItem(page);
+    if (headChecks && !items.some((item) => item.providerNodeId === headChecks.providerNodeId)) {
+      items.push(headChecks);
+    }
+  }
+  return { items, boundedData: normalized.boundedData };
 }
 
-function appendGithubOpenedTimelineItem(
+function githubOpenedTimelineItem(
   page: z.infer<typeof githubTimelinePageSchema>,
-  limit: number,
-  result: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): void {
+): PullRequestRemoteTimelinePage["items"][number] | null {
   const opened = PullRequestTimelineItemSchema().safeParse({
     kind: "opened", providerNodeId: page.id, occurredAt: page.createdAt,
     actor: normalizeGithubActor(page.author), url: normalizeGithubHttpUrl(page.url),
   });
-  if (!opened.success) return;
-  if (result.items.length < limit) result.items.push(opened.data);
-  else result.boundedData = { reason: "record_limit" };
+  return opened.success ? opened.data : null;
 }
 
-function appendGithubChecksTimelineItem(
+function githubHeadChecksTimelineItem(
   page: z.infer<typeof githubTimelinePageSchema>,
-  limit: number,
-  result: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): void {
-  const latestCommit = page.commits.nodes.at(0)?.commit;
-  if (!latestCommit) return;
-  const checks = normalizeGithubSyntheticChecks({
-    pullRequestUrl: page.url, headOid: latestCommit.oid, committedDate: latestCommit.committedDate,
-    rollupState: latestCommit.statusCheckRollup?.state ?? null,
-    totalCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
+): PullRequestRemoteTimelinePage["items"][number] | null {
+  const head = page.commits.nodes.at(0)?.commit;
+  if (!head) return null;
+  return normalizeGithubCommitChecks({
+    pullRequestUrl: page.url, commitOid: head.oid, rollup: head.statusCheckRollup, fallbackAt: page.updatedAt,
   });
-  if (!checks) return;
-  if (result.items.length < limit) result.items.push(checks);
-  else result.boundedData = { reason: "record_limit" };
 }
 
 function conversationOccurredAt(item: PullRequestRemoteCommentsPage["items"][number]): string {
@@ -1774,7 +2191,12 @@ function githubMutationPreflightContract(
     allowedMergeMethods: githubMutationMergeMethods(repository),
     viewerCanUpdate: pullRequest.viewerCanUpdate,
     viewerCanClose: pullRequest.viewerCanClose,
+    viewerCanReopen: pullRequest.viewerCanReopen,
     viewerCanMergeAsAdmin: pullRequest.viewerCanMergeAsAdmin,
+    viewerCanEnableAutoMerge: pullRequest.viewerCanEnableAutoMerge,
+    viewerCanDisableAutoMerge: pullRequest.viewerCanDisableAutoMerge,
+    autoMergeAllowed: repository.autoMergeAllowed,
+    mergeQueueRequired: pullRequest.isMergeQueueEnabled,
     viewerDidAuthor: pullRequest.viewerDidAuthor,
     mergeability: githubMutationMergeability(pullRequest.mergeable),
     mergeStateStatus: pullRequest.mergeStateStatus.toLowerCase(),
@@ -1812,7 +2234,9 @@ function githubMutationReplyThreads(
     const thread = githubMutationReplyThreadSchema.safeParse(node);
     return thread.success
       ? [{ providerNodeId: thread.data.id, pullRequestProviderNodeId: thread.data.pullRequest.id,
-        isOutdated: thread.data.isOutdated, viewerCanReply: thread.data.viewerCanReply }]
+        isOutdated: thread.data.isOutdated, isResolved: thread.data.isResolved,
+        viewerCanReply: thread.data.viewerCanReply, viewerCanResolve: thread.data.viewerCanResolve,
+        viewerCanUnresolve: thread.data.viewerCanUnresolve }]
       : [];
   });
 }
@@ -1924,21 +2348,24 @@ function buildGithubReviewDraftMutation(
 
 /** GitHub CLI adapter for bounded, batched pull request inbox reads. */
 export class GithubPullRequestClient
-implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
+implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequestRemoteCandidateClient {
+  /** Invalidate the direct transport's ETag bodies before a watcher push. */
+  invalidatePullRequestCache(owner: string, repository: string, number: number): void {
+    this.runner.invalidatePullRequestCache?.(owner, repository, number);
+  }
+  private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
+  private attachSupport: Promise<boolean> | null = null;
   constructor(
-    private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
+    private readonly runner: GithubPullRequestCommandRunner = new GithubDirectRunner(new ExecFileGithubCommandRunner()),
   ) {}
 
-  /** List one repository's open PR targets with GitHub totals and continuation cursors. */
+  /** List one repository's PR targets with GitHub totals and continuation cursors. */
   async listRepositoryOpenPullRequests(request: RepositoryPullRequestTargetsRequest) {
     const query = request.query?.trim();
     const exact = await this.getExactPullRequestTarget(request);
-    const variables: GithubGraphqlVariables = query
-      ? { query: `repo:${request.owner}/${request.name} is:pr is:open ${query}`, first: request.limit ?? 30, after: request.cursor ?? null }
-      : { owner: request.owner, name: request.name, first: request.limit ?? 30, after: request.cursor ?? null };
     const data = await this.runGraphql(
       query ? searchPullRequestTargetsQuery : repositoryPullRequestTargetsQuery,
-      variables, request.signal,
+      targetQueryVariables(request), request.signal,
     );
     try {
       const page = parsePullRequestTargetPage(data, Boolean(query));
@@ -1952,7 +2379,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     }
   }
 
-  private async getExactPullRequestTarget(request: RepositoryPullRequestTargetsRequest) {
+  /** Read one PR lifecycle in its stored repository before automatic completion. */
+  async getExactPullRequestTarget(request: RepositoryPullRequestTargetsRequest) {
     const query = request.query?.trim() ?? "";
     if (request.cursor || !/^#?\d+$/.test(query)) return null;
     const number = Number(query.replace(/^#/, ""));
@@ -1961,7 +2389,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       const data = await this.runGraphql(exactPullRequestTargetQuery, {
         owner: request.owner, name: request.name, number,
       }, request.signal);
-      return parseExactPullRequestTarget(data);
+      return parseExactPullRequestTarget(data, request.states);
     } catch (error) {
       if (error instanceof GithubPullRequestClientError && error.code === "not_found") return null;
       if (error instanceof z.ZodError) {
@@ -2094,6 +2522,35 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     );
   }
 
+  /** Send one REST write with its body on stdin, and parse the response the schema expects. */
+  private async runRestMutation<T>(
+    args: readonly string[],
+    body: Readonly<Record<string, unknown>>,
+    schema: z.ZodType<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    let commandResult: GithubPullRequestCommandResult;
+    try {
+      commandResult = await this.runner.run(args, {
+        signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: MAX_GITHUB_RESPONSE_BYTES,
+        stdin: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw restMutationError(error, signal);
+    }
+    let responseBody: unknown;
+    try {
+      responseBody = parseIncludedResponse(commandResult.stdout).body;
+    } catch {
+      throw unknownMutationOutcome();
+    }
+    const parsed = schema.safeParse(responseBody);
+    if (!parsed.success) throw unknownMutationOutcome();
+    return parsed.data;
+  }
+
   private async runJsonApi(
     args: readonly string[],
     signal: AbortSignal,
@@ -2115,6 +2572,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
   private async readCodeSnapshot(
     request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
   ): Promise<{ baseOid: string; headOid: string }> {
+    const commit = commitComparison(request);
+    if (commit) return commit;
     const data = await this.runGraphql(
       GITHUB_CODE_SNAPSHOT_QUERY,
       {
@@ -2155,9 +2614,59 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
         avatarUrl: viewer.data.avatar_url,
         profileUrl: viewer.data.html_url,
       },
+      ...hostOfProfileUrl(viewer.data.html_url),
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
+      canAttachFiles: !isEnterpriseResponse(parsedResponse.headers) && (await this.ghSupportsAttach()),
     };
+  }
+
+  /** Whether the installed CLI has `gh pr comment --attach`. An unreadable version reads as unsupported. */
+  private ghSupportsAttach(): Promise<boolean> {
+    this.attachSupport ??= this.readAttachSupport().then((supported) => {
+      if (supported === null) this.attachSupport = null;
+      return supported ?? false;
+    });
+    return this.attachSupport;
+  }
+
+  private async readAttachSupport(): Promise<boolean | null> {
+    try {
+      const result = await this.runner.run(["--version"], { signal: AbortSignal.timeout(10_000), timeoutMs: 10_000, maxBuffer: 16 * 1024 });
+      if (!/gh version \d+\.\d+\.\d+/.test(result.stdout)) return null;
+      return ghVersionAtLeast(result.stdout, GH_ATTACH_MIN_VERSION);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Read the plan tier of a repository owner: the viewer's own plan, or the organisation's when it shows one. */
+  async getAccountPlan(owner: string, signal: AbortSignal): Promise<"free" | "paid"> {
+    try {
+      const viewer = githubPlanSchema.safeParse(await this.runJsonApi(["api", "user"], signal));
+      if (viewer.success && viewer.data.login.toLowerCase() === owner.toLowerCase()) return planTier(viewer.data.plan?.name);
+      const organization = githubPlanSchema.safeParse(
+        await this.runJsonApi(["api", `orgs/${encodeURIComponent(owner)}`], signal),
+      );
+      return organization.success ? planTier(organization.data.plan?.name) : "free";
+    } catch {
+      // The plan only decides which video limit applies; failing to read it keeps the lower, safe one.
+      return "free";
+    }
+  }
+
+  /** Read a complete watch observation; any failed page fails this PR without advancing its baseline. */
+  async getWatchObservation(repository: string, number: number, signal: AbortSignal, marks?: RemarkMarks) {
+    if (!this.watchViewer || Date.now() >= this.watchViewer.expiresAt) {
+      const login = this.getViewer(signal).then((viewer) => viewer.actor.login);
+      const cached = { login, expiresAt: Date.now() + 10 * 60_000 };
+      this.watchViewer = cached;
+      void login.catch(() => { if (this.watchViewer === cached) this.watchViewer = null; });
+    }
+    const viewer = await this.watchViewer.login;
+    return readGithubWatchObservation({ repository, number, viewer, marks },
+      (path) => this.runJsonApi(["api", path], signal),
+      (query, variables) => this.runGraphql(query, variables, signal));
   }
 
   /** Load all requested relationship buckets through one GraphQL subprocess. */
@@ -2230,6 +2739,23 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return normalized;
+  }
+
+  /** Look up one pull request by owner, name, and number, returning its full stable identity. */
+  async resolvePullRequest(request: PullRequestRemoteResolveRequest): Promise<PullRequestRemoteResolveResult> {
+    const data = await this.runGraphql(
+      resolvePullRequestQuery,
+      { owner: request.owner, name: request.repository, number: request.number },
+      request.signal,
+    );
+    try {
+      return parseResolvedPullRequest(data);
+    } catch (error) {
+      if (error instanceof ResolvePullRequestNotFoundError) {
+        throw new GithubPullRequestClientError("not_found", "The pull request was not found.");
+      }
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request data.");
+    }
   }
 
   /** Load one provider page of checks for one stable pull request identity. */
@@ -2319,33 +2845,29 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     if (request.page < 1 || request.page > GITHUB_FILES_MAX_PAGES) {
       throw new GithubPullRequestClientError("invalid_input", "The changed-files page is invalid.");
     }
-    const snapshot = await this.readCodeSnapshot(request);
     const input = await this.runJsonApi(
       githubFilesArgs(
         request.identity,
         request.page,
         GITHUB_FILES_PER_PAGE,
-        GITHUB_FILE_METADATA_PROJECTION,
+        fixedComparisonOf(request),
       ),
       request.signal,
+      MAX_GITHUB_FILES_RESPONSE_BYTES,
     );
-    const page = githubProjectedFilesSchema.safeParse(input);
+    const page = githubProjectedFilesSchema.safeParse(
+      projectGithubFiles(input, request.page, GITHUB_FILES_PER_PAGE, false, fixedComparisonOf(request)),
+    );
     if (!page.success) {
       throw new GithubPullRequestClientError(
         "remote_unavailable",
         "GitHub returned invalid changed-file metadata.",
       );
     }
+    // The caller already has the expected comparison, so the only read of GitHub's snapshot comes after REST. It is
+    // handed back as read, never compared here: the service records it, which drops what it cached for the old head,
+    // and then raises the conflict itself. A conflict thrown here would hide the push from the service.
     const currentSnapshot = await this.readCodeSnapshot(request);
-    if (
-      currentSnapshot.baseOid !== snapshot.baseOid
-      || currentSnapshot.headOid !== snapshot.headOid
-    ) {
-      throw new GithubPullRequestClientError(
-        "conflict",
-        "The pull request comparison changed while changed files were loading.",
-      );
-    }
     const startPosition = (request.page - 1) * GITHUB_FILES_PER_PAGE;
     const items = page.data.flatMap((raw, index) => {
       const normalized = normalizeGithubPullRequestFile(raw, startPosition + index);
@@ -2358,9 +2880,108 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
         && request.page < GITHUB_FILES_MAX_PAGES,
       providerLimitReached: page.data.length === GITHUB_FILES_PER_PAGE
         && request.page === GITHUB_FILES_MAX_PAGES,
-      baseOid: snapshot.baseOid,
-      headOid: snapshot.headOid,
+      baseOid: currentSnapshot.baseOid,
+      headOid: currentSnapshot.headOid,
     };
+  }
+
+  /** Load one page of the pull request's commits, newest first, against the head the viewer sees. */
+  async listCommits(request: PullRequestRemoteCommitsRequest): Promise<PullRequestRemoteCommitsPage> {
+    const data = await this.runGraphql(
+      GITHUB_COMMITS_QUERY,
+      { ...detailVariables(request), limit: request.limit, cursor: request.cursor ?? null },
+      request.signal,
+    );
+    const page = parseGithubCommitsPage(pullRequestRepository(data, request), request.identity.number);
+    if (!page) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request commits.");
+    }
+    return page;
+  }
+
+  /** Load one page of the paths the viewer has marked Viewed on GitHub. */
+  async listViewedFiles(
+    request: PullRequestRemoteViewedFilesRequest,
+  ): Promise<PullRequestRemoteViewedFilesPage> {
+    const data = await this.runGraphql(
+      GITHUB_VIEWED_FILES_QUERY,
+      { ...detailVariables(request), cursor: request.cursor ?? null },
+      request.signal,
+    );
+    const page = parseGithubViewedFilesPage(pullRequestRepository(data, request), request.identity.number);
+    if (!page) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request Viewed state.");
+    }
+    return page;
+  }
+
+  /**
+   * Read the commit of the viewer's latest submitted review and what the pull request gained after it. The
+   * baseline is returned only for a non-author whose reviewed commit is an ancestor of the head with at least one
+   * commit after it, which GitHub's comparison states as `ahead`. A force-push that removed the reviewed commit
+   * makes the comparison fail with a not-found style error, which means there is nothing to compare.
+   */
+  async readSinceReview(request: PullRequestRemoteSinceReviewRequest): Promise<PullRequestRemoteSinceReview> {
+    const data = await this.runGraphql(GITHUB_SINCE_REVIEW_QUERY, detailVariables(request), request.signal);
+    const review = parseGithubSinceReview(pullRequestRepository(data, request), request.identity.number);
+    if (!review) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request review data.");
+    }
+    if (!review.reviewedOid || review.reviewedOid.toLowerCase() === review.headOid.toLowerCase()) {
+      return { headOid: review.headOid, baseline: null };
+    }
+    const summary = await this.readComparisonSummary(request, review.reviewedOid, review.headOid);
+    if (!summary || summary.status !== "ahead" || summary.totalCommits < 1) {
+      return { headOid: review.headOid, baseline: null };
+    }
+    return {
+      headOid: review.headOid,
+      baseline: {
+        oid: review.reviewedOid,
+        commitCount: summary.totalCommits,
+        // GitHub stops listing at the limit, so a larger count would only be a surprise from the API.
+        changedFiles: Math.min(summary.files, PULL_REQUEST_COMPARISON_FILE_LIMIT),
+      },
+    };
+  }
+
+  private async readComparisonSummary(
+    request: PullRequestRemoteSinceReviewRequest,
+    baseOid: string,
+    headOid: string,
+  ) {
+    const args = [
+      "api",
+      "--method",
+      "GET",
+      `${githubRepositoryPath(request.identity)}/compare/${encodeURIComponent(baseOid)}...${encodeURIComponent(headOid)}`,
+      // One commit is enough: the response still reports every commit in total_commits.
+      "-F",
+      "per_page=1",
+      "-F",
+      "page=1",
+    ];
+    let result: GithubPullRequestCommandResult;
+    try {
+      result = await this.runner.run(args, {
+        signal: request.signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: MAX_GITHUB_FILES_RESPONSE_BYTES,
+      });
+    } catch (error) {
+      if (!request.signal.aborted && isMissingComparison(error)) return null;
+      throw normalizeCommandError(error, request.signal);
+    }
+    const raw = githubRawComparisonSummarySchema.safeParse(parseIncludedResponse(result.stdout).body);
+    const summary = raw.success ? parseGithubComparisonSummary({
+      status: raw.data.status,
+      total_commits: raw.data.total_commits,
+      files: (raw.data.files ?? []).length,
+    }) : null;
+    if (!summary) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned an invalid comparison.");
+    }
+    return summary;
   }
 
   /** Load one validated immutable-head patch and bounded blob evidence. */
@@ -2389,10 +3010,18 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     request: PullRequestRemotePatchRequest,
   ): Promise<{ file: NonNullable<ReturnType<typeof normalizeGithubPullRequestFile>>; patch: string | null }> {
     const input = await this.runJsonApi(
-      githubFilesArgs(request.identity, request.position + 1, 1, GITHUB_FILE_PATCH_PROJECTION),
+      githubFilesArgs(
+        request.identity,
+        request.position + 1,
+        1,
+        fixedComparisonOf(request),
+      ),
       request.signal,
+      MAX_GITHUB_FILES_RESPONSE_BYTES,
     );
-    const page = githubProjectedFilesSchema.safeParse(input);
+    const page = githubProjectedFilesSchema.safeParse(
+      projectGithubFiles(input, request.position + 1, 1, true, fixedComparisonOf(request)),
+    );
     const rawFile = page.success && page.data.length === 1
       ? githubProjectedPatchFileSchema.safeParse(page.data[0])
       : null;
@@ -2480,10 +3109,13 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
   /** Post one issue comment with all prose carried through stdin variables. */
   async postComment(input: {
     pullRequestProviderNodeId: string;
+    pullRequest: { owner: string; repository: string; number: number };
     body: string;
+    attachments?: readonly { path: string; alt: string }[];
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<PullRequestRemoteCommentReceipt> {
+    if (input.attachments?.length) return this.postCommentWithFiles({ ...input, attachments: input.attachments });
     const payload = await this.runMutationPayload(
       GITHUB_POST_COMMENT_MUTATION,
       { input: {
@@ -2509,6 +3141,58 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       url,
       createdAt: payload.commentEdge.node.createdAt,
     };
+  }
+
+  /**
+   * Post a comment with files through `gh pr comment --attach`: GitHub has no REST or GraphQL upload for comment
+   * attachments, so the CLI uploads them and writes the comment. The body goes through stdin, never an argument.
+   */
+  private async postCommentWithFiles(input: {
+    pullRequest: { owner: string; repository: string; number: number };
+    body: string;
+    attachments: readonly { path: string; alt: string }[];
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteCommentReceipt> {
+    const { owner, repository, number } = input.pullRequest;
+    const first = input.attachments[0];
+    if (!first) throw new Error("Missing comment attachment");
+    const cwd = NodePath.dirname(NodePath.dirname(first.path));
+    const files = input.attachments.flatMap((file) => ["--attach", `${NodePath.relative(cwd, file.path)}#${file.alt}`]);
+    let stdout: string;
+    try {
+      ({ stdout } = await this.runner.run(
+        ["pr", "comment", String(number), "-R", `${owner}/${repository}`, "--body-file", "-", ...files],
+        { signal: input.signal, timeoutMs: GITHUB_ATTACHMENT_TIMEOUT_MS, maxBuffer: 256 * 1024, stdin: input.body, cwd },
+      ));
+    } catch (error) {
+      throw attachCommandError(error, input.signal);
+    }
+    const commentId = /#issuecomment-(\d+)\s*$/m.exec(stdout)?.[1];
+    if (!commentId) throw unknownCommentOutcome();
+    return this.readIssueComment(owner, repository, commentId, input.signal);
+  }
+
+  /** Read back the comment the CLI created, because the CLI prints only its URL. */
+  private async readIssueComment(
+    owner: string,
+    repository: string,
+    commentId: string,
+    signal: AbortSignal,
+  ): Promise<PullRequestRemoteCommentReceipt> {
+    let body: unknown;
+    try {
+      body = await this.runJsonApi(
+        ["api", `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues/comments/${commentId}`],
+        signal,
+      );
+    } catch {
+      // The comment exists but could not be read back, so the caller must treat the outcome as unknown.
+      throw unknownCommentOutcome();
+    }
+    const parsed = githubIssueCommentSchema.safeParse(body);
+    const url = parsed.success ? normalizeGithubHttpUrl(parsed.data.html_url) : null;
+    if (!parsed.success || !url) throw unknownCommentOutcome();
+    return { providerNodeId: parsed.data.node_id, url, createdAt: parsed.data.created_at };
   }
 
   /** Create the pending review that owns a bounded draft submission. */
@@ -2714,6 +3398,321 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
     return "closed";
   }
 
+  /** Reopen one closed, unmerged pull request after fresh state and permission preflight. */
+  async reopen(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<"open"> {
+    const payload = await this.runMutationPayload(
+      GITHUB_REOPEN_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      "reopenPullRequest",
+      githubLifecycleMutationSchema,
+      input.signal,
+    );
+    if (
+      payload.pullRequest.id !== input.pullRequestProviderNodeId
+      || payload.pullRequest.state !== "OPEN"
+    ) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return "open";
+  }
+
+  /** Resolve or unresolve one review thread, returning the state GitHub reports afterwards. */
+  async setThreadResolved(input: {
+    threadProviderNodeId: string;
+    resolved: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteThreadResolution> {
+    const payload = await this.runMutationPayload(
+      input.resolved ? GITHUB_RESOLVE_THREAD_MUTATION : GITHUB_UNRESOLVE_THREAD_MUTATION,
+      { input: {
+        threadId: input.threadProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      input.resolved ? "resolveReviewThread" : "unresolveReviewThread",
+      githubThreadResolutionMutationSchema,
+      input.signal,
+    );
+    if (payload.thread.id !== input.threadProviderNodeId || payload.thread.isResolved !== input.resolved) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return {
+      providerNodeId: payload.thread.id,
+      isResolved: payload.thread.isResolved,
+      resolvedBy: payload.thread.isResolved ? normalizeGithubActor(payload.thread.resolvedBy) : null,
+    };
+  }
+
+  /** Mark one file Viewed or clear its mark, confirming GitHub acted on this pull request. */
+  async setFileViewed(input: {
+    pullRequestProviderNodeId: string;
+    path: string;
+    viewed: boolean;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      input.viewed ? GITHUB_MARK_FILE_VIEWED_MUTATION : GITHUB_UNMARK_FILE_VIEWED_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        path: input.path,
+        clientMutationId: input.clientMutationId,
+      } },
+      input.viewed ? "markFileAsViewed" : "unmarkFileAsViewed",
+      githubFileViewedMutationSchema,
+      input.signal,
+    );
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+  }
+
+  /** Post one reply inside a review thread, outside any pending review. */
+  async replyToThread(input: {
+    threadProviderNodeId: string;
+    body: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestRemoteCommentReceipt> {
+    const payload = await this.runMutationPayload(
+      GITHUB_REPLY_TO_THREAD_MUTATION,
+      { input: {
+        pullRequestReviewThreadId: input.threadProviderNodeId,
+        body: input.body,
+        clientMutationId: input.clientMutationId,
+      } },
+      "addPullRequestReviewThreadReply",
+      githubThreadReplyMutationSchema,
+      input.signal,
+    );
+    const url = normalizeGithubHttpUrl(payload.comment.url);
+    if (!url) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return { providerNodeId: payload.comment.id, url, createdAt: payload.comment.createdAt };
+  }
+
+  /**
+   * Schedule a merge that GitHub performs once the required checks and reviews pass. GitHub's expected-head
+   * guard applies, so a push after the viewer looked cancels the schedule instead of merging new code.
+   */
+  async enableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    expectedHeadOid: string;
+    method: PullRequestMergeMethod;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestMergeMethod> {
+    const payload = await this.runMutationPayload(
+      GITHUB_ENABLE_AUTO_MERGE_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        expectedHeadOid: input.expectedHeadOid,
+        mergeMethod: githubMergeMethod(input.method),
+        clientMutationId: input.clientMutationId,
+      } },
+      "enablePullRequestAutoMerge",
+      githubAutoMergeMutationSchema,
+      input.signal,
+    );
+    const scheduled = payload.pullRequest.autoMergeRequest;
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || !scheduled) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+    return scheduled.mergeMethod.toLowerCase() as PullRequestMergeMethod;
+  }
+
+  /** Cancel a scheduled auto-merge. */
+  async disableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      GITHUB_DISABLE_AUTO_MERGE_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        clientMutationId: input.clientMutationId,
+      } },
+      "disablePullRequestAutoMerge",
+      githubAutoMergeMutationSchema,
+      input.signal,
+    );
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || payload.pullRequest.autoMergeRequest) {
+      throw new GithubPullRequestMutationClientError(
+        "remote_unavailable",
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+      );
+    }
+  }
+
+  /**
+   * Ask one more user or team for review. `union` keeps the reviewers already requested, and the receipt must
+   * list the new one, so a request GitHub quietly dropped (an author, a team without access) is not reported
+   * as made.
+   */
+  async requestReview(input: {
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestReviewerTarget;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const reviewerId = input.reviewer.kind === "user" ? input.reviewer.actor.providerNodeId : input.reviewer.providerNodeId;
+    const payload = await this.runMutationPayload(
+      REQUEST_REVIEWS_MUTATION,
+      { input: {
+        pullRequestId: input.pullRequestProviderNodeId,
+        ...(input.reviewer.kind === "user" ? { userIds: [reviewerId] } : { teamIds: [reviewerId] }),
+        union: true,
+        clientMutationId: input.clientMutationId,
+      } },
+      "requestReviews",
+      requestReviewsReceiptSchema,
+      input.signal,
+    );
+    const requested = payload.pullRequest.reviewRequests.nodes.some((node) => node.requestedReviewer?.id === reviewerId);
+    if (payload.pullRequest.id !== input.pullRequestProviderNodeId || !requested) throw unknownMutationOutcome();
+  }
+
+  /**
+   * Withdraw one pending review request. GraphQL has no mutation that removes a single request, so this goes
+   * through REST (`gh api -X DELETE`), which names the pull request by owner, repository, and number. The
+   * response is the pull request with its remaining requests, and it must be the same pull request and no
+   * longer list the reviewer, so a withdrawal GitHub did not apply is not reported as made.
+   */
+  async removeReviewRequest(input: {
+    identity: PullRequestIdentity;
+    pullRequestProviderNodeId: string;
+    reviewer: PullRequestWithdrawnReviewer;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const { identity } = input;
+    const path = `repos/${encodeURIComponent(identity.owner)}/${encodeURIComponent(identity.repository)}/pulls/${identity.number}/requested_reviewers`;
+    const receipt = await this.runRestMutation(
+      ["api", "--method", "DELETE", path, "--input", "-"],
+      removeReviewRequestBody(input.reviewer),
+      removeReviewRequestReceiptSchema,
+      input.signal,
+    );
+    const reviewerId = input.reviewer.kind === "user" ? input.reviewer.actor.providerNodeId : input.reviewer.providerNodeId;
+    const stillRequested = [...receipt.requested_reviewers, ...receipt.requested_teams].some((node) => node.node_id === reviewerId);
+    if (receipt.node_id !== input.pullRequestProviderNodeId || stillRequested) throw unknownMutationOutcome();
+  }
+
+  /** Put one label on a pull request; the receipt must list it. */
+  async addLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      ADD_LABELS_MUTATION,
+      { input: {
+        labelableId: input.pullRequestProviderNodeId,
+        labelIds: [input.labelProviderNodeId],
+        clientMutationId: input.clientMutationId,
+      } },
+      "addLabelsToLabelable",
+      labelWriteReceiptSchema,
+      input.signal,
+    );
+    const carried = payload.labelable.labels.nodes.some((label) => label.id === input.labelProviderNodeId);
+    if (payload.labelable.id !== input.pullRequestProviderNodeId || !carried) throw unknownMutationOutcome();
+  }
+
+  /** Take one label off a pull request; the receipt must no longer list it. */
+  async removeLabel(input: {
+    pullRequestProviderNodeId: string;
+    labelProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const payload = await this.runMutationPayload(
+      REMOVE_LABELS_MUTATION,
+      { input: {
+        labelableId: input.pullRequestProviderNodeId,
+        labelIds: [input.labelProviderNodeId],
+        clientMutationId: input.clientMutationId,
+      } },
+      "removeLabelsFromLabelable",
+      labelWriteReceiptSchema,
+      input.signal,
+    );
+    const carried = payload.labelable.labels.nodes.some((label) => label.id === input.labelProviderNodeId);
+    if (payload.labelable.id !== input.pullRequestProviderNodeId || carried) throw unknownMutationOutcome();
+  }
+
+  /** The repository's first assignable users and, when asked, its organization teams. */
+  async listReviewerCandidates(input: {
+    identity: PullRequestIdentity;
+    includeTeams: boolean;
+    signal: AbortSignal;
+  }): Promise<PullRequestReviewerTarget[]> {
+    const data = await this.runGraphql(
+      REVIEWER_CANDIDATES_QUERY,
+      {
+        repositoryId: input.identity.repositoryNodeId,
+        repositoryName: input.identity.repository,
+        includeTeams: input.includeTeams,
+      },
+      input.signal,
+    );
+    try {
+      return parseReviewerCandidates(data, input.identity.repositoryNodeId);
+    } catch {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid reviewer data.");
+    }
+  }
+
+  /** The repository's first labels. */
+  async listLabelCandidates(input: { identity: PullRequestIdentity; signal: AbortSignal }): Promise<PullRequestLabel[]> {
+    const data = await this.runGraphql(
+      LABEL_CANDIDATES_QUERY,
+      { repositoryId: input.identity.repositoryNodeId },
+      input.signal,
+    );
+    try {
+      return parseLabelCandidates(data, input.identity.repositoryNodeId);
+    } catch {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid label data.");
+    }
+  }
+
   /** Merge one pull request with GitHub's atomic expected-head guard. */
   async merge(input: {
     pullRequestProviderNodeId: string;
@@ -2757,5 +3756,70 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       );
     }
     return { oid: payload.pullRequest.mergeCommit.oid, url };
+  }
+
+  /** Read the GitHub stack of each requested pull request in one GraphQL call. */
+  async readStacks(request: PullRequestRemoteStacksRequest): Promise<GithubRepositoryStack[]> {
+    const data = await this.runGraphql(
+      stacksQuery(request.pullRequests),
+      stacksVariables(request.pullRequests),
+      request.signal,
+    );
+    return parseStacksData(data, request.pullRequests);
+  }
+
+  /** Start GitHub's asynchronous stack merge through the highest pull request to merge. */
+  async startStackMerge(input: PullRequestRemoteStackMergeRequest): Promise<StackMergeStatus> {
+    return this.runStackMergeApi(
+      ["api", "-i", "--method", "PUT", mergeAsyncPath(input.target), "--input", "-"],
+      input.signal,
+      mergeAsyncBody({ headOid: input.headOid, method: input.method }),
+    );
+  }
+
+  /** Read the status of a pending stack merge. */
+  async pollStackMerge(input: { target: GithubStackRef; uuid: string; signal: AbortSignal }): Promise<StackMergeStatus> {
+    return this.runStackMergeApi(
+      ["api", "-i", "--method", "GET", mergeAsyncPath(input.target, input.uuid)],
+      input.signal,
+    );
+  }
+
+  /**
+   * Run one merge-async call. GitHub's documented 4xx rejections arrive as a non-zero `gh` exit that still
+   * carries the response on stdout, so they read as a definite failure; anything unreadable is an unknown outcome.
+   */
+  private async runStackMergeApi(args: readonly string[], signal: AbortSignal, stdin?: string): Promise<StackMergeStatus> {
+    let stdout: string;
+    try {
+      const result = await this.runner.run(args, {
+        signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: MAX_GITHUB_RESPONSE_BYTES,
+        ...(stdin === undefined ? {} : { stdin }),
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const rejectedStdout = (error as { stdout?: unknown } | null)?.stdout;
+      const rejected = typeof rejectedStdout === "string" ? parseMergeAsyncResponse(rejectedStdout) : null;
+      if (rejected) return rejected;
+      const normalized = normalizeCommandError(error, signal);
+      throw new GithubPullRequestMutationClientError(
+        normalized.code,
+        "The outcome of the GitHub pull request action is unknown.",
+        "unknown",
+        "other",
+        normalized.retryAfterSeconds,
+        normalized.resetAt,
+      );
+    }
+    const status = parseMergeAsyncResponse(stdout);
+    if (status) return status;
+    throw new GithubPullRequestMutationClientError(
+      "remote_unavailable",
+      "The outcome of the GitHub pull request action is unknown.",
+      "unknown",
+      "other",
+    );
   }
 }

@@ -12,6 +12,9 @@ export {
   $createSlashCommandNode,
   $isSlashCommandNode,
 } from "./SlashCommandNode";
+export { PullRequestNode, $createPullRequestNode, $isPullRequestNode } from "./PullRequestNode";
+export type { PullRequestNodeData } from "./PullRequestNode";
+export { insertPullRequestNode, insertSpaceAtCaret } from "./PullRequestPlugin";
 export { insertMentionNode } from "./MentionPlugin";
 export { createMentionNodeData } from "./mention-suggestion";
 export {

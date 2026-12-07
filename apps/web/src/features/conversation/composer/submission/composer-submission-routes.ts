@@ -162,10 +162,10 @@ function synchronizeNewThreadTarget(
 ): void {
   execution.setNewThreadMode(target.mode);
   if (target.branchSource === "pr") {
-    if (target.pullRequestNumber === undefined) {
+    if (target.pullRequest === undefined) {
       throw new Error("Pull request selection is missing its number");
     }
-    execution.setNewThreadBranchFromPullRequest(target.branch, target.pullRequestNumber);
+    execution.setNewThreadBranchFromPullRequest(target.branch, target.pullRequest);
     return;
   }
   execution.setNewThreadBranch(target.branch, target.branchRemote);
