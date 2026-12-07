@@ -448,7 +448,7 @@ export class GithubService {
     }
 
     if (this.isPullRequestWatchCancelled(request, repoPath)) return new Map();
-    const stdout = await new Promise<string>((resolve, reject) => {
+    return new Promise<Map<number, Omit<PullRequestWatchSnapshot, "threadId">>>((resolve, reject) => {
       let tracked: TrackedGithubProcess | null = null;
       const child = NodeChildProcess.execFile(
         "gh",
@@ -462,16 +462,16 @@ export class GithubService {
         },
         (error, output) => {
           tracked?.finish();
-          if (error) {
-            reject(error);
-            return;
+          try {
+            // GraphQL can return usable aliases alongside errors and a non-zero gh exit.
+            resolve(parsePullRequestWatchBatch(output, prNumbers));
+          } catch (parseError) {
+            reject(error ?? parseError);
           }
-          resolve(output);
         },
       );
       tracked = this.trackProcess(child, { repoPath });
     });
-    return parsePullRequestWatchBatch(stdout, prNumbers);
   }
 
   private isPullRequestWatchCancelled(
