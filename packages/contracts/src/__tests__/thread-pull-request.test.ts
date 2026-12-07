@@ -17,12 +17,13 @@ describe("thread pull requests", () => {
   });
 
   it.each([
-    { states: ["merged", "closed"], expected: false },
+    { states: ["merged", "closed"], expected: true },
+    { states: ["closed", "closed"], expected: false },
     { states: ["merged", "merged"], expected: true },
     { states: ["merged", "unresolved"], expected: false },
     { states: [], expected: false },
   ] satisfies Array<{ states: Array<"merged" | "closed" | "unresolved">; expected: boolean }>)
-    ("requires a nonempty all-merged set: $states", ({ states, expected }) => {
+    ("requires settled links and at least one merge: $states", ({ states, expected }) => {
       expect(pullRequestsSettledMerged(states.map((state) => createMockThreadPullRequest({ state })))).toBe(expected);
     });
 });

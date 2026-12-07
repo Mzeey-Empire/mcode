@@ -180,12 +180,16 @@ function migrationsPendingBeforeRepair(inspection: PresentInspection, plan: Exec
  * BEGIN/COMMIT. That lets the caller put the repair, the migrations and the final checks in one
  * transaction, which the migrator cannot join.
  */
-function applyPendingMigrations(db: Database, migrations: ReturnType<typeof pendingMigrations>, onWork?: (work: StartupWork) => void): void {
+export function applyPendingMigrations(db: Database, source: string | ReturnType<typeof pendingMigrations>, onWork?: (work: StartupWork) => void): void {
+  const migrations = typeof source === "string" ? pendingMigrations(db, source) : source;
   const record = db.prepare("INSERT INTO \"__drizzle_migrations\" (\"hash\", \"created_at\") VALUES (?, ?)");
   let done = 0;
   onWork?.({ kind: "working", stage: "applying", done, total: migrations.length });
   for (const migration of migrations) {
-    for (const statement of migration.sql) db.prepare(statement).run();
+    for (const statement of migration.sql) {
+      const sql = statement.replace(/--[^\r\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").trim();
+      if (sql.length > 0) db.prepare(statement).run();
+    }
     record.run(migration.hash, migration.folderMillis);
     const delay = Number(process.env.MCODE_DEV_MIGRATION_DELAY_MS);
     if (Number.isFinite(delay) && delay > 0) sleepSync(delay);
