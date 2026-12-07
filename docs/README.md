@@ -17,7 +17,7 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 - [Narrative pipeline](internals/conversation/narrative-pipeline.md): timeline derivation and event traps
 - [Chat fork handoff](internals/conversation/chat-fork-handoff.md)
 - [Composer drafts](internals/conversation/composer-drafts.md): draft ownership, attachment transfer, and dispatch restoration
-- [Composer overlays](internals/conversation/composer-overlays.md)
+- [Composer overlays](../apps/web/src/components/chat/ComposerOverlaySurface.tsx)
 - [Plan records](internals/conversation/plan-records.md): writer ownership and durable versions
 
 ### Providers

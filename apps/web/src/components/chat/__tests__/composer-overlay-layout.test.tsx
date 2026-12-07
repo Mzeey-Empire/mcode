@@ -47,9 +47,12 @@ describe("composer overlay layout", () => {
     const { rerender } = render(<Composers details={false} />);
     const [first, second] = screen.getAllByTestId("composer-overlay-host");
     rerender(<Composers details />);
-    expect(within(first).getByText("Expanded details")).toBeTruthy();
+    expect(within(first).getByText("Expanded details").parentElement?.textContent).toBe("First noticeExpanded details");
     expect(within(second).queryByText("Expanded details")).toBeNull();
-    expect(within(second).getByText("Second notice")).toBeTruthy();
+    expect(within(second).getByText("Second notice").textContent).toBe("Second notice");
+    rerender(<Composers details={false} />);
+    expect(within(first).queryByText("Expanded details")).toBeNull();
+    expect(first.textContent).toBe("First notice");
   });
 
   it("floats above its anchor as a popover outside the composer layout", async () => {
