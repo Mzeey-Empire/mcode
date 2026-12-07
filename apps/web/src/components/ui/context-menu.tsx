@@ -11,6 +11,8 @@ export interface ContextMenuItem {
   label: string;
   onClick: () => void;
   icon?: ReactNode;
+  /** Muted detail on the right, such as the click that already does this. */
+  trailing?: ReactNode;
   destructive?: boolean;
   divider?: boolean;
   /** Shown as a tooltip while the row is disabled. A row with a reason is disabled. */
@@ -45,7 +47,7 @@ function ActionRow({ item, onClose }: { item: ContextMenuItem; onClose: () => vo
       data-disabled={disabled ? "" : undefined}
       className={cn(MENU_ROW_CLASS, MENU_ROW_DISABLED_CLASS, !disabled && "hover:bg-hover")}
     >
-      <MenuRowBody label={item.label} icon={item.icon} destructive={item.destructive} />
+      <MenuRowBody label={item.label} icon={item.icon} trailing={item.trailing} destructive={item.destructive} />
     </button>
   );
   if (!disabled) return row;

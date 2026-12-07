@@ -717,7 +717,7 @@ export function ReviewDiffView({
         const meta = annotation.metadata;
         if (!meta) return null;
         if (meta.kind === "preview") {
-          return <DiffPreview lines={parseDiffLines(meta.patch)} />;
+          return <DiffPreview lines={parseDiffLines(meta.patch)} threadId={threadId} />;
         }
         if (meta.kind === "status") {
           return <DiffStatusRow status={meta.status} />;

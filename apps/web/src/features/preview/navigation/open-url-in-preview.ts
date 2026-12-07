@@ -320,29 +320,3 @@ export async function openActionPreview({ url, threadId }: OpenActionPreviewOpti
     initialAddress: url,
   });
 }
-
-/**
- * Opens a GitHub HTTPS URL in the system browser when plain-clicked, or in the
- * embedded preview (new tab) when Ctrl/Cmd+clicked.
- */
-export function openGitHubUrl(
-  url: string,
-  threadId: string,
-  event?: { ctrlKey: boolean; metaKey: boolean },
-): void {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") return;
-    if (event && isModifierClick(event)) {
-      openUrlInPreview({ url, threadId });
-      return;
-    }
-    if (window.desktopBridge?.openExternalUrl) {
-      void window.desktopBridge.openExternalUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  } catch {
-    // Invalid URL - do nothing
-  }
-}

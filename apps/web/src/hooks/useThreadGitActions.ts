@@ -6,7 +6,7 @@ import { useDiffStore } from "@/stores/diffStore";
 import { showRightPanelAdaptive } from "@/lib/right-panel-layout";
 import { isPrable } from "@/lib/is-prable";
 import { resolveThreadDirPath } from "@/lib/worktree";
-import { openGitHubUrl } from "@/features/preview/navigation/open-url-in-preview";
+import { openLink } from "@/features/links/open-link";
 import { paintedChecks, threadLinkChecks } from "@/features/pull-requests/checks/link-checks";
 import type { Thread } from "@/transport";
 import { rankPullRequests } from "@mcode/contracts/models/thread-pull-request";
@@ -84,7 +84,7 @@ export function useThreadGitActions(thread: Thread) {
 
   const handleOpenPr = useCallback(
     (url: string, event?: MouseEvent) => {
-      openGitHubUrl(url, thread.id, event);
+      openLink({ url, threadId: thread.id, event: event ?? { ctrlKey: false, metaKey: false } });
     },
     [thread.id],
   );

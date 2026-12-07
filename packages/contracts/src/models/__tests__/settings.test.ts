@@ -12,6 +12,29 @@ describe("settings.diagnostics.crashDumps", () => {
   });
 });
 
+describe("settings.links", () => {
+  it("defaults a pull request click to the right panel and Ctrl or Cmd+click to the in-app Browser", () => {
+    expect(getDefaultSettings().links).toEqual({
+      pullRequest: { click: "panel", modifiedClick: "browser" },
+      web: { click: "system", modifiedClick: "browser" },
+    });
+  });
+
+  it("keeps the other three choices when one is changed", () => {
+    const patch = PartialSettingsSchema().parse({ links: { pullRequest: { click: "system" } } });
+    expect(SettingsSchema().parse(patch).links).toEqual({
+      pullRequest: { click: "system", modifiedClick: "browser" },
+      web: { click: "system", modifiedClick: "browser" },
+    });
+  });
+
+  it("offers no right panel for other web links, which have no tab there", () => {
+    const input = { links: { web: { click: "panel" } } };
+    expect(SettingsSchema().safeParse(input).success).toBe(false);
+    expect(PartialSettingsSchema().safeParse(input).success).toBe(false);
+  });
+});
+
 describe("settings.provider.enabled", () => {
   it("defaults claude/codex/copilot to true and others to false", () => {
     const s = getDefaultSettings();

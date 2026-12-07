@@ -4,7 +4,8 @@ import type { BaseUIEvent } from "@base-ui/react/types";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { MENU_LIST_CLASS } from "@/components/ui/menu-row";
 import { POPOVER_FADE_CLASS, POPOVER_SURFACE_CLASS } from "@/components/ui/overlay-surface";
-import { openGitHubUrl } from "@/features/preview/navigation/open-url-in-preview";
+import { openLink } from "@/features/links/open-link";
+import { activateThread } from "@/features/pull-requests/panel/open-pull-request-panel";
 import { getPullRequestStateVisual } from "@/lib/pr-status";
 import { cn } from "@/lib/utils";
 import { useHoldThreadMenuOpen } from "./thread-menu";
@@ -39,7 +40,11 @@ const CHIP_CLASS = "flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px
 function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
   event.stopPropagation();
-  if (pr.url) openGitHubUrl(pr.url, threadId, event);
+  if (!pr.url) return;
+  // A chip belongs to its own thread, which is not always the open one: select it first so the right panel
+  // that opens, and the page the person sees, is that thread's.
+  activateThread(threadId);
+  openLink({ url: pr.url, threadId, event });
 }
 
 // Activating a lone-PR chip opens the PR, but Base UI's hover rest timer started on the way in

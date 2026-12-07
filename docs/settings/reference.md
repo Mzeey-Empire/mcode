@@ -35,6 +35,10 @@ Per-setting reference for Mcode's `settings.json`. For schema conventions and st
 | `terminal.behavior.copyOnSelect` | boolean | `false` | - | - | Whether selecting Terminal text copies it. |
 | `terminal.behavior.confirmMultilinePaste` | boolean | `true` | - | - | Whether Mcode asks before a multiline paste. |
 | `terminal.accessibility.screenReaderMode` | enum | `"off"` | `"off"` \| `"auto"` \| `"on"` | - | Terminal screen reader mode. |
+| `links.pullRequest.click` | enum | `"panel"` | `"panel"` \| `"browser"` \| `"system"` | - | Where a click on a pull request link opens: the right panel's Pull requests tool, the in-app Browser, or the system browser. The web app has no in-app Browser and opens a new tab for `"browser"` and `"system"`. |
+| `links.pullRequest.modifiedClick` | enum | `"browser"` | `"panel"` \| `"browser"` \| `"system"` | - | Where a Ctrl or Cmd+click on a pull request link opens. |
+| `links.web.click` | enum | `"system"` | `"browser"` \| `"system"` | - | Where a click on any other web link opens. The web app always opens a new tab. |
+| `links.web.modifiedClick` | enum | `"browser"` | `"browser"` \| `"system"` | - | Where a Ctrl or Cmd+click on any other web link opens. |
 | `notifications.enabled` | boolean | `true` | - | - | Whether desktop notifications are enabled |
 | `thread.completion.retentionDays` | number \| null | `3` | 1 | 365 | Days to retain completed threads. Use `null` to disable automatic deletion. |
 | `thread.completion.completeOnPrMerge` | boolean | `true` | - | - | Complete an idle thread once all of its linked pull requests merge. A per-thread override wins over this value. |

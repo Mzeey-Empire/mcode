@@ -30,6 +30,9 @@ import { SIDEBAR_STATUS_WORD_WIDTH } from "../sidebar-label-tooltip";
 import { FakeVirtualViewport } from "./fake-virtual-viewport";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { useThreadStore } from "@/stores/threadStore";
+import { useDiffStore } from "@/stores/diffStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { useComposerDraftStore, type ComposerDraft } from "@/stores/composerDraftStore";
 import { useThreadDraftStore, type ThreadDraft } from "@/stores/threadDraftStore";
 import { useSidebarWidthStore } from "@/components/sidebar/sidebarWidthStore";
@@ -64,6 +67,8 @@ function finished(threadId: string): ThreadAttention {
   });
 }
 
+const REAL_SET_ACTIVE_THREAD = useWorkspaceStore.getState().setActiveThread;
+
 // Width is module state that persists across tests; each test starts at the app's default.
 const INITIAL_SIDEBAR_WIDTH = useSidebarWidthStore.getState().width;
 
@@ -86,6 +91,10 @@ describe("SidebarThreadRow", () => {
     Reflect.deleteProperty(window, "desktopBridge");
     useSidebarWidthStore.setState({ width: INITIAL_SIDEBAR_WIDTH });
     useWorkspaceStore.setState({ workspaces: [], threads: [], activeThreadId: null, activeWorkspaceId: null });
+    // Tests above swap the selection actions for spies; the next test starts on the real ones.
+    useWorkspaceStore.setState({ setActiveThread: REAL_SET_ACTIVE_THREAD });
+    useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+    useSettingsStore.setState({ settings: getDefaultSettings() });
   });
 
   it("keeps the status icon and drops its label while the row actions show", () => {
@@ -465,7 +474,10 @@ describe("SidebarThreadRow", () => {
       expect(chip).toHaveFocus();
     });
 
-    it("opens a PR in the system browser on click and in the in-app browser on Ctrl+click", async () => {
+    const openedTab = () => useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId;
+    const TAB_42 = "pull-request:acme/app#42";
+
+    it("opens a listed PR's tab on click and on GitHub in the in-app browser on Ctrl+click, selecting its thread first", async () => {
       const setActiveThread = vi.fn();
       useWorkspaceStore.setState({ setActiveThread });
       renderThread({ pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", url: PR_URL(42), title: "Only change" })] });
@@ -474,16 +486,34 @@ describe("SidebarThreadRow", () => {
       const link = within(openList()).getByRole("menuitem", { name: "#42Only change" });
 
       fireEvent.click(link);
-      expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+      expect(openedTab()).toBe(TAB_42);
+      expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t1")).toBe(true);
+      expect(setActiveThread).toHaveBeenCalledWith("t1");
+      expect(openExternalUrl).not.toHaveBeenCalled();
       expect(resolveNavigation).not.toHaveBeenCalled();
 
-      openExternalUrl.mockClear();
+      useDiffStore.setState({ rightPanelByThread: {} });
       await hover(chip);
       fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }), { ctrlKey: true });
       act(() => vi.runOnlyPendingTimers());
       expect(resolveNavigation).toHaveBeenCalledWith(PR_URL(42), expect.anything());
+      expect(openedTab()).not.toBe(TAB_42);
       expect(openExternalUrl).not.toHaveBeenCalled();
-      expect(setActiveThread).not.toHaveBeenCalled();
+    });
+
+    it("follows the Links settings for a listed PR", async () => {
+      useSettingsStore.setState({ settings: { ...getDefaultSettings(), links: { ...getDefaultSettings().links, pullRequest: { click: "system", modifiedClick: "panel" } } } });
+      renderThread({ pull_requests: [createMockThreadPullRequest({ number: 42, state: "open", url: PR_URL(42), title: "Only change" })] });
+      const chip = screen.getByRole("button", { name: "PR #42, open" });
+      await hover(chip);
+
+      fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }));
+      expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+      expect(openedTab()).not.toBe(TAB_42);
+
+      await hover(chip);
+      fireEvent.click(within(openList()).getByRole("menuitem", { name: "#42Only change" }), { ctrlKey: true });
+      expect(openedTab()).toBe(TAB_42);
     });
 
     describe("with one PR", () => {
@@ -496,16 +526,30 @@ describe("SidebarThreadRow", () => {
         await act(() => vi.advanceTimersByTimeAsync(500));
       };
 
-      it("opens the PR on click without showing the list or selecting the row", async () => {
+      it("opens the PR's tab on click without showing the list, selecting the chip's thread first", async () => {
         const setActiveThread = vi.fn();
         useWorkspaceStore.setState({ setActiveThread });
         renderThread({ pull_requests: ONE_PR });
 
         await press(screen.getByRole("button", { name: "PR #42, open" }));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
+        expect(openExternalUrl).not.toHaveBeenCalled();
         expect(prList()).toBeNull();
-        expect(setActiveThread).not.toHaveBeenCalled();
+        expect(setActiveThread).toHaveBeenCalledWith("t1");
+      });
+
+      it("opens the chip's own thread, not the open one, when another thread is showing", async () => {
+        const other = createMockThread({ id: "t2", workspace_id: "ws-1", title: "Other", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString() });
+        const mine = createMockThread({ id: "t1", workspace_id: "ws-1", title: "Row title", provider: "claude", mode: "worktree", last_activity_at: new Date().toISOString(), pull_requests: ONE_PR });
+        useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [mine, other], activeWorkspaceId: "ws-1", activeThreadId: "t2" });
+        render(<Harness />);
+
+        await press(screen.getByRole("button", { name: "PR #42, open" }));
+
+        expect(useWorkspaceStore.getState().activeThreadId).toBe("t1");
+        expect(useDiffStore.getState().getRightPanel("ws-1", "t1").activeTabId).toBe(TAB_42);
+        expect(useDiffStore.getState().getRightPanelVisible("ws-1", "t2")).toBe(false);
       });
 
       it("still lists the PR on hover, and a click then opens it and closes the list", async () => {
@@ -516,7 +560,7 @@ describe("SidebarThreadRow", () => {
 
         await press(chip);
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
@@ -529,7 +573,7 @@ describe("SidebarThreadRow", () => {
 
         await press(chip);
         await act(() => vi.advanceTimersByTimeAsync(1000));
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
 
         fireEvent.mouseLeave(chip, { clientX: 40, clientY: 300 });
@@ -547,7 +591,7 @@ describe("SidebarThreadRow", () => {
         fireEvent.click(chip, { detail: 0 });
         await act(() => vi.advanceTimersByTimeAsync(500));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
@@ -573,7 +617,7 @@ describe("SidebarThreadRow", () => {
         fireEvent.click(chip, { detail: 0 });
         await act(() => vi.advanceTimersByTimeAsync(1000));
 
-        expect(openExternalUrl).toHaveBeenCalledWith(PR_URL(42));
+        expect(openedTab()).toBe(TAB_42);
         expect(prList()).toBeNull();
       });
 
