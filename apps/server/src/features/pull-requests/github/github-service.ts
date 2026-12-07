@@ -641,10 +641,13 @@ function parsePullRequestWatchBatch(
     throw new Error("GitHub returned an invalid pull request watch response");
   }
 
+  const erroredAliases = readWatchErroredAliases(envelope.errors);
   const fetchedAt = Date.now();
   const snapshots = new Map<number, Omit<PullRequestWatchSnapshot, "threadId">>();
   for (const [index, expectedPrNumber] of expectedPrNumbers.entries()) {
-    const pullRequest = envelope.data.repository[`pr${index}`];
+    const alias = `pr${index}`;
+    if (erroredAliases.has(alias)) continue;
+    const pullRequest = envelope.data.repository[alias];
     if (pullRequest === null) continue;
     if (!isRecord(pullRequest)) {
       throw new Error(`GitHub returned invalid data for pull request ${expectedPrNumber}`);
@@ -664,6 +667,23 @@ function parsePullRequestWatchBatch(
     });
   }
   return snapshots;
+}
+
+function readWatchErroredAliases(errors: unknown): Set<string> {
+  const aliases = new Set<string>();
+  if (errors === undefined) return aliases;
+  if (!Array.isArray(errors)) {
+    throw new Error("GitHub returned invalid pull request watch errors");
+  }
+  for (const error of errors) {
+    if (!isRecord(error) || !Array.isArray(error.path)
+      || error.path[0] !== "repository" || typeof error.path[1] !== "string"
+      || !/^pr\d+$/.test(error.path[1])) {
+      throw new Error("GitHub returned an unscoped pull request watch error");
+    }
+    aliases.add(error.path[1]);
+  }
+  return aliases;
 }
 
 function readWatchCheckRuns(pullRequest: Record<string, unknown>): RawWatchCheckRun[] {
