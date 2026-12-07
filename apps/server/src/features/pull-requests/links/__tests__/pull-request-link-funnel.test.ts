@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { describe, expect, it } from "vitest";
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
@@ -48,7 +48,7 @@ describe("PullRequestLinkFunnel", () => {
 
   it("links and refreshes individual rows without deleting existing links", async () => {
     const { funnel, thread, threads, database } = await setup();
-    const pr = createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     const version = threads.findById(thread.id)?.pull_requests[0]?.linkVersion ?? "missing";
     database.exec("CREATE TRIGGER reject_pr_delete BEFORE DELETE ON thread_pull_requests BEGIN SELECT RAISE(ABORT, 'unexpected delete'); END");
@@ -59,7 +59,7 @@ describe("PullRequestLinkFunnel", () => {
   });
   it("rolls back the snapshot if watch settlement fails and publishes nothing", async () => {
     const { funnel, thread, threads, database, published } = await setup();
-    const pr = createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     const version = threads.findById(thread.id)?.pull_requests[0]?.linkVersion ?? "missing";
     database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at)
@@ -72,7 +72,7 @@ describe("PullRequestLinkFunnel", () => {
   });
   it("keeps a reopen hold across same-repository relinks but releases it for a different repository", async () => {
     const { funnel, thread, threads, database } = await setup();
-    const pr = createMockThreadPullRequest({ state: "merged", url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ state: "merged", url: "https://github.com/o/r/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     database.query("UPDATE threads SET auto_complete_paused_at = 'held' WHERE id = ?").run(thread.id);
     await funnel.unlink(thread.id, 42);
@@ -84,7 +84,7 @@ describe("PullRequestLinkFunnel", () => {
   });
   it.each(["merged", "closed"] as const)("commits a focus refresh and its %s watch settlement together", async (state) => {
     const { funnel, thread, threads, database, published } = await setup();
-    const pr = createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     const version = threads.findById(thread.id)?.pull_requests[0]?.linkVersion ?? "missing";
     database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, pending_notices, notice_claim)
@@ -115,7 +115,7 @@ describe("PullRequestLinkFunnel", () => {
   });
   it("drops a stale refresh after unlink and relink and ignores legacy mirrors after cutover", async () => {
     const { funnel, thread, threads, database } = await setup();
-    const pr = createMockThreadPullRequest({ url: "https://github.com/Owner/Repo/pull/42" });
+    const pr = createMockPullRequestObservation({ url: "https://github.com/Owner/Repo/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     const version = threads.findById(thread.id)?.pull_requests[0]?.linkVersion ?? "missing";
     await funnel.unlink(thread.id, 42);
@@ -137,8 +137,8 @@ describe("PullRequestLinkFunnel", () => {
   });
   it("keeps the first PR when a second arrives", async () => {
     const { funnel, thread, threads, published } = await setup();
-    await funnel.link(thread.id, createMockThreadPullRequest({ number: 10, state: "merged", url: "https://github.com/o/r/pull/10" }), "manual");
-    await funnel.link(thread.id, createMockThreadPullRequest({ number: 20, state: "draft", url: "https://github.com/o/r/pull/20" }), "manual");
+    await funnel.link(thread.id, createMockPullRequestObservation({ number: 10, state: "merged", url: "https://github.com/o/r/pull/10" }), "manual");
+    await funnel.link(thread.id, createMockPullRequestObservation({ number: 20, state: "draft", url: "https://github.com/o/r/pull/20" }), "manual");
     expect(threads.findById(thread.id)?.pull_requests.map((pr) => pr.number)).toEqual([20, 10]);
     expect(published.map((prs) => prs.map((pr) => pr.number))).toEqual([[10], [20, 10]]);
     expect(threads.findById(thread.id)?.last_activity_at).toBe(thread.last_activity_at);
@@ -147,10 +147,10 @@ describe("PullRequestLinkFunnel", () => {
 
   it("keeps merged sticky and preserves metadata from a fuller observation", async () => {
     const { funnel, thread, threads, published } = await setup();
-    const pr = createMockThreadPullRequest({ state: "merged", title: "Feature", url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ state: "merged", title: "Feature", url: "https://github.com/o/r/pull/42" });
     await funnel.link(thread.id, pr, "manual");
     const version = threads.findById(thread.id)?.pull_requests[0]?.linkVersion ?? "missing";
-    await funnel.refresh(thread.id, createMockThreadPullRequest({ state: "open" }), version);
+    await funnel.refresh(thread.id, createMockPullRequestObservation({ state: "open" }), version);
     expect(threads.findById(thread.id)?.pull_requests).toMatchObject([pr]);
     expect(published).toMatchObject([[pr], [pr]]);
   });
@@ -158,7 +158,7 @@ describe("PullRequestLinkFunnel", () => {
   it("watches only open and draft PR numbers", async () => {
     const { funnel, thread, watchSets } = await setup();
     for (const [number, state] of [[1, "open"], [2, "draft"], [3, "merged"], [4, "closed"]] as const) {
-      await funnel.link(thread.id, createMockThreadPullRequest({ number, state, url: `https://github.com/o/r/pull/${number}` }), "manual");
+      await funnel.link(thread.id, createMockPullRequestObservation({ number, state, url: `https://github.com/o/r/pull/${number}` }), "manual");
     }
     expect(watchSets).toEqual([[1], [1, 2], [1, 2], [1, 2]]);
   });
@@ -167,7 +167,7 @@ describe("PullRequestLinkFunnel", () => {
     const { funnel, thread, database, threads, published, watchSets } = await setup();
     database.exec(`CREATE TRIGGER reject_link BEFORE INSERT ON thread_pull_requests
       BEGIN SELECT RAISE(ABORT, 'rejected'); END;`);
-    await expect(funnel.link(thread.id, createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" }), "manual")).rejects.toThrow();
+    await expect(funnel.link(thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "manual")).rejects.toThrow();
     expect(threads.findById(thread.id)?.pull_requests).toEqual([]);
     expect(published).toEqual([]);
     expect(watchSets).toEqual([]);
@@ -175,11 +175,11 @@ describe("PullRequestLinkFunnel", () => {
 
   it("preserves links and watch sets when the checkout changes", async () => {
     const { funnel, thread, threads, published, watchSets } = await setup();
-    await funnel.link(thread.id, createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" }), "manual");
+    await funnel.link(thread.id, createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" }), "manual");
     await threads.updateCheckoutFromHead(thread.id, "new-feature", "named", null, null);
     expect(threads.findById(thread.id)?.branch).toBe("new-feature");
-    expect(threads.findById(thread.id)?.pull_requests).toMatchObject([createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" })]);
-    expect(published).toMatchObject([[createMockThreadPullRequest({ url: "https://github.com/o/r/pull/42" })]]);
+    expect(threads.findById(thread.id)?.pull_requests).toMatchObject([createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" })]);
+    expect(published).toMatchObject([[createMockPullRequestObservation({ url: "https://github.com/o/r/pull/42" })]]);
     expect(watchSets).toEqual([[42]]);
   });
 });

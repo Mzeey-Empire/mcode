@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ThreadPullRequestSchema } from "@mcode/contracts/models/thread-pull-request";
 import { databaseWriteOperation, databaseWriteHandler } from "../../../runtime/persistence/sqlite/database-write-operation.js";
 import { pullRequestWatches, threads } from "../../../runtime/persistence/sqlite/schema.js";
-import { readLinks, refreshThreadPullRequest } from "../links/pull-request-link-funnel.js";
+import { observeLinkAs, readLinks, refreshThreadPullRequest } from "../links/pull-request-link-funnel.js";
 import { advanceWatch, initialWatchBaseline, pendingWatchNoticesSchema, watchBaselineSchema, watchObservationSchema } from "./pull-request-watch-state.js";
 
 const identity = z.object({ threadId: z.string(), number: z.number().int().positive(), generation: z.string() });
@@ -57,7 +57,7 @@ function poll(db: Database, input: z.infer<typeof watchWriteOperations.poll.inpu
   drizzle(db).update(pullRequestWatches).set({ pendingNotices: JSON.stringify([...pending, ...next.notices]), endedReason: next.endedReason })
     .where(eq(pullRequestWatches.instance, watch.instance)).run();
   if (input.observation?.state === "merged" || input.observation?.state === "closed") {
-    refreshThreadPullRequest(db, input.threadId, { ...link, state: input.observation.state }, input.generation);
+    refreshThreadPullRequest(db, input.threadId, observeLinkAs(link, input.observation.state), input.generation);
   }
   return readLinks(db, input.threadId);
 }

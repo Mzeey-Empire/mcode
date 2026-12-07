@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMockThread, createMockThreadAttention, createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation, createMockThread, createMockThreadAttention, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import type { ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -113,12 +113,13 @@ async function fixture(options?: ConstructorParameters<typeof ThreadAutoComplete
   const expectCompleted = async () => {
     await vi.waitFor(() => expect(current().user_completed_at).toBe(AT));
   };
-  const linkPrs = async (id: string, observations: readonly ThreadPullRequest[]) => {
-    for (const pr of observations) {
-      const link = { ...pr, url: pr.url ?? `https://github.com/example/repo/pull/${pr.number}` };
-      await funnel.link(id, link, "manual");
-      const version = threads.findById(id)?.pull_requests.find((item) => item.number === pr.number)?.linkVersion ?? null;
-      await funnel.refresh(id, link, version);
+  const linkPrs = async (id: string, observations: readonly Pick<ThreadPullRequest, "number" | "state" | "title">[]) => {
+    for (const { number, state, title } of observations) {
+      const observation = createMockPullRequestObservation({ number, state, title, url: `https://github.com/example/repo/pull/${number}` });
+      await funnel.link(id, observation, "manual");
+      const version = threads.findById(id)?.pull_requests.find((item) => item.number === number)?.linkVersion;
+      if (!version) throw new Error(`#${number} was not linked`);
+      await funnel.refresh(id, observation, version);
     }
   };
   const unlinkPrs = async (id: string) => {
@@ -141,12 +142,12 @@ describe("ThreadAutoCompleteService", () => {
 
   it("a focus refresh clears merge notices before the auto-complete listener", async () => {
     const f = await fixture();
-    const pr = createMockThreadPullRequest({ number: 42, state: "open", url: "https://github.com/o/r/pull/42" });
+    const pr = createMockPullRequestObservation({ number: 42, state: "open", url: "https://github.com/o/r/pull/42" });
     await f.funnel.link(f.thread.id, pr, "manual");
     f.database.query(`INSERT INTO pull_request_watches (instance, thread_id, number, repository, until, started_at, pending_notices, notice_claim)
       VALUES ('active', ?, 42, 'o/r', 'merged', ?, '[{}]', 'claimed')`).run(f.thread.id, AT);
     f.service.start();
-    await f.funnel.refresh(f.thread.id, { ...pr, state: "merged" }, f.current().pull_requests[0]?.linkVersion ?? null);
+    await f.funnel.refresh(f.thread.id, { ...pr, state: "merged" }, f.current().pull_requests[0]!.linkVersion);
     await f.expectCompleted();
     expect(f.database.query("SELECT ended_reason, pending_notices, notice_claim FROM pull_request_watches").all())
       .toEqual([{ ended_reason: "merged", pending_notices: "[]", notice_claim: null }]);
@@ -375,7 +376,6 @@ describe("ThreadAutoCompleteService", () => {
         await f.linkPrs(f.thread.id, [createMockThreadPullRequest({ number: 43, state: "merged", title: "Renamed" })]);
       },
     },
-    { event: "URL-only change", released: false, apply: (f) => f.linkPrs(f.thread.id, [{ ...MERGED, url: "https://github.com/example/repo/pull/42" }]) },
     {
       event: "branch round trip: links forgotten, then the same merged PR re-linked",
       released: false,

@@ -16,7 +16,7 @@ import type { WorkspaceService } from "../../projects/lifecycle/workspace-servic
 import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import type { ThreadService } from "../../thread-control/lifecycle/thread-service.js";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
-import type { PullRequestLinkFunnel } from "../links/pull-request-link-funnel.js";
+import { observeLinkAs, type PullRequestLinkFunnel } from "../links/pull-request-link-funnel.js";
 import type { PrDraftService } from "../drafts/pr-draft-service.js";
 import type { GithubService } from "../github/github-service.js";
 import type { PullRequestMutationService } from "../mutations/pull-request-mutation-service.js";
@@ -253,8 +253,8 @@ async function refreshReopenedLink(
   try {
     await deps.pullRequestLinkFunnel.refresh(
       threadId,
-      { ...link, state: request.expected.readiness === "draft" ? "draft" : "open" },
-      link.linkVersion ?? null,
+      observeLinkAs(link, request.expected.readiness === "draft" ? "draft" : "open"),
+      link.linkVersion,
     );
   } catch (error) {
     // The reopen already happened on GitHub, so a failed link write must not report it as failed;
@@ -288,7 +288,7 @@ async function refreshMergedLinks(
       .find((candidate) => candidate.number === number && candidate.repository === repositoryName);
     if (!link) continue;
     try {
-      await deps.pullRequestLinkFunnel.refresh(threadId, { ...link, state: "merged" }, link.linkVersion ?? null);
+      await deps.pullRequestLinkFunnel.refresh(threadId, observeLinkAs(link, "merged"), link.linkVersion);
     } catch (error) {
       // The merge already happened on GitHub, so a failed link write must not report it as failed;
       // the next poll repairs the link.

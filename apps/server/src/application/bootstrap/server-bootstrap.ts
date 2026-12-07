@@ -743,7 +743,7 @@ const threadAutoCompleteService = new ThreadAutoCompleteService(
       });
       if (!target) throw new Error("Closed pull request could not be read");
       if (target.state !== pr.state) {
-        await pullRequestLinkFunnel.refresh(threadId, { ...pr, state: target.state }, pr.linkVersion ?? null);
+        await pullRequestLinkFunnel.refresh(threadId, { number: pr.number, state: target.state, title: pr.title, url: pr.url }, pr.linkVersion);
       }
       return target.state;
     },

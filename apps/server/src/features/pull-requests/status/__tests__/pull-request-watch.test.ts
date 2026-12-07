@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { z } from "zod";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
@@ -28,7 +28,7 @@ async function setup(onChanged?: ConstructorParameters<typeof PullRequestWatchSe
   const published: unknown[] = [];
   const funnel = new PullRequestLinkFunnel(runtime.writer, (_id, links) => published.push(links), () => undefined);
   threads.pullRequests = funnel;
-  await funnel.link(thread.id, createMockThreadPullRequest({ number: 42, url: "https://github.com/o/r/pull/42" }), "agent");
+  await funnel.link(thread.id, createMockPullRequestObservation({ number: 42, url: "https://github.com/o/r/pull/42" }), "agent");
   let observation: WatchObservation = { state: "open", head: "a", conflicted: false, viewer: "me", checks: "pending",
     checkFingerprint: "pending", failedNames: [], remarks: [] };
   let fail = false;
