@@ -1,9 +1,14 @@
 import type { PullRequestDetail, PullRequestIdentity, PullRequestMutationExpected, PullRequestPostCommentResult, PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import {
+  PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE,
+  PULL_REQUEST_ATTACHMENT_MAX_FILES,
+} from "@mcode/contracts/pull-request-attachments";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDetailGetResult, createPullRequestDetail } from "../../__tests__/fixtures";
-import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
+import type { PullRequestAttachmentTransport, PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import {
+  getPullRequestMutationIdentityKey,
   getPullRequestMutationLaneKey,
   usePullRequestMutationStore,
   type PullRequestMutationLane,
@@ -789,5 +794,257 @@ describe("pullRequestMutationStore", () => {
       expect(keys[1]).toBe(keys[0]);
       expect(shown()?.labels).toEqual([ui]);
     });
+  });
+});
+
+describe("pullRequestMutationStore comment files", () => {
+  const draftKey = getPullRequestMutationIdentityKey(identity);
+  const stagedIds = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+
+  function accepted(request: { idempotencyKey: string }): PullRequestPostCommentResult {
+    return {
+      ok: true,
+      effect: "comment",
+      idempotencyKey: request.idempotencyKey,
+      comment: {
+        providerNodeId: "COMMENT_1",
+        url: "https://github.com/Mzeey-Empire/mcode/pull/42#issuecomment-1",
+        createdAt: "2026-07-12T01:00:00.000Z",
+      },
+    };
+  }
+
+  function stagingTransport(): PullRequestAttachmentTransport & { stage: ReturnType<typeof vi.fn> } {
+    let next = 0;
+    return {
+      stage: vi.fn().mockImplementation(async (header: { fileName: string; sizeBytes: number }) => ({
+        ok: true,
+        attachment: { id: stagedIds[next++] ?? stagedIds[0]!, name: header.fileName, kind: "image", sizeBytes: header.sizeBytes },
+      })),
+    };
+  }
+
+  function picture(name: string): File {
+    return new File(["pixels"], name, { type: "image/png" });
+  }
+
+  beforeEach(() => {
+    usePullRequestMutationStore.getState().reset();
+    usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {}, commentFiles: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("keeps chosen files and refuses audio with the accepted-types message", () => {
+    const store = usePullRequestMutationStore.getState();
+
+    expect(store.addCommentFiles(identity, [picture("a.png")])).toBeNull();
+    expect(store.addCommentFiles(identity, [new File(["x"], "voice.mp3")])).toBe(
+      PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE,
+    );
+
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]?.map((entry) => entry.file.name)).toEqual([
+      "a.png",
+    ]);
+  });
+
+  it("takes the valid files from a mixed choice and reports the first refusal", () => {
+    const refusal = usePullRequestMutationStore
+      .getState()
+      .addCommentFiles(identity, [picture("a.png"), new File(["x"], "voice.mp3"), picture("b.png")]);
+
+    expect(refusal).toBe(PULL_REQUEST_ATTACHMENT_ACCEPTED_TYPES_MESSAGE);
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]?.map((entry) => entry.file.name)).toEqual([
+      "a.png",
+      "b.png",
+    ]);
+  });
+
+  it("stops at ten files per comment", () => {
+    const store = usePullRequestMutationStore.getState();
+    store.addCommentFiles(
+      identity,
+      Array.from({ length: PULL_REQUEST_ATTACHMENT_MAX_FILES }, (_, index) => picture(`f${index}.png`)),
+    );
+
+    const refusal = usePullRequestMutationStore.getState().addCommentFiles(identity, [picture("extra.png")]);
+
+    expect(refusal).toContain(`${PULL_REQUEST_ATTACHMENT_MAX_FILES} files`);
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]).toHaveLength(
+      PULL_REQUEST_ATTACHMENT_MAX_FILES,
+    );
+  });
+
+  it("removes one chosen file and forgets the pull request once none remain", () => {
+    const store = usePullRequestMutationStore.getState();
+    store.addCommentFiles(identity, [picture("a.png"), picture("b.png")]);
+    const [first, second] = usePullRequestMutationStore.getState().commentFiles[draftKey] ?? [];
+
+    store.removeCommentFile(identity, first!.key);
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]?.map((entry) => entry.key)).toEqual([
+      second!.key,
+    ]);
+    store.removeCommentFile(identity, second!.key);
+
+    expect(usePullRequestMutationStore.getState().commentFiles).toEqual({});
+  });
+
+  it("uploads each file, then posts one comment naming the staged ids, and clears the draft and files", async () => {
+    const postComment = vi.fn().mockImplementation(async (request) => accepted(request));
+    const attachments = stagingTransport();
+    const store = usePullRequestMutationStore.getState();
+    store.setCommentDraft(identity, "See the screenshots");
+    store.addCommentFiles(identity, [picture("a.png"), picture("b.png")]);
+
+    const result = await usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "See the screenshots" },
+      { mutationTransport: mutationTransport({ postComment }), readTransport: readTransport(), attachmentTransport: attachments },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(attachments.stage).toHaveBeenCalledTimes(2);
+    expect(postComment).toHaveBeenCalledOnce();
+    expect(postComment.mock.calls[0]?.[0]).toMatchObject({
+      body: "See the screenshots",
+      attachments: [{ id: stagedIds[0] }, { id: stagedIds[1] }],
+    });
+    expect(usePullRequestMutationStore.getState().commentDrafts).toEqual({});
+    expect(usePullRequestMutationStore.getState().commentFiles).toEqual({});
+  });
+
+  it("posts nothing and keeps the draft and files when an upload fails", async () => {
+    const postComment = vi.fn();
+    const attachments = {
+      stage: vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "invalid_input", message: "a.png is over the 10 MB limit for images and GIFs." },
+      }),
+    };
+    const store = usePullRequestMutationStore.getState();
+    store.setCommentDraft(identity, "See the screenshot");
+    store.addCommentFiles(identity, [picture("a.png")]);
+
+    const result = await usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "See the screenshot" },
+      { mutationTransport: mutationTransport({ postComment }), readTransport: readTransport(), attachmentTransport: attachments },
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      uploadFailed: true,
+      error: { message: "a.png is over the 10 MB limit for images and GIFs." },
+    });
+    expect(postComment).not.toHaveBeenCalled();
+    expect(usePullRequestMutationStore.getState().commentDrafts[draftKey]).toBe("See the screenshot");
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]).toHaveLength(1);
+    expect(usePullRequestMutationStore.getState().lanes).toEqual({});
+  });
+
+  it("keeps draft and files when the post fails, and the retry resends the same request without uploading again", async () => {
+    const keys: string[] = [];
+    const postComment = vi.fn().mockImplementation(async (request) => {
+      keys.push(request.idempotencyKey);
+      return keys.length === 1
+        ? { ok: false, error: { code: "rate_limited", message: "Slow down", retryAfterSeconds: 1 } }
+        : accepted(request);
+    });
+    const attachments = stagingTransport();
+    const dependencies = {
+      mutationTransport: mutationTransport({ postComment }),
+      readTransport: readTransport(),
+      attachmentTransport: attachments,
+    };
+    const store = usePullRequestMutationStore.getState();
+    store.setCommentDraft(identity, "Retry me");
+    store.addCommentFiles(identity, [picture("a.png")]);
+
+    const first = await usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "Retry me" },
+      dependencies,
+    );
+    expect(first.ok).toBe(false);
+    expect(usePullRequestMutationStore.getState().commentDrafts[draftKey]).toBe("Retry me");
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]?.[0]?.stagedId).toBe(stagedIds[0]);
+
+    const retried = await usePullRequestMutationStore.getState().retry(identity, "comment", dependencies);
+
+    expect(retried?.ok).toBe(true);
+    expect(keys[1]).toBe(keys[0]);
+    expect(attachments.stage).toHaveBeenCalledOnce();
+    expect(postComment.mock.calls[1]?.[0]).toMatchObject({ attachments: [{ id: stagedIds[0] }] });
+    expect(usePullRequestMutationStore.getState().commentFiles).toEqual({});
+  });
+
+  it("uploads again on the next send when the server no longer holds a staged file", async () => {
+    let attempt = 0;
+    const postComment = vi.fn().mockImplementation(async (request) => {
+      attempt += 1;
+      return attempt === 1
+        ? { ok: false, error: { code: "invalid_input", message: "An attached file expired. Attach it again." } }
+        : accepted(request);
+    });
+    const attachments = stagingTransport();
+    const dependencies = {
+      mutationTransport: mutationTransport({ postComment }),
+      readTransport: readTransport(),
+      attachmentTransport: attachments,
+    };
+    const store = usePullRequestMutationStore.getState();
+    store.addCommentFiles(identity, [picture("a.png")]);
+    await usePullRequestMutationStore.getState().sendComment({ identity, expected, body: "Look" }, dependencies);
+    expect(usePullRequestMutationStore.getState().commentFiles[draftKey]?.[0]?.stagedId).toBeNull();
+
+    const second = await usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "Look" },
+      dependencies,
+    );
+
+    expect(second.ok).toBe(true);
+    expect(attachments.stage).toHaveBeenCalledTimes(2);
+    expect(postComment.mock.calls[1]?.[0]).toMatchObject({ attachments: [{ id: stagedIds[1] }] });
+  });
+
+  it("keeps a file chosen while the post was in flight", async () => {
+    let finishPost!: (result: PullRequestPostCommentResult) => void;
+    const postComment = vi.fn().mockImplementation(
+      () => new Promise<PullRequestPostCommentResult>((resolve) => { finishPost = resolve; }),
+    );
+    const attachments = stagingTransport();
+    const store = usePullRequestMutationStore.getState();
+    store.setCommentDraft(identity, "First comment");
+    store.addCommentFiles(identity, [picture("sent.png")]);
+
+    const sending = usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "First comment" },
+      { mutationTransport: mutationTransport({ postComment }), readTransport: readTransport(), attachmentTransport: attachments },
+    );
+    await vi.waitFor(() => expect(postComment).toHaveBeenCalledOnce());
+    usePullRequestMutationStore.getState().addCommentFiles(identity, [picture("next.png")]);
+    finishPost(accepted({ idempotencyKey: "k" }));
+    await sending;
+
+    const remaining = usePullRequestMutationStore.getState().commentFiles[draftKey];
+    expect(remaining?.map((entry) => entry.file.name)).toEqual(["next.png"]);
+  });
+
+  it("posts a text-only comment without touching the upload channel", async () => {
+    const postComment = vi.fn().mockImplementation(async (request) => accepted(request));
+    const attachments = stagingTransport();
+
+    await usePullRequestMutationStore.getState().sendComment(
+      { identity, expected, body: "Just words" },
+      { mutationTransport: mutationTransport({ postComment }), readTransport: readTransport(), attachmentTransport: attachments },
+    );
+
+    expect(attachments.stage).not.toHaveBeenCalled();
+    expect(postComment.mock.calls[0]?.[0]).not.toHaveProperty("attachments");
+  });
+
+  it("raises a focus request each time something outside the box asks for it", () => {
+    const before = usePullRequestMutationStore.getState().commentFocusRequest;
+
+    usePullRequestMutationStore.getState().requestCommentFocus();
+    usePullRequestMutationStore.getState().requestCommentFocus();
+
+    expect(usePullRequestMutationStore.getState().commentFocusRequest).toBe(before + 2);
   });
 });

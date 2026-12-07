@@ -1,7 +1,7 @@
 import type { PullRequestBoundedDataMarker, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { type Virtualizer, useVirtualizer } from "@tanstack/react-virtual";
 import { ErrorIcon } from "@/components/ui/icon-map";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,10 +10,12 @@ import {
   type PullRequestTimelineRow,
   timelineRowMemberIds,
 } from "../lib/pull-request-timeline-view";
+import { NO_SCROLL_REQUEST, type PullRequestScrollRequest } from "./pull-request-scroll-request";
 import {
   type PullRequestTimelineRepository,
   type ShowTimelineThreadInCode,
   TimelineRowView,
+  type TimelineRowContext,
 } from "./PullRequestTimelineRows";
 
 const VIRTUALIZATION_THRESHOLD = 30;
@@ -49,6 +51,7 @@ export interface PullRequestTimelineProps {
   repository?: PullRequestTimelineRepository;
   /** Opens a line comment's thread in Code. Without it a line comment's file is plain text. */
   onShowInCode?: ShowTimelineThreadInCode;
+  onReply?: TimelineRowContext["onReply"];
   hasMoreOlder?: boolean;
   hasMoreNewer?: boolean;
   boundedData?: PullRequestBoundedDataMarker | null;
@@ -63,6 +66,11 @@ export interface PullRequestTimelineProps {
   ) => Promise<void> | void;
   /** Requests remote events newer than the current Timeline window. */
   onLoadNewer?: () => void;
+  /**
+   * Asks the Timeline to show its newest event, as a comment just posted does. It stays pending until a row
+   * arrives, because the new event only lands once the read that follows the post completes.
+   */
+  scrollToEnd?: PullRequestScrollRequest;
 }
 
 function boundedMessage(marker: PullRequestBoundedDataMarker): string {
@@ -187,6 +195,7 @@ function TimelineList({
   initialFailed,
   repository,
   onShowInCode,
+  onReply,
 }: {
   rows: readonly PullRequestTimelineRow[];
   virtualized: boolean;
@@ -195,6 +204,7 @@ function TimelineList({
   initialFailed: boolean;
   repository: PullRequestTimelineRepository | undefined;
   onShowInCode: ShowTimelineThreadInCode | undefined;
+  onReply: TimelineRowContext["onReply"];
 }) {
   const { isExpanded, toggle } = useTimelineExpansion();
   if (rows.length === 0) {
@@ -221,6 +231,7 @@ function TimelineList({
             onToggle={toggle}
             repository={repository}
             onShowInCode={onShowInCode}
+            onReply={onReply}
           />
         ))}
       </ol>
@@ -248,6 +259,7 @@ function TimelineList({
             onToggle={toggle}
             repository={repository}
             onShowInCode={onShowInCode}
+            onReply={onReply}
             className="absolute left-0 top-0 w-full"
             style={{ transform: `translateY(${virtualItem.start}px)` }}
             measureRef={(element) => {
@@ -335,6 +347,24 @@ function useTimelineVirtualization(
   });
 
   return { viewportRef, rows, virtualized, virtualizer };
+}
+
+function useTimelineScrollToEnd(
+  request: PullRequestScrollRequest,
+  viewportRef: React.RefObject<HTMLDivElement | null>,
+  rowCount: number,
+): void {
+  const rowsWhenRequested = useRef<number | null>(null);
+  useEffect(() => {
+    if (!request.requested) {
+      rowsWhenRequested.current = null;
+      return;
+    }
+    rowsWhenRequested.current ??= rowCount;
+    const viewport = viewportRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    if (rowCount > rowsWhenRequested.current) request.onHandled();
+  }, [request, rowCount, viewportRef]);
 }
 
 function useTimelinePrependLoader({
@@ -448,6 +478,7 @@ function PullRequestTimelineComponent({
   items,
   repository,
   onShowInCode,
+  onReply,
   hasMoreOlder = false,
   hasMoreNewer = false,
   boundedData = null,
@@ -458,9 +489,11 @@ function PullRequestTimelineComponent({
   loadingNewer = false,
   onLoadOlder,
   onLoadNewer,
+  scrollToEnd = NO_SCROLL_REQUEST,
 }: PullRequestTimelineProps) {
   const { viewportRef, rows, virtualized, virtualizer } =
     useTimelineVirtualization(items);
+  useTimelineScrollToEnd(scrollToEnd, viewportRef, rows.length);
   const handleLoadOlder = useTimelinePrependLoader({
     viewportRef,
     rows,
@@ -494,6 +527,7 @@ function PullRequestTimelineComponent({
           initialFailed={initialFailed}
           repository={repository}
           onShowInCode={onShowInCode}
+          onReply={onReply}
         />
       </ScrollArea>
 

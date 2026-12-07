@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestPostCommentRequest, PullRequestSubmitReviewRequest } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestMutationClientError,
@@ -9,6 +12,7 @@ import type {
   PullRequestRemoteMutationPreflight,
   PullRequestViewerContext,
 } from "../../github/pull-request-remote.js";
+import { PullRequestAttachmentStaging } from "../pull-request-attachment-staging.js";
 import { PullRequestMutationService } from "../pull-request-mutation-service.js";
 import type { PullRequestService } from "../../queries/pull-request-service.js";
 
@@ -108,8 +112,10 @@ function fakeService(options: {
   now?: () => number;
   maxEntries?: number;
   ttlMs?: number;
+  viewer?: PullRequestViewerContext;
+  attachments?: PullRequestAttachmentStaging;
 } = {}) {
-  const getViewer = vi.fn(async () => viewer);
+  const getViewer = vi.fn(async () => options.viewer ?? viewer);
   const preflightMutation = vi.fn(async () => options.preflight ?? preflight());
   const postComment = vi.fn(async () => ({
     providerNodeId: "IC_comment",
@@ -177,6 +183,7 @@ function fakeService(options: {
     ...(options.now ? { now: options.now } : {}),
     ...(options.maxEntries ? { idempotencyMaxEntries: options.maxEntries } : {}),
     ...(options.ttlMs ? { idempotencyTtlMs: options.ttlMs } : {}),
+    ...(options.attachments ? { attachments: options.attachments } : {}),
   });
   return {
     service,
@@ -1061,5 +1068,81 @@ describe("PullRequestMutationService", () => {
     expect(fake.invalidateAfterMutation.mock.calls).toEqual(
       Array.from({ length: 5 }, () => ["U_viewer", identity]),
     );
+  });
+});
+
+describe("PullRequestMutationService comment attachments", () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const STAGED_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const attachingViewer: PullRequestViewerContext = { ...viewer, canAttachFiles: true };
+  let root: string;
+
+  beforeEach(async () => {
+    root = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "mcode-mutation-staging-"));
+  });
+
+  afterEach(async () => {
+    await NodeFSPromises.rm(root, { recursive: true, force: true });
+  });
+
+  async function stagedService(canAttach: boolean) {
+    const attachments = new PullRequestAttachmentStaging({ root, planFor: async () => "free" });
+    const fake = fakeService({ attachments, viewer: canAttach ? attachingViewer : viewer });
+    const staged = await fake.service.stageAttachment(
+      { uploadId: STAGED_ID, owner: "Mzeey-Empire", fileName: "before.png", sizeBytes: PNG.byteLength, index: 0, count: 1 },
+      PNG,
+    );
+    expect(staged).toMatchObject({ ok: true, attachment: { name: "before.png" } });
+    return fake;
+  }
+
+  const withFile = () => commentRequest({ attachments: [{ id: STAGED_ID }] });
+
+  it("posts a staged file with the comment, then deletes it from the server", async () => {
+    const fake = await stagedService(true);
+
+    const result = await fake.service.postComment(withFile());
+
+    expect(result).toMatchObject({ ok: true, effect: "comment" });
+    expect(fake.postComment).toHaveBeenCalledWith(expect.objectContaining({
+      pullRequest: { owner: "Mzeey-Empire", repository: "mcode", number: 42 },
+      attachments: [{ path: NodePath.join(root, STAGED_ID, "before.png"), alt: "before.png" }],
+    }));
+    expect(await NodeFSPromises.readdir(root)).toEqual([]);
+  });
+
+  it("keeps the staged file when the post fails so a retry can send it", async () => {
+    const fake = await stagedService(true);
+    fake.postComment.mockRejectedValueOnce(new GithubPullRequestMutationClientError(
+      "remote_unavailable",
+      "Rejected",
+      "definite",
+      "other",
+    ));
+
+    expect(await fake.service.postComment(withFile())).toMatchObject({ ok: false });
+    expect(await NodeFSPromises.readdir(root)).toEqual([STAGED_ID]);
+
+    expect(await fake.service.postComment(withFile())).toMatchObject({ ok: true });
+  });
+
+  it("refuses files when the CLI cannot attach them, without calling GitHub", async () => {
+    const fake = await stagedService(false);
+
+    const result = await fake.service.postComment(withFile());
+
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(fake.postComment).not.toHaveBeenCalled();
+  });
+
+  it("refuses a staged id the server does not hold", async () => {
+    const fake = await stagedService(true);
+
+    const result = await fake.service.postComment(
+      commentRequest({ attachments: [{ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }] }),
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_input", message: expect.stringContaining("no longer available") } });
+    expect(fake.postComment).not.toHaveBeenCalled();
   });
 });

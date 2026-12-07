@@ -603,6 +603,7 @@ describe("GithubPullRequestClient", () => {
 
     const result = await client.postComment({
       pullRequestProviderNodeId: "PR_node",
+      pullRequest: { owner: "Mzeey-Empire", repository: "mcode", number: 42 },
       body,
       clientMutationId: "11111111-1111-4111-8111-111111111111",
       signal: new AbortController().signal,

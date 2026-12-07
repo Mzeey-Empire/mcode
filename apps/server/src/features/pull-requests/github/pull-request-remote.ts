@@ -8,6 +8,8 @@ export interface PullRequestViewerContext {
   actor: PullRequestActor;
   scopes: readonly string[];
   fetchedAt: Date;
+  /** True when the installed GitHub CLI is 2.99.0 or later and talks to github.com, so `--attach` works. */
+  canAttachFiles?: boolean;
 }
 
 /** Cursor state owned by each fixed remote relationship query. */
@@ -309,10 +311,16 @@ export interface PullRequestRemoteMutationClient {
   ): Promise<PullRequestRemoteMutationPreflight>;
   postComment(input: {
     pullRequestProviderNodeId: string;
+    /** Where the pull request lives, for the CLI path that attaches files. */
+    pullRequest: { owner: string; repository: string; number: number };
     body: string;
+    /** Files to upload with the comment. GraphQL cannot upload them, so a comment with files goes through `gh pr comment`. */
+    attachments?: readonly { path: string; alt: string }[];
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<PullRequestRemoteCommentReceipt>;
+  /** Plan tier of the account that owns a repository, which sets the video upload limit. Unknown reads as "free". */
+  getAccountPlan(owner: string, signal: AbortSignal): Promise<"free" | "paid">;
   setThreadResolved(input: {
     threadProviderNodeId: string;
     resolved: boolean;

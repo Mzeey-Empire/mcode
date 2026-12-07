@@ -48,9 +48,9 @@ import {
 } from "../lib/pull-request-conversation-view";
 import { ConversationAuthor } from "./ConversationAuthor";
 import { PullRequestCommentBody } from "./PullRequestCommentBody";
-import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
 import { buildPullRequestMutationExpected } from "./PullRequestMutationError";
 import { PullRequestLabels } from "./PullRequestLabels";
+import type { PullRequestScrollRequest } from "./pull-request-scroll-request";
 import { PullRequestReviewers } from "./PullRequestReviewers";
 import { PullRequestReviewThread } from "./PullRequestReviewThread";
 import { RemoteMarkdown } from "./RemoteMarkdown";
@@ -86,9 +86,9 @@ export interface PullRequestSummaryProps {
   onCommentsFirstOpen?: () => void;
   /** Current permission for posting pull request issue comments. */
   commentCapability?: PullRequestCapability | null;
-  /** Optional mutation transport used by inline replies. */
+  /** Optional mutation transport used by review thread actions. */
   mutationTransport?: PullRequestMutationTransport;
-  /** Optional read transport refreshed after an inline reply. */
+  /** Optional read transport refreshed after a review thread action. */
   readTransport?: PullRequestTransport;
   /** Refreshes the selected pull request after uncertain mutations. */
   onRefresh?: () => Promise<boolean> | boolean;
@@ -107,17 +107,12 @@ export interface PullRequestSummaryProps {
   defaultCommentsOpen?: boolean;
   /** Asks the Checks section to open and scroll into view, as the tab row's check status does. */
   checksJump?: PullRequestChecksJump;
+  /** Asks the Comments section to open and scroll into view, as a just-posted comment does. */
+  commentsJump?: PullRequestScrollRequest;
 }
 
-/**
- * A pending request to reveal Checks. It is a flag the Summary clears once handled, not a counter, because
- * the request often arrives from another view: Summary then mounts with the request already made, and a
- * counter it had never seen change would be mistaken for an old one.
- */
-export interface PullRequestChecksJump {
-  readonly requested: boolean;
-  readonly onHandled: () => void;
-}
+/** A pending request to reveal Checks; see {@link PullRequestScrollRequest} for why it is a flag. */
+export type PullRequestChecksJump = PullRequestScrollRequest;
 
 type ResolvedPullRequestSummaryProps = Omit<
   PullRequestSummaryProps,
@@ -448,14 +443,12 @@ interface ThreadContext {
 interface ConversationRowProps {
   item: PullRequestConversationItem;
   canReply: boolean;
-  replying: boolean;
   prompting: boolean;
   onReply: (item: IssueComment) => void;
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
   onSendToAgent?: SendCommentToAgent;
   thread: ThreadContext;
-  replyComposer: ReactNode;
 }
 
 function IssueCommentActions({
@@ -558,13 +551,11 @@ function PromptFixConfirmation({
 function IssueCommentRow({
   item,
   canReply,
-  replying,
   prompting,
   onReply,
   onTogglePrompt,
   onPromptFix,
   onSendToAgent,
-  replyComposer,
 }: Omit<ConversationRowProps, "item" | "thread"> & { item: IssueComment }) {
   const author = item.author?.login ?? "Unknown actor";
 
@@ -586,23 +577,20 @@ function IssueCommentRow({
           className={CONVERSATION_MARKDOWN_CLASS}
         />
       </div>
-      {!replying && (
-        <IssueCommentActions
-          item={item}
-          canReply={canReply}
-          prompting={prompting}
-          onReply={onReply}
-          onTogglePrompt={onTogglePrompt}
-          onPromptFix={onPromptFix}
-          onSendToAgent={onSendToAgent}
-        />
-      )}
+      <IssueCommentActions
+        item={item}
+        canReply={canReply}
+        prompting={prompting}
+        onReply={onReply}
+        onTogglePrompt={onTogglePrompt}
+        onPromptFix={onPromptFix}
+        onSendToAgent={onSendToAgent}
+      />
       <PromptFixConfirmation
         item={item}
         prompting={prompting}
         onPromptFix={onPromptFix}
       />
-      {replying ? replyComposer : null}
     </article>
   );
 }
@@ -618,24 +606,20 @@ ConversationRow.displayName = "ConversationRow";
 
 const ConversationList = memo(function ConversationList({
   comments,
-  activeReplyId,
   activePromptId,
   canReply,
   onReply,
   onTogglePrompt,
   onPromptFix,
   thread,
-  replyComposer,
 }: {
   comments: readonly PullRequestConversationItem[];
-  activeReplyId: string | null;
   activePromptId: string | null;
   canReply: boolean;
   onReply: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
   onTogglePrompt: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
   onPromptFix?: (item: Extract<PullRequestConversationItem, { kind: "issue_comment" }>) => void;
   thread: ThreadContext;
-  replyComposer: ReactNode;
 }) {
   return (
     <ResourceList
@@ -652,14 +636,12 @@ const ConversationList = memo(function ConversationList({
             item.kind === "issue_comment" &&
             Boolean(item.author?.login)
           }
-          replying={item.providerNodeId === activeReplyId}
           prompting={item.providerNodeId === activePromptId}
           onReply={onReply}
           onTogglePrompt={onTogglePrompt}
           onPromptFix={item.kind === "issue_comment" ? onPromptFix : undefined}
           onSendToAgent={item.kind === "issue_comment" ? thread.onSendToAgent : undefined}
           thread={thread}
-          replyComposer={replyComposer}
         />
       )}
     />
@@ -930,14 +912,12 @@ function CommentsResourceContent({
   boundedData,
   hasMore,
   onLoadMore,
-  activeReplyId,
   activePromptId,
   canReply,
   onReply,
   onTogglePrompt,
   onPromptFix,
   thread,
-  replyComposer,
 }: {
   comments: readonly PullRequestConversationItem[];
   loading: boolean;
@@ -945,14 +925,12 @@ function CommentsResourceContent({
   boundedData: PullRequestBoundedDataMarker | null;
   hasMore: boolean;
   onLoadMore: (() => void) | undefined;
-  activeReplyId: string | null;
   activePromptId: string | null;
   canReply: boolean;
   onReply: (item: IssueComment) => void;
   onTogglePrompt: (item: IssueComment) => void;
   onPromptFix?: (item: IssueComment) => void;
   thread: ThreadContext;
-  replyComposer: ReactNode;
 }) {
   const [view, setView] = useState<ConversationView>(DEFAULT_CONVERSATION_VIEW);
   const shown = useMemo(() => arrangeConversation(comments, view), [comments, view]);
@@ -968,14 +946,12 @@ function CommentsResourceContent({
       >
         <ConversationList
           comments={shown}
-          activeReplyId={activeReplyId}
           activePromptId={activePromptId}
           canReply={canReply}
           onReply={onReply}
           onTogglePrompt={onTogglePrompt}
           onPromptFix={onPromptFix}
           thread={thread}
-          replyComposer={replyComposer}
         />
       </ResourceListState>
       <ResourceLoadContinuation
@@ -991,51 +967,31 @@ function CommentsResourceContent({
   );
 }
 
-interface ActiveReply {
-  identityKey: string;
-  providerNodeId: string;
-  actor: string;
-}
-
 interface ActivePrompt {
   identityKey: string;
   providerNodeId: string;
 }
 
-function useActiveReply(
+/**
+ * Reply hands the conversation to the docked comment box instead of opening a second one: it starts the draft
+ * with the author's handle, unless the user already has text there, and asks the box to take focus.
+ */
+export function useStartReply(
   identityKey: string,
   identity: PullRequestDetail["identity"],
-): {
-  activeReply: ActiveReply | null;
-  activeReplyId: string | null;
-  startReply: (item: IssueComment) => void;
-  clearActiveReply: () => void;
-} {
-  const [storedActiveReply, setActiveReply] = useState<ActiveReply | null>(
-    null,
-  );
-  const activeReply =
-    storedActiveReply?.identityKey === identityKey ? storedActiveReply : null;
-  const activeReplyId = activeReply?.providerNodeId ?? null;
-  const startReply = useCallback(
-    (item: IssueComment): void => {
+): (item: { author: { login: string } | null }) => void {
+  return useCallback(
+    (item: { author: { login: string } | null }): void => {
       const actor = item.author?.login;
       if (!actor) return;
       const mutationStore = usePullRequestMutationStore.getState();
       if (!mutationStore.commentDrafts[identityKey]?.trim()) {
         mutationStore.setCommentDraft(identity, `@${actor} `);
       }
-      setActiveReply({
-        identityKey,
-        providerNodeId: item.providerNodeId,
-        actor,
-      });
+      mutationStore.requestCommentFocus();
     },
     [identity, identityKey],
   );
-  const clearActiveReply = useCallback((): void => setActiveReply(null), []);
-
-  return { activeReply, activeReplyId, startReply, clearActiveReply };
 }
 
 function useActivePrompt(identityKey: string): {
@@ -1062,53 +1018,6 @@ function useActivePrompt(identityKey: string): {
   const clearActivePrompt = useCallback((): void => setActivePrompt(null), []);
 
   return { activePromptId, toggleActivePrompt, clearActivePrompt };
-}
-
-function useReplyComposer({
-  activeReply,
-  identity,
-  expected,
-  capability,
-  mutationTransport,
-  readTransport,
-  onRefresh,
-  onCancel,
-}: {
-  activeReply: ActiveReply | null;
-  identity: PullRequestDetail["identity"];
-  expected: PullRequestMutationExpected | null;
-  capability: PullRequestCapability | null | undefined;
-  mutationTransport: PullRequestMutationTransport | undefined;
-  readTransport: PullRequestTransport | undefined;
-  onRefresh: (() => Promise<boolean> | boolean) | undefined;
-  onCancel: () => void;
-}): ReactNode {
-  return useMemo(() => {
-    if (!activeReply) return null;
-    return (
-      <PullRequestIssueCommentComposer
-        identity={identity}
-        expected={expected}
-        capability={capability}
-        mutationTransport={mutationTransport}
-        readTransport={readTransport}
-        onRefresh={onRefresh}
-        variant="reply"
-        replyTo={activeReply.actor}
-        onCancel={onCancel}
-        onPosted={onCancel}
-      />
-    );
-  }, [
-    activeReply,
-    capability,
-    expected,
-    identity,
-    mutationTransport,
-    onCancel,
-    onRefresh,
-    readTransport,
-  ]);
 }
 
 function PullRequestSummaryComponent(props: PullRequestSummaryProps) {
@@ -1142,6 +1051,7 @@ function PullRequestSummaryContent({
   defaultChecksOpen,
   defaultCommentsOpen,
   checksJump,
+  commentsJump,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
@@ -1157,32 +1067,14 @@ function PullRequestSummaryContent({
     [detail.identity, expected, mutationTransport, readTransport, onRefresh, onSendToAgent, onShowInCode],
   );
   const reviewTask = onSendToAgent ? undefined : onPromptFix;
-  const { activeReply, activeReplyId, startReply: startActiveReply, clearActiveReply } =
-    useActiveReply(identityKey, detail.identity);
+  const startDockedReply = useStartReply(identityKey, detail.identity);
   const { activePromptId, toggleActivePrompt, clearActivePrompt } =
     useActivePrompt(identityKey);
   const canReply = commentCapability?.allowed === true && expected !== null;
   const startReply = useCallback((item: IssueComment): void => {
     clearActivePrompt();
-    startActiveReply(item);
-  }, [clearActivePrompt, startActiveReply]);
-  const togglePrompt = useCallback(
-    (item: IssueComment): void => {
-      clearActiveReply();
-      toggleActivePrompt(item);
-    },
-    [clearActiveReply, toggleActivePrompt],
-  );
-  const replyComposer = useReplyComposer({
-    activeReply,
-    identity: detail.identity,
-    expected,
-    capability: commentCapability,
-    mutationTransport,
-    readTransport,
-    onRefresh,
-    onCancel: clearActiveReply,
-  });
+    startDockedReply(item);
+  }, [clearActivePrompt, startDockedReply]);
   const handleChecksOpenChange = useFirstOpenTrigger(
     `${detail.providerNodeId}:${detail.head.oid ?? "unknown"}:checks`,
     defaultChecksOpen,
@@ -1242,6 +1134,7 @@ function PullRequestSummaryContent({
         summary={conversationSummary(comments, conversationCount)}
         defaultOpen={defaultCommentsOpen}
         onOpenChange={handleCommentsOpenChange}
+        jump={commentsJump}
       >
         <CommentsResourceContent
           comments={comments}
@@ -1250,14 +1143,12 @@ function PullRequestSummaryContent({
           boundedData={commentsBoundedData}
           hasMore={commentsHasMore}
           onLoadMore={onLoadMoreComments}
-          activeReplyId={activeReplyId}
           activePromptId={activePromptId}
           canReply={canReply}
           onReply={startReply}
-          onTogglePrompt={togglePrompt}
+          onTogglePrompt={toggleActivePrompt}
           onPromptFix={reviewTask}
           thread={thread}
-          replyComposer={replyComposer}
         />
       </PullRequestResourceSection>
     </section>

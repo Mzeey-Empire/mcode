@@ -409,12 +409,20 @@ describe("PullRequestService", () => {
       close: { allowed: true },
       merge: { allowed: true },
       reviewWorktree: { allowed: true },
+      attachments: { allowed: false, reason: "unsupported" },
     });
     const result = await service.capabilities({
       operationId: "capabilities-1",
       provider: "github",
     });
     expect(result.ok).toBe(true);
+  });
+
+  it("offers comment attachments only when the viewer's CLI can attach files", () => {
+    expect(resolvePullRequestCapabilities({ ...viewer("U_cli", ["repo"]), canAttachFiles: true }).attachments)
+      .toEqual({ allowed: true });
+    expect(resolvePullRequestCapabilities({ ...viewer("U_cli", ["repo"]), canAttachFiles: false }).attachments)
+      .toEqual({ allowed: false, reason: "unsupported" });
   });
 
   it("invalidates viewer inbox pages after a successful remote mutation", async () => {

@@ -1,4 +1,5 @@
 import type { PullRequestCommitsRequest, PullRequestViewedFilesRequest, PullRequestSetFileViewedRequest, PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestDisableAutoMergeRequest, PullRequestEnableAutoMergeRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest, PullRequestAddLabelRequest, PullRequestCandidatesRequest, PullRequestRemoveLabelRequest, PullRequestRemoveReviewRequestRequest, PullRequestRequestReviewRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestStageAttachmentRequest } from "@mcode/contracts/pull-request-attachments";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -49,6 +50,7 @@ type PullRequestOperationMethod =
   | "pullRequest.createReviewTask"
   | "pullRequest.reviewLink"
   | "pullRequest.postComment"
+  | "pullRequest.stageAttachment"
   | "pullRequest.submitReview"
   | "pullRequest.setReadiness"
   | "pullRequest.close"
@@ -96,6 +98,7 @@ type PullRequestOperationParams = {
   "pullRequest.createReviewTask": PullRequestCreateReviewTaskRequest;
   "pullRequest.reviewLink": PullRequestReviewLinkRequest;
   "pullRequest.postComment": PullRequestPostCommentRequest;
+  "pullRequest.stageAttachment": PullRequestStageAttachmentRequest;
   "pullRequest.submitReview": PullRequestSubmitReviewRequest;
   "pullRequest.setReadiness": PullRequestSetReadinessRequest;
   "pullRequest.close": PullRequestCloseRequest;
@@ -173,6 +176,11 @@ const pullRequestOperationHandlers = {
     deps.pullRequestMutationService.postComment(
       operationParams<"pullRequest.postComment">(params),
     ),
+  // Files arrive as binary frames, which the WebSocket server hands to the mutation service directly.
+  "pullRequest.stageAttachment": () => ({
+    ok: false,
+    error: { code: "invalid_input", message: "Attachments upload as binary frames, not JSON requests." },
+  }),
   "pullRequest.submitReview": (deps, params) =>
     deps.pullRequestMutationService.submitReview(
       operationParams<"pullRequest.submitReview">(params),

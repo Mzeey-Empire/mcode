@@ -82,6 +82,7 @@ import {
   ConversationTailSchema,
 } from "../models/conversation-tail.js";
 import { AttachmentMetaSchema } from "../models/attachment.js";
+import { PullRequestStageAttachmentRequestSchema, PullRequestStageAttachmentResultSchema } from "../pull-request-attachments.js";
 import { StagedDraftImageSchema } from "../models/next-message-draft.js";
 import { MAX_ATTACHMENTS } from "../models/file-types.js";
 import { BackgroundCommandSchema, ToolCallRecordSchema } from "../models/tool-call-record.js";
@@ -1551,6 +1552,11 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.postComment": {
     params: PullRequestPostCommentRequestSchema(),
     result: PullRequestPostCommentResultSchema(),
+  },
+  /** Binary upload: one frame of a file staged for the next comment. Answers on the upload's request id. */
+  "pullRequest.stageAttachment": {
+    params: PullRequestStageAttachmentRequestSchema(),
+    result: PullRequestStageAttachmentResultSchema(),
   },
   "pullRequest.submitReview": {
     params: PullRequestSubmitReviewRequestSchema(),

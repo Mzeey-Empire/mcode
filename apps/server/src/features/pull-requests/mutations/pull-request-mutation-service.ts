@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
+import { getMcodeDir } from "@mcode/shared";
 import type { PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestIdentity, PullRequestMergeRequest, PullRequestMergeResult, PullRequestMutationError, PullRequestMutationExpected, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult } from "@mcode/contracts/pull-requests";
 import {
   GithubPullRequestClientError,
@@ -11,6 +13,8 @@ import type {
   PullRequestViewerContext,
 } from "../github/pull-request-remote.js";
 import type { PullRequestService } from "../queries/pull-request-service.js";
+import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
+import { PullRequestAttachmentStaging, type PullRequestStagedFile } from "./pull-request-attachment-staging.js";
 
 const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 512;
@@ -69,6 +73,8 @@ interface PullRequestMutationServiceOptions {
   now?: () => number;
   idempotencyTtlMs?: number;
   idempotencyMaxEntries?: number;
+  /** Holds files between their upload and the comment that carries them. Tests inject a temp-directory instance. */
+  attachments?: PullRequestAttachmentStaging;
 }
 
 interface IdempotencyEntry {
@@ -249,6 +255,7 @@ export class PullRequestMutationService {
   private readonly idempotencyTtlMs: number;
   private readonly idempotencyMaxEntries: number;
   private readonly registry = new Map<string, IdempotencyEntry>();
+  private readonly attachments: PullRequestAttachmentStaging;
 
   constructor(
     private readonly client: PullRequestRemoteClient & PullRequestRemoteMutationClient,
@@ -261,21 +268,39 @@ export class PullRequestMutationService {
       1,
       options.idempotencyMaxEntries ?? DEFAULT_IDEMPOTENCY_MAX_ENTRIES,
     );
+    this.attachments = options.attachments ?? new PullRequestAttachmentStaging({
+      root: NodePath.join(getMcodeDir(), "temp", "pull-request-attachments"),
+      planFor: (owner, signal) => client.getAccountPlan(owner, signal),
+    });
   }
 
-  /** Post one user-confirmed pull request issue comment. */
+  /** Receive one frame of a file staged for the next comment. */
+  stageAttachment(request: PullRequestStageAttachmentRequest, bytes: Buffer): Promise<PullRequestStageAttachmentResult> {
+    return this.attachments.accept(request, bytes);
+  }
+
+  /** Post one user-confirmed pull request issue comment, uploading any staged files with it. */
   async postComment(request: PullRequestPostCommentRequest): Promise<PullRequestPostCommentResult> {
     return this.runIdempotent("comment", request, async (viewer, preflight, signal) => {
       const policy = this.checkCommentPolicy(preflight);
       if (policy) return policy;
+      const files = this.stagedFilesFor(request, viewer);
+      if (!Array.isArray(files)) return files;
       try {
         const comment = await this.client.postComment({
           pullRequestProviderNodeId: preflight.snapshot.providerNodeId,
+          pullRequest: {
+            owner: request.identity.owner,
+            repository: request.identity.repository,
+            number: request.identity.number,
+          },
           body: request.body,
+          ...(files.length > 0 ? { attachments: files.map((file) => ({ path: file.path, alt: file.name })) } : {}),
           clientMutationId: `${request.idempotencyKey}:comment`,
           signal,
         });
         this.invalidate(viewer, request.identity);
+        await this.attachments.release(files.map((file) => file.id));
         return {
           ok: true,
           effect: "comment",
@@ -286,6 +311,26 @@ export class PullRequestMutationService {
         return failure(mutationError(error, preflight.snapshot));
       }
     }) as Promise<PullRequestPostCommentResult>;
+  }
+
+  /** The staged files a comment carries, or the refusal when the CLI cannot attach or a file is gone. */
+  private stagedFilesFor(
+    request: PullRequestPostCommentRequest,
+    viewer: PullRequestViewerContext,
+  ): PullRequestStagedFile[] | PullRequestMutationResult {
+    const ids = request.attachments?.map((attachment) => attachment.id) ?? [];
+    if (ids.length === 0) return [];
+    if (!viewer.canAttachFiles) {
+      return failure({
+        code: "invalid_input",
+        message: "Attaching files needs GitHub CLI 2.99.0 or later and github.com.",
+      });
+    }
+    const files = this.attachments.resolve(ids);
+    return files ?? failure({
+      code: "invalid_input",
+      message: "An attached file is no longer available. Add it again.",
+    });
   }
 
   /** Submit one user-confirmed review with bounded inline and reply drafts. */
