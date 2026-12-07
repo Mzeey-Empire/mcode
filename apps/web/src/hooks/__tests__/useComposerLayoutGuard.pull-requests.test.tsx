@@ -152,10 +152,11 @@ describe("useComposerLayoutGuard responsive layout", () => {
       },
     }));
 
-    it("floats Review over a row too narrow to dock it, and takes the full surface only below the narrow posture", () => {
+    it("keeps Review docked beside the conversation down to the narrow posture, and takes the full surface below it", () => {
       setReviewPanelVisible(true);
-      // Docking needs 864px (composer 480 + panel 384), so 800px cannot dock the panel but can still show both.
-      const view = render(<LayoutHarness contentWidth={800} {...threadProps} />);
+      // 816px is a 1120px window with the 304px sidebar: short of the 864px that leaves the composer 480px, but
+      // wide enough to show the conversation and the panel side by side.
+      const view = render(<LayoutHarness contentWidth={816} {...threadProps} />);
       expect(useUiStore.getState().rightPanelMaximized).toBe(false);
 
       view.rerender(<LayoutHarness contentWidth={759} {...threadProps} />);

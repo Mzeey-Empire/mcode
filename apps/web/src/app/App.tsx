@@ -22,7 +22,8 @@ import { ShortcutHelpDialog } from "@/components/ShortcutHelpDialog";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { threadOverviewKey, useOverviewStore } from "@/stores/overviewStore";
-import { COMPOSER_MIN_WIDTH, useDiffStore } from "@/stores/diffStore";
+import { useDiffStore } from "@/stores/diffStore";
+import { DOCKED_CONVERSATION_MIN_WIDTH } from "@/lib/composer-layout";
 import {
   usePreviewDesignModeStore,
   usePreviewFocusStore,
@@ -215,12 +216,12 @@ function AppMainSurface(props: Pick<
   if (props.rightPanelMaximized && isRightPanelMounted(props)) return null;
   const useFlexibleWidth = props.showNewThreadCanvas || props.settingsOpen || props.showPullRequests;
   return (
-    // `isolate` keeps the conversation's own layers (composer, Overview) under a right panel floating over it, so
-    // the panel can float without a z-index of its own. See RightPanelFrame.
+    // The floor is the narrowest column a docked panel leaves, not COMPOSER_MIN_WIDTH: a higher one would push the
+    // panel past the row's edge between the narrow posture and the width that leaves the composer its minimum.
     <main
       ref={props.mainRef}
-      className="isolate flex-1 overflow-hidden bg-background"
-      style={{ minWidth: useFlexibleWidth ? 0 : `min(100%, ${COMPOSER_MIN_WIDTH}px)` }}
+      className="flex-1 overflow-hidden bg-background"
+      style={{ minWidth: useFlexibleWidth ? 0 : `min(100%, ${DOCKED_CONVERSATION_MIN_WIDTH}px)` }}
     >
       <AppPrimarySurface {...props} />
     </main>
@@ -295,9 +296,8 @@ function AppLayout(props: AppLayoutProps) {
               data-testid="content-row"
               data-content-row=""
               data-right-panel-visible={rightPanelCommitted && rightPanelVisible}
-              className="relative flex min-w-0 flex-1 overflow-hidden"
+              className="flex min-w-0 flex-1 overflow-hidden"
             >
-
               <AppMainSurface {...props} mainRef={setMainElement} />
               <RightPanelSlot {...props} onCommittedChange={setRightPanelCommitted} />
             </div>

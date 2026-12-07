@@ -13,20 +13,18 @@ import {
 import { COMPOSER_MIN_WIDTH, PANEL_MIN_WIDTH, PANEL_SPLIT_GAP_PX } from "@/stores/diffStore";
 
 describe("composer-layout", () => {
-  it("docks the panel beside the conversation in the default window with the sidebar open", () => {
-    // 1200px window minus the 304px sidebar. A floating panel here would cover the composer's send button.
-    expect(rightPanelPosture(1200 - 304)).toBe("docked");
+  it("docks the panel beside the conversation in a 1120px window with the 304px sidebar open", () => {
+    // The row is 816px, short of the 864px that leaves the composer its 480px. The panel still docks, because
+    // overlaying the conversation would cover the composer's send button.
+    const row = 1120 - 304;
+    expect(row).toBeLessThan(COMPOSER_MIN_WIDTH + PANEL_SPLIT_GAP_PX + PANEL_MIN_WIDTH);
+    expect(rightPanelPosture(row)).toBe("docked");
   });
 
-  it("docks the panel only while the composer and the panel both keep their minimum widths", () => {
-    const docked = COMPOSER_MIN_WIDTH + PANEL_SPLIT_GAP_PX + PANEL_MIN_WIDTH;
-    expect(rightPanelPosture(docked)).toBe("docked");
-    expect(rightPanelPosture(docked - 1)).toBe("floating");
-  });
-
-  it("floats the panel down to the narrow posture, then gives it the full surface", () => {
-    expect(rightPanelPosture(RIGHT_PANEL_NARROW_POSTURE_WIDTH)).toBe("floating");
+  it("gives the panel the full surface in a 700px row and docks it again from the narrow posture width", () => {
+    expect(rightPanelPosture(700)).toBe("full-surface");
     expect(rightPanelPosture(RIGHT_PANEL_NARROW_POSTURE_WIDTH - 1)).toBe("full-surface");
+    expect(rightPanelPosture(RIGHT_PANEL_NARROW_POSTURE_WIDTH)).toBe("docked");
   });
 
   it("opens the panel at half the content row by default", () => {
