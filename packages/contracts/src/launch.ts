@@ -6,7 +6,7 @@ import { lazySchema } from "./utils/lazySchema.js";
 export const STARTUP_PROGRESS_FILE_NAME = "startup-progress.json";
 
 /** Stage of a database update, in the order the server runs them. */
-export const DatabaseUpdateStageSchema = lazySchema(() => z.enum(["saving", "applying", "checking"]));
+export const DatabaseUpdateStageSchema = lazySchema(() => z.enum(["saving", "applying", "repairing", "checking"]));
 /** Stage of a database update, in the order the server runs them. */
 export type DatabaseUpdateStage = z.infer<ReturnType<typeof DatabaseUpdateStageSchema>>;
 
@@ -15,12 +15,22 @@ const countsShape = () => ({
   total: z.number().int().nonnegative(),
 });
 
-/** What a starting server says about its database work. `total` counts the migrations still to apply; a history repair can lower it after the saving stage. */
+/** What the startup repair did to pull request links that an older build stored as a bare number. */
+export const PullRequestLinkRepairSchema = lazySchema(() =>
+  z.object({ repaired: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }),
+);
+/**
+ * What the startup repair did to links an older build stored as a bare number: `repaired` were rebuilt from the thread
+ * folder's git remote, and `removed` were dropped because no GitHub remote matched.
+ */
+export type PullRequestLinkRepair = z.infer<ReturnType<typeof PullRequestLinkRepairSchema>>;
+
+/** What a starting server says about its database work. `total` counts the migrations still to apply; a history repair can lower it after the saving stage. `done` carries the link repair only when it changed something. */
 export const StartupWorkSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("no-work") }),
     z.object({ kind: z.literal("working"), stage: DatabaseUpdateStageSchema(), ...countsShape() }),
-    z.object({ kind: z.literal("done") }),
+    z.object({ kind: z.literal("done"), pullRequestLinks: PullRequestLinkRepairSchema().optional() }),
   ]),
 );
 /** What a starting server says about its database work. */
@@ -66,6 +76,7 @@ export const LaunchStateSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("starting") }),
     z.object({ kind: z.literal("updating"), stage: DatabaseUpdateStageSchema(), ...countsShape() }),
+    z.object({ kind: z.literal("updated"), pullRequestLinks: PullRequestLinkRepairSchema() }),
     z.object({ kind: z.literal("failed"), failure: LaunchFailureSchema(), fix: LaunchFixSchema().nullable() }),
     z.object({ kind: z.literal("ready") }),
   ]),

@@ -42,6 +42,18 @@ describe("launch controller", () => {
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
+  it("shows no summary card when the repair finishes before the card appeared", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    vi.advanceTimersByTime(100);
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 3, removed: 0 } } });
+    vi.advanceTimersByTime(SHOW_UNANSWERED_CARD_MS + 1);
+    expect(controller.getState()).toEqual({ kind: "updated", pullRequestLinks: { repaired: 3, removed: 0 } });
+    expect(calls).toEqual(["hidden main"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
+  });
   it("shows no card after a no-work answer while the server connects later", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();
