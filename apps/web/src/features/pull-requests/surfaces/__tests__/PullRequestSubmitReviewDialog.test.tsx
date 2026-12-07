@@ -77,6 +77,8 @@ function mutationTransport(
     setReadiness: unavailable,
     close: unavailable,
     reopen: unavailable,
+    setThreadResolved: unavailable,
+    replyToThread: unavailable,
     merge: unavailable,
   };
 }

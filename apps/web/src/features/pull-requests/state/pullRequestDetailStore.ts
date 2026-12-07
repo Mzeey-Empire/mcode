@@ -1,4 +1,4 @@
-import type { PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestError, PullRequestGetResource, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import type { PullRequestActor, PullRequestBoundedDataMarker, PullRequestCheck, PullRequestConversationItem, PullRequestDetail, PullRequestError, PullRequestGetResource, PullRequestIdentity, PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestTransport,
@@ -123,6 +123,14 @@ export interface PullRequestDetailStoreState {
     identity: PullRequestIdentity,
     transport?: PullRequestTransport,
   ) => Promise<void>;
+  /**
+   * Show a confirmed review thread resolution at once, before the forced comments refresh lands.
+   * Does nothing when the thread is not in the loaded comments.
+   */
+  patchThreadResolution: (
+    identity: PullRequestIdentity,
+    thread: { providerNodeId: string; isResolved: boolean; resolvedBy: PullRequestActor | null },
+  ) => void;
   /** Cancel every active lane owned by one cached identity, for every surface that shows it. */
   cancelEntry: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Clear the bounded detail cache and cancel its active operations. */
@@ -1205,6 +1213,25 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
     if (isPullRequestKeyShown(get().surfaces, key)) {
       await get().refreshEntry(key, { force: true, transport });
     }
+  },
+  patchThreadResolution: (identity, thread) => {
+    const key = getPullRequestDetailKey(identity);
+    const entry = get().entries[key];
+    if (!entry?.comments.some((item) => item.kind === "review_thread" && item.providerNodeId === thread.providerNodeId)) {
+      return;
+    }
+    set((state) => ({
+      entries: {
+        ...state.entries,
+        [key]: {
+          ...entry,
+          comments: entry.comments.map((item) =>
+            item.kind === "review_thread" && item.providerNodeId === thread.providerNodeId
+              ? { ...item, isResolved: thread.isResolved, resolvedBy: thread.resolvedBy }
+              : item),
+        },
+      },
+    }));
   },
   cancelEntry: async (key, transportOverride) => {
     const state = get();

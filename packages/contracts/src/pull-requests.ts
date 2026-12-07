@@ -25,6 +25,13 @@ export const PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT = 50;
 /** Maximum UTF-16 length of remote pull request prose exposed to the web app. */
 export const PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH = 64 * 1_024;
 
+/**
+ * Longest GitHub-rendered `bodyHTML` kept for one comment. The HTML carries signed media URLs and wrapper
+ * markup, so it runs several times longer than the Markdown source; a longer one is dropped and the comment
+ * falls back to its Markdown, never truncated into broken markup.
+ */
+export const PULL_REQUEST_COMMENT_HTML_MAX_LENGTH = 192 * 1_024;
+
 /** Maximum number of current reviewers returned with pull request detail. */
 export const PULL_REQUEST_REVIEWERS_MAX = 50;
 
@@ -909,6 +916,8 @@ export const PullRequestIssueCommentSchema = lazySchema(() =>
     providerNodeId: z.string().min(1).max(256),
     author: PullRequestActorSchema().nullable(),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -926,6 +935,8 @@ export const PullRequestReviewCommentSchema = lazySchema(() =>
     providerNodeId: z.string().min(1).max(256),
     author: PullRequestActorSchema().nullable(),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -967,6 +978,12 @@ export const PullRequestReviewThreadSchema = lazySchema(() =>
     commitOid: pullRequestOidSchema.nullable(),
     headOid: pullRequestOidSchema,
     isResolved: z.boolean(),
+    /** Who resolved the thread; null while unresolved, absent from older servers. */
+    resolvedBy: PullRequestActorSchema().nullable().optional(),
+    /** What the viewer may do with the thread; absent from older servers, which the view treats as none. */
+    viewerCanResolve: z.boolean().optional(),
+    viewerCanUnresolve: z.boolean().optional(),
+    viewerCanReply: z.boolean().optional(),
     isOutdated: z.boolean(),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
@@ -1852,6 +1869,79 @@ export const PullRequestReopenResultSchema = lazySchema(() =>
 /** Result of explicitly reopening one pull request. */
 export type PullRequestReopenResult = z.infer<
   ReturnType<typeof PullRequestReopenResultSchema>
+>;
+
+/** Request to resolve or unresolve one review thread of a pull request. */
+export const PullRequestSetThreadResolvedRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    threadProviderNodeId: z.string().min(1).max(256),
+    /** The state the thread should end in: true resolves it, false unresolves it. */
+    resolved: z.boolean(),
+  }),
+);
+
+/** Request to resolve or unresolve one review thread of a pull request. */
+export type PullRequestSetThreadResolvedRequest = z.infer<
+  ReturnType<typeof PullRequestSetThreadResolvedRequestSchema>
+>;
+
+/** Result of resolving or unresolving one review thread. */
+export const PullRequestSetThreadResolvedResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("threadResolution"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      thread: z.object({
+        providerNodeId: z.string().min(1).max(256),
+        isResolved: z.boolean(),
+        resolvedBy: PullRequestActorSchema().nullable(),
+      }),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of resolving or unresolving one review thread. */
+export type PullRequestSetThreadResolvedResult = z.infer<
+  ReturnType<typeof PullRequestSetThreadResolvedResultSchema>
+>;
+
+/** Request to post one reply inside an existing review thread, outside any pending review. */
+export const PullRequestReplyToThreadRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    threadProviderNodeId: z.string().min(1).max(256),
+    body: nonEmptyPullRequestMutationBodySchema,
+  }),
+);
+
+/** Request to post one reply inside an existing review thread, outside any pending review. */
+export type PullRequestReplyToThreadRequest = z.infer<
+  ReturnType<typeof PullRequestReplyToThreadRequestSchema>
+>;
+
+/** Result of posting one review-thread reply. */
+export const PullRequestReplyToThreadResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("threadReply"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      comment: z.object({
+        providerNodeId: z.string().min(1).max(256),
+        url: pullRequestHttpUrlSchema,
+        createdAt: z.string().datetime({ offset: true }),
+      }),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of posting one review-thread reply. */
+export type PullRequestReplyToThreadResult = z.infer<
+  ReturnType<typeof PullRequestReplyToThreadResultSchema>
 >;
 
 /** Request to explicitly merge one pull request at its confirmed head. */

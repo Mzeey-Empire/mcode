@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestReplyToThreadRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSetThreadResolvedRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -48,6 +48,8 @@ type PullRequestOperationMethod =
   | "pullRequest.setReadiness"
   | "pullRequest.close"
   | "pullRequest.reopen"
+  | "pullRequest.setThreadResolved"
+  | "pullRequest.replyToThread"
   | "pullRequest.merge";
 
 type PullRequestRpcMethod = GithubPullRequestMethod | PullRequestOperationMethod;
@@ -80,6 +82,8 @@ type PullRequestOperationParams = {
   "pullRequest.setReadiness": PullRequestSetReadinessRequest;
   "pullRequest.close": PullRequestCloseRequest;
   "pullRequest.reopen": PullRequestReopenRequest;
+  "pullRequest.setThreadResolved": PullRequestSetThreadResolvedRequest;
+  "pullRequest.replyToThread": PullRequestReplyToThreadRequest;
   "pullRequest.merge": PullRequestMergeRequest;
 };
 
@@ -145,6 +149,14 @@ const pullRequestOperationHandlers = {
     deps.pullRequestMutationService.close(operationParams<"pullRequest.close">(params)),
   "pullRequest.reopen": (deps, params) =>
     reopenPullRequest(deps, operationParams<"pullRequest.reopen">(params)),
+  "pullRequest.setThreadResolved": (deps, params) =>
+    deps.pullRequestMutationService.setThreadResolved(
+      operationParams<"pullRequest.setThreadResolved">(params),
+    ),
+  "pullRequest.replyToThread": (deps, params) =>
+    deps.pullRequestMutationService.replyToThread(
+      operationParams<"pullRequest.replyToThread">(params),
+    ),
   "pullRequest.merge": (deps, params) =>
     deps.pullRequestMutationService.merge(operationParams<"pullRequest.merge">(params)),
 } satisfies Record<PullRequestOperationMethod, PullRequestOperationHandler>;

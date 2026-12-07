@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestChecksSummary, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestChecksSummary, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import {
   githubCheckCountsSchema,
   normalizeGithubChecksSummary,
@@ -145,6 +145,8 @@ const githubCommentSchema = z.object({
   id: z.string().min(1).max(256),
   author: githubActorSchema.nullable(),
   body: z.string().max(4 * PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+  // Not length-capped here: an over-long rendering is dropped by boundedBodyHtml so the comment still parses.
+  bodyHTML: z.string().nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
   url: z.string().max(4_096).nullable(),
@@ -163,6 +165,10 @@ const githubReviewThreadSchema = z.object({
   originalStartLine: z.number().int().positive().nullable(),
   subjectType: z.enum(["FILE", "LINE"]),
   isResolved: z.boolean(),
+  resolvedBy: githubActorSchema.nullable().optional(),
+  viewerCanResolve: z.boolean().optional(),
+  viewerCanUnresolve: z.boolean().optional(),
+  viewerCanReply: z.boolean().optional(),
   isOutdated: z.boolean(),
   comments: z.object({
     totalCount: z.number().int().nonnegative(),
@@ -497,11 +503,22 @@ export function normalizeGithubIssueComment(input: unknown): PullRequestConversa
     providerNodeId: comment.id,
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    bodyHtml: boundedBodyHtml(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
   });
   return validated.success ? validated.data : null;
+}
+
+/**
+ * Keep GitHub's rendered HTML only when it matches a body that was not itself cut short, so a reader never
+ * sees a rendering of different text than the Markdown beside it, and only when it fits the contract bound.
+ */
+function boundedBodyHtml(comment: { body: string; bodyHTML?: string | null }): string | null {
+  const html = comment.bodyHTML;
+  if (!html || comment.body.length > PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH) return null;
+  return html.length <= PULL_REQUEST_COMMENT_HTML_MAX_LENGTH ? html : null;
 }
 
 /** Normalize one bounded GitHub review thread and its embedded comment preview. */
@@ -529,6 +546,7 @@ function normalizeGithubReviewThreadComments(
     providerNodeId: comment.id,
     author: normalizeGithubActor(comment.author),
     body: comment.body.slice(0, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    bodyHtml: boundedBodyHtml(comment),
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     url: normalizeGithubHttpUrl(comment.url),
@@ -565,6 +583,10 @@ function githubReviewThreadCandidate(
     commitOid: githubReviewThreadCommitOid(thread),
     headOid,
     isResolved: thread.isResolved,
+    resolvedBy: thread.isResolved ? normalizeGithubActor(thread.resolvedBy) : null,
+    viewerCanResolve: thread.viewerCanResolve,
+    viewerCanUnresolve: thread.viewerCanUnresolve,
+    viewerCanReply: thread.viewerCanReply,
     isOutdated: thread.isOutdated,
     createdAt: firstComment.createdAt,
     updatedAt: latestGithubReviewThreadCommentUpdate(comments, firstComment),

@@ -1,4 +1,4 @@
-import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestMutationTransport,
@@ -20,6 +20,8 @@ export type PullRequestMutationEffect =
   | "readiness"
   | "close"
   | "reopen"
+  | "threadResolution"
+  | "threadReply"
   | "merge";
 
 /** Lifecycle of one explicit, non-cancellable remote mutation. */
@@ -31,15 +33,19 @@ type PullRequestMutationRequest =
   | PullRequestSetReadinessRequest
   | PullRequestCloseRequest
   | PullRequestReopenRequest
+  | PullRequestSetThreadResolvedRequest
+  | PullRequestReplyToThreadRequest
   | PullRequestMergeRequest;
 
-/** Result union returned by the six explicit mutation methods. */
+/** Result union returned by the explicit mutation methods. */
 export type PullRequestMutationResult =
   | PullRequestPostCommentResult
   | PullRequestSubmitReviewResult
   | PullRequestSetReadinessResult
   | PullRequestCloseResult
   | PullRequestReopenResult
+  | PullRequestSetThreadResolvedResult
+  | PullRequestReplyToThreadResult
   | PullRequestMergeResult;
 
 /** One identity-and-effect lane retained for safe same-key retries. */
@@ -91,20 +97,30 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestReopenRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestReopenResult>;
+  setThreadResolved: (
+    request: Omit<PullRequestSetThreadResolvedRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestSetThreadResolvedResult>;
+  replyToThread: (
+    request: Omit<PullRequestReplyToThreadRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestReplyToThreadResult>;
   merge: (
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestMergeResult>;
+  /** Resend a lane's last request with its original key; thread effects pass the thread as `scope`. */
   retry: (
     identity: PullRequestIdentity,
     effect: PullRequestMutationEffect,
     dependencies?: PullRequestMutationDependencies,
+    scope?: string,
   ) => Promise<PullRequestMutationResult | null>;
   acknowledgeOutcomeUnknownAfterRefresh: (
     identity: PullRequestIdentity,
     refresh: () => Promise<boolean> | boolean,
   ) => Promise<boolean>;
-  clearLane: (identity: PullRequestIdentity, effect: PullRequestMutationEffect) => void;
+  clearLane: (identity: PullRequestIdentity, effect: PullRequestMutationEffect, scope?: string) => void;
   reset: () => void;
 }
 
@@ -117,8 +133,13 @@ const MAX_COMMENT_DRAFTS = 100;
 export function getPullRequestMutationLaneKey(
   identity: PullRequestIdentity,
   effect: PullRequestMutationEffect,
+  scope?: string,
 ): string {
-  return `${getPullRequestDetailKey(identity)}:${effect}`;
+  return `${getPullRequestDetailKey(identity)}:${effect}${scope ? `:${scope}` : ""}`;
+}
+
+function requestScope(request: PullRequestMutationRequest): string | undefined {
+  return "threadProviderNodeId" in request ? request.threadProviderNodeId : undefined;
 }
 
 /** Return the stable identity key used by mutation-owned session drafts. */
@@ -196,6 +217,10 @@ function callMutation(
       return transport.close(request as PullRequestCloseRequest);
     case "reopen":
       return transport.reopen(request as PullRequestReopenRequest);
+    case "threadResolution":
+      return transport.setThreadResolved(request as PullRequestSetThreadResolvedRequest);
+    case "threadReply":
+      return transport.replyToThread(request as PullRequestReplyToThreadRequest);
     case "merge":
       return transport.merge(request as PullRequestMergeRequest);
   }
@@ -212,38 +237,65 @@ function invalidateReadCaches(
   ]);
 }
 
+function clearPostedCommentDraft(identity: PullRequestIdentity, postedBody: string): void {
+  const identityKey = getPullRequestMutationIdentityKey(identity);
+  usePullRequestMutationStore.setState((state) => ({
+    commentDrafts:
+      state.commentDrafts[identityKey] === postedBody
+        ? Object.fromEntries(
+            Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
+          )
+        : state.commentDrafts,
+  }));
+}
+
+function clearSubmittedReviewDrafts(
+  draftSnapshotKey: string,
+  acceptedDraftIds: readonly string[],
+  summaryBody: string,
+): void {
+  const drafts = usePullRequestReviewDraftStore.getState();
+  drafts.removeAcceptedDrafts(draftSnapshotKey, acceptedDraftIds);
+  drafts.clearSummaryDraft(draftSnapshotKey, summaryBody);
+}
+
+
+function applyAcceptedResult(
+  identity: PullRequestIdentity,
+  request: PullRequestMutationRequest,
+  result: PullRequestMutationResult,
+  draftSnapshotKey: string | null,
+): void {
+  if (!result.ok) return;
+  switch (result.effect) {
+    case "comment":
+      clearPostedCommentDraft(identity, (request as PullRequestPostCommentRequest).body);
+      break;
+    case "review":
+      if (draftSnapshotKey) {
+        clearSubmittedReviewDrafts(
+          draftSnapshotKey,
+          result.acceptedDraftIds,
+          (request as PullRequestSubmitReviewRequest).body ?? "",
+        );
+      }
+      break;
+    case "threadResolution":
+      usePullRequestDetailStore.getState().patchThreadResolution(identity, result.thread);
+      break;
+    default:
+      break;
+  }
+}
+
 function finishAccepted(
   identity: PullRequestIdentity,
-  effect: PullRequestMutationEffect,
   request: PullRequestMutationRequest,
   result: PullRequestMutationResult,
   draftSnapshotKey: string | null,
   readTransport: PullRequestTransport,
 ): void {
-  if (effect === "comment" && result.ok && result.effect === "comment") {
-    const identityKey = getPullRequestMutationIdentityKey(identity);
-    usePullRequestMutationStore.setState((state) => ({
-      commentDrafts:
-        state.commentDrafts[identityKey] === (request as PullRequestPostCommentRequest).body
-          ? Object.fromEntries(
-              Object.entries(state.commentDrafts).filter(([key]) => key !== identityKey),
-            )
-          : state.commentDrafts,
-    }));
-  }
-  if (
-    effect === "review" &&
-    result.ok &&
-    result.effect === "review" &&
-    draftSnapshotKey
-  ) {
-    const drafts = usePullRequestReviewDraftStore.getState();
-    drafts.removeAcceptedDrafts(draftSnapshotKey, result.acceptedDraftIds);
-    drafts.clearSummaryDraft(
-      draftSnapshotKey,
-      (request as PullRequestSubmitReviewRequest).body ?? "",
-    );
-  }
+  applyAcceptedResult(identity, request, result, draftSnapshotKey);
   invalidateReadCaches(identity, readTransport);
 }
 
@@ -254,7 +306,7 @@ async function dispatchMutation(
   draftSnapshotKey: string | null,
   dependencies: PullRequestMutationDependencies = {},
 ): Promise<PullRequestMutationResult> {
-  const laneKey = getPullRequestMutationLaneKey(identity, effect);
+  const laneKey = getPullRequestMutationLaneKey(identity, effect, requestScope(request));
   const running = inFlightByLane.get(laneKey);
   if (running) return running;
   const retainedLane = getPullRequestOutcomeUnknownLane(
@@ -320,7 +372,7 @@ async function dispatchMutation(
         }),
     }));
     if (result.ok) {
-      finishAccepted(identity, effect, request, result, draftSnapshotKey, readTransport);
+      finishAccepted(identity, request, result, draftSnapshotKey, readTransport);
     } else if (result.error.conflictReason === "permission_changed") {
       void usePullRequestStore.getState().loadCapabilities(readTransport);
     }
@@ -402,6 +454,24 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         dependencies,
       ) as Promise<PullRequestReopenResult>,
 
+    setThreadResolved: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "threadResolution",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestSetThreadResolvedResult>,
+
+    replyToThread: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "threadReply",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestReplyToThreadResult>,
+
     merge: (request, dependencies) =>
       dispatchMutation(
         request.identity,
@@ -411,8 +481,8 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         dependencies,
       ) as Promise<PullRequestMergeResult>,
 
-    retry: (identity, effect, dependencies) => {
-      const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect)];
+    retry: (identity, effect, dependencies, scope) => {
+      const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect, scope)];
       if (!lane?.request || lane.status === "submitting") return Promise.resolve(null);
       return dispatchMutation(
         identity,
@@ -464,9 +534,9 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
       return true;
     },
 
-    clearLane: (identity, effect) =>
+    clearLane: (identity, effect, scope) =>
       set((state) => {
-        const laneKey = getPullRequestMutationLaneKey(identity, effect);
+        const laneKey = getPullRequestMutationLaneKey(identity, effect, scope);
         if (!state.lanes[laneKey] || laneMustBeRetained(state.lanes[laneKey]!)) {
           return state;
         }

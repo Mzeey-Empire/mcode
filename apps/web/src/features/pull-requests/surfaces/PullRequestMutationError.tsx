@@ -7,14 +7,28 @@ import { Button } from "@/components/ui/button";
 export function pullRequestMutationExpected(
   detail: PullRequestDetail,
 ): PullRequestMutationExpected | null {
-  if (!detail.base.oid || !detail.head.oid) return null;
-  return {
-    providerNodeId: detail.providerNodeId,
-    state: detail.state,
-    readiness: detail.readiness,
-    baseOid: detail.base.oid,
-    headOid: detail.head.oid,
-  };
+  return buildPullRequestMutationExpected(
+    detail.providerNodeId,
+    detail.state,
+    detail.readiness,
+    detail.base.oid,
+    detail.head.oid,
+  );
+}
+
+/**
+ * Build the snapshot from its parts, so a view can memoize it on primitives and keep the same object
+ * across refreshes that change nothing the snapshot holds.
+ */
+export function buildPullRequestMutationExpected(
+  providerNodeId: PullRequestDetail["providerNodeId"],
+  state: PullRequestDetail["state"],
+  readiness: PullRequestDetail["readiness"],
+  baseOid: string | null,
+  headOid: string | null,
+): PullRequestMutationExpected | null {
+  if (!baseOid || !headOid) return null;
+  return { providerNodeId, state, readiness, baseOid, headOid };
 }
 
 /** Explain why one independently gated provider capability is unavailable. */

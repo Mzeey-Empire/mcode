@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -1190,6 +1190,63 @@ describe("pull request resolve and reopen contracts", () => {
     }).success).toBe(true);
     expect(PullRequestReopenResultSchema().safeParse({
       ok: true, effect: "reopen", idempotencyKey: base.idempotencyKey, state: "closed",
+    }).success).toBe(false);
+  });
+
+  it("resolves a thread to a stated end state and reports who resolved it", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_1",
+    };
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse({ ...base, resolved: true }).success).toBe(true);
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse(base).success).toBe(false);
+    expect(PullRequestSetThreadResolvedRequestSchema().safeParse({ ...base, threadProviderNodeId: "", resolved: true }).success).toBe(false);
+    const accepted = {
+      ok: true, effect: "threadResolution", idempotencyKey: base.idempotencyKey,
+      thread: { providerNodeId: "PRRT_1", isResolved: true, resolvedBy: null },
+    };
+    expect(PullRequestSetThreadResolvedResultSchema().safeParse(accepted).success).toBe(true);
+    expect(PullRequestSetThreadResolvedResultSchema().safeParse({ ...accepted, effect: "comment" }).success).toBe(false);
+  });
+
+  it("rejects a blank thread reply and a reply receipt whose URL is not http", () => {
+    const base = {
+      identity,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      expected: { providerNodeId: "PR_42", state: "open", readiness: "ready", baseOid: "b".repeat(40), headOid: "a".repeat(40) },
+      threadProviderNodeId: "PRRT_1",
+    };
+    expect(PullRequestReplyToThreadRequestSchema().safeParse({ ...base, body: "Done." }).success).toBe(true);
+    expect(PullRequestReplyToThreadRequestSchema().safeParse({ ...base, body: "  \n" }).success).toBe(false);
+    const receipt = { providerNodeId: "PRRC_9", url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r9", createdAt: "2026-07-10T12:00:00.000Z" };
+    expect(PullRequestReplyToThreadResultSchema().safeParse({
+      ok: true, effect: "threadReply", idempotencyKey: base.idempotencyKey, comment: receipt,
+    }).success).toBe(true);
+    expect(PullRequestReplyToThreadResultSchema().safeParse({
+      ok: true, effect: "threadReply", idempotencyKey: base.idempotencyKey, comment: { ...receipt, url: "javascript:alert(1)" },
+    }).success).toBe(false);
+  });
+
+  it("keeps thread resolver, permissions, and rendered HTML optional so older servers still parse", () => {
+    const thread = {
+      kind: "review_thread", providerNodeId: "PRRT_1", path: "src/a.ts", line: 4, startLine: null, side: "right",
+      startSide: null, originalLine: 4, originalStartLine: null, subjectType: "line", commitOid: "a".repeat(40),
+      headOid: "a".repeat(40), isResolved: true, isOutdated: false, createdAt: "2026-07-10T12:00:00.000Z",
+      updatedAt: "2026-07-10T12:00:00.000Z", totalCount: 1,
+      comments: [{ providerNodeId: "PRRC_1", author: null, body: "x", createdAt: "2026-07-10T12:00:00.000Z", updatedAt: "2026-07-10T12:00:00.000Z", url: null }],
+    };
+    expect(PullRequestReviewThreadSchema().safeParse(thread).success).toBe(true);
+    const resolver = { providerNodeId: "U_1", login: "mr", avatarUrl: null, profileUrl: null };
+    const parsed = PullRequestReviewThreadSchema().parse({
+      ...thread, resolvedBy: resolver, viewerCanResolve: false, viewerCanUnresolve: true, viewerCanReply: true,
+      comments: [{ ...thread.comments[0], bodyHtml: "<p>x</p>" }],
+    });
+    expect(parsed.resolvedBy?.login).toBe("mr");
+    expect(parsed.comments[0]?.bodyHtml).toBe("<p>x</p>");
+    expect(PullRequestReviewThreadSchema().safeParse({
+      ...thread, comments: [{ ...thread.comments[0], bodyHtml: "x".repeat(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH + 1) }],
     }).success).toBe(false);
   });
 

@@ -53,6 +53,7 @@ import type { PullRequestKnownHead } from "./pull-request-known-head";
 import { githubPullRequestUrl, PullRequestUnavailable } from "./PullRequestUnavailable";
 import { PullRequestStaleStrip } from "./PullRequestStaleStrip";
 import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
+import { usePullRequestSendToAgent, type SendCommentToAgent } from "./usePullRequestSendToAgent";
 import { PullRequestSummary, type PullRequestChecksJump } from "./PullRequestSummary";
 import { PullRequestTimeline } from "./PullRequestTimeline";
 import {
@@ -144,6 +145,8 @@ interface PullRequestSummaryPanelProps {
   ) => void;
   /** Set when the tab row's check status is pressed: the Checks section opens and scrolls into view. */
   checksJump: PullRequestChecksJump;
+  /** Present only beside a thread: appends a comment to that thread's draft. */
+  onSendToAgent?: SendCommentToAgent;
 }
 
 const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
@@ -155,6 +158,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
   mutationTransport,
   onRefresh,
   onPromptFix,
+  onSendToAgent,
   checksJump,
 }: PullRequestSummaryPanelProps) {
   const resources = usePullRequestDetailStore(
@@ -223,6 +227,7 @@ const PullRequestSummaryPanel = memo(function PullRequestSummaryPanel({
         readTransport={transport}
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
+        onSendToAgent={onSendToAgent}
         onChecksFirstOpen={() => {
           const current =
             usePullRequestDetailStore.getState().entries[identityKey];
@@ -448,6 +453,7 @@ interface PullRequestDetailTabPanelProps {
   mutationTransport?: PullRequestMutationTransport;
   onRefresh: () => Promise<boolean>;
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
+  onSendToAgent?: SendCommentToAgent;
   isNarrow: boolean;
   checksJump: PullRequestChecksJump;
 }
@@ -462,6 +468,7 @@ function PullRequestDetailTabPanel({
   mutationTransport,
   onRefresh,
   onPromptFix,
+  onSendToAgent,
   isNarrow,
   checksJump,
 }: PullRequestDetailTabPanelProps) {
@@ -476,6 +483,7 @@ function PullRequestDetailTabPanel({
         mutationTransport={mutationTransport}
         onRefresh={onRefresh}
         onPromptFix={onPromptFix}
+        onSendToAgent={onSendToAgent}
         checksJump={checksJump}
       />
     );
@@ -596,6 +604,7 @@ interface PullRequestDetailPaneContentProps {
   reviewTaskAllowed: boolean;
   reviewTaskReason: string | null;
   onPromptFix?: PullRequestSummaryPanelProps["onPromptFix"];
+  onSendToAgent?: SendCommentToAgent;
 }
 
 function PullRequestDetailBody(props: PullRequestDetailPaneContentProps) {
@@ -707,6 +716,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
           mutationTransport={props.mutationTransport}
           onRefresh={props.onRefresh}
           onPromptFix={props.onPromptFix}
+          onSendToAgent={props.onSendToAgent}
           isNarrow={isNarrow}
           checksJump={props.checksJump}
         />
@@ -1118,6 +1128,7 @@ function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
     refreshSelected,
   } = controller;
   const detail = core.detail;
+  const sendToAgent = usePullRequestSendToAgent(props.placement, props.threadId, props.identity);
   const reviewUnavailableReason =
     pullRequestCapabilityReason(capabilities?.review) ??
     (reviewDraftIdentityKey ? null : "The review snapshot is still loading.");
@@ -1174,6 +1185,7 @@ function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
         reviewTaskAllowed={reviewTaskAllowed}
         reviewTaskReason={controller.reviewState.reviewTaskReason}
         onPromptFix={reviewTaskAllowed ? controller.openPromptFix : undefined}
+        onSendToAgent={sendToAgent}
       />
       <PullRequestDetailDialogs
         detail={detail}
