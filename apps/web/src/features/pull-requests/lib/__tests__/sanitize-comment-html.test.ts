@@ -112,6 +112,30 @@ describe("isAllowedMediaUrl", () => {
   });
 });
 
+describe("sanitizeCommentHtml fenced code blocks", () => {
+  it("keeps the language GitHub names on a fenced block's wrapper and no other class", () => {
+    const nodes = sanitizeCommentHtml(
+      '<div class="highlight highlight-source-diff notranslate position-relative overflow-auto" dir="auto" onclick="x()">'
+        + '<pre class="notranslate">-old\n+new</pre></div>',
+    );
+
+    expect(firstElement(nodes).attrs).toEqual({ "data-code-language": "diff" });
+  });
+
+  it.each([
+    ["highlight-source-<img src=x onerror=alert(1)>"],
+    ['highlight-source-diff" onmouseover="x()'],
+    [`highlight-source-${"a".repeat(33)}`],
+    ["highlight-source-DIFF"],
+    ["highlight-source-"],
+    ["notranslate"],
+  ])("never carries %s into the tree", (className) => {
+    const nodes = sanitizeCommentHtml(`<div class='${className.replace(/'/g, "&#39;")}'><pre>x</pre></div>`);
+
+    expect(firstElement(nodes).attrs).toEqual({});
+  });
+});
+
 describe("isEmptyCommentHtml", () => {
   it("is empty for markup that shows nothing and not for text or media", () => {
     expect(isEmptyCommentHtml(sanitizeCommentHtml("<script>x()</script><p> </p>"))).toBe(true);

@@ -72,6 +72,31 @@ describe("PullRequestDescription", () => {
     expect(container.innerHTML).not.toContain("evil.example.com");
   });
 
+  it("shows a fenced diff block as a code block with its language and a copy button", async () => {
+    const user = userEvent.setup();
+    const { container } = renderDescription({
+      bodyHtml:
+        `<div class="highlight highlight-source-diff notranslate position-relative overflow-auto" dir="auto">`
+        + `<pre class="notranslate"><span class="pl-md">-old line</span>\n<span class="pl-mi1">+new line</span>\n</pre></div>`,
+    });
+
+    const block = container.querySelector("[data-remote-code-block]");
+    expect(block).not.toBeNull();
+    expect(within(block as HTMLElement).getByText("diff")).toBeVisible();
+    await user.click(within(block as HTMLElement).getByRole("button", { name: "Copy code" }));
+    expect(await navigator.clipboard.readText()).toBe("-old line\n+new line");
+  });
+
+  it("shows a fenced block with no language through the same code block", () => {
+    const { container } = renderDescription({
+      bodyHtml: `<div class="snippet-clipboard-content"><pre class="notranslate"><code>plain text\n</code></pre></div>`,
+    });
+
+    const block = container.querySelector("[data-remote-code-block]") as HTMLElement;
+    expect(within(block).getByText("text")).toBeVisible();
+    expect(within(block).getByRole("button", { name: "Copy code" })).toBeVisible();
+  });
+
   it("opens a GitHub-hosted image in a lightbox that Escape closes", async () => {
     const user = userEvent.setup();
     renderDescription({ bodyHtml: `<p>Before</p><img src="${SIGNED_IMAGE}" alt="shot">` });

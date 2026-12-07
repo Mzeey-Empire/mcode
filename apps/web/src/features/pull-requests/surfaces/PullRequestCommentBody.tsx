@@ -6,8 +6,6 @@ import { RemoteMarkdown } from "./RemoteMarkdown";
 import { REMOTE_PROSE_CLASS } from "./remote-prose-class";
 
 const HTML_BLOCK_CLASS = [
-  "[&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-hover/30 [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs",
-  "[&_pre_code]:bg-transparent [&_pre_code]:p-0",
   "[&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-muted",
   "[&_details]:rounded-md [&_details]:border [&_details]:border-border/45 [&_details]:px-3 [&_details]:py-2",
   "[&_summary]:cursor-pointer [&_summary]:text-xs [&_summary]:font-medium",

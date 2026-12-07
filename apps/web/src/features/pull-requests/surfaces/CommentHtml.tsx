@@ -6,7 +6,8 @@ import {
   type ImageLightboxSlide,
   type LightboxVideoSource,
 } from "@/components/chat/ImageAttachmentLightbox";
-import type { CommentHtmlNode } from "../lib/sanitize-comment-html";
+import { CODE_LANGUAGE_ATTRIBUTE, type CommentHtmlNode } from "../lib/sanitize-comment-html";
+import { RemoteCodeBlock } from "./RemoteCodeBlock";
 
 const VOID_TAGS: ReadonlySet<string> = new Set(["br", "hr", "input", "source"]);
 const REACT_ATTRIBUTE_NAMES: Readonly<Record<string, string>> = { colspan: "colSpan", rowspan: "rowSpan" };
@@ -21,6 +22,8 @@ interface RenderContext {
   readonly slideIndex: ReadonlyMap<ElementNode, number>;
   /** An image inside a link keeps the link's click, so it does not also open the lightbox. */
   readonly inLink: boolean;
+  /** The language GitHub named on the block's wrapper, or empty when the sender gave none. */
+  readonly codeLanguage: string;
 }
 
 interface CommentSlides {
@@ -182,9 +185,27 @@ function renderChildren(nodes: readonly CommentHtmlNode[], context: RenderContex
   return nodes.map((node, index) => renderNode(node, index, context));
 }
 
+function plainText(nodes: readonly CommentHtmlNode[]): string {
+  return nodes.map((node) => (node.kind === "text" ? node.text : plainText(node.children))).join("");
+}
+
+/**
+ * A `pre` is a fenced block, so it goes through the chat's code block for syntax colours and a copy button.
+ * GitHub's own highlight spans are not kept; the highlighter colours the text again.
+ */
+function renderCodeBlock(node: ElementNode, key: number, context: RenderContext): ReactNode {
+  return <RemoteCodeBlock key={key} code={plainText(node.children).replace(/\n$/, "")} fenceLanguage={context.codeLanguage} />;
+}
+
 function renderElement(node: ElementNode, key: number, context: RenderContext): ReactNode {
   if (node.tag === "img") return renderImage(node, key, context);
-  const childContext = node.tag === "a" ? { ...context, inLink: true } : context;
+  if (node.tag === "pre") return renderCodeBlock(node, key, context);
+  const language = node.attrs[CODE_LANGUAGE_ATTRIBUTE];
+  const childContext: RenderContext = {
+    ...context,
+    ...(node.tag === "a" ? { inLink: true } : {}),
+    ...(typeof language === "string" ? { codeLanguage: language } : {}),
+  };
   const children = renderChildren(node.children, childContext);
   if (node.tag === "video" || node.tag === "audio") return renderMedia(node, key, children);
   const props: Record<string, unknown> = { key, ...reactProps(node.attrs) };
@@ -206,7 +227,7 @@ export const CommentHtml = memo(function CommentHtml({ nodes }: { readonly nodes
   const { slides, indexOf } = useMemo(() => collectSlides(nodes), [nodes]);
   return (
     <>
-      {renderChildren(nodes, { onZoom: setOpenIndex, slideIndex: indexOf, inLink: false })}
+      {renderChildren(nodes, { onZoom: setOpenIndex, slideIndex: indexOf, inLink: false, codeLanguage: "" })}
       <ImageAttachmentLightbox
         open={openIndex !== null}
         onOpenChange={(open) => {

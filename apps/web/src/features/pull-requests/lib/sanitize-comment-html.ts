@@ -157,7 +157,30 @@ const readCheckbox: AttributeReader = (element) => {
   return attrs;
 };
 
+/**
+ * GitHub names a fenced block's language on its wrapper, as `highlight-source-diff` or `highlight-text-md`.
+ * That name is the only thing read from a class; it has to look like a language id because it reaches the
+ * highlighter, and any other class is dropped.
+ */
+const CODE_LANGUAGE_CLASS = /^highlight-(?:source|text)-([a-z0-9+#.-]{1,32})$/;
+
+/** The attribute that carries a fenced block's language from the sanitiser to the renderer. */
+export const CODE_LANGUAGE_ATTRIBUTE = "data-code-language";
+
+const readCodeWrapper: AttributeReader = (element) => {
+  const attrs: Attrs = {};
+  for (const className of Array.from(element.classList)) {
+    const language = CODE_LANGUAGE_CLASS.exec(className)?.[1];
+    if (language) {
+      attrs[CODE_LANGUAGE_ATTRIBUTE] = language;
+      break;
+    }
+  }
+  return attrs;
+};
+
 const ATTRIBUTE_READERS: Partial<Record<CommentHtmlTag, AttributeReader>> = {
+  div: readCodeWrapper,
   a: readLink,
   img: readImage,
   video: readVideo,
