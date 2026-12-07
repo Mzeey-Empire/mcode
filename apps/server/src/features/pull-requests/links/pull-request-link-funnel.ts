@@ -6,7 +6,7 @@ import { logger } from "@mcode/shared";
 import { rankPullRequests, ThreadPullRequestSchema, ThreadPullRequestStateSchema, type ThreadPullRequest, type ThreadPullRequestSource } from "@mcode/contracts/models/thread-pull-request";
 import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { databaseWriteHandler } from "../../../runtime/persistence/sqlite/database-write-operation.js";
-import { threadPullRequests, threads, pullRequestLinkCutover, pullRequestWatches } from "../../../runtime/persistence/sqlite/schema.js";
+import { threadPullRequests, threads, pullRequestWatches } from "../../../runtime/persistence/sqlite/schema.js";
 import { parsePullRequestUrl } from "./pull-request-link-identity.js";
 import { threadPullRequestWriteOperations } from "./thread-pull-request-write-operations.js";
 
@@ -33,10 +33,6 @@ function linkIdentity(pr: ThreadPullRequest) {
   return pr.url === null ? null : parsePullRequestUrl(pr.url);
 }
 
-function isNumberOnlyLink(pr: ThreadPullRequest | undefined): boolean {
-  return pr?.state === "unresolved" && pr.repository == null && pr.url === null;
-}
-
 function mergeObservation(previous: ThreadPullRequest | undefined, observation: ThreadPullRequest): ThreadPullRequest {
   return {
     ...previous,
@@ -51,7 +47,6 @@ function mergeObservations(current: ThreadPullRequest[], observations: readonly 
   const byNumber = new Map(current.map((pr) => [pr.number, pr]));
   for (const observation of observations) {
     const previous = byNumber.get(observation.number);
-    if (isNumberOnlyLink(previous)) continue;
     byNumber.set(observation.number, mergeObservation(previous, observation));
   }
   return rankPullRequests([...byNumber.values()]);
@@ -68,35 +63,11 @@ function writeLinks(db: Database, threadId: string, next: ThreadPullRequest[]): 
     if (existing) orm.update(threadPullRequests).set(values).where(target).run();
     else orm.insert(threadPullRequests).values(values).run();
   }
-  if (!hasCutover(db)) mirrorPrimaryIntoLegacyColumnsForOlderBuilds(db, threadId, readLinks(db, threadId)[0]);
-}
-
-function hasCutover(db: Database): boolean {
-  return drizzle(db).select().from(pullRequestLinkCutover).get() !== undefined;
-}
-
-function repairLinks(db: Database, threadId: string): boolean {
-  const orm = drizzle(db);
-  let changed = false;
-  for (const row of orm.select().from(threadPullRequests).where(eq(threadPullRequests.threadId, threadId)).all()) {
-    const identity = row.url === null ? null : parsePullRequestUrl(row.url);
-    if (row.linkGeneration !== null && (row.repository !== null || identity === null)) continue;
-    const generation = row.linkGeneration ?? nextGeneration(db);
-    orm.update(threadPullRequests).set({ linkGeneration: generation, repository: row.repository ?? identity?.repository ?? null })
-      .where(and(eq(threadPullRequests.threadId, threadId), eq(threadPullRequests.number, row.number))).run();
-    changed = true;
-  }
-  return changed;
 }
 
 function nextGeneration(db: Database): number {
   db.query("UPDATE pull_request_link_generation SET generation = generation + 1 WHERE id = 1").run();
   return generationSchema.parse(db.query("SELECT generation FROM pull_request_link_generation WHERE id = 1").get()).generation;
-}
-
-function mirrorPrimaryIntoLegacyColumnsForOlderBuilds(db: Database, threadId: string, primary: ThreadPullRequest | undefined): void {
-  drizzle(db).update(threads).set({ prNumber: primary?.number ?? null, prStatus: primary?.state ?? null })
-    .where(eq(threads.id, threadId)).run();
 }
 
 // A damaged snapshot must not block PR updates or branch checkout, so it is re-baselined like a missing one.
@@ -139,40 +110,19 @@ function releaseHoldOnPullRequestChange(db: Database, threadId: string, holdSnap
   db.query("UPDATE threads SET auto_complete_paused_at = NULL, auto_complete_hold_pull_requests = NULL WHERE id = ?").run(threadId);
 }
 
-/** Read linked PRs with the legacy fallback used by both observation and hold capture. */
+/** Read linked PRs for observation and hold capture. */
 export function readLinks(db: Database, threadId: string): ThreadPullRequest[] {
   const orm = drizzle(db);
-  const thread = orm.select({ number: threads.prNumber }).from(threads).where(eq(threads.id, threadId)).get();
+  const thread = orm.select({ id: threads.id }).from(threads).where(eq(threads.id, threadId)).get();
   if (!thread) throw new Error(`Thread ${threadId} not found`);
   const rows = orm.select({ ...getTableColumns(threadPullRequests), watchJson: pullRequestWatchProjection }).from(threadPullRequests)
     .where(eq(threadPullRequests.threadId, threadId)).all();
-  if (rows.length > 0) return rankPullRequests(rows.map((row) => ThreadPullRequestSchema().parse({
+  return rankPullRequests(rows.map((row) => ThreadPullRequestSchema().parse({
     number: row.number, state: row.state, title: row.title, url: row.url, repository: row.repository,
     source: row.source, linkedAt: row.linkedAt, headRepository: row.headRepository, headBranch: row.headBranch,
     baseBranch: row.baseBranch, linkVersion: row.linkGeneration === null ? null : String(row.linkGeneration),
     watch: row.watchJson === null ? null : JSON.parse(row.watchJson),
   })));
-  return thread.number === null || hasCutover(db) ? [] : [{
-    number: thread.number, state: "unresolved", title: null, url: null, repository: null, source: null,
-    linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, linkVersion: null, watch: null,
-  }];
-}
-
-/** Merge links on the writable owner, joining an enclosing transaction when present. */
-export function followBranchPullRequests(db: Database, threadId: string, observations: readonly ThreadPullRequest[]): ThreadPullRequest[] | null {
-  return db.transaction(() => {
-    if (hasCutover(db)) return null;
-    repairLinks(db, threadId);
-    const current = readLinks(db, threadId);
-    const holdSnapshot = resolveHoldSnapshot(db, threadId, current);
-    const next = mergeObservations(current, observations);
-    if (JSON.stringify(rankPullRequests(current)) === JSON.stringify(next)) return null;
-    writeLinks(db, threadId, next);
-    repairLinks(db, threadId);
-    for (const pr of next) settleWatchTransition(db, threadId, pr, current.find((link) => link.number === pr.number)?.state);
-    releaseHoldOnPullRequestChange(db, threadId, holdSnapshot, next);
-    return readLinks(db, threadId);
-  }).immediate();
 }
 
 function settleWatchTransition(db: Database, threadId: string, pr: ThreadPullRequest, previousState: ThreadPullRequest["state"] | undefined): void {
@@ -195,37 +145,35 @@ function settleWatchTransition(db: Database, threadId: string, pr: ThreadPullReq
 /** Insert or promote one explicit link without rewriting its source or generation. */
 export function linkThreadPullRequest(db: Database, threadId: string, pr: ThreadPullRequest, source: ThreadPullRequestSource) {
   return db.transaction(() => {
-    repairLinks(db, threadId);
     const current = readLinks(db, threadId);
     const identity = linkIdentity(pr);
     if (!identity || identity.number !== pr.number) return { outcome: "invalid" as const, links: current };
-    const previous = current.find((link) => link.number === pr.number);
+    const previous = current.find((link) => link.number === pr.number && link.repository !== null);
     if (previous && previous.repository !== identity.repository) return { outcome: "numberTaken" as const, links: current };
     if (previous?.source) return { outcome: "alreadyLinked" as const, links: current };
     const hold = resolveHoldSnapshot(db, threadId, current);
     const orm = drizzle(db);
-    const explicitSource = hasCutover(db) ? source : null;
     if (previous) {
-      orm.update(threadPullRequests).set({ source: explicitSource, linkedAt: new Date().toISOString() })
+      orm.update(threadPullRequests).set({ source, linkedAt: new Date().toISOString() })
         .where(and(eq(threadPullRequests.threadId, threadId), eq(threadPullRequests.number, pr.number))).run();
     } else {
+      const kept = and(eq(threadPullRequests.threadId, threadId), eq(threadPullRequests.number, pr.number), isNull(threadPullRequests.repository));
+      orm.update(threadPullRequests).set({ unlinking: 1 }).where(kept).run();
+      orm.delete(threadPullRequests).where(kept).run();
       orm.insert(threadPullRequests).values({ threadId, number: pr.number, state: pr.state, title: pr.title, url: pr.url,
-        repository: identity.repository, source: explicitSource, linkedAt: new Date().toISOString(), observedAt: new Date().toISOString(),
+        repository: identity.repository, source, linkedAt: new Date().toISOString(), observedAt: new Date().toISOString(),
         headRepository: pr.headRepository, headBranch: pr.headBranch, baseBranch: pr.baseBranch, linkGeneration: nextGeneration(db) }).run();
     }
     const links = readLinks(db, threadId);
-    if (!hasCutover(db)) mirrorPrimaryIntoLegacyColumnsForOlderBuilds(db, threadId, links[0]);
     releaseHoldOnPullRequestChange(db, threadId, hold, links);
     return { outcome: "linked" as const, links };
   }).immediate();
 }
 
 /** Apply only the snapshot read for this generation; merge and watch settlement commit together. */
-export function refreshThreadPullRequest(db: Database, threadId: string, pr: ThreadPullRequest | null, version: string | null): ThreadPullRequest[] | null {
+export function refreshThreadPullRequest(db: Database, threadId: string, pr: ThreadPullRequest, version: string | null): ThreadPullRequest[] | null {
   return db.transaction(() => {
-    const repaired = repairLinks(db, threadId);
     const current = readLinks(db, threadId);
-    if (pr === null) return repaired ? current : null;
     const previous = current.find((link) => link.number === pr.number);
     if (!version) return current;
     if (previous?.linkVersion !== version) return null;
@@ -249,23 +197,7 @@ export function unlinkThreadPullRequest(db: Database, threadId: string, number: 
     orm.update(threadPullRequests).set({ unlinking: 1 }).where(target).run();
     orm.delete(threadPullRequests).where(target).run();
     orm.delete(pullRequestWatches).where(and(eq(pullRequestWatches.threadId, threadId), eq(pullRequestWatches.number, number))).run();
-    if (!hasCutover(db)) {
-      mirrorPrimaryIntoLegacyColumnsForOlderBuilds(db, threadId, undefined);
-      mirrorPrimaryIntoLegacyColumnsForOlderBuilds(db, threadId, readLinks(db, threadId)[0]);
-    }
     return readLinks(db, threadId);
-  }).immediate();
-}
-
-/** Clear PR links inside a checkout transaction on the writable owner. */
-export function forgetThreadPullRequests(db: Database, threadId: string): ThreadPullRequest[] | null {
-  return db.transaction(() => {
-    if (hasCutover(db)) return null;
-    const current = readLinks(db, threadId);
-    resolveHoldSnapshot(db, threadId, current);
-    if (current.length === 0) return null;
-    for (const pr of current) unlinkThreadPullRequest(db, threadId, pr.number);
-    return [];
   }).immediate();
 }
 
@@ -273,11 +205,9 @@ export function forgetThreadPullRequests(db: Database, threadId: string): Thread
 export function buildThreadPullRequestWriteHandlers(db: Database): ReadonlyMap<string, (input: unknown) => unknown> {
   const ops = threadPullRequestWriteOperations;
   return new Map([
-    [ops.followBranch.name, databaseWriteHandler(ops.followBranch, ([threadId, prs]) => followBranchPullRequests(db, threadId, prs))],
     [ops.link.name, databaseWriteHandler(ops.link, ([threadId, pr, source]) => linkThreadPullRequest(db, threadId, pr, source))],
     [ops.refresh.name, databaseWriteHandler(ops.refresh, ([threadId, pr, version]) => refreshThreadPullRequest(db, threadId, pr, version))],
     [ops.unlink.name, databaseWriteHandler(ops.unlink, ([threadId, number]) => unlinkThreadPullRequest(db, threadId, number))],
-    [ops.forgetBranch.name, databaseWriteHandler(ops.forgetBranch, ([threadId]) => forgetThreadPullRequests(db, threadId))],
   ]);
 }
 
@@ -297,12 +227,6 @@ export class PullRequestLinkFunnel {
     return () => { this.listeners.delete(listener); };
   }
 
-  /** Retain existing numbers and merged states while applying a new observation. */
-  async followBranch(threadId: string, observations: readonly ThreadPullRequest[]): Promise<void> {
-    const changed = await this.writer.execute(threadPullRequestWriteOperations.followBranch, [threadId, [...observations]]);
-    if (changed) this.publishCommitted(threadId, changed);
-  }
-
   /** Link one explicit PR and publish only after its write commits. */
   async link(threadId: string, pr: ThreadPullRequest, source: ThreadPullRequestSource) {
     const result = await this.writer.execute(threadPullRequestWriteOperations.link, [threadId, pr, source]);
@@ -311,25 +235,19 @@ export class PullRequestLinkFunnel {
   }
 
   /**
-   * Refresh a captured generation, or repair legacy identity before a poll when the snapshot is null.
+   * Refresh a captured generation.
    * Resolves to false when the link no longer carries `version`, so a caller holding data read for that
    * generation drops it instead of publishing it for a link that was unlinked or relinked meanwhile.
    */
-  async refresh(threadId: string, pr: ThreadPullRequest | null, version: string | null): Promise<boolean> {
+  async refresh(threadId: string, pr: ThreadPullRequest, version: string | null): Promise<boolean> {
     const changed = await this.writer.execute(threadPullRequestWriteOperations.refresh, [threadId, pr, version]);
     if (changed) this.publishCommitted(threadId, changed);
-    return pr === null || version === null || changed !== null;
+    return changed !== null;
   }
 
   /** Remove a link and its watches in one committed write. */
   async unlink(threadId: string, number: number): Promise<void> {
     this.publishCommitted(threadId, await this.writer.execute(threadPullRequestWriteOperations.unlink, [threadId, number]));
-  }
-
-  /** Clear links when the checkout moves to a different branch. */
-  async forgetBranch(threadId: string): Promise<void> {
-    const changed = await this.writer.execute(threadPullRequestWriteOperations.forgetBranch, [threadId]);
-    if (changed) this.publishCommitted(threadId, changed);
   }
 
   /** Publish a link set returned by a committed compound write. */

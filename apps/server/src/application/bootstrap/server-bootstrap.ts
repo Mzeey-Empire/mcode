@@ -699,9 +699,8 @@ const ciWatcherService = new CiWatcherService(githubService, (channel, data) => 
   broadcast(channel, data);
   portPush.send(channel, data);
 }, ({ threadId, prNumber, state, title, url, linkVersion }) =>
-  pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion), async (threadId) => {
-  await pullRequestLinkFunnel.refresh(threadId, null, null);
-}, (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
+  pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion),
+  (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });

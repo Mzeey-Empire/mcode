@@ -71,12 +71,10 @@ function matchesMovePlacement(thread: Thread, placement: ThreadMovePlacement): b
 type ThreadRow = typeof threads.$inferSelect & {
   scheduledResume: typeof turnResumeSchedules.$inferSelect | null;
   pullRequests: string;
-  prLinkCutover: boolean;
 };
 
 const threadSelection = {
   ...getTableColumns(threads), scheduledResume: turnResumeSchedules,
-  prLinkCutover: sql<boolean>`EXISTS(SELECT 1 FROM pull_request_link_cutover)`,
   pullRequests: sql<string>`(SELECT json_group_array(json_object(
     'number', number, 'state', state, 'title', title, 'url', url,
     'repository', repository, 'source', source, 'linkedAt', linked_at,
@@ -89,9 +87,7 @@ const linkedPrsSchema = z.array(ThreadPullRequestSchema());
 
 function linkedPullRequests(row: ThreadRow): Thread["pull_requests"] {
   const prs = linkedPrsSchema.parse(JSON.parse(row.pullRequests));
-  if (prs.length > 0 || row.prNumber === null || row.prLinkCutover) return rankPullRequests(prs);
-  return [{ number: row.prNumber, state: "unresolved", title: null, url: null, repository: null, source: null,
-    linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, linkVersion: null, watch: null }];
+  return rankPullRequests(prs);
 }
 
 function providerDisplayName(providerId: string): string {

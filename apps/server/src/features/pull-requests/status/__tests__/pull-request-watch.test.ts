@@ -187,7 +187,7 @@ describe("durable PR watches", () => {
     await f.watch();
     const watcher = new CiWatcherService({ getPullRequestWatchSnapshots: async () => [],
       cancelForRepoPath: async () => undefined, cancelAllInFlight: async () => undefined },
-      () => undefined, undefined, undefined, (entries) => f.service.poll(entries));
+      () => undefined, undefined, (entries) => f.service.poll(entries));
     try {
       watcher.watch(f.thread.id, 42, "/fixture", f.entry, { skipInitialFetch: true });
       f.change({ checks: "passed", checkFingerprint: "passed" });

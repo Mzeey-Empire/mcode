@@ -27,7 +27,7 @@ function makeChecks(aggregate: ChecksStatus["aggregate"]): ChecksStatus {
 describe("CiWatcherService", () => {
   it("waits sixty seconds between completed durable batches and includes passive links", async () => {
     const durable = vi.fn(async (_entries: readonly { prNumber: number }[]) => {});
-    const service = new CiWatcherService(mockGithubService, () => {}, undefined, undefined, durable);
+    const service = new CiWatcherService(mockGithubService, () => {}, undefined, durable);
     try {
       service.watch("t", 42, "/fixture", link(42), { skipInitialFetch: true });
       service.watch("t", 43, "/fixture", link(43), { skipInitialFetch: true });
@@ -44,7 +44,7 @@ describe("CiWatcherService", () => {
     const snapshots = vi.fn(async () => [{ threadId: "t", prNumber: 42, state: "open" as const, title: "PR", url: "https://github.com/o/r/pull/42", checks: makeChecks("pending") }]);
     let finish = () => {};
     const durable = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-    const service = new CiWatcherService({ getPullRequestWatchSnapshots: snapshots, cancelForRepoPath: async () => {}, cancelAllInFlight: async () => {} }, () => {}, undefined, undefined, durable);
+    const service = new CiWatcherService({ getPullRequestWatchSnapshots: snapshots, cancelForRepoPath: async () => {}, cancelAllInFlight: async () => {} }, () => {}, undefined, durable);
     try {
       service.watch("t", 42, "/fixture", link(42), { skipInitialFetch: true });
       await service.bump("t");
@@ -130,7 +130,7 @@ describe("CiWatcherService", () => {
   it("reports a merged change when the committed state update removes its watch", async () => {
     const changed = vi.fn<(changes: WatchChange[]) => void>();
     await watcher.dispose();
-    watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, undefined, changed);
+    watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, changed);
     watcher.watch("t1", 42, "/repo", link(42), { skipInitialFetch: true });
     await watcher.bump("t1");
     mockPullRequestStateChange.mockImplementationOnce(() => {
@@ -157,7 +157,7 @@ describe("CiWatcherService", () => {
     async ({ state, title, checks, lanes }) => {
       const changed = vi.fn<(changes: WatchChange[]) => void>();
       await watcher.dispose();
-      watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, undefined, changed);
+      watcher = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, undefined, changed);
       watcher.watch("t1", 42, "/repo", link(42), { skipInitialFetch: true });
       await watcher.bump("t1");
       mockGithubService.getPullRequestWatchSnapshots.mockResolvedValueOnce([{
@@ -545,26 +545,6 @@ describe("CiWatcherService", () => {
 
       expect(mockBroadcast).not.toHaveBeenCalled();
       expect(watcher.getEntry("t1", 41)?.cache).toBeNull();
-    });
-
-    it("reads nothing for a link with no generation, then reads under the generation the repair assigns", async () => {
-      let repaired = false;
-      const readBeforeRepair = vi.fn();
-      mockGithubService.getPullRequestWatchSnapshots.mockImplementation(async () => {
-        if (!repaired) readBeforeRepair();
-        return [snapshotFor(41, makeChecks("passing"))];
-      });
-      const repairing = new CiWatcherService(mockGithubService, mockBroadcast, mockPullRequestStateChange, async (threadId) => {
-        repaired = true;
-        repairing.setWatchSet(threadId, [41], "/repo", [createMockThreadPullRequest({ number: 41, state: "open", repository: "o/r", linkVersion: "g41" })]);
-      });
-      repairing.setWatchSet("t1", [41], "/repo", [createMockThreadPullRequest({ number: 41, state: "open", repository: null, linkVersion: null })]);
-
-      await vi.advanceTimersByTimeAsync(20_000);
-
-      expect(readBeforeRepair).not.toHaveBeenCalled();
-      expect(mockBroadcast).toHaveBeenCalledWith("thread.checksUpdated", expect.objectContaining({ prNumber: 41, linkVersion: "g41" }));
-      await repairing.dispose();
     });
 
     it("never reads a link whose generation is still null", async () => {
