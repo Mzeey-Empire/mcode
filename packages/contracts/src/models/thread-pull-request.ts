@@ -8,8 +8,11 @@ export const PullRequestWatchEndReasonSchema = z.enum([
 /** Terminal or cancellation reason for one PR watch instance. */
 export type PullRequestWatchEndReason = z.infer<typeof PullRequestWatchEndReasonSchema>;
 
-/** Origin of an explicit thread link. Null sources remain legacy links. */
-export const ThreadPullRequestSourceSchema = z.enum(["created", "review", "agent", "manual", "shell"]);
+/**
+ * Origin of an explicit thread link. Null sources remain legacy links. `imported` marks a link a later release
+ * converts from an older build's record; this build must already read it, because builds share the database.
+ */
+export const ThreadPullRequestSourceSchema = z.enum(["created", "review", "agent", "manual", "shell", "imported"]);
 /** Origin recorded on an explicit link. */
 export type ThreadPullRequestSource = z.infer<typeof ThreadPullRequestSourceSchema>;
 

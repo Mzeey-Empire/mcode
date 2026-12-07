@@ -19,7 +19,7 @@ export const threadPullRequests = sqliteTable("thread_pull_requests", {
   url: text("url"),
   observedAt: text("observed_at").notNull(),
   repository: text("repository"),
-  source: text("source", { enum: ["created", "review", "agent", "manual", "shell"] }),
+  source: text("source", { enum: ["created", "review", "agent", "manual", "shell", "imported"] }),
   linkedAt: text("linked_at"),
   headRepository: text("head_repository"),
   headBranch: text("head_branch"),

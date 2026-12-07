@@ -181,6 +181,12 @@ describe("PullRequestLinkFunnel", () => {
     expect((await funnel.link(thread.id, pr, "manual")).outcome).toBe("numberTaken");
     expect(threads.findById(thread.id)?.pull_requests).toMatchObject([{ state: "unresolved", repository: null }]);
   });
+  it("reads a link a later release converted to the imported source", async () => {
+    const { thread, database, threads } = await setup();
+    database.query(`INSERT INTO thread_pull_requests (thread_id, number, state, url, repository, source, observed_at, link_generation)
+      VALUES (?, 42, 'open', 'https://github.com/o/r/pull/42', 'o/r', 'imported', 'now', 1)`).run(thread.id);
+    expect(threads.findById(thread.id)?.pull_requests).toMatchObject([{ number: 42, repository: "o/r", source: "imported" }]);
+  });
   it("keeps the first PR when a second arrives and projects the ranked primary into legacy columns", async () => {
     const { funnel, thread, threads, database, published } = await setup();
     await funnel.followBranch(thread.id, [createMockThreadPullRequest({ number: 10, state: "merged" })]);
