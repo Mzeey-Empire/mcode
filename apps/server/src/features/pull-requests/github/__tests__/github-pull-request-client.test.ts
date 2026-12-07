@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { GithubService } from "../github-service.js";
+import { GithubDirectRunner } from "../github-direct-runner.js";
 import { GitRepositoryService } from "../../../projects/git/git-repository-service.js";
 import { RealGitExecutor } from "../../../projects/git/execution/real-git-executor.js";
 import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, type PullRequestIdentity } from "@mcode/contracts/pull-requests";
@@ -2510,7 +2511,7 @@ describe("GithubPullRequestClient", () => {
     ).toHaveLength(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH);
   });
 
-  it("loads authoritative file metadata through a static patch-free projection", async () => {
+  it("sends Code-tab files directly and projects raw metadata without returning patch text", async () => {
     const calls: readonly string[][] = [];
     const run = vi.fn(async (args: readonly string[]) => {
       (calls as string[][]).push([...args]);
@@ -2533,13 +2534,18 @@ describe("GithubPullRequestClient", () => {
           deletions: 2,
           changes: 6,
           previous_filename: "src/original.ts",
-          has_patch: true,
+          patch: "@@ -1 +1 @@\n-old\n+new",
         }]),
         stderr: "",
       };
     });
 
-    const result = await new GithubPullRequestClient({ run }).listFiles({
+    const fallback = { run: vi.fn<GithubPullRequestCommandRunner["run"]>().mockResolvedValue({ stdout: "test-token", stderr: "" }) };
+    const fetcher = vi.fn(async (url: string) => {
+      const response = await run(url.endsWith("/graphql") ? ["graphql"] : ["files"]);
+      return new Response(response.stdout);
+    });
+    const result = await new GithubPullRequestClient(new GithubDirectRunner(fallback, fetcher)).listFiles({
       viewer: viewer(),
       identity: identity(),
       page: 1,
@@ -2557,12 +2563,14 @@ describe("GithubPullRequestClient", () => {
       items: [{ globalPosition: 0, path: "src/renamed.ts", changeType: "renamed" }],
     });
     expect(run).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0][0]).toBe("https://api.github.com/repos/Mzeey-Empire/mcode/pulls/42/files?per_page=100&page=1");
+    expect(fallback.run.mock.calls.map(([args]) => args)).toEqual([["auth", "token", "--hostname", "github.com"]]);
     expect(calls[0]).not.toContain("graphql");
     expect(calls[1]).toContain("graphql");
     const restArgs = calls.find((args) => !args.includes("graphql"))!;
-    expect(restArgs).toContain("--jq");
-    expect(restArgs.join(" ")).toContain("has_patch");
-    expect(restArgs.join(" ")).not.toContain("patch:(.patch");
+    expect(restArgs).not.toContain("--jq");
+    expect(result.items[0]).toMatchObject({ hasPatch: true });
+    expect(result.items[0]).not.toHaveProperty("patch");
   });
 
   it("hands back the snapshot it read after REST when the comparison changed during loading, so the service sees the push", async () => {

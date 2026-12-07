@@ -174,7 +174,7 @@ describe("GithubPullRequestClient single-commit comparison", () => {
 
   it("reads the commit's own file list and never asks GitHub for the pull request's base and head", async () => {
     const run = vi.fn(async (_args: readonly string[]) => ({
-      stdout: JSON.stringify([rawFile]),
+      stdout: JSON.stringify({ files: [rawFile] }),
       stderr: "",
     }));
 
@@ -191,7 +191,7 @@ describe("GithubPullRequestClient single-commit comparison", () => {
     expect(run).toHaveBeenCalledTimes(1);
     const args = run.mock.calls[0][0];
     expect(args).toContain(`repos/Mzeey-Empire/mcode/commits/${commitOid}`);
-    expect(args.join(" ")).toContain("(.files // [])");
+    expect(args).not.toContain("--jq");
     expect(page).toMatchObject({
       baseOid: parentOid,
       headOid: commitOid,
@@ -211,7 +211,7 @@ describe("GithubPullRequestClient single-commit comparison", () => {
           stderr: "",
         };
       }
-      return { stdout: JSON.stringify([{ ...rawFile, patch: "@@ -1 +1 @@\n-old\n+new" }]), stderr: "" };
+      return { stdout: JSON.stringify({ files: [{ ...rawFile, patch: "@@ -1 +1 @@\n-old\n+new" }] }), stderr: "" };
     });
 
     const result = await new GithubPullRequestClient({ run }).getPatch({
