@@ -1,3 +1,5 @@
+Point-in-time record.
+
 # Codex app-server notification trace (evidence-backed spec)
 
 Source traces: `/tmp/codex-trace/A.ndjson`, `/tmp/codex-trace/B.ndjson` captured against `codex-cli 0.130.0` on Windows, ChatGPT auth, sandbox auto-downgraded to `readOnly`, `approvalPolicy: "never"`, default `reasoningEffort: "low"`. cwd: a disposable git repo.

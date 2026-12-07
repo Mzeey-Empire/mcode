@@ -1,3 +1,5 @@
+Point-in-time record.
+
 # Cursor SDK migration
 
 Status: deferred pending authentication compatibility.
