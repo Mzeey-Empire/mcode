@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -760,12 +760,28 @@ describe("pull request contracts", () => {
       },
       {
         ...base,
+        kind: "force_push",
+        providerNodeId: "REWRITE_1",
+        beforeOid: "a".repeat(40),
+        afterOid: "b".repeat(40),
+      },
+      { ...base, kind: "labeled", providerNodeId: "LABEL_1", label: "ui" },
+      { ...base, kind: "unlabeled", providerNodeId: "UNLABEL_1", label: "ui" },
+      {
+        ...base,
+        kind: "renamed",
+        providerNodeId: "RENAME_1",
+        previousTitle: "Old",
+        currentTitle: "New",
+      },
+      {
+        ...base,
         kind: "checks",
-        providerNodeId: "ROLLUP_1",
-        synthetic: true,
-        checks: createMockPullRequestChecks("passing"),
-        totalCount: 3,
-        headOid: "d".repeat(40),
+        providerNodeId: `checks:${"d".repeat(40)}`,
+        commitOid: "d".repeat(40),
+        outcome: "failed",
+        count: 2,
+        name: null,
       },
       {
         ...base,
@@ -810,10 +826,17 @@ describe("pull request contracts", () => {
     ).toBe(false);
     expect(
       PullRequestTimelineItemSchema().safeParse({
-        ...items[8],
-        synthetic: false,
+        ...items.find((item) => item.kind === "checks"),
+        outcome: "passed",
       }).success,
     ).toBe(false);
+    expect(
+      PullRequestTimelineItemSchema().safeParse({
+        ...items.find((item) => item.kind === "force_push"),
+        beforeOid: null,
+        afterOid: null,
+      }).success,
+    ).toBe(true);
   });
 
   it("retains Timeline boundaries independently from continuation flags", () => {
@@ -844,7 +867,7 @@ describe("pull request contracts", () => {
       PullRequestTimelineResultSchema().safeParse({
         ...result,
         items: Array.from(
-          { length: PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT + 1 },
+          { length: PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS + 1 },
           (_, index) => ({
             kind: "opened",
             providerNodeId: `OPEN_${index}`,

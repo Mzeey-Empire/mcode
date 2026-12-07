@@ -15,7 +15,9 @@ import {
   normalizeGithubIssueComment,
   normalizeGithubPullRequestDetail,
   normalizeGithubReviewThread,
-  normalizeGithubSyntheticChecks,
+  githubCommitChecksRollupSchema,
+  normalizeGithubCommitChecks,
+  normalizeGithubTimelineCommitChecks,
   normalizeGithubTimelineNode,
   normalizeGithubActor,
   normalizeGithubHttpUrl,
@@ -24,7 +26,6 @@ import {
   timelineBoundedData,
 } from "./github-pull-request-detail-normalizers.js";
 import {
-  githubCheckCountsSchema,
   normalizeGithubPullRequest,
   normalizeGithubPullRequestState,
   normalizeGithubRequestedRelationships,
@@ -260,13 +261,7 @@ const githubTimelinePageSchema = z.object({
         z.object({
           commit: z.object({
             oid: z.string().regex(/^[0-9a-f]{40,64}$/i),
-            committedDate: z.string().datetime({ offset: true }),
-            statusCheckRollup: z
-              .object({
-                state: z.string().max(64),
-                contexts: githubCheckCountsSchema.extend({ totalCount: z.number().int().nonnegative() }),
-              })
-              .nullable(),
+            statusCheckRollup: githubCommitChecksRollupSchema.nullable(),
           }),
         }),
       )
@@ -295,6 +290,8 @@ const GITHUB_COMMENT_FIELDS = `fragment PullRequestCommentFields on PullRequestR
   author { ...PullRequestActorFields }
   body
   bodyHTML
+  isMinimized
+  minimizedReason
   createdAt
   updatedAt
   url
@@ -496,6 +493,8 @@ const GITHUB_COMMENTS_QUERY = `query PullRequestComments(
             author { ...PullRequestActorFields }
             body
             bodyHTML
+            isMinimized
+            minimizedReason
             createdAt
             updatedAt
             url
@@ -526,10 +525,30 @@ const GITHUB_TIMELINE_ITEM_TYPES = `[
   READY_FOR_REVIEW_EVENT
   REVIEW_REQUESTED_EVENT
   REVIEW_REQUEST_REMOVED_EVENT
+  HEAD_REF_FORCE_PUSHED_EVENT
+  LABELED_EVENT
+  UNLABELED_EVENT
+  RENAMED_TITLE_EVENT
   MERGED_EVENT
   CLOSED_EVENT
   REOPENED_EVENT
 ]`;
+
+/**
+ * The checks of one commit, read with the commit so its Timeline row carries that commit's own failure and
+ * start times. At most 100 checks are read: more are reported as a record limit rather than guessed at.
+ */
+const GITHUB_COMMIT_CHECKS_SELECTION = `statusCheckRollup {
+  state
+  contexts(first: 100) {
+    totalCount
+    nodes {
+      __typename
+      ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt }
+      ... on StatusContext { id context state targetUrl createdAt }
+    }
+  }
+}`;
 
 const GITHUB_TIMELINE_SELECTION = `
   nodes {
@@ -542,6 +561,7 @@ const GITHUB_TIMELINE_SELECTION = `
         committedDate
         url
         author { user { id login avatarUrl url } }
+        ${GITHUB_COMMIT_CHECKS_SELECTION}
       }
     }
     ... on PullRequestReview {
@@ -558,6 +578,9 @@ const GITHUB_TIMELINE_SELECTION = `
       id
       author { ...PullRequestActorFields }
       body
+      bodyHTML
+      isMinimized
+      minimizedReason
       createdAt
       updatedAt
       url
@@ -576,6 +599,22 @@ const GITHUB_TIMELINE_SELECTION = `
       createdAt
       actor { ...PullRequestActorFields }
       requestedReviewer { ...PullRequestReviewerFields }
+    }
+    ... on HeadRefForcePushedEvent {
+      id
+      createdAt
+      actor { ...PullRequestActorFields }
+      beforeCommit { oid }
+      afterCommit { oid }
+    }
+    ... on LabeledEvent { id createdAt actor { ...PullRequestActorFields } label { name } }
+    ... on UnlabeledEvent { id createdAt actor { ...PullRequestActorFields } label { name } }
+    ... on RenamedTitleEvent {
+      id
+      createdAt
+      actor { ...PullRequestActorFields }
+      previousTitle
+      currentTitle
     }
     ... on MergedEvent {
       id
@@ -618,16 +657,7 @@ function timelineQuery(direction: "backward" | "forward"): string {
             itemTypes: ${GITHUB_TIMELINE_ITEM_TYPES}
           ) { ${GITHUB_TIMELINE_SELECTION} }
           commits(last: 1) {
-            nodes {
-              commit {
-                oid
-                committedDate
-                statusCheckRollup {
-                  state
-                  contexts(first: 1) { totalCount ${GITHUB_CHECK_COUNTS_SELECTION} }
-                }
-              }
-            }
+            nodes { commit { oid ${GITHUB_COMMIT_CHECKS_SELECTION} } }
           }
         }
       }
@@ -1716,66 +1746,75 @@ function githubCommentPageCursors(
   };
 }
 
+type TimelinePageItems = {
+  items: PullRequestRemoteTimelinePage["items"];
+  boundedData: PullRequestRemoteTimelinePage["boundedData"];
+};
+
 function normalizeGithubTimelinePageItems(
   page: z.infer<typeof githubTimelinePageSchema>,
   headOid: string,
-): { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] } {
-  const items = page.timelineItems.nodes.flatMap((node) => {
-    const item = normalizeGithubTimelineNode(node, headOid);
-    if (!item) return [];
-    const validated = PullRequestTimelineItemSchema().safeParse(item);
-    return validated.success ? [validated.data] : [];
-  });
-  let boundedData: PullRequestRemoteTimelinePage["boundedData"] =
-    items.length < page.timelineItems.nodes.length ? { reason: "record_limit" } : null;
+): TimelinePageItems {
+  const items: PullRequestRemoteTimelinePage["items"] = [];
+  let dropped = false;
+  let boundedData: PullRequestRemoteTimelinePage["boundedData"] = null;
   for (const node of page.timelineItems.nodes) {
+    const item = normalizeGithubTimelineNode(node, headOid);
+    const validated = item ? PullRequestTimelineItemSchema().safeParse(item) : null;
+    if (!validated?.success) {
+      dropped = true;
+      continue;
+    }
+    items.push(validated.data);
     boundedData = mergeBoundedData(boundedData, timelineBoundedData(node));
+    if (validated.data.kind === "commit") {
+      const checks = normalizeGithubTimelineCommitChecks(node, { pullRequestUrl: page.url, fallbackAt: page.updatedAt });
+      if (checks.item) items.push(checks.item);
+      if (checks.truncated) boundedData = mergeBoundedData(boundedData, { reason: "record_limit" });
+    }
   }
-  return { items, boundedData };
+  return { items, boundedData: dropped ? mergeBoundedData(boundedData, { reason: "record_limit" }) : boundedData };
 }
 
 function appendGithubTimelineSyntheticItems(
   page: z.infer<typeof githubTimelinePageSchema>,
   request: PullRequestRemoteTimelineRequest,
-  normalized: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] } {
-  const result = { ...normalized, items: [...normalized.items] };
+  normalized: TimelinePageItems,
+): TimelinePageItems {
+  const items = [...normalized.items];
   if (request.lane !== "newer" && !page.timelineItems.pageInfo.hasPreviousPage) {
-    appendGithubOpenedTimelineItem(page, request.limit, result);
+    const opened = githubOpenedTimelineItem(page);
+    if (opened) items.push(opened);
   }
-  if (request.lane !== "older") appendGithubChecksTimelineItem(page, request.limit, result);
-  return result;
+  // A newer page re-reads the head commit's checks, so a check that finishes after the commit was listed
+  // updates its row; the store keeps one row per commit by its stable ID.
+  if (request.lane !== "older") {
+    const headChecks = githubHeadChecksTimelineItem(page);
+    if (headChecks && !items.some((item) => item.providerNodeId === headChecks.providerNodeId)) {
+      items.push(headChecks);
+    }
+  }
+  return { items, boundedData: normalized.boundedData };
 }
 
-function appendGithubOpenedTimelineItem(
+function githubOpenedTimelineItem(
   page: z.infer<typeof githubTimelinePageSchema>,
-  limit: number,
-  result: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): void {
+): PullRequestRemoteTimelinePage["items"][number] | null {
   const opened = PullRequestTimelineItemSchema().safeParse({
     kind: "opened", providerNodeId: page.id, occurredAt: page.createdAt,
     actor: normalizeGithubActor(page.author), url: normalizeGithubHttpUrl(page.url),
   });
-  if (!opened.success) return;
-  if (result.items.length < limit) result.items.push(opened.data);
-  else result.boundedData = { reason: "record_limit" };
+  return opened.success ? opened.data : null;
 }
 
-function appendGithubChecksTimelineItem(
+function githubHeadChecksTimelineItem(
   page: z.infer<typeof githubTimelinePageSchema>,
-  limit: number,
-  result: { items: PullRequestRemoteTimelinePage["items"]; boundedData: PullRequestRemoteTimelinePage["boundedData"] },
-): void {
-  const latestCommit = page.commits.nodes.at(0)?.commit;
-  if (!latestCommit) return;
-  const checks = normalizeGithubSyntheticChecks({
-    pullRequestUrl: page.url, headOid: latestCommit.oid, committedDate: latestCommit.committedDate,
-    rollup: latestCommit.statusCheckRollup,
-    totalCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
+): PullRequestRemoteTimelinePage["items"][number] | null {
+  const head = page.commits.nodes.at(0)?.commit;
+  if (!head) return null;
+  return normalizeGithubCommitChecks({
+    pullRequestUrl: page.url, commitOid: head.oid, rollup: head.statusCheckRollup, fallbackAt: page.updatedAt,
   });
-  if (!checks) return;
-  if (result.items.length < limit) result.items.push(checks);
-  else result.boundedData = { reason: "record_limit" };
 }
 
 function conversationOccurredAt(item: PullRequestRemoteCommentsPage["items"][number]): string {
