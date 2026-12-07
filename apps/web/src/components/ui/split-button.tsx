@@ -33,6 +33,8 @@ interface SplitButtonProps {
   variant?: SplitButtonVariant
   size?: SplitButtonSize
   disabled?: boolean
+  /** Disable only the chevron half, for a moment when the action is still available but its alternates are not. */
+  menuDisabled?: boolean
   loading?: boolean
   className?: string
   /** Extra props for the action half, such as a test id or a longer accessible name. */
@@ -47,7 +49,7 @@ interface SplitButtonProps {
 
 type SplitButtonMenuProps = Pick<
   SplitButtonProps,
-  "menu" | "menuLabel" | "menuBeside" | "menuTriggerProps" | "onMenuOpenChange"
+  "menu" | "menuLabel" | "menuBeside" | "menuTriggerProps" | "onMenuOpenChange" | "menuDisabled"
 > & {
   variant: SplitButtonVariant
   size: SplitButtonSize
@@ -63,6 +65,7 @@ function SplitButtonMenu({
   menuBeside,
   menuTriggerProps,
   onMenuOpenChange,
+  menuDisabled,
   variant,
   size,
   disabled,
@@ -77,7 +80,7 @@ function SplitButtonMenu({
             {...menuTriggerProps}
             variant={variant}
             size={CHEVRON_SIZE[size]}
-            disabled={disabled || loading}
+            disabled={disabled || menuDisabled || loading}
             loading={loading}
             aria-label={menuLabel}
             className={cn(

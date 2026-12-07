@@ -8,7 +8,8 @@ import { usePullRequestMutationStore } from "@/features/pull-requests/state/pull
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
 import type { PullRequestMutationTransport } from "@/transport/pull-request-mutations";
 import type { PullRequestTransport } from "@/transport/pull-requests";
-import { createDetailGetResult, createPullRequestDetail, pullRequestFreshness } from "../../__tests__/fixtures";
+import { createDetailGetResult, createPullRequestDetail, createPullRequestMergeState, pullRequestFreshness } from "../../__tests__/fixtures";
+import { MERGE_DOUBLE_CLICK_MS } from "../../hooks/useMergeArming";
 import { STALE_ACTION_REASON } from "../PullRequestLifecycleActions";
 
 vi.mock("../PullRequestCode", () => ({
@@ -85,6 +86,8 @@ function mutationTransport(merge = vi.fn()): PullRequestMutationTransport {
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
   };
 }
 
@@ -105,11 +108,6 @@ function renderPanePane(detail: PullRequestDetail, transport: PullRequestTranspo
   );
 }
 
-async function openMoreMenu(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(await screen.findByRole("button", { name: "Pull request actions" }));
-  await screen.findByRole("menu");
-}
-
 describe("PullRequestDetailPane in the right panel", () => {
   beforeEach(() => {
     usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
@@ -127,7 +125,7 @@ describe("PullRequestDetailPane in the right panel", () => {
     const loadedAt = new Date("2026-07-11T12:00:00.000Z").getTime();
     vi.setSystemTime(loadedAt);
     const user = userEvent.setup();
-    const detail = createPullRequestDetail({ head: { ...createPullRequestDetail().head, oid: OLD_HEAD } });
+    const detail = createPullRequestDetail({ head: { ...createPullRequestDetail().head, oid: OLD_HEAD }, mergeState: createPullRequestMergeState() });
     const key = getPullRequestDetailKey(detail.identity);
     const transport = readTransport(createDetailGetResult(detail, loadedAt));
     // The first permission read denies merge, so a pass through Retry can only enable it with the new answer.
@@ -150,13 +148,9 @@ describe("PullRequestDetailPane in the right panel", () => {
 
     expect(await screen.findByText("Couldn’t refresh · from 6m ago")).toBeVisible();
     expect(title).toBeVisible();
-    await openMoreMenu(user);
-    const staleMerge = screen.getByRole("menuitem", { name: "Merge" });
-    expect(staleMerge).toHaveAttribute("aria-disabled", "true");
-    expect(staleMerge).toHaveAccessibleDescription(STALE_ACTION_REASON);
-    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: /merge/i })).not.toBeInTheDocument();
 
-    const refreshed = createPullRequestDetail({ head: { ...detail.head, oid: NEW_HEAD } });
+    const refreshed = createPullRequestDetail({ head: { ...detail.head, oid: NEW_HEAD }, mergeState: createPullRequestMergeState() });
     vi.mocked(transport.get).mockImplementation(async (request) => {
       if (request.resource === "detail") return createDetailGetResult(refreshed, loadedAt + SIX_MINUTES_MS);
       return { ok: true, resource: request.resource, items: [], nextCursor: null, ...pullRequestFreshness() } as PullRequestGetResult;
@@ -166,12 +160,54 @@ describe("PullRequestDetailPane in the right panel", () => {
 
     await waitFor(() => expect(screen.queryByText(/Couldn’t refresh/)).not.toBeInTheDocument());
     expect(transport.getCapabilities).toHaveBeenCalledTimes(2);
-    await openMoreMenu(user);
-    await user.hover(await screen.findByRole("menuitem", { name: "Merge" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Squash and merge" }));
-    const dialog = await screen.findByRole("dialog", { name: "Merge pull request" });
-    await user.click(within(dialog).getByRole("button", { name: "Merge pull request" }));
+    await user.click(await screen.findByRole("button", { name: "Squash and merge" }));
+    expect(merge).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + MERGE_DOUBLE_CLICK_MS + 1);
+    await user.click(screen.getByRole("button", { name: "Confirm squash and merge" }));
     expect(merge).toHaveBeenCalledWith(expect.objectContaining({ expected: expect.objectContaining({ headOid: NEW_HEAD }) }));
+  });
+
+  it("docks the merge bar under every tab, and holds its split button while the view is stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const loadedAt = new Date("2026-07-11T12:00:00.000Z").getTime();
+    vi.setSystemTime(loadedAt);
+    const user = userEvent.setup();
+    const detail = createPullRequestDetail({ mergeState: createPullRequestMergeState() });
+    const key = getPullRequestDetailKey(detail.identity);
+    const transport = readTransport(createDetailGetResult(detail, loadedAt));
+    renderPanePane(detail, transport);
+
+    const merge = await screen.findByRole("button", { name: "Squash and merge" });
+    expect(merge).toBeEnabled();
+    await user.click(screen.getByRole("tab", { name: /code/i }));
+    expect(await screen.findByTestId("pull-request-code-panel")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Merge" })).toBeInTheDocument();
+
+    vi.setSystemTime(loadedAt + SIX_MINUTES_MS);
+    vi.mocked(transport.get).mockResolvedValue(unavailableRead);
+    await act(async () => {
+      await usePullRequestDetailStore.getState().refreshEntry(key, { force: true, transport });
+    });
+    await screen.findByText("Couldn’t refresh · from 6m ago");
+    expect(screen.getByRole("button", { name: "Squash and merge" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Merge options" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Squash and merge" })).toHaveAccessibleDescription(STALE_ACTION_REASON);
+  });
+
+  it.each([
+    ["GitHub reports the branch is behind", { status: "behind" as const }],
+    ["the base requires a merge queue", { queueRequired: true }],
+  ])("keeps the header link to GitHub and offers no merge action when %s", async (_name, mergeState) => {
+    const detail = createPullRequestDetail({
+      mergeState: createPullRequestMergeState(mergeState),
+      viewerCanBypassMergeRequirements: true,
+    });
+    renderPanePane(detail, readTransport(createDetailGetResult(detail)));
+
+    const group = await screen.findByRole("group", { name: "Merge" });
+    expect(within(group).queryByRole("button")).not.toBeInTheDocument();
+    const toGitHub = screen.getByRole("link", { name: /open on GitHub/ });
+    expect(toGitHub).toHaveAttribute("href", detail.url);
   });
 
   it("folds Summary except the Description and drops the tab row's check status for a merged pull request", async () => {

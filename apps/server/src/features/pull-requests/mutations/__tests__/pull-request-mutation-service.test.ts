@@ -50,6 +50,10 @@ function preflight(
     viewerCanClose: true,
     viewerCanReopen: true,
     viewerCanMergeAsAdmin: false,
+    viewerCanEnableAutoMerge: true,
+    viewerCanDisableAutoMerge: true,
+    autoMergeAllowed: true,
+    mergeQueueRequired: false,
     viewerDidAuthor: false,
     mergeability: "mergeable",
     mergeStateStatus: "clean",
@@ -134,6 +138,8 @@ function fakeService(options: {
     url: "https://github.com/Mzeey-Empire/mcode/pull/42#discussion_r1",
     createdAt: "2026-07-12T12:00:00.000Z",
   }));
+  const enableAutoMerge = vi.fn(async (input: { method: "merge" | "squash" | "rebase" }) => input.method);
+  const disableAutoMerge = vi.fn(async () => undefined);
   const merge = vi.fn(async () => ({
     oid: "c".repeat(40),
     url: "https://github.com/Mzeey-Empire/mcode/commit/cccc",
@@ -151,6 +157,8 @@ function fakeService(options: {
     reopen,
     setThreadResolved,
     replyToThread,
+    enableAutoMerge,
+    disableAutoMerge,
     merge,
   } as unknown as PullRequestRemoteClient & PullRequestRemoteMutationClient;
   const invalidateAfterMutation = vi.fn();
@@ -174,6 +182,8 @@ function fakeService(options: {
     reopen,
     setThreadResolved,
     replyToThread,
+    enableAutoMerge,
+    disableAutoMerge,
     merge,
     invalidateAfterMutation,
   };
@@ -737,6 +747,93 @@ describe("PullRequestMutationService", () => {
         expect(fake.replyToThread).not.toHaveBeenCalled();
       }
     });
+  });
+
+  describe("auto-merge", () => {
+    const enableRequest = {
+      identity,
+      idempotencyKey: "88888888-8888-4888-8888-888888888888",
+      expected,
+      method: "squash" as const,
+    };
+    const disableRequest = {
+      identity,
+      idempotencyKey: "99999999-9999-4999-8999-999999999999",
+      expected,
+    };
+
+    it("schedules at the confirmed head with the chosen method and drops cached reads", async () => {
+      const fake = fakeService();
+
+      expect(await fake.service.enableAutoMerge(enableRequest)).toMatchObject({
+        ok: true, effect: "enableAutoMerge", method: "squash",
+      });
+      expect(fake.enableAutoMerge).toHaveBeenCalledWith(expect.objectContaining({
+        pullRequestProviderNodeId: "PR_node",
+        expectedHeadOid: expected.headOid,
+        method: "squash",
+      }));
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledWith("U_viewer", identity);
+    });
+
+    it("refuses a stale head, a draft, and a closed pull request without calling GitHub", async () => {
+      const stale = fakeService({ preflight: preflight({ snapshot: { ...expected, headOid: "d".repeat(40) } }) });
+      expect(await stale.service.enableAutoMerge(enableRequest)).toMatchObject({
+        ok: false, error: { conflictReason: "head_changed" },
+      });
+      const draftSnapshot = { ...expected, readiness: "draft" as const };
+      const draft = fakeService({ preflight: preflight({ snapshot: draftSnapshot }) });
+      expect(await draft.service.enableAutoMerge({ ...enableRequest, expected: draftSnapshot })).toMatchObject({
+        ok: false, error: { conflictReason: "readiness_changed" },
+      });
+      const closedSnapshot = { ...expected, state: "closed" as const };
+      const closed = fakeService({ preflight: preflight({ snapshot: closedSnapshot }) });
+      expect(await closed.service.enableAutoMerge({ ...enableRequest, expected: closedSnapshot })).toMatchObject({
+        ok: false, error: { conflictReason: "state_changed" },
+      });
+      for (const fake of [stale, draft, closed]) expect(fake.enableAutoMerge).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the viewer lost permission, the repository turned auto-merge off, the base needs a queue, or the method is off", async () => {
+      const cases: Array<[Partial<PullRequestRemoteMutationPreflight>, string]> = [
+        [{ viewerCanEnableAutoMerge: false }, "permission_changed"],
+        [{ autoMergeAllowed: false }, "merge_blocked"],
+        [{ mergeQueueRequired: true }, "merge_blocked"],
+        [{ allowedMergeMethods: ["merge"] }, "merge_blocked"],
+      ];
+      for (const [overrides, reason] of cases) {
+        const fake = fakeService({ preflight: preflight(overrides) });
+        expect(await fake.service.enableAutoMerge(enableRequest)).toMatchObject({
+          ok: false, error: { conflictReason: reason },
+        });
+        expect(fake.enableAutoMerge).not.toHaveBeenCalled();
+      }
+    });
+
+    it("cancels a scheduled auto-merge only for a viewer GitHub still lets cancel it", async () => {
+      const fake = fakeService();
+      expect(await fake.service.disableAutoMerge(disableRequest)).toMatchObject({ ok: true, effect: "disableAutoMerge" });
+      expect(fake.disableAutoMerge).toHaveBeenCalledOnce();
+      expect(fake.invalidateAfterMutation).toHaveBeenCalledWith("U_viewer", identity);
+
+      const denied = fakeService({ preflight: preflight({ viewerCanDisableAutoMerge: false }) });
+      expect(await denied.service.disableAutoMerge(disableRequest)).toMatchObject({
+        ok: false, error: { conflictReason: "permission_changed" },
+      });
+      expect(denied.disableAutoMerge).not.toHaveBeenCalled();
+    });
+  });
+
+  it("refuses a direct merge on a base that needs a merge queue, even for an administrator", async () => {
+    const fake = fakeService({ preflight: preflight({ mergeQueueRequired: true, viewerCanMergeAsAdmin: true }) });
+
+    expect(await fake.service.merge({
+      identity,
+      idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      expected,
+      method: "squash",
+    })).toMatchObject({ ok: false, error: { conflictReason: "merge_blocked" } });
+    expect(fake.merge).not.toHaveBeenCalled();
   });
 
   it("invalidates exactly once for each of the five successful effects", async () => {

@@ -229,6 +229,12 @@ export interface PullRequestRemoteMutationPreflight {
   viewerCanClose: boolean;
   viewerCanReopen: boolean;
   viewerCanMergeAsAdmin: boolean;
+  viewerCanEnableAutoMerge: boolean;
+  viewerCanDisableAutoMerge: boolean;
+  /** The repository setting that allows auto-merge at all. */
+  autoMergeAllowed: boolean;
+  /** The base branch merges through a merge queue, which a direct merge or a schedule cannot use. */
+  mergeQueueRequired: boolean;
   viewerDidAuthor: boolean;
   mergeability: PullRequestMergeability;
   mergeStateStatus: string;
@@ -325,6 +331,18 @@ export interface PullRequestRemoteMutationClient {
     clientMutationId: string;
     signal: AbortSignal;
   }): Promise<"open">;
+  enableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    expectedHeadOid: string;
+    method: PullRequestMergeMethod;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<PullRequestMergeMethod>;
+  disableAutoMerge(input: {
+    pullRequestProviderNodeId: string;
+    clientMutationId: string;
+    signal: AbortSignal;
+  }): Promise<void>;
   merge(input: {
     pullRequestProviderNodeId: string;
     expectedHeadOid: string;

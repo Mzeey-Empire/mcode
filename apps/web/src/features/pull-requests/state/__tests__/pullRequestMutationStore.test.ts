@@ -58,6 +58,8 @@ function mutationTransport(
     setThreadResolved: unavailable,
     replyToThread: unavailable,
     merge: unavailable,
+    enableAutoMerge: unavailable,
+    disableAutoMerge: unavailable,
     ...overrides,
   };
 }
@@ -237,6 +239,41 @@ describe("pullRequestMutationStore", () => {
       dependencies,
     );
     expect(merge).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps enable and cancel auto-merge in separate lanes with the request's key", async () => {
+    const enableAutoMerge = vi.fn().mockImplementation(async (request) => ({
+      ok: true,
+      effect: "enableAutoMerge",
+      idempotencyKey: request.idempotencyKey,
+      method: request.method,
+    }));
+    const disableAutoMerge = vi.fn().mockImplementation(async (request) => ({
+      ok: true,
+      effect: "disableAutoMerge",
+      idempotencyKey: request.idempotencyKey,
+    }));
+    const dependencies = {
+      mutationTransport: mutationTransport({ enableAutoMerge, disableAutoMerge }),
+      readTransport: readTransport(),
+    };
+
+    const enabled = await usePullRequestMutationStore.getState().enableAutoMerge(
+      { identity, expected, method: "squash" },
+      dependencies,
+    );
+    const cancelled = await usePullRequestMutationStore.getState().disableAutoMerge(
+      { identity, expected },
+      dependencies,
+    );
+
+    expect(enabled).toMatchObject({ ok: true, effect: "enableAutoMerge", method: "squash" });
+    expect(cancelled).toMatchObject({ ok: true, effect: "disableAutoMerge" });
+    const lanes = usePullRequestMutationStore.getState().lanes;
+    expect(lanes[getPullRequestMutationLaneKey(identity, "enableAutoMerge")]?.status).toBe("accepted");
+    expect(lanes[getPullRequestMutationLaneKey(identity, "disableAutoMerge")]?.status).toBe("accepted");
+    expect(enableAutoMerge).toHaveBeenCalledOnce();
+    expect(disableAutoMerge).toHaveBeenCalledOnce();
   });
 
   it("does not acknowledge an unknown receipt created during a successful refresh", async () => {

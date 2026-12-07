@@ -1,4 +1,4 @@
-import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_MUTATION_BODY_MAX_BYTES, type PullRequestReplyToThreadRequest, type PullRequestReplyToThreadResult, type PullRequestSetThreadResolvedRequest, type PullRequestSetThreadResolvedResult, type PullRequestCloseRequest, type PullRequestCloseResult, type PullRequestIdentity, type PullRequestMergeRequest, type PullRequestMergeResult, type PullRequestMutationError, type PullRequestReopenRequest, type PullRequestReopenResult, type PullRequestPostCommentRequest, type PullRequestPostCommentResult, type PullRequestSetReadinessRequest, type PullRequestSetReadinessResult, type PullRequestSubmitReviewRequest, type PullRequestSubmitReviewResult, type PullRequestDisableAutoMergeRequest, type PullRequestDisableAutoMergeResult, type PullRequestEnableAutoMergeRequest, type PullRequestEnableAutoMergeResult } from "@mcode/contracts/pull-requests";
 import { create } from "zustand";
 import {
   getPullRequestMutationTransport,
@@ -22,7 +22,9 @@ export type PullRequestMutationEffect =
   | "reopen"
   | "threadResolution"
   | "threadReply"
-  | "merge";
+  | "merge"
+  | "enableAutoMerge"
+  | "disableAutoMerge";
 
 /** Lifecycle of one explicit, non-cancellable remote mutation. */
 export type PullRequestMutationStatus = "idle" | "submitting" | "error" | "accepted";
@@ -35,7 +37,9 @@ type PullRequestMutationRequest =
   | PullRequestReopenRequest
   | PullRequestSetThreadResolvedRequest
   | PullRequestReplyToThreadRequest
-  | PullRequestMergeRequest;
+  | PullRequestMergeRequest
+  | PullRequestEnableAutoMergeRequest
+  | PullRequestDisableAutoMergeRequest;
 
 /** Result union returned by the explicit mutation methods. */
 export type PullRequestMutationResult =
@@ -46,7 +50,9 @@ export type PullRequestMutationResult =
   | PullRequestReopenResult
   | PullRequestSetThreadResolvedResult
   | PullRequestReplyToThreadResult
-  | PullRequestMergeResult;
+  | PullRequestMergeResult
+  | PullRequestEnableAutoMergeResult
+  | PullRequestDisableAutoMergeResult;
 
 /** One identity-and-effect lane retained for safe same-key retries. */
 export interface PullRequestMutationLane {
@@ -109,6 +115,14 @@ export interface PullRequestMutationStoreState {
     request: Omit<PullRequestMergeRequest, "idempotencyKey">,
     dependencies?: PullRequestMutationDependencies,
   ) => Promise<PullRequestMergeResult>;
+  enableAutoMerge: (
+    request: Omit<PullRequestEnableAutoMergeRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestEnableAutoMergeResult>;
+  disableAutoMerge: (
+    request: Omit<PullRequestDisableAutoMergeRequest, "idempotencyKey">,
+    dependencies?: PullRequestMutationDependencies,
+  ) => Promise<PullRequestDisableAutoMergeResult>;
   /** Resend a lane's last request with its original key; thread effects pass the thread as `scope`. */
   retry: (
     identity: PullRequestIdentity,
@@ -201,29 +215,33 @@ function laneMustBeRetained(lane: PullRequestMutationLane): boolean {
   );
 }
 
+type PullRequestMutationCall = (
+  transport: PullRequestMutationTransport,
+  request: PullRequestMutationRequest,
+) => Promise<PullRequestMutationResult>;
+
+const MUTATION_CALLS: Record<PullRequestMutationEffect, PullRequestMutationCall> = {
+  comment: (transport, request) => transport.postComment(request as PullRequestPostCommentRequest),
+  review: (transport, request) => transport.submitReview(request as PullRequestSubmitReviewRequest),
+  readiness: (transport, request) => transport.setReadiness(request as PullRequestSetReadinessRequest),
+  close: (transport, request) => transport.close(request as PullRequestCloseRequest),
+  reopen: (transport, request) => transport.reopen(request as PullRequestReopenRequest),
+  threadResolution: (transport, request) =>
+    transport.setThreadResolved(request as PullRequestSetThreadResolvedRequest),
+  threadReply: (transport, request) => transport.replyToThread(request as PullRequestReplyToThreadRequest),
+  merge: (transport, request) => transport.merge(request as PullRequestMergeRequest),
+  enableAutoMerge: (transport, request) =>
+    transport.enableAutoMerge(request as PullRequestEnableAutoMergeRequest),
+  disableAutoMerge: (transport, request) =>
+    transport.disableAutoMerge(request as PullRequestDisableAutoMergeRequest),
+};
+
 function callMutation(
   effect: PullRequestMutationEffect,
   request: PullRequestMutationRequest,
   transport: PullRequestMutationTransport,
 ): Promise<PullRequestMutationResult> {
-  switch (effect) {
-    case "comment":
-      return transport.postComment(request as PullRequestPostCommentRequest);
-    case "review":
-      return transport.submitReview(request as PullRequestSubmitReviewRequest);
-    case "readiness":
-      return transport.setReadiness(request as PullRequestSetReadinessRequest);
-    case "close":
-      return transport.close(request as PullRequestCloseRequest);
-    case "reopen":
-      return transport.reopen(request as PullRequestReopenRequest);
-    case "threadResolution":
-      return transport.setThreadResolved(request as PullRequestSetThreadResolvedRequest);
-    case "threadReply":
-      return transport.replyToThread(request as PullRequestReplyToThreadRequest);
-    case "merge":
-      return transport.merge(request as PullRequestMergeRequest);
-  }
+  return MUTATION_CALLS[effect](transport, request);
 }
 
 function invalidateReadCaches(
@@ -480,6 +498,24 @@ export const usePullRequestMutationStore = create<PullRequestMutationStoreState>
         null,
         dependencies,
       ) as Promise<PullRequestMergeResult>,
+
+    enableAutoMerge: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "enableAutoMerge",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestEnableAutoMergeResult>,
+
+    disableAutoMerge: (request, dependencies) =>
+      dispatchMutation(
+        request.identity,
+        "disableAutoMerge",
+        { ...request, idempotencyKey: crypto.randomUUID() },
+        null,
+        dependencies,
+      ) as Promise<PullRequestDisableAutoMergeResult>,
 
     retry: (identity, effect, dependencies, scope) => {
       const lane = get().lanes[getPullRequestMutationLaneKey(identity, effect, scope)];

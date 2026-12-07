@@ -39,7 +39,7 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
 import type { CreateAndSendResult, SendMessageInput, CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ThreadStartup, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult } from "@mcode/contracts/pull-requests";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
@@ -1308,6 +1308,10 @@ export function createWsTransport(
       rpc<PullRequestResolveResult>("pullRequest.resolve", request),
     mergePullRequest: (request: PullRequestMergeRequest) =>
       rpc<PullRequestMergeResult>("pullRequest.merge", request),
+    enableAutoMergePullRequest: (request: PullRequestEnableAutoMergeRequest) =>
+      rpc<PullRequestEnableAutoMergeResult>("pullRequest.enableAutoMerge", request),
+    disableAutoMergePullRequest: (request: PullRequestDisableAutoMergeRequest) =>
+      rpc<PullRequestDisableAutoMergeResult>("pullRequest.disableAutoMerge", request),
     cancelPullRequestOperation: (request: PullRequestCancelRequest) =>
       rpc<PullRequestCancelResult>("pullRequest.cancel", request),
     checkStatus: (threadId, force) =>

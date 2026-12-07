@@ -1,11 +1,10 @@
-import type { PullRequestCapabilities, PullRequestCapability, PullRequestDetail, PullRequestMergeMethod, PullRequestReadiness } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilities, PullRequestCapability, PullRequestDetail, PullRequestReadiness } from "@mcode/contracts/pull-requests";
 import {
   CircleDot,
   CircleX,
   Copy,
   Globe,
   GitFork,
-  GitMerge,
   GitPullRequest,
   RefreshCw,
   RotateCcw,
@@ -19,9 +18,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
@@ -31,30 +27,22 @@ import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestLifecycleDialog } from "./PullRequestLifecycleDialog";
 import { pullRequestCapabilityReason } from "./PullRequestMutationError";
 
-type LifecycleEffect = "readiness" | "close" | "merge" | "reopen";
+type LifecycleEffect = "readiness" | "close" | "reopen";
 
 /**
- * Why state-changing actions are held back while the view shows data it could not refresh. The merge or
- * close would be checked against a head and permissions the view can no longer vouch for.
+ * Why state-changing actions are held back while the view shows data it could not refresh. The close or
+ * the merge bar's merge would be checked against a head and permissions the view can no longer vouch for.
  */
 export const STALE_ACTION_REASON = "Retry to load the current state before merging";
 
 interface LifecycleActionReasons {
   readiness: string | null;
   close: string | null;
-  merge: string | null;
   reopen: string | null;
 }
 
 interface LifecycleDialogTargets {
   targetReadiness?: PullRequestReadiness;
-  initialMergeMethod?: PullRequestMergeMethod;
-}
-
-function mergeMethodLabel(method: PullRequestMergeMethod): string {
-  if (method === "squash") return "Squash and merge";
-  if (method === "rebase") return "Rebase and merge";
-  return "Create a merge commit";
 }
 
 /** Props for the More menu of the pull request detail. */
@@ -93,12 +81,6 @@ function stateReason(detail: PullRequestDetail, effect: LifecycleEffect): string
   return detail.state === "open" ? null : `This pull request is already ${detail.state}.`;
 }
 
-function mergeReason(detail: PullRequestDetail): string | null {
-  if (detail.readiness === "draft") return "Mark this pull request ready before merging it.";
-  if (detail.mergeability === "conflicting") return "Resolve merge conflicts before choosing a merge method.";
-  return null;
-}
-
 function unavailableReason(
   detail: PullRequestDetail,
   capability: PullRequestCapability | null | undefined,
@@ -108,9 +90,7 @@ function unavailableReason(
   if (stale) return STALE_ACTION_REASON;
   const capabilityReason = pullRequestCapabilityReason(capability);
   if (capabilityReason) return capabilityReason;
-  const reason = stateReason(detail, effect);
-  if (reason) return reason;
-  return effect === "merge" ? mergeReason(detail) : null;
+  return stateReason(detail, effect);
 }
 
 function lifecycleActionReasons(
@@ -121,7 +101,6 @@ function lifecycleActionReasons(
   return {
     readiness: unavailableReason(detail, capabilities?.readiness, "readiness", stale),
     close: unavailableReason(detail, capabilities?.close, "close", stale),
-    merge: unavailableReason(detail, capabilities?.merge, "merge", stale),
     reopen: unavailableReason(detail, capabilities?.close, "reopen", stale),
   };
 }
@@ -139,18 +118,14 @@ function activeCapabilityFor(
   capabilities: PullRequestCapabilities | null,
 ): PullRequestCapability | null | undefined {
   if (effect === "readiness") return capabilities?.readiness;
-  if (effect === "close" || effect === "reopen") return capabilities?.close;
-  return capabilities?.merge;
+  return capabilities?.close;
 }
 
 function lifecycleDialogTargets(
   effect: LifecycleEffect,
   targetReadiness: PullRequestReadiness | undefined,
-  targetMergeMethod: PullRequestMergeMethod,
 ): LifecycleDialogTargets {
-  if (effect === "readiness") return { targetReadiness };
-  if (effect === "merge") return { initialMergeMethod: targetMergeMethod };
-  return {};
+  return effect === "readiness" ? { targetReadiness } : {};
 }
 
 function requestRefresh(
@@ -198,44 +173,14 @@ interface LifecycleRemoteActionsProps {
   detail: PullRequestDetail;
   reasons: LifecycleActionReasons;
   onOpenReadiness: () => void;
-  onOpenMerge: (method: PullRequestMergeMethod) => void;
   onOpenClose: () => void;
   onOpenReopen: () => void;
-}
-
-function MergeSubmenu({
-  detail,
-  reason,
-  onOpenMerge,
-}: {
-  detail: PullRequestDetail;
-  reason: string | null;
-  onOpenMerge: (method: PullRequestMergeMethod) => void;
-}) {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger label="Merge" icon={<GitMerge />} disabledReason={reason} />
-      <DropdownMenuSubContent className="min-w-52">
-        <DropdownMenuGroup>
-          {detail.mergeMethods.map((method) => (
-            <DropdownMenuItem
-              key={method}
-              label={mergeMethodLabel(method)}
-              icon={<GitMerge />}
-              onClick={() => onOpenMerge(method)}
-            />
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  );
 }
 
 function LifecycleRemoteActions({
   detail,
   reasons,
   onOpenReadiness,
-  onOpenMerge,
   onOpenClose,
   onOpenReopen,
 }: LifecycleRemoteActionsProps) {
@@ -255,7 +200,6 @@ function LifecycleRemoteActions({
         disabledReason={reasons.readiness}
         onClick={onOpenReadiness}
       />
-      <MergeSubmenu detail={detail} reason={reasons.merge} onOpenMerge={onOpenMerge} />
       <DropdownMenuItem
         label="Close pull request"
         icon={<CircleX />}
@@ -338,7 +282,6 @@ interface LifecycleActionDialogProps {
   threadId: string | null;
   mutationTransport?: PullRequestMutationTransport;
   readTransport?: PullRequestTransport;
-  targetMergeMethod: PullRequestMergeMethod;
   targetReadiness: PullRequestReadiness | undefined;
   onRefresh: () => Promise<boolean> | boolean;
   onClose: () => void;
@@ -351,13 +294,12 @@ function LifecycleActionDialog({
   threadId,
   mutationTransport,
   readTransport,
-  targetMergeMethod,
   targetReadiness,
   onRefresh,
   onClose,
 }: LifecycleActionDialogProps) {
   if (!activeEffect) return null;
-  const targets = lifecycleDialogTargets(activeEffect, targetReadiness, targetMergeMethod);
+  const targets = lifecycleDialogTargets(activeEffect, targetReadiness);
   return (
     <PullRequestLifecycleDialog
       open
@@ -401,7 +343,6 @@ export function PullRequestLifecycleActions({
 }: PullRequestLifecycleActionsProps) {
   const [activeEffect, setActiveEffect] = useState<LifecycleEffect | null>(null);
   const [targetReadiness, setTargetReadiness] = useState<PullRequestReadiness>();
-  const [targetMergeMethod, setTargetMergeMethod] = useState<PullRequestMergeMethod>(detail.defaultMergeMethod);
   const reasons = lifecycleActionReasons(detail, capabilities, stale);
   const openFromPanel = placement === "panel" ? onOpenInPullRequests : undefined;
   const remoteActions = (
@@ -411,10 +352,6 @@ export function PullRequestLifecycleActions({
       onOpenReadiness={() => {
         setTargetReadiness(nextReadinessFor(detail));
         setActiveEffect("readiness");
-      }}
-      onOpenMerge={(method) => {
-        setTargetMergeMethod(method);
-        setActiveEffect("merge");
       }}
       onOpenClose={() => setActiveEffect("close")}
       onOpenReopen={() => setActiveEffect("reopen")}
@@ -466,7 +403,6 @@ export function PullRequestLifecycleActions({
         threadId={threadId}
         mutationTransport={mutationTransport}
         readTransport={readTransport}
-        targetMergeMethod={targetMergeMethod}
         targetReadiness={targetReadiness}
         onRefresh={onRefresh}
         onClose={() => setActiveEffect(null)}

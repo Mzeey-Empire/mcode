@@ -2,6 +2,7 @@ import type {
   PullRequestDetail,
   PullRequestGetResult,
   PullRequestIdentity,
+  PullRequestMergeState,
   PullRequestResolveResult,
 } from "@mcode/contracts/pull-requests";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
@@ -14,6 +15,20 @@ export const FIXTURE_IDENTITY: PullRequestIdentity = {
   repository: "mcode",
   number: 42,
 };
+
+/** GitHub's merge state for a pull request that merges now, for a viewer with write access. */
+export function createPullRequestMergeState(overrides: Partial<PullRequestMergeState> = {}): PullRequestMergeState {
+  return {
+    status: "clean",
+    viewerCanMerge: true,
+    viewerCanEnableAutoMerge: true,
+    viewerCanDisableAutoMerge: true,
+    autoMergeAllowed: true,
+    autoMerge: null,
+    queueRequired: false,
+    ...overrides,
+  };
+}
 
 /** A loaded, open, passing pull request detail. Pass only the fields a test is about. */
 export function createPullRequestDetail(overrides: Partial<PullRequestDetail> = {}): PullRequestDetail {
