@@ -76,6 +76,7 @@ function mutationTransport(
     submitReview,
     setReadiness: unavailable,
     close: unavailable,
+    reopen: unavailable,
     merge: unavailable,
   };
 }

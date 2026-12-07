@@ -40,6 +40,7 @@ import type { PullRequestMutationTransport } from "@/transport/pull-request-muta
 import type { PullRequestTransport } from "@/transport/pull-requests";
 import { PullRequestIssueCommentComposer } from "./PullRequestIssueCommentComposer";
 import { pullRequestMutationExpected } from "./PullRequestMutationError";
+import { PullRequestReviewers } from "./PullRequestReviewers";
 import { RemoteMarkdown } from "./RemoteMarkdown";
 import { safePullRequestHttpUrl } from "./safePullRequestHttpUrl";
 
@@ -94,6 +95,18 @@ export interface PullRequestSummaryProps {
   ) => void;
   defaultChecksOpen?: boolean;
   defaultCommentsOpen?: boolean;
+  /** Asks the Checks section to open and scroll into view, as the tab row's check status does. */
+  checksJump?: PullRequestChecksJump;
+}
+
+/**
+ * A pending request to reveal Checks. It is a flag the Summary clears once handled, not a counter, because
+ * the request often arrives from another view: Summary then mounts with the request already made, and a
+ * counter it had never seen change would be mistaken for an old one.
+ */
+export interface PullRequestChecksJump {
+  readonly requested: boolean;
+  readonly onHandled: () => void;
 }
 
 type ResolvedPullRequestSummaryProps = Omit<
@@ -801,6 +814,7 @@ function PullRequestResourceSection({
   totalCount,
   defaultOpen,
   onOpenChange,
+  jump,
   children,
 }: {
   label: "Checks" | "Comments";
@@ -809,12 +823,30 @@ function PullRequestResourceSection({
   totalCount: number;
   defaultOpen: boolean;
   onOpenChange: (open: boolean) => void;
+  jump?: PullRequestChecksJump;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const jumpRequested = jump?.requested === true;
+  const onJumpHandled = jump?.onHandled;
+  // Open during render so the effect below scrolls to the section at its open height.
+  if (jumpRequested && !open) setOpen(true);
+  useEffect(() => {
+    if (!jumpRequested) return;
+    onOpenChange(true);
+    sectionRef.current?.scrollIntoView?.({ block: "start" });
+    onJumpHandled?.();
+  }, [jumpRequested, onJumpHandled, onOpenChange]);
+
   return (
     <Collapsible
-      defaultOpen={defaultOpen}
-      onOpenChange={onOpenChange}
+      ref={sectionRef}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onOpenChange(next);
+      }}
       className="border-t border-border/45"
     >
       <CollapsibleTrigger asChild>
@@ -1094,6 +1126,7 @@ function PullRequestSummaryContent({
   onPromptFix,
   defaultChecksOpen,
   defaultCommentsOpen,
+  checksJump,
 }: ResolvedPullRequestSummaryProps) {
   const conversationCount = detail.commentCount + detail.reviewThreadCount;
   const identityKey = getPullRequestMutationIdentityKey(detail.identity);
@@ -1140,6 +1173,7 @@ function PullRequestSummaryContent({
       aria-label="Pull request summary"
       className="mx-auto min-w-0 w-full max-w-5xl space-y-10 px-4 pb-12 sm:px-6"
     >
+      <PullRequestReviewers detail={detail} />
       <SummaryDescription body={detail.body} boundedData={detailBoundedData} />
       <PullRequestResourceSection
         label="Checks"
@@ -1148,6 +1182,7 @@ function PullRequestSummaryContent({
         totalCount={detail.checkCount}
         defaultOpen={defaultChecksOpen}
         onOpenChange={handleChecksOpenChange}
+        jump={checksJump}
       >
         <ChecksResourceContent
           checks={checks}

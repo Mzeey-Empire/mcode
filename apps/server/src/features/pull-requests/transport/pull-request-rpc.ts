@@ -1,4 +1,4 @@
-import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
+import type { PullRequestCapabilitiesRequest, PullRequestCancelRequest, PullRequestCloseRequest, PullRequestCreateReviewTaskRequest, PullRequestFilesRequest, PullRequestGetRequest, PullRequestListRequest, PullRequestMergeRequest, PullRequestPatchRequest, PullRequestPostCommentRequest, PullRequestReopenRequest, PullRequestResolveRequest, PullRequestReviewLinkRequest, PullRequestSetReadinessRequest, PullRequestSubmitReviewRequest, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { LinkChecks, ThreadChecks } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -7,7 +7,7 @@ import type { WsMethodName } from "@mcode/contracts/ws/methods";
 import type { PullRequestTargetsListParams } from "@mcode/contracts/github";
 import { ThreadPullRequestLinkParamsSchema, ThreadPullRequestUnlinkParamsSchema } from "@mcode/contracts/thread-pull-request-links";
 import type { PullRequestLinkService } from "../links/pull-request-link-service.js";
-import { validateBranchName } from "@mcode/shared";
+import { logger, validateBranchName } from "@mcode/shared";
 import type { WebSocket } from "ws";
 import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import type { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
@@ -36,6 +36,7 @@ type PullRequestOperationMethod =
   | "pullRequest.capabilities"
   | "pullRequest.list"
   | "pullRequest.get"
+  | "pullRequest.resolve"
   | "pullRequest.timeline"
   | "pullRequest.files"
   | "pullRequest.patch"
@@ -46,6 +47,7 @@ type PullRequestOperationMethod =
   | "pullRequest.submitReview"
   | "pullRequest.setReadiness"
   | "pullRequest.close"
+  | "pullRequest.reopen"
   | "pullRequest.merge";
 
 type PullRequestRpcMethod = GithubPullRequestMethod | PullRequestOperationMethod;
@@ -66,6 +68,7 @@ type PullRequestOperationParams = {
   "pullRequest.capabilities": PullRequestCapabilitiesRequest;
   "pullRequest.list": PullRequestListRequest;
   "pullRequest.get": PullRequestGetRequest;
+  "pullRequest.resolve": PullRequestResolveRequest;
   "pullRequest.timeline": PullRequestTimelineRequest;
   "pullRequest.files": PullRequestFilesRequest;
   "pullRequest.patch": PullRequestPatchRequest;
@@ -76,6 +79,7 @@ type PullRequestOperationParams = {
   "pullRequest.submitReview": PullRequestSubmitReviewRequest;
   "pullRequest.setReadiness": PullRequestSetReadinessRequest;
   "pullRequest.close": PullRequestCloseRequest;
+  "pullRequest.reopen": PullRequestReopenRequest;
   "pullRequest.merge": PullRequestMergeRequest;
 };
 
@@ -107,6 +111,8 @@ const pullRequestOperationHandlers = {
     deps.pullRequestService.list(operationParams<"pullRequest.list">(params), connection),
   "pullRequest.get": (deps, params, connection) =>
     deps.pullRequestService.get(operationParams<"pullRequest.get">(params), connection),
+  "pullRequest.resolve": (deps, params, connection) =>
+    deps.pullRequestService.resolve(operationParams<"pullRequest.resolve">(params), connection),
   "pullRequest.timeline": (deps, params, connection) =>
     deps.pullRequestService.timeline(operationParams<"pullRequest.timeline">(params), connection),
   "pullRequest.files": (deps, params, connection) =>
@@ -137,9 +143,41 @@ const pullRequestOperationHandlers = {
     ),
   "pullRequest.close": (deps, params) =>
     deps.pullRequestMutationService.close(operationParams<"pullRequest.close">(params)),
+  "pullRequest.reopen": (deps, params) =>
+    reopenPullRequest(deps, operationParams<"pullRequest.reopen">(params)),
   "pullRequest.merge": (deps, params) =>
     deps.pullRequestMutationService.merge(operationParams<"pullRequest.merge">(params)),
 } satisfies Record<PullRequestOperationMethod, PullRequestOperationHandler>;
+
+/** Reopen on GitHub, then show the reopened state on the thread's stored link without waiting for a poll. */
+async function reopenPullRequest(deps: PullRequestRouterDeps, request: PullRequestReopenRequest) {
+  const result = await deps.pullRequestMutationService.reopen(request);
+  if (result.ok && request.threadId) await refreshReopenedLink(deps, request.threadId, request);
+  return result;
+}
+
+async function refreshReopenedLink(
+  deps: PullRequestRouterDeps,
+  threadId: string,
+  request: PullRequestReopenRequest,
+): Promise<void> {
+  const { owner, repository, number } = request.identity;
+  const repositoryName = `${owner}/${repository}`.toLowerCase();
+  const link = deps.threadRepo.findById(threadId)?.pull_requests
+    .find((candidate) => candidate.number === number && candidate.repository === repositoryName);
+  if (!link) return;
+  try {
+    await deps.pullRequestLinkFunnel.refresh(
+      threadId,
+      { ...link, state: request.expected.readiness === "draft" ? "draft" : "open" },
+      link.linkVersion ?? null,
+    );
+  } catch (error) {
+    // The reopen already happened on GitHub, so a failed link write must not report it as failed;
+    // the next poll repairs the link.
+    logger.warn("Could not refresh the link of a reopened pull request", { threadId, number, error });
+  }
+}
 
 /** Defines the services required to route validated pull-request RPC calls. */
 export interface PullRequestRouterDeps {
