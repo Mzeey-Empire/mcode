@@ -96,6 +96,24 @@ describe("PullRequestsListPanel", () => {
     expect(plain.getByText("feat/cache")).toBeVisible();
   });
 
+  it("marks only the rows whose watch is active or whose terminal notice is pending", async () => {
+    const watch = { until: "checks" as const, startedAt: "2026-12-01T10:00:00.000Z", endedReason: null, terminalNoticePending: false };
+    useWorkspaceStore.setState({
+      threads: [createMockThread({ id: THREAD_ID, workspace_id: WORKSPACE_ID, base_branch: "main", pull_requests: [
+        link({ number: 42, title: "Cache the lookup", headBranch: "feat/cache", watch }),
+        link({ number: 43, title: "Hotfix the build", headBranch: "hotfix/build", watch: { ...watch, endedReason: "until-reached", terminalNoticePending: true } }),
+        link({ number: 44, title: "Older change", headBranch: "feat/old", watch: { ...watch, endedReason: "checks-stalled" } }),
+      ] })],
+    });
+    renderList();
+    await act(async () => {});
+
+    const marked = (number: number) => within(document.querySelector(`[data-pull-request-row="acme/app#${number}"]`) as HTMLElement).queryByRole("img", { name: "Watching" });
+    expect(marked(42)).toBeVisible();
+    expect(marked(43)).toBeVisible();
+    expect(marked(44)).toBeNull();
+  });
+
   it("opens a pull request's own tab from its row", async () => {
     const user = userEvent.setup();
     renderList();

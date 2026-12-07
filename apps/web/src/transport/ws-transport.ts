@@ -1,6 +1,6 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
-import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
+import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { FileChangedLines, FileReadResult, WorkspaceFileChanges, WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
 import type { FilesystemBrowseResult, WorkspaceCreateResult, ThreadCompletionResult, ThreadMovePreflight, ThreadMoveResult } from "@mcode/contracts/ws/methods";
@@ -1125,6 +1125,10 @@ export function createWsTransport(
     linkThreadPullRequest: (threadId, url) => rpc<ThreadPullRequestLinkResult>("thread.pullRequest.link", { threadId, url }),
     unlinkThreadPullRequest: (threadId, number) =>
       rpc<{ outcome: "wasLinked" | "notLinked" }>("thread.pullRequest.unlink", { threadId, number }),
+    watchThreadPullRequest: (threadId, number) =>
+      rpc<ThreadPullRequestWatchResult>("thread.pullRequest.watch", { threadId, number }),
+    unwatchThreadPullRequest: (threadId, number) =>
+      rpc<ThreadPullRequestWatchResult>("thread.pullRequest.unwatch", { threadId, number }),
     getCurrentBranch: (workspaceId) => rpc<string | null>("git.currentBranch", { workspaceId }),
     checkoutBranch: (workspaceId, branch) =>
       rpc<void>("git.checkout", { workspaceId, branch }),
