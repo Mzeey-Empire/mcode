@@ -62,6 +62,21 @@ describe("launch controller", () => {
     expect(published.at(-1)).toBe("ready");
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("shows a card that loads during the hold the summary, while the launch itself counts as ready", () => {
+    vi.useFakeTimers();
+    const { controller } = setup();
+    const summary = { kind: "updated", pullRequestLinks: { repaired: 3, removed: 1 } };
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 3, removed: 1 } } });
+    controller.dispatch({ type: "ready" });
+    expect(controller.getCardState()).toEqual(summary);
+    // Closing the card during the hold must not quit the app: main is already revealed.
+    expect(controller.isReady()).toBe(true);
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 1);
+    expect(controller.getCardState()).toEqual(summary);
+    vi.advanceTimersByTime(1);
+    expect(controller.getCardState()).toEqual({ kind: "ready" });
+  });
   it("keeps the summary of a slow repair for 2500 ms after it arrived, not after the card appeared", () => {
     vi.useFakeTimers();
     const { controller, calls } = setup();

@@ -28,6 +28,7 @@ export interface LaunchControllerOptions {
 /** Coordinate one launch without delaying launches whose version has not changed. */
 export class LaunchController {
   private machine: LaunchMachine = { startupId: null, state: { kind: "starting" } };
+  private cardState: LaunchState = this.machine.state;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private unansweredTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set while the card must keep showing the repair summary; the server's answer waits for it. */
@@ -40,8 +41,15 @@ export class LaunchController {
       this.unansweredTimer = setTimeout(() => this.showCardOnce(), SHOW_UNANSWERED_CARD_MS);
     }
   }
-  /** State sent to a newly loaded card. */
+  /** The launch's true state, which is already "ready" while the card still holds a repair summary. */
   getState(): LaunchState { return this.machine.state; }
+  /**
+   * State sent to a newly loaded card: the last one published to it. A card that loads during the summary hold must see
+   * the summary, not the "ready" that would fade it out.
+   */
+  getCardState(): LaunchState { return this.cardState; }
+  /** Whether the launch is done, so closing the card is not a quit even while it still holds the summary. */
+  isReady(): boolean { return this.machine.state.kind === "ready"; }
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
     if (this.completed) return;
@@ -53,8 +61,12 @@ export class LaunchController {
     if (next === this.machine) return;
     this.machine = next;
     // The card fades out on "ready", so while it holds a summary the fade waits for the hold to end.
-    if (!(this.machine.state.kind === "ready" && this.summaryTimer !== undefined)) this.options.publish(this.machine.state);
+    if (!(this.machine.state.kind === "ready" && this.summaryTimer !== undefined)) this.publishState();
     this.followState();
+  }
+  private publishState(): void {
+    this.cardState = this.machine.state;
+    this.options.publish(this.cardState);
   }
   private followState(): void {
     const kind = this.machine.state.kind;
@@ -88,7 +100,7 @@ export class LaunchController {
     this.summaryTimer = setTimeout(() => {
       this.summaryTimer = undefined;
       if (!this.completed) return;
-      this.options.publish(this.machine.state);
+      this.publishState();
       this.options.closeCard();
     }, SUMMARY_MIN_VISIBLE_MS);
   }
