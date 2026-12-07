@@ -180,6 +180,79 @@ describe("PullRequestDiffViewport", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("renders a since-review range's patches, without the review threads that belong to All commits", async () => {
+    const reviewedOid = "e".repeat(40);
+    const snapshotKey = usePullRequestCodeStore.getState().activateSnapshot({
+      viewerNodeId: "viewer-node",
+      identity,
+      baseOid: reviewedOid,
+      headOid,
+      sinceReview: true,
+    });
+    const patchKey = getPullRequestPatchKey("viewer-node", identity, reviewedOid, headOid, file.locator, null, true);
+    const patch = "@@ -1 +1 @@\n-const value = 1;\n+const value = 2;";
+    usePullRequestCodeStore.setState((state) => ({
+      entries: {
+        ...state.entries,
+        [snapshotKey]: { ...state.entries[snapshotKey]!, files: [file], expandedPaths: { [file.path]: true } },
+      },
+      patches: {
+        [patchKey]: {
+          patchKey,
+          snapshotKey,
+          locator: file.locator,
+          path: file.path,
+          blobOid: file.blobOid,
+          status: "ready",
+          operationId: null,
+          generation: 1,
+          error: null,
+          result: {
+            ok: true,
+            locator: file.locator,
+            path: file.path,
+            previousPath: null,
+            changeType: "modified",
+            blobOid: file.blobOid,
+            baseOid: reviewedOid,
+            headOid,
+            status: "available",
+            patch,
+            parsedLineCount: 3,
+            fetchedAt: "2026-07-11T10:00:00.000Z",
+            staleAt: "2026-07-11T10:10:00.000Z",
+          },
+          rawBytes: patch.length,
+          parsedBytes: 0,
+          tokenBytes: 0,
+          estimatedBytes: patch.length,
+          lastAccessedAt: 1,
+        },
+      },
+    }));
+
+    renderViewport(
+      <PullRequestDiffViewport
+        identity={identity}
+        identityKey="github:repository-node:42"
+        baseOid={reviewedOid}
+        headOid={headOid}
+        sinceReview
+        files={[file]}
+        reviewThreads={[]}
+        commentsComplete={false}
+        commentsBounded={null}
+        activePath={file.path}
+        isNarrow={false}
+        onActivePathChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Review threads show under All commits.")).toBeVisible();
+    expect(screen.queryByText("Review thread index is incomplete.")).not.toBeInTheDocument();
+    await waitFor(() => expect(viewportProbe.rows.some((row) => row.kind === "line")).toBe(true));
+  });
+
   it("keeps outdated drafts and threads visible after their file leaves the snapshot", () => {
     const oldSnapshot = usePullRequestCodeStore.getState().activateSnapshot({
       viewerNodeId: "viewer-node",

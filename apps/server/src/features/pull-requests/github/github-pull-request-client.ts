@@ -23,7 +23,7 @@ import {
   exactPullRequestTargetQuery, parseExactPullRequestTarget,
   type RepositoryPullRequestTargetsRequest,
 } from "./github-pull-request-targets.js";
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT, PULL_REQUEST_PATCH_MAX_BYTES, PullRequestCheckSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestMutationExpectedSchema, type PullRequestErrorCode, type PullRequestIdentity, type PullRequestLabel, type PullRequestReviewerTarget, type PullRequestWithdrawnReviewer, type PullRequestMergeMethod, type PullRequestReadiness, type PullRequestReviewDraftSubmission, type PullRequestReviewState, type PullRequestReviewSubmissionEvent, type PullRequestRelationship, type PullRequestState, PULL_REQUEST_COMPARISON_FILE_LIMIT } from "@mcode/contracts/pull-requests";
 import {
   conversationBoundedData,
   normalizeGithubCheck,
@@ -42,11 +42,15 @@ import {
 } from "./github-pull-request-detail-normalizers.js";
 import {
   GITHUB_COMMITS_QUERY,
+  GITHUB_COMPARISON_SUMMARY_PROJECTION,
   GITHUB_MARK_FILE_VIEWED_MUTATION,
+  GITHUB_SINCE_REVIEW_QUERY,
   GITHUB_UNMARK_FILE_VIEWED_MUTATION,
   GITHUB_VIEWED_FILES_QUERY,
   githubFileViewedMutationSchema,
   parseGithubCommitsPage,
+  parseGithubComparisonSummary,
+  parseGithubSinceReview,
   parseGithubViewedFilesPage,
 } from "./github-pull-request-commits.js";
 import {
@@ -65,6 +69,8 @@ import type {
   PullRequestRemoteCommentsRequest,
   PullRequestRemoteCommitsPage,
   PullRequestRemoteCommitsRequest,
+  PullRequestRemoteSinceReview,
+  PullRequestRemoteSinceReviewRequest,
   PullRequestRemoteViewedFilesPage,
   PullRequestRemoteViewedFilesRequest,
   PullRequestRemoteDetailRequest,
@@ -1440,6 +1446,16 @@ function normalizeCommandError(error: unknown, signal: AbortSignal): GithubPullR
   );
 }
 
+/**
+ * GitHub answers a comparison of commits that no longer share history, or of an unreachable commit, with 404 or
+ * 422. Both mean the compared commit is gone from the pull request, which is a normal answer rather than a failure.
+ */
+function isMissingComparison(error: unknown): boolean {
+  const parsed = commandErrorSchema.safeParse(error);
+  if (!parsed.success) return false;
+  return /\bhttp (404|422)\b/i.test(commandErrorDiagnostic(parsed.data));
+}
+
 function rateLimitResetAt(headers: string): string | undefined {
   const seconds = /^x-ratelimit-reset:\s*(\d+)\s*$/im.exec(headers)?.[1];
   if (!seconds) return undefined;
@@ -1588,54 +1604,84 @@ function detailVariables(request: PullRequestRemoteDetailRequest): GithubGraphql
   };
 }
 
-function githubFilesEndpoint(
-  identity: PullRequestRemoteFilesRequest["identity"],
-  commitOid: string | undefined,
-): string {
-  const owner = encodeURIComponent(identity.owner);
-  const repository = encodeURIComponent(identity.repository);
-  return commitOid
-    ? `repos/${owner}/${repository}/commits/${encodeURIComponent(commitOid)}`
-    : `repos/${owner}/${repository}/pulls/${identity.number}/files`;
+/** A comparison fixed by its oids, read from its own endpoint instead of the pull request's file list. */
+type GithubFixedComparison =
+  | { kind: "commit"; oid: string }
+  | { kind: "range"; baseOid: string; headOid: string };
+
+function githubRepositoryPath(identity: PullRequestRemoteFilesRequest["identity"]): string {
+  return `repos/${encodeURIComponent(identity.owner)}/${encodeURIComponent(identity.repository)}`;
 }
 
 /**
  * Arguments for one page of changed files. A commit's own endpoint returns an object that holds the page
  * under `files`, so its projection first selects that array to give both endpoints the same shape.
+ *
+ * GitHub's comparison endpoint lists all of its files (at most 300) on its first page of commits and pages only
+ * the commits. A range therefore asks for one commit on page 1 and takes the wanted slice of files with jq.
  */
 function githubFilesArgs(
   identity: PullRequestRemoteFilesRequest["identity"],
   page: number,
   perPage: number,
   projection: string,
-  commitOid?: string,
+  comparison?: GithubFixedComparison,
 ): string[] {
+  const repository = githubRepositoryPath(identity);
+  if (comparison?.kind === "range") {
+    const start = (page - 1) * perPage;
+    return [
+      "api",
+      "--method",
+      "GET",
+      `${repository}/compare/${encodeURIComponent(comparison.baseOid)}...${encodeURIComponent(comparison.headOid)}`,
+      "-F",
+      "per_page=1",
+      "-F",
+      "page=1",
+      "--jq",
+      `(.files // [])[${start}:${start + perPage}] | ${projection}`,
+    ];
+  }
   return [
     "api",
     "--method",
     "GET",
-    githubFilesEndpoint(identity, commitOid),
+    comparison
+      ? `${repository}/commits/${encodeURIComponent(comparison.oid)}`
+      : `${repository}/pulls/${identity.number}/files`,
     "-F",
     `per_page=${perPage}`,
     "-F",
     `page=${page}`,
     "--jq",
-    commitOid ? `(.files // []) | ${projection}` : projection,
+    comparison ? `(.files // []) | ${projection}` : projection,
   ];
 }
 
 /**
- * The fixed comparison of a single-commit request, or null for a pull request comparison. A commit and its
- * parent never change, so the pull request's own base and head have no bearing on the answer.
+ * The fixed comparison of a single-commit or net range request, or null for a pull request comparison. Commits
+ * never change, so the pull request's own base and head have no bearing on the answer.
  */
 function commitComparison(
   request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
 ): { baseOid: string; headOid: string } | null {
   if ("commit" in request && request.commit) return request.commit;
-  if ("commitScoped" in request && request.commitScoped) {
+  if ("range" in request && request.range) return request.range;
+  if (("commitScoped" in request && request.commitScoped) || ("rangeScoped" in request && request.rangeScoped)) {
     return { baseOid: request.baseOid, headOid: request.headOid };
   }
   return null;
+}
+
+/** Which endpoint lists the files of a files or patch request, or undefined for the pull request's own list. */
+function fixedComparisonOf(
+  request: PullRequestRemoteFilesRequest | PullRequestRemotePatchRequest,
+): GithubFixedComparison | undefined {
+  if ("commit" in request && request.commit) return { kind: "commit", oid: request.commit.headOid };
+  if ("commitScoped" in request && request.commitScoped) return { kind: "commit", oid: request.headOid };
+  const range = commitComparison(request);
+  return range ? { kind: "range", baseOid: range.baseOid, headOid: range.headOid } : undefined;
 }
 
 function parseCodeSnapshot(
@@ -2771,7 +2817,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         request.page,
         GITHUB_FILES_PER_PAGE,
         GITHUB_FILE_METADATA_PROJECTION,
-        request.commit?.headOid,
+        fixedComparisonOf(request),
       ),
       request.signal,
     );
@@ -2839,6 +2885,72 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
     return page;
   }
 
+  /**
+   * Read the commit of the viewer's latest submitted review and what the pull request gained after it. The
+   * baseline is returned only for a non-author whose reviewed commit is an ancestor of the head with at least one
+   * commit after it, which GitHub's comparison states as `ahead`. A force-push that removed the reviewed commit
+   * makes the comparison fail with a not-found style error, which means there is nothing to compare.
+   */
+  async readSinceReview(request: PullRequestRemoteSinceReviewRequest): Promise<PullRequestRemoteSinceReview> {
+    const data = await this.runGraphql(GITHUB_SINCE_REVIEW_QUERY, detailVariables(request), request.signal);
+    const review = parseGithubSinceReview(pullRequestRepository(data, request), request.identity.number);
+    if (!review) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned invalid pull request review data.");
+    }
+    if (!review.reviewedOid || review.reviewedOid.toLowerCase() === review.headOid.toLowerCase()) {
+      return { headOid: review.headOid, baseline: null };
+    }
+    const summary = await this.readComparisonSummary(request, review.reviewedOid, review.headOid);
+    if (!summary || summary.status !== "ahead" || summary.totalCommits < 1) {
+      return { headOid: review.headOid, baseline: null };
+    }
+    return {
+      headOid: review.headOid,
+      baseline: {
+        oid: review.reviewedOid,
+        commitCount: summary.totalCommits,
+        // GitHub stops listing at the limit, so a larger count would only be a surprise from the API.
+        changedFiles: Math.min(summary.files, PULL_REQUEST_COMPARISON_FILE_LIMIT),
+      },
+    };
+  }
+
+  private async readComparisonSummary(
+    request: PullRequestRemoteSinceReviewRequest,
+    baseOid: string,
+    headOid: string,
+  ) {
+    const args = [
+      "api",
+      "--method",
+      "GET",
+      `${githubRepositoryPath(request.identity)}/compare/${encodeURIComponent(baseOid)}...${encodeURIComponent(headOid)}`,
+      // One commit is enough: the response still reports every commit in total_commits.
+      "-F",
+      "per_page=1",
+      "-F",
+      "page=1",
+      "--jq",
+      GITHUB_COMPARISON_SUMMARY_PROJECTION,
+    ];
+    let result: GithubPullRequestCommandResult;
+    try {
+      result = await this.runner.run(args, {
+        signal: request.signal,
+        timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+      });
+    } catch (error) {
+      if (!request.signal.aborted && isMissingComparison(error)) return null;
+      throw normalizeCommandError(error, request.signal);
+    }
+    const summary = parseGithubComparisonSummary(parseIncludedResponse(result.stdout).body);
+    if (!summary) {
+      throw new GithubPullRequestClientError("remote_unavailable", "GitHub returned an invalid comparison.");
+    }
+    return summary;
+  }
+
   /** Load one validated immutable-head patch and bounded blob evidence. */
   async getPatch(request: PullRequestRemotePatchRequest): Promise<PullRequestRemotePatchResult> {
     assertGithubPatchPosition(request.position);
@@ -2870,7 +2982,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         request.position + 1,
         1,
         GITHUB_FILE_PATCH_PROJECTION,
-        request.commitScoped ? request.headOid : undefined,
+        fixedComparisonOf(request),
       ),
       request.signal,
     );

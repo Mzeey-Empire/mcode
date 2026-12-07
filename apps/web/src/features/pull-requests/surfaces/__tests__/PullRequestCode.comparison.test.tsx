@@ -42,12 +42,14 @@ vi.mock("../PullRequestDiffViewport", async () => {
     PullRequestDiffViewport: ({
       files,
       commitOid,
+      sinceReview,
       reviewThreads,
       target,
       onTargetSettled,
     }: {
       files: PullRequestFile[];
       commitOid: string | null;
+      sinceReview?: boolean;
       reviewThreads: PullRequestReviewThread[];
       target: PullRequestDiffTarget | null;
       onTargetSettled: (nonce: number) => void;
@@ -62,6 +64,7 @@ vi.mock("../PullRequestDiffViewport", async () => {
         <div
           data-testid="diff-seam"
           data-commit={commitOid ?? "all"}
+          data-since={sinceReview ? "yes" : "no"}
           data-paths={files.map((file) => file.path).join("|")}
           data-threads={reviewThreads.length}
         />
@@ -142,6 +145,10 @@ interface Served {
   threads: PullRequestReviewThread[];
   viewed: string[];
   filesFor: (commitOid: string | undefined) => Promise<PullRequestFile[]> | PullRequestFile[];
+  /** The net files between the reviewed commit and the head, as GitHub's comparison lists them. */
+  rangeFilesFor: (baseOid: string) => Promise<PullRequestFile[]> | PullRequestFile[];
+  /** What GitHub reports for the viewer's last review of this head. */
+  baseline: { oid: string; commitCount: number; changedFiles: number } | null;
 }
 
 function serve(overrides: Partial<Served> = {}) {
@@ -149,8 +156,15 @@ function serve(overrides: Partial<Served> = {}) {
     threads: [thread(1, ALL_FILES[0].path)],
     viewed: [],
     filesFor: (commitOid) => (commitOid ? (FILES_BY_COMMIT[commitOid] ?? []) : ALL_FILES),
+    rangeFilesFor: () => [],
+    baseline: null,
     ...overrides,
   };
+  vi.mocked(mockTransport.getPullRequestSinceReview).mockImplementation(async (request) => ({
+    ok: true,
+    headOid: request.headOid,
+    baseline: served.baseline,
+  }));
   vi.mocked(mockTransport.getPullRequestCommits).mockResolvedValue(
     createCommitsResult(COMMITS, null, HEAD_OID) as PullRequestCommitsResult,
   );
@@ -160,8 +174,11 @@ function serve(overrides: Partial<Served> = {}) {
     nextCursor: null,
     headOid: HEAD_OID,
   } satisfies PullRequestViewedFilesResult);
-  const files = vi.fn(async (request: { baseOid: string; headOid: string; commitOid?: string }) =>
-    filesResult(await served.filesFor(request.commitOid), request),
+  const files = vi.fn(async (request: { baseOid: string; headOid: string; commitOid?: string; range?: true }) =>
+    filesResult(
+      await (request.range ? served.rangeFilesFor(request.baseOid) : served.filesFor(request.commitOid)),
+      request,
+    ),
   );
   const patch = vi.fn().mockResolvedValue({ ok: false });
   const transport: PullRequestTransport = {
@@ -207,6 +224,11 @@ async function pickCommit(subject: string): Promise<void> {
 async function pickAllCommits(): Promise<void> {
   await userEvent.click(screen.getByRole("button", { name: /^Comparison:/ }));
   await userEvent.click(await screen.findByRole("option", { name: /All commits/ }));
+}
+
+async function pickSinceReview(): Promise<void> {
+  await userEvent.click(screen.getByRole("button", { name: /^Comparison:/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Since your last review/ }));
 }
 
 function seamPaths(): string[] {
@@ -301,6 +323,129 @@ describe("PullRequestCode comparison, tree and reveal", () => {
 
       await pickCommit("Add the store");
       expect(await screen.findByTestId("pull-request-code-commit-stat")).toHaveTextContent("2 files");
+    });
+  });
+
+  describe("Since your last review", () => {
+    const BASELINE = { oid: "9".repeat(40), commitCount: 3, changedFiles: 1 };
+    const NET_FILES = [file("apps/web/src/view.ts")];
+
+    it("shows the net files from the reviewed commit to the head, counts its commits, and returns to All commits", async () => {
+      const { transport, files } = serve({ baseline: BASELINE, rangeFilesFor: () => NET_FILES });
+      renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      expect(screen.queryByTestId("pull-request-code-commit-stat")).not.toBeInTheDocument();
+
+      await pickSinceReview();
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "yes"));
+      await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/view.ts"]));
+      expect(files).toHaveBeenCalledWith(
+        expect.objectContaining({ range: true, baseOid: BASELINE.oid, headOid: HEAD_OID }),
+      );
+      expect(files).not.toHaveBeenCalledWith(expect.objectContaining({ range: true, commitOid: expect.anything() }));
+      expect(screen.getByTestId("pull-request-code-commit-stat")).toHaveTextContent("3 commits");
+      expect(screen.getByText("0 of 1 viewed")).toBeVisible();
+
+      await pickAllCommits();
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "no"));
+      await waitFor(() => expect(seamPaths()).toEqual(ALL_FILES.map((item) => item.path)));
+      expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-threads", "1");
+    });
+
+    it("shows no file when a later commit reverted the only edit since the review", async () => {
+      const { transport } = serve({ baseline: { ...BASELINE, changedFiles: 0 }, rangeFilesFor: () => [] });
+      renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+
+      await pickSinceReview();
+
+      expect(await screen.findByText("No changed files match this view.")).toBeVisible();
+      expect(screen.queryByTestId("diff-seam")).not.toBeInTheDocument();
+      expect(screen.getByTestId("pull-request-code-commit-stat")).toHaveTextContent("3 commits");
+    });
+
+    it("never paints a slow range that was left before it arrived", async () => {
+      let releaseSlow: (items: PullRequestFile[]) => void = () => undefined;
+      const slow = new Promise<PullRequestFile[]>((resolve) => (releaseSlow = resolve));
+      const { transport } = serve({ baseline: BASELINE, rangeFilesFor: () => slow });
+      renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+
+      await pickSinceReview();
+      await pickAllCommits();
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "no"));
+      await act(async () => {
+        releaseSlow([file("late/should-not-paint.ts")]);
+        await slow;
+      });
+
+      expect(seamPaths()).toEqual(ALL_FILES.map((item) => item.path));
+    });
+
+    it("falls back to All commits when a force-push removed the reviewed commit", async () => {
+      const { transport } = serve({ baseline: BASELINE, rangeFilesFor: () => NET_FILES });
+      const { rerender } = renderCode(transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      await pickSinceReview();
+      await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/view.ts"]));
+
+      // The new head no longer descends from the reviewed commit, so GitHub offers no baseline.
+      vi.mocked(mockTransport.getPullRequestSinceReview).mockImplementation(async (request) => ({
+        ok: true,
+        headOid: request.headOid,
+        baseline: null,
+      }));
+      rerender(
+        <PullRequestCode
+          identity={FIXTURE_IDENTITY}
+          identityKey={IDENTITY_KEY}
+          baseOid={BASE_OID}
+          headOid={"d".repeat(40)}
+          isNarrow={false}
+          transport={transport}
+          detail={DETAIL}
+        />,
+      );
+
+      await waitFor(() => expect(screen.getByTestId("diff-seam")).toHaveAttribute("data-since", "no"));
+      await waitFor(() => expect(seamPaths()).toEqual(ALL_FILES.map((item) => item.path)));
+      expect(usePullRequestCommitsStore.getState().selected[IDENTITY_KEY]).toBeUndefined();
+      await userEvent.click(screen.getByRole("button", { name: /^Comparison:/ }));
+      await screen.findAllByRole("option");
+      expect(screen.queryByRole("option", { name: /Since your last review/ })).not.toBeInTheDocument();
+    });
+
+    it("is not offered when GitHub reports nothing to review since", async () => {
+      renderCode(serve({ baseline: null }).transport);
+      await waitFor(() => expect(seamPaths()).toHaveLength(3));
+      await userEvent.click(screen.getByRole("button", { name: /^Comparison:/ }));
+      await screen.findAllByRole("option");
+
+      expect(screen.queryByRole("option", { name: /Since your last review/ })).not.toBeInTheDocument();
+    });
+
+    describe("GitHub's 300-file comparison cap", () => {
+      // The server caps the count at 300, so a comparison of exactly 300 files and one of more both arrive as 300.
+      it("warns that the list may be incomplete at 300 files and links to GitHub", async () => {
+        renderCode(serve({ baseline: { ...BASELINE, changedFiles: 300 }, rangeFilesFor: () => NET_FILES }).transport);
+        await waitFor(() => expect(seamPaths()).toHaveLength(3));
+        await pickSinceReview();
+
+        expect(await screen.findByText("This list may be incomplete")).toBeVisible();
+        expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+          "href",
+          `${DETAIL.url}/files/${BASELINE.oid}..${HEAD_OID}`,
+        );
+      });
+
+      it("shows no notice for 299 files", async () => {
+        renderCode(serve({ baseline: { ...BASELINE, changedFiles: 299 }, rangeFilesFor: () => NET_FILES }).transport);
+        await waitFor(() => expect(seamPaths()).toHaveLength(3));
+        await pickSinceReview();
+        await waitFor(() => expect(seamPaths()).toEqual(["apps/web/src/view.ts"]));
+
+        expect(screen.queryByText("This list may be incomplete")).not.toBeInTheDocument();
+      });
     });
   });
 

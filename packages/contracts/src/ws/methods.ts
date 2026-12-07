@@ -163,6 +163,8 @@ import {
   PullRequestPatchResultSchema,
   PullRequestCommitsRequestSchema,
   PullRequestCommitsResultSchema,
+  PullRequestSinceReviewRequestSchema,
+  PullRequestSinceReviewResultSchema,
   PullRequestViewedFilesRequestSchema,
   PullRequestViewedFilesResultSchema,
   PullRequestSetFileViewedRequestSchema,
@@ -1532,6 +1534,10 @@ export const WS_METHODS = lazySchema(() => ({
   "pullRequest.commits": {
     params: PullRequestCommitsRequestSchema(),
     result: PullRequestCommitsResultSchema(),
+  },
+  "pullRequest.sinceReview": {
+    params: PullRequestSinceReviewRequestSchema(),
+    result: PullRequestSinceReviewResultSchema(),
   },
   "pullRequest.viewedFiles": {
     params: PullRequestViewedFilesRequestSchema(),

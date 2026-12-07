@@ -33,7 +33,7 @@ describe("github.pullRequestTargets.list", () => {
     expect(WS_METHODS()["github.pullRequestTargets.list"].result.parse(failure)).toEqual(failure);
   });
 });
-import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS, PullRequestCommitsRequestSchema, PullRequestCommitsResultSchema, PullRequestViewedFilesRequestSchema, PullRequestViewedFilesResultSchema, PullRequestSetFileViewedRequestSchema, PullRequestSetFileViewedResultSchema, PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT, PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT } from "@mcode/contracts/pull-requests";
+import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT, PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT, PULL_REQUEST_FILE_PAGE_MAX_LIMIT, PULL_REQUEST_PATCH_MAX_BYTES, PULL_REQUEST_PATCH_MAX_LINE_LENGTH, PULL_REQUEST_PATCH_MAX_LINES, PULL_REQUEST_LIST_DEFAULT_LIMIT, PULL_REQUEST_LIST_MAX_LIMIT, PULL_REQUEST_REVIEWERS_MAX, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PULL_REQUEST_REVIEW_INTENT_MAX_LENGTH, PULL_REQUEST_MUTATION_BODY_MAX_BYTES, PULL_REQUEST_REVIEW_DRAFT_MAX_COUNT, PULL_REQUEST_SEARCH_MAX_LENGTH, PullRequestBoundedDataMarkerSchema, PullRequestActorSchema, PullRequestCheckSchema, PullRequestDetailSchema, PullRequestGetRequestSchema, PullRequestGetResultSchema, PullRequestFilesRequestSchema, PullRequestFilesResultSchema, PullRequestListRequestSchema, PullRequestListResultSchema, PullRequestPatchRequestSchema, PullRequestPatchResultSchema, PullRequestIssueCommentSchema, PullRequestReviewCommentSchema, PullRequestReviewThreadSchema, PullRequestCreateReviewTaskRequestSchema, PullRequestCreateReviewTaskResultSchema, PullRequestReviewLinkResultSchema, PullRequestPostCommentRequestSchema, PullRequestSubmitReviewRequestSchema, PullRequestSubmitReviewResultSchema, PullRequestSetReadinessRequestSchema, PullRequestCloseRequestSchema, PullRequestReopenRequestSchema, PullRequestReopenResultSchema, PullRequestSetThreadResolvedRequestSchema, PullRequestSetThreadResolvedResultSchema, PullRequestReplyToThreadRequestSchema, PullRequestReplyToThreadResultSchema, PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PullRequestResolveRequestSchema, PullRequestResolveResultSchema, PullRequestMergeRequestSchema, PullRequestMutationErrorSchema, PullRequestSummarySchema, PullRequestTimelineItemSchema, PullRequestTimelineRequestSchema, PullRequestTimelineResultSchema, PullRequestEnableAutoMergeRequestSchema, PullRequestEnableAutoMergeResultSchema, PullRequestDisableAutoMergeResultSchema, PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS, PullRequestCommitsRequestSchema, PullRequestCommitsResultSchema, PullRequestViewedFilesRequestSchema, PullRequestViewedFilesResultSchema, PullRequestSetFileViewedRequestSchema, PullRequestSetFileViewedResultSchema, PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT, PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT, PULL_REQUEST_COMPARISON_FILE_LIMIT, PullRequestSinceReviewRequestSchema, PullRequestSinceReviewResultSchema } from "@mcode/contracts/pull-requests";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { createMockPullRequestChecks } from "@mcode/contracts/testing";
 
@@ -1392,6 +1392,29 @@ describe("pull request commit comparison and viewed-state contracts", () => {
     expect(PullRequestFilesRequestSchema().safeParse({
       operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40), commitOid: "nope",
     }).success).toBe(false);
+  });
+
+  it("reads the Since your last review baseline with its commit and file counts, or none", () => {
+    expect(WS_METHODS()["pullRequest.sinceReview"]).toBeDefined();
+    const request = { operationId: "since-1", identity, headOid: "a".repeat(40) };
+    expect(PullRequestSinceReviewRequestSchema().safeParse(request).success).toBe(true);
+    expect(PullRequestSinceReviewRequestSchema().safeParse({ operationId: "since-1", identity }).success).toBe(false);
+    const baseline = { oid: "b".repeat(40), commitCount: 3, changedFiles: 2 };
+    const found = { ok: true, headOid: "a".repeat(40), baseline };
+    expect(PullRequestSinceReviewResultSchema().safeParse(found).success).toBe(true);
+    expect(PullRequestSinceReviewResultSchema().safeParse({ ...found, baseline: null }).success).toBe(true);
+    // A baseline with no later commit is not a comparison, and GitHub never lists more files than its cap.
+    expect(PullRequestSinceReviewResultSchema().safeParse({ ...found, baseline: { ...baseline, commitCount: 0 } }).success).toBe(false);
+    expect(PullRequestSinceReviewResultSchema().safeParse({
+      ...found, baseline: { ...baseline, changedFiles: PULL_REQUEST_COMPARISON_FILE_LIMIT + 1 },
+    }).success).toBe(false);
+  });
+
+  it("lets a file request name a net range between two commits", () => {
+    const request = { operationId: "files-1", identity, baseOid: "b".repeat(40), headOid: "c".repeat(40) };
+    expect(PullRequestFilesRequestSchema().parse({ ...request, range: true }).range).toBe(true);
+    expect(PullRequestFilesRequestSchema().safeParse({ ...request, range: false }).success).toBe(false);
+    expect(PullRequestFilesRequestSchema().parse(request).range).toBeUndefined();
   });
 
   it("reads Viewed paths a page at a time", () => {

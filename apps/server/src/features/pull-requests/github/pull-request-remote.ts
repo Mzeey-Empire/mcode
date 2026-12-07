@@ -173,6 +173,11 @@ export interface PullRequestRemoteFilesRequest extends PullRequestRemoteIdentity
    * snapshot check.
    */
   commit?: { baseOid: string; headOid: string };
+  /**
+   * Set for a net comparison between two commits of the pull request, which GitHub's comparison endpoint lists.
+   * Like a single commit, it is fixed by its oids, so the pull request snapshot check is skipped.
+   */
+  range?: { baseOid: string; headOid: string };
 }
 
 /** One authoritative changed-files page and its immutable comparison snapshot. */
@@ -193,6 +198,8 @@ export interface PullRequestRemotePatchRequest extends PullRequestRemoteIdentity
   fingerprint: string;
   /** True for a single-commit comparison; see {@link PullRequestRemoteFilesRequest.commit}. */
   commitScoped?: boolean;
+  /** True for a net comparison between two commits; see {@link PullRequestRemoteFilesRequest.range}. */
+  rangeScoped?: boolean;
 }
 
 /** Current snapshot returned when an immutable patch locator has become stale. */
@@ -230,6 +237,16 @@ export interface PullRequestRemoteCommitsPage {
   /** Cursor for the next older page, or null on the oldest page. */
   nextCursor: string | null;
   headOid: string;
+}
+
+/** Input for the Since your last review read. */
+export interface PullRequestRemoteSinceReviewRequest extends PullRequestRemoteIdentityRequest {}
+
+/** What GitHub says about the viewer's last submitted review and what came after it. */
+export interface PullRequestRemoteSinceReview {
+  headOid: string;
+  /** Null when the viewer has nothing to compare since; see the contract's `baseline`. */
+  baseline: { oid: string; commitCount: number; changedFiles: number } | null;
 }
 
 /** Input for one provider page of the viewer's Viewed files. */
@@ -481,4 +498,5 @@ export interface PullRequestRemoteClient {
   listViewedFiles(request: PullRequestRemoteViewedFilesRequest): Promise<PullRequestRemoteViewedFilesPage>;
   /** Read the GitHub stack of each requested pull request that belongs to one. */
   readStacks(request: PullRequestRemoteStacksRequest): Promise<GithubRepositoryStack[]>;
+  readSinceReview(request: PullRequestRemoteSinceReviewRequest): Promise<PullRequestRemoteSinceReview>;
 }
