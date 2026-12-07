@@ -69,38 +69,61 @@ export interface PullRequestDetailEntry {
   estimatedBytes: number;
 }
 
-/** Public state and actions for bounded pull request detail reads. */
+/**
+ * A place that shows one pull request at a time: the full Pull requests screen,
+ * or the right panel of one thread. Each surface opens and closes only its own
+ * pull request.
+ */
+export type PullRequestSurfaceId = "screen" | `thread:${string}`;
+
+/** The pull request entry key each surface shows; a surface with no key shows none. */
+export type PullRequestSurfaceKeys = Partial<Record<PullRequestSurfaceId, string>>;
+
+/** The full-width Pull requests screen. */
+export const PULL_REQUEST_SCREEN_SURFACE: PullRequestSurfaceId = "screen";
+
+/**
+ * Public state and actions for bounded pull request detail reads.
+ *
+ * Entries are shared by identity, so two surfaces showing one pull request read
+ * and paint the same entry. Whether an entry's reads may continue is derived from
+ * `surfaces`: they run while any surface shows the entry and are cancelled only
+ * when the last one lets go. No separate counter exists to drift from the truth.
+ * The load actions address an entry by key and only start while a surface shows it.
+ */
 export interface PullRequestDetailStoreState {
   entries: Record<string, PullRequestDetailEntry>;
-  activeKey: string | null;
-  /** Open one identity and cancel only operations owned by the previously open identity. */
-  open: (identity: PullRequestIdentity, transport?: PullRequestTransport) => void;
-  /** Close detail and cancel only operations owned by the open identity. */
-  close: (transport?: PullRequestTransport) => void;
-  /** Mark an entry as recently used without changing the active identity. */
+  surfaces: PullRequestSurfaceKeys;
+  /** Show one identity on a surface; cancel the surface's previous reads only if no other surface shows that pull request. */
+  open: (
+    surface: PullRequestSurfaceId,
+    identity: PullRequestIdentity,
+    transport?: PullRequestTransport,
+  ) => void;
+  /** Clear one surface's pull request; cancel its reads only if no other surface shows it. */
+  close: (surface: PullRequestSurfaceId, transport?: PullRequestTransport) => void;
+  /** Mark an entry as recently used without changing what any surface shows. */
   touch: (key: string) => void;
-  /** Load or refresh the persistent detail core for the open identity. */
-  loadDetail: (transport?: PullRequestTransport) => Promise<void>;
-  /** Load or append the checks lane for the open identity. */
-  loadChecks: (options?: PullRequestPageLoadOptions) => Promise<void>;
-  /** Load or append the comments lane for the open identity. */
-  loadComments: (options?: PullRequestPageLoadOptions) => Promise<void>;
-  /** Load the most recent Timeline page for the open identity. */
-  loadTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Prepend one older Timeline page for the open identity. */
-  loadOlderTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Catch up newer Timeline pages, capped at four pages per active refresh. */
-  catchUpTimeline: (transport?: PullRequestTransport) => Promise<void>;
-  /** Refresh stale loaded lanes for the open identity without overlapping a lane. */
-  refreshActive: (options?: PullRequestRefreshOptions) => Promise<void>;
+  /** Load or refresh the persistent detail core for one shown entry. */
+  loadDetail: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Load or append the checks lane for one shown entry. */
+  loadChecks: (key: string, options?: PullRequestPageLoadOptions) => Promise<void>;
+  /** Load or append the comments lane for one shown entry. */
+  loadComments: (key: string, options?: PullRequestPageLoadOptions) => Promise<void>;
+  /** Load the most recent Timeline page for one shown entry. */
+  loadTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Prepend one older Timeline page for one shown entry. */
+  loadOlderTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Catch up newer Timeline pages, capped at four pages per refresh. */
+  catchUpTimeline: (key: string, transport?: PullRequestTransport) => Promise<void>;
+  /** Refresh stale loaded lanes for one shown entry without overlapping a lane. */
+  refreshEntry: (key: string, options?: PullRequestRefreshOptions) => Promise<void>;
   /** Mark one identity stale and refresh every loaded lane after a remote mutation. */
   invalidateAfterMutation: (
     identity: PullRequestIdentity,
     transport?: PullRequestTransport,
   ) => Promise<void>;
-  /** Cancel every active lane owned by the open identity. */
-  cancelActive: (transport?: PullRequestTransport) => Promise<void>;
-  /** Cancel every active lane owned by one cached identity. */
+  /** Cancel every active lane owned by one cached identity, for every surface that shows it. */
   cancelEntry: (key: string, transport?: PullRequestTransport) => Promise<void>;
   /** Clear the bounded detail cache and cancel its active operations. */
   reset: (transport?: PullRequestTransport) => void;
@@ -112,7 +135,7 @@ export interface PullRequestPageLoadOptions {
   transport?: PullRequestTransport;
 }
 
-/** Options for refreshing the selected pull request detail. */
+/** Options for refreshing one shown pull request. */
 export interface PullRequestRefreshOptions {
   force?: boolean;
   transport?: PullRequestTransport;
@@ -199,6 +222,32 @@ function createEntry(identity: PullRequestIdentity): PullRequestDetailEntry {
     estimatedBytes: 0,
   };
   return withByteSizes(entry);
+}
+
+/** Whether any surface currently shows the pull request entry for `key`. */
+export function isPullRequestKeyShown(surfaces: PullRequestSurfaceKeys, key: string): boolean {
+  return Object.values(surfaces).includes(key);
+}
+
+function shownKeys(surfaces: PullRequestSurfaceKeys): Set<string> {
+  return new Set(Object.values(surfaces).filter((key) => key !== undefined));
+}
+
+/**
+ * Stop the reads of an entry that `surfaces` (already without the releasing
+ * surface) no longer shows. An entry another surface still shows keeps its reads.
+ */
+function releaseEntry(
+  entries: Record<string, PullRequestDetailEntry>,
+  surfaces: PullRequestSurfaceKeys,
+  key: string,
+): { entries: Record<string, PullRequestDetailEntry>; operationIds: string[] } {
+  const entry = entries[key];
+  if (!entry || isPullRequestKeyShown(surfaces, key)) return { entries, operationIds: [] };
+  return {
+    entries: { ...entries, [key]: clearOperations(entry) },
+    operationIds: activeOperationIds(entry),
+  };
 }
 
 function operationId(lane: PullRequestDetailLane): string {
@@ -355,7 +404,7 @@ async function cancelOperations(
 
 function evictEntries(
   entries: Record<string, PullRequestDetailEntry>,
-  protectedKey: string | null,
+  protectedKeys: ReadonlySet<string>,
 ): { entries: Record<string, PullRequestDetailEntry>; operationIds: string[] } {
   const next = { ...entries };
   const operationIds: string[] = [];
@@ -365,7 +414,7 @@ function evictEntries(
     Object.values(next).reduce((total, entry) => total + entryRecordCount(entry), 0);
   const candidates = () =>
     Object.entries(next)
-      .filter(([key]) => key !== protectedKey)
+      .filter(([key]) => !protectedKeys.has(key))
       .sort((left, right) => left[1].lastAccessedAt - right[1].lastAccessedAt);
 
   while (
@@ -404,11 +453,12 @@ function laneStillOwns(
   );
 }
 
-function beginLane(laneName: PullRequestDetailLane): StartedLane | null {
+function beginLane(key: string, laneName: PullRequestDetailLane): StartedLane | null {
   const state = usePullRequestDetailStore.getState();
-  const key = state.activeKey;
-  const entry = key ? state.entries[key] : undefined;
-  if (!key || !entry || entry.lanes[laneName].operationId) return null;
+  const entry = state.entries[key];
+  if (!entry || !isPullRequestKeyShown(state.surfaces, key) || entry.lanes[laneName].operationId) {
+    return null;
+  }
 
   const id = operationId(laneName);
   const generation = entry.lanes[laneName].generation + 1;
@@ -523,7 +573,7 @@ function commitCandidate(
 
   const bounded = evictEntries(
     { ...current.state.entries, [started.key]: completed },
-    current.state.activeKey,
+    shownKeys(current.state.surfaces),
   );
   usePullRequestDetailStore.setState({ entries: bounded.entries });
   if (bounded.operationIds.length > 0) {
@@ -756,16 +806,16 @@ function processResourceResponse(
 async function loadResource(
   resource: PullRequestGetResource,
   append: boolean,
+  key: string,
   transportOverride?: PullRequestTransport,
 ): Promise<void> {
   const laneName = resource;
-  const before = usePullRequestDetailStore.getState();
-  const entry = before.activeKey ? before.entries[before.activeKey] : undefined;
+  const entry = usePullRequestDetailStore.getState().entries[key];
   if (!entry) return;
   const cursor = resourceCursor(resource, entry);
   if (append && !cursor) return;
 
-  const started = beginLane(laneName);
+  const started = beginLane(key, laneName);
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -776,8 +826,11 @@ async function loadResource(
   }
 }
 
-async function loadTimelineInitial(transportOverride?: PullRequestTransport): Promise<void> {
-  const started = beginLane("timelineInitial");
+async function loadTimelineInitial(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const started = beginLane(key, "timelineInitial");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -828,16 +881,18 @@ function hasOlderTimelineCursor(
   );
 }
 
-function olderTimelineEntry(): OlderTimelineEntry | null {
-  const state = usePullRequestDetailStore.getState();
-  const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
+function olderTimelineEntry(key: string): OlderTimelineEntry | null {
+  const entry = usePullRequestDetailStore.getState().entries[key];
   return hasOlderTimelineCursor(entry) ? entry : null;
 }
 
-async function loadTimelineOlder(transportOverride?: PullRequestTransport): Promise<void> {
-  const entry = olderTimelineEntry();
+async function loadTimelineOlder(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const entry = olderTimelineEntry(key);
   if (!entry) return;
-  const started = beginLane("timelineOlder");
+  const started = beginLane(key, "timelineOlder");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   try {
@@ -886,10 +941,8 @@ interface TimelineCatchUpState {
   freshness: PullRequestTimelineResult | null;
 }
 
-function currentTimelineEntry(): PullRequestDetailEntry | null {
-  const state = usePullRequestDetailStore.getState();
-  const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
-  return entry ?? null;
+function currentTimelineEntry(key: string): PullRequestDetailEntry | null {
+  return usePullRequestDetailStore.getState().entries[key] ?? null;
 }
 
 function timelineCatchUpCandidate(
@@ -985,14 +1038,17 @@ function processTimelineCatchUpPage(
   return true;
 }
 
-async function catchUpTimeline(transportOverride?: PullRequestTransport): Promise<void> {
-  const initialEntry = currentTimelineEntry();
+async function catchUpTimeline(
+  key: string,
+  transportOverride?: PullRequestTransport,
+): Promise<void> {
+  const initialEntry = currentTimelineEntry(key);
   if (!initialEntry) return;
   if (!initialEntry.newerCursor) {
-    await loadTimelineInitial(transportOverride);
+    await loadTimelineInitial(key, transportOverride);
     return;
   }
-  const started = beginLane("timelineNewer");
+  const started = beginLane(key, "timelineNewer");
   if (!started) return;
   const transport = transportOverride ?? getPullRequestTransport();
   const state: TimelineCatchUpState = {
@@ -1028,10 +1084,6 @@ function laneIsStale(lane: PullRequestDetailLaneState, now: number): boolean {
   return lane.stale || lane.staleAt === null || now >= lane.staleAt;
 }
 
-function activeDetailEntry(state: PullRequestDetailStoreState): PullRequestDetailEntry | null {
-  return state.activeKey ? (state.entries[state.activeKey] ?? null) : null;
-}
-
 function refreshableResourceLoaded(
   resource: "detail" | "checks" | "comments",
   entry: PullRequestDetailEntry,
@@ -1040,6 +1092,7 @@ function refreshableResourceLoaded(
 }
 
 function refreshResourceTasks(
+  key: string,
   entry: PullRequestDetailEntry,
   force: boolean,
   now: number,
@@ -1048,13 +1101,14 @@ function refreshResourceTasks(
   const tasks: Promise<void>[] = [];
   for (const resource of ["detail", "checks", "comments"] as const) {
     if (refreshableResourceLoaded(resource, entry) && (force || laneIsStale(entry.lanes[resource], now))) {
-      tasks.push(loadResource(resource, false, transport));
+      tasks.push(loadResource(resource, false, key, transport));
     }
   }
   return tasks;
 }
 
 function refreshTimelineTask(
+  key: string,
   entry: PullRequestDetailEntry,
   force: boolean,
   now: number,
@@ -1062,47 +1116,46 @@ function refreshTimelineTask(
 ): Promise<void>[] {
   const timelineStale = laneIsStale(entry.lanes.timelineInitial, now) || laneIsStale(entry.lanes.timelineNewer, now);
   return entry.lanes.timelineInitial.fetchedAt !== null && (force || timelineStale)
-    ? [catchUpTimeline(transport)]
+    ? [catchUpTimeline(key, transport)]
     : [];
 }
 
 /** Normalized byte-bounded cache for pull request Summary and Timeline reads. */
 export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((set, get) => ({
   entries: {},
-  activeKey: null,
-  open: (identity, transportOverride) => {
+  surfaces: {},
+  open: (surface, identity, transportOverride) => {
     const state = get();
     const key = getPullRequestDetailKey(identity);
-    const previous = state.activeKey ? state.entries[state.activeKey] : undefined;
-    const cancelIds = state.activeKey === key ? [] : activeOperationIds(previous);
-    const nextEntries = { ...state.entries };
-    if (state.activeKey && state.activeKey !== key && previous) {
-      nextEntries[state.activeKey] = clearOperations(previous);
-    }
+    const previousKey = state.surfaces[surface];
+    const surfaces = { ...state.surfaces, [surface]: key };
+    const released =
+      previousKey && previousKey !== key
+        ? releaseEntry(state.entries, surfaces, previousKey)
+        : { entries: state.entries, operationIds: [] };
+    const nextEntries = { ...released.entries };
     const current = nextEntries[key] ?? createEntry(identity);
     nextEntries[key] = { ...current, identity, lastAccessedAt: Date.now() };
-    const bounded = evictEntries(nextEntries, key);
-    set({ activeKey: key, entries: bounded.entries });
-    if (cancelIds.length > 0 || bounded.operationIds.length > 0) {
-      void cancelOperations(
-        [...cancelIds, ...bounded.operationIds],
-        transportOverride ?? getPullRequestTransport(),
-      );
-    }
-  },
-  close: (transportOverride) => {
-    const state = get();
-    const entry = state.activeKey ? state.entries[state.activeKey] : undefined;
-    const cancelIds = activeOperationIds(entry);
-    set({
-      activeKey: null,
-      entries:
-        state.activeKey && entry
-          ? { ...state.entries, [state.activeKey]: clearOperations(entry) }
-          : state.entries,
-    });
+    const bounded = evictEntries(nextEntries, shownKeys(surfaces));
+    set({ surfaces, entries: bounded.entries });
+    const cancelIds = [...released.operationIds, ...bounded.operationIds];
     if (cancelIds.length > 0) {
       void cancelOperations(cancelIds, transportOverride ?? getPullRequestTransport());
+    }
+  },
+  close: (surface, transportOverride) => {
+    const state = get();
+    const key = state.surfaces[surface];
+    if (!key) return;
+    const surfaces = { ...state.surfaces };
+    delete surfaces[surface];
+    const released = releaseEntry(state.entries, surfaces, key);
+    set({ surfaces, entries: released.entries });
+    if (released.operationIds.length > 0) {
+      void cancelOperations(
+        released.operationIds,
+        transportOverride ?? getPullRequestTransport(),
+      );
     }
   },
   touch: (key) =>
@@ -1112,23 +1165,23 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
         ? { entries: { ...state.entries, [key]: { ...entry, lastAccessedAt: Date.now() } } }
         : state;
     }),
-  loadDetail: (transport) => loadResource("detail", false, transport),
-  loadChecks: (options) =>
-    loadResource("checks", options?.append ?? false, options?.transport),
-  loadComments: (options) =>
-    loadResource("comments", options?.append ?? false, options?.transport),
-  loadTimeline: (transport) => loadTimelineInitial(transport),
-  loadOlderTimeline: (transport) => loadTimelineOlder(transport),
-  catchUpTimeline: (transport) => catchUpTimeline(transport),
-  refreshActive: async (options) => {
-    const entry = activeDetailEntry(get());
+  loadDetail: (key, transport) => loadResource("detail", false, key, transport),
+  loadChecks: (key, options) =>
+    loadResource("checks", options?.append ?? false, key, options?.transport),
+  loadComments: (key, options) =>
+    loadResource("comments", options?.append ?? false, key, options?.transport),
+  loadTimeline: (key, transport) => loadTimelineInitial(key, transport),
+  loadOlderTimeline: (key, transport) => loadTimelineOlder(key, transport),
+  catchUpTimeline: (key, transport) => catchUpTimeline(key, transport),
+  refreshEntry: async (key, options) => {
+    const entry = get().entries[key];
     if (!entry) return;
     const now = Date.now();
     const force = options?.force ?? false;
     const transport = options?.transport;
     await Promise.all([
-      ...refreshResourceTasks(entry, force, now, transport),
-      ...refreshTimelineTask(entry, force, now, transport),
+      ...refreshResourceTasks(key, entry, force, now, transport),
+      ...refreshTimelineTask(key, entry, force, now, transport),
     ]);
   },
   invalidateAfterMutation: async (identity, transport) => {
@@ -1149,14 +1202,9 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
         },
       },
     }));
-    if (get().activeKey === key) {
-      await get().refreshActive({ force: true, transport });
+    if (isPullRequestKeyShown(get().surfaces, key)) {
+      await get().refreshEntry(key, { force: true, transport });
     }
-  },
-  cancelActive: async (transportOverride) => {
-    const state = get();
-    if (!state.activeKey) return;
-    await get().cancelEntry(state.activeKey, transportOverride);
   },
   cancelEntry: async (key, transportOverride) => {
     const state = get();
@@ -1169,7 +1217,7 @@ export const usePullRequestDetailStore = create<PullRequestDetailStoreState>((se
   reset: (transportOverride) => {
     const state = get();
     const ids = Object.values(state.entries).flatMap(activeOperationIds);
-    set({ entries: {}, activeKey: null });
+    set({ entries: {}, surfaces: {} });
     if (ids.length > 0) {
       void cancelOperations(ids, transportOverride ?? getPullRequestTransport());
     }

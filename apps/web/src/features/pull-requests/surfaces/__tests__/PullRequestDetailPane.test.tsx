@@ -75,6 +75,7 @@ function summary(): PullRequestSummary {
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships: ["authored"],
     checks: { state: "pending" },
     commentCount: 0,
@@ -151,7 +152,7 @@ function renderPane(
   transport: PullRequestTransport,
   reviewTaskTransport?: PullRequestReviewTaskTransport,
 ) {
-  usePullRequestDetailStore.getState().open(identity, transport);
+  usePullRequestDetailStore.getState().open("screen", identity, transport);
   return render(
     <PullRequestDetailPane
       identityKey={getPullRequestDetailKey(identity)}
@@ -184,7 +185,7 @@ function outcomeUnknownLane(): PullRequestMutationLane {
 
 describe("PullRequestDetailPane", () => {
   beforeEach(() => {
-    usePullRequestDetailStore.setState({ entries: {}, activeKey: null });
+    usePullRequestDetailStore.setState({ entries: {}, surfaces: {} });
     usePullRequestMutationStore.setState({ lanes: {}, commentDrafts: {} });
     usePullRequestStore.getState().reset();
     clearCommands();
@@ -397,7 +398,7 @@ describe("PullRequestDetailPane", () => {
 
     headOid = "c".repeat(40);
     await act(async () => {
-      await usePullRequestDetailStore.getState().loadDetail(transport);
+      await usePullRequestDetailStore.getState().loadDetail(getPullRequestDetailKey(identity), transport);
     });
 
     await waitFor(() => expect(transport.timeline).toHaveBeenCalledTimes(2));
