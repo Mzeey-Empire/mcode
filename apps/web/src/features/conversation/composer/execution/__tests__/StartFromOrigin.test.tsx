@@ -3,11 +3,18 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { mockTransport } from "@/__tests__/mocks/transport";
 
 import type { ComposerMode } from "../composer-mode";
 import { targetLabelText } from "../new-thread-target-copy";
 import { StartFromOriginSwitch } from "../StartFromOriginSwitch";
 import { useNewThreadTargetSelection } from "../useComposerTargetSelection";
+
+// A picked pull request reads the project's origin to check the pick against it.
+vi.mock("@/transport", async () => ({
+  ...(await vi.importActual("@/transport")),
+  getTransport: () => mockTransport,
+}));
 
 // The branch resolver lists refs over the transport; the picked branch is all these tests need.
 vi.mock("../useTargetBranch", () => ({
@@ -57,11 +64,15 @@ describe("Start from origin switch", () => {
     expect(targetLabelText(pick.label)).toBe("From feature/x (remote)");
   });
 
-  it("names the pull request rather than origin when one is picked", () => {
+  it("names the pull request rather than origin when one is picked", async () => {
     useWorkspaceStore.getState().setNewThreadStartFromOrigin(true);
-    useWorkspaceStore.getState().setNewThreadBranchFromPr("fix/login", 42);
+    useWorkspaceStore.getState().setNewThreadBranchFromPr("fix/login", { number: 42, repository: "acme/app" });
 
-    expect(targetLabelText(selection("worktree").label)).toBe("From #42");
+    const { result } = renderHook(() => useNewThreadTargetSelection(workspaceId, "worktree"));
+    // Let the project's origin read settle, since a picked pull request is checked against it.
+    await act(async () => {});
+
+    expect(targetLabelText(result.current.target.label)).toBe("From #42");
   });
 
   it("turns on from its label, and cannot be turned off when forced", async () => {

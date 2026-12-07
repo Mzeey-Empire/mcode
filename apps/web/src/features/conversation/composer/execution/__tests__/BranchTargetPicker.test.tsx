@@ -384,6 +384,7 @@ describe("BranchTargetPicker", () => {
       number: 1804,
       title: "Resize the sidebar",
       headRefName: "feat/sidebar-resize",
+      repository: "acme/app",
     });
   });
 

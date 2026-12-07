@@ -8,6 +8,20 @@ export const PullRequestWatchEndReasonSchema = z.enum([
 /** Terminal or cancellation reason for one PR watch instance. */
 export type PullRequestWatchEndReason = z.infer<typeof PullRequestWatchEndReasonSchema>;
 
+/** GitHub `owner/name` of a pull request's base repository. */
+export const PullRequestRepositorySchema = z.string().max(201).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
+
+/**
+ * The pull request a new thread starts from. It names its repository because a number alone cannot say which
+ * repository's pull request to fetch and link.
+ */
+export const PullRequestPickSchema = lazySchema(() => z.object({
+  repository: PullRequestRepositorySchema,
+  number: z.number().int().positive(),
+}).strict());
+/** The pull request a new thread starts from. */
+export type PullRequestPick = z.infer<ReturnType<typeof PullRequestPickSchema>>;
+
 /**
  * Origin of an explicit thread link. Null sources remain legacy links. `imported` marks a link a later release
  * converts from an older build's record; this build must already read it, because builds share the database.

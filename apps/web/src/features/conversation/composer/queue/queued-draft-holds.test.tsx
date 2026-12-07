@@ -41,6 +41,7 @@ function execution(): ComposerExecutionTargetController {
     branchWorktreePath: null,
     branchWorktreeIsDetached: false,
     targetPending: false,
+    pullRequestProblem: null,
     setMode: vi.fn(),
     setBranchMode: vi.fn(),
     setNewThreadMode: vi.fn(),

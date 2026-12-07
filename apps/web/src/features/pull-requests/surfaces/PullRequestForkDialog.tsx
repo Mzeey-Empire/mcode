@@ -297,7 +297,10 @@ export function PullRequestForkDialog({
       if (nextTarget.mode === "existing-worktree" && nextTarget.worktree) {
         workspace.setSelectedWorktree(nextTarget.worktree);
       } else {
-        workspace.setNewThreadBranchFromPr(nextTarget.branch, detail.identity.number);
+        workspace.setNewThreadBranchFromPr(nextTarget.branch, {
+          number: detail.identity.number,
+          repository: `${detail.identity.owner}/${detail.identity.repository}`,
+        });
       }
       useComposerDraftStore
         .getState()
@@ -308,7 +311,7 @@ export function PullRequestForkDialog({
       setTarget(nextTarget);
       setPreparing(false);
     },
-    [detail.identity.number, detail.title, initialPrompt],
+    [detail.identity.number, detail.identity.owner, detail.identity.repository, detail.title, initialPrompt],
   );
 
   const prepare = useCallback(
