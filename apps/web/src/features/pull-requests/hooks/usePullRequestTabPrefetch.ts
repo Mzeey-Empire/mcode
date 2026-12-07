@@ -1,9 +1,10 @@
 import type { PullRequestDetail } from "@mcode/contracts/pull-requests";
 import { useEffect, useRef } from "react";
-import { usePullRequestCodeStore } from "@/features/pull-requests/state/pullRequestCodeStore";
+import { usePullRequestCodeStore, type PullRequestFilesLaneState } from "@/features/pull-requests/state/pullRequestCodeStore";
 import { usePullRequestCommitsStore } from "@/features/pull-requests/state/pullRequestCommitsStore";
 import {
   isPullRequestKeyShown,
+  isSavedLaneStatus,
   usePullRequestDetailStore,
   type PullRequestDetailStoreState,
 } from "@/features/pull-requests/state/pullRequestDetailStore";
@@ -39,6 +40,12 @@ function runWhenIdle(task: () => void): () => void {
   return () => clearTimeout(handle);
 }
 
+/** A files lane nobody reads yet: never read, or showing a saved list whose live read has not started. */
+function filesLaneNeedsRead(lane: PullRequestFilesLaneState): boolean {
+  if (lane.operationId) return false;
+  return lane.status === "saved-refreshing" || (lane.status === "idle" && lane.fetchedAt === null);
+}
+
 /** Summary's own Checks and Comments reads are running; the early reads wait behind them. */
 function summaryIsReading(state: PullRequestDetailStoreState, identityKey: string): boolean {
   const lanes = state.entries[identityKey]?.lanes;
@@ -48,7 +55,10 @@ function summaryIsReading(state: PullRequestDetailStoreState, identityKey: strin
 /** What the Timeline tab starts on mount when it has never loaded: its first page. */
 function prefetchTimeline(identityKey: string, transport: PullRequestTransport | undefined): void {
   const entry = usePullRequestDetailStore.getState().entries[identityKey];
-  if (!entry || entry.lanes.timelineInitial.fetchedAt !== null) return;
+  if (!entry) return;
+  const lane = entry.lanes.timelineInitial;
+  // A saved first page is on screen already; the live page that replaces it is read here.
+  if (lane.operationId || (lane.fetchedAt !== null && !isSavedLaneStatus(lane.status))) return;
   void usePullRequestDetailStore.getState().loadTimeline(identityKey, transport);
 }
 
@@ -74,7 +84,7 @@ function prefetchCode(target: PullRequestTabPrefetch, transport: PullRequestTran
     transport,
   );
   const lane = usePullRequestCodeStore.getState().entries[snapshotKey]?.filesLane;
-  if (lane?.status === "idle" && lane.fetchedAt === null) void code.loadFiles({ transport });
+  if (lane && filesLaneNeedsRead(lane)) void code.loadFiles({ transport });
 }
 
 /**
@@ -99,7 +109,12 @@ export function usePullRequestTabPrefetch(
   const summaryReading = usePullRequestDetailStore((state) => summaryIsReading(state, identityKey));
   const startedTimeline = useRef<string | null>(null);
   const startedCode = useRef<string | null>(null);
-  const loaded = detail !== null;
+  // A detail shown from a saved copy may name an old head, so reads that name the head wait for the live detail.
+  const detailIsSaved = usePullRequestDetailStore((state) => {
+    const status = state.entries[identityKey]?.lanes.detail.status;
+    return status !== undefined && isSavedLaneStatus(status);
+  });
+  const loaded = detail !== null && !detailIsSaved;
   const baseOid = detail?.base.oid ?? null;
   const headOid = detail?.head.oid ?? null;
 

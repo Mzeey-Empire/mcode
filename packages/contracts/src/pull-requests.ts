@@ -429,6 +429,11 @@ export const PullRequestCapabilitiesResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       viewer: PullRequestActorSchema(),
+      /**
+       * The GitHub host the viewer signed in to, such as `github.com`. The pull request identity carries no host,
+       * so this is what tells two accounts with the same node id on different hosts apart. An older server omits it.
+       */
+      host: z.string().min(1).max(253).optional(),
       capabilities: PullRequestCapabilitiesSchema(),
       fetchedAt: z.string().datetime({ offset: true }),
       staleAt: z.string().datetime({ offset: true }),

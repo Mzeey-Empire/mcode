@@ -46,7 +46,7 @@ import {
   type CommitListView,
   type PullRequestComparisonResolution,
 } from "@/features/pull-requests/lib/pull-request-comparison";
-import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { isSavedLaneStatus, usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestFileTreeStore } from "@/features/pull-requests/state/pullRequestFileTreeStore";
 import {
   clampPullRequestFileTreeWidth,
@@ -970,7 +970,11 @@ function usePullRequestCodeSnapshot({
   }, [baseOid, commitOid, headOid, identity, sinceReview, transport, viewerNodeId, waiting]);
 
   useEffect(() => {
-    if (!code.entry || code.filesLane?.status !== "idle" || code.filesLane.fetchedAt !== null) return;
+    const lane = code.filesLane;
+    if (!code.entry || !lane || lane.operationId !== null) return;
+    // A saved list is on screen already, and the live read that replaces it starts here like a first read would.
+    const needsRead = lane.status === "saved-refreshing" || (lane.status === "idle" && lane.fetchedAt === null);
+    if (!needsRead) return;
     void usePullRequestCodeStore.getState().loadFiles({ transport });
   }, [code.entry, code.filesLane, transport]);
 }
@@ -1129,7 +1133,12 @@ export function PullRequestCode({
   );
   const reviewContext = usePullRequestCodeReviewContext(code, comments);
   const { reviewThreads, hasOrphanContext, commentsComplete } = reviewContext;
-  const expected = useMemo(() => pullRequestMutationExpected(detail), [detail]);
+  // A detail shown from a saved copy cannot back a write: Viewed marks and thread actions wait for the live read.
+  const awaitingLive = usePullRequestDetailStore((state) => {
+    const status = state.entries[identityKey]?.lanes.detail.status;
+    return status !== undefined && isSavedLaneStatus(status);
+  });
+  const expected = useMemo(() => (awaitingLive ? null : pullRequestMutationExpected(detail)), [awaitingLive, detail]);
   const threadContext = useMemo<PullRequestCodeThreadContextValue>(
     () => ({ identity, expected, mutationTransport, readTransport: transport, onRefresh, onSendToAgent }),
     [expected, identity, mutationTransport, onRefresh, onSendToAgent, transport],

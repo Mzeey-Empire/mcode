@@ -31,6 +31,7 @@ import {
 } from "@/features/pull-requests/state/pull-request-detail-selectors";
 import {
   isPullRequestKeyShown,
+  isSavedLaneStatus,
   usePullRequestDetailStore,
   type PullRequestDetailLaneState,
 } from "@/features/pull-requests/state/pullRequestDetailStore";
@@ -57,6 +58,10 @@ import {
 import type { PullRequestKnownHead } from "./pull-request-known-head";
 import { githubPullRequestUrl, PullRequestUnavailable } from "./PullRequestUnavailable";
 import { PullRequestStaleStrip } from "./PullRequestStaleStrip";
+import {
+  hydrateFromSavedCopy,
+  installPullRequestSavedCopySync,
+} from "@/features/pull-requests/state/pullRequestSavedCopySync";
 import { usePullRequestHeadCollapse } from "./usePullRequestHeadCollapse";
 import { usePullRequestSendToAgent, type SendCommentToAgent } from "./usePullRequestSendToAgent";
 import { PullRequestSummary, useStartReply, type PullRequestChecksJump } from "./PullRequestSummary";
@@ -840,7 +845,7 @@ function PullRequestDetailLoaded(props: PullRequestDetailLoadedProps) {
         identityKey={props.identityKey}
         threadId={props.threadId}
         capabilities={props.capabilities}
-        stale={isStaleLane(props.detailLane)}
+        stale={isStaleLane(props.detailLane) || isSavedLaneStatus(props.detailLane.status)}
         isNarrow={isNarrow}
         mutationTransport={props.mutationTransport}
         transport={props.transport}
@@ -889,7 +894,7 @@ function PullRequestDetailPaneContent(props: PullRequestDetailPaneContentProps) 
       onKeyDown={(event) => handleDetailPaneEscape(event, props.onClose)}
     >
       <PullRequestDetailPaneToolbar {...props} />
-      {stale ? <PullRequestStaleStrip fetchedAt={detailLane.fetchedAt ?? detailLane.staleAt} retrying={laneBusy(detailLane)} onRetry={props.onRetry} /> : null}
+      {stale ? <PullRequestStaleStrip fetchedAt={detailLane.fetchedAt ?? detailLane.staleAt} retrying={laneBusy(detailLane)} saved={isSavedLaneStatus(detailLane.status)} onRetry={props.onRetry} /> : null}
       {detail ? (
         <PullRequestDetailLoaded
           {...props}
@@ -1117,6 +1122,16 @@ function usePullRequestDetailPaneController({
   // After the effect above, so a first mount asks once; this one only covers a lookup cancelled under the pane.
   usePullRequestViewerLookup(transport);
 
+  useEffect(() => installPullRequestSavedCopySync(), []);
+  // A copy paints only once this session's capabilities lookup names the viewer and host; the live read is already running.
+  const savedCopyOwner = usePullRequestStore((state) =>
+    state.viewer.status === "ready" && state.host !== null ? `${state.viewer.viewer.providerNodeId}@${state.host}` : null,
+  );
+  useEffect(() => {
+    if (savedCopyOwner === null) return;
+    void hydrateFromSavedCopy(identityKey, transport);
+  }, [identityKey, savedCopyOwner, transport]);
+
   useEffect(() => {
     if (!core.detail || !reviewState.reviewTaskAllowed) return;
     return registerCommand({
@@ -1260,6 +1275,17 @@ interface PullRequestDetailPaneReadyProps extends PullRequestDetailPaneProps {
   onRetry: () => void;
 }
 
+/** Why Submit review cannot start, or null. A detail shown from a saved copy waits for GitHub to confirm it. */
+function reviewActionUnavailableReason(
+  capabilityReason: string | null,
+  awaitingLiveDetail: boolean,
+  snapshotReady: boolean,
+): string | null {
+  if (capabilityReason) return capabilityReason;
+  if (awaitingLiveDetail) return "Waiting for GitHub to confirm this pull request.";
+  return snapshotReady ? null : "The review snapshot is still loading.";
+}
+
 function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
   const { controller, detailLane } = props;
   const {
@@ -1276,9 +1302,11 @@ function PullRequestDetailPaneReady(props: PullRequestDetailPaneReadyProps) {
   } = controller;
   const detail = core.detail;
   const sendToAgent = usePullRequestSendToAgent(props.placement, props.threadId, props.identity);
-  const reviewUnavailableReason =
-    pullRequestCapabilityReason(capabilities?.review) ??
-    (reviewDraftIdentityKey ? null : "The review snapshot is still loading.");
+  const reviewUnavailableReason = reviewActionUnavailableReason(
+    pullRequestCapabilityReason(capabilities?.review),
+    isSavedLaneStatus(detailLane.status),
+    Boolean(reviewDraftIdentityKey),
+  );
   const handleRefreshClick = detail
     ? (): void => {
         void usePullRequestMutationStore
