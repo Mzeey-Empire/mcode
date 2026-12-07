@@ -41,8 +41,8 @@ export async function linkPullRequestToThread(threadId: string, url: string): Pr
 }
 
 /**
- * Removes a thread's link by number, which also clears a link made by number alone. A failure to reach the
- * server shows as a toast and leaves the link in place; returns whether the link is gone.
+ * Removes a thread's link by number. A failure to reach the server shows as a toast and leaves the link in
+ * place; returns whether the link is gone.
  */
 export async function unlinkPullRequestFromThread(threadId: string, number: number): Promise<boolean> {
   try {

@@ -6,13 +6,12 @@ const link = (number: number, overrides = {}) =>
   createMockThreadPullRequest({ number, repository: "acme/app", ...overrides });
 
 describe("stackReadTargets", () => {
-  it("asks only about unmerged links that name their repository", () => {
+  it("asks only about unmerged links with a repository GitHub can name", () => {
     const targets = stackReadTargets([
       link(1),
       link(2, { state: "draft" }),
       link(3, { state: "merged" }),
       link(4, { state: "closed" }),
-      link(5, { repository: null }),
       link(6, { repository: "no-slash" }),
     ]);
 

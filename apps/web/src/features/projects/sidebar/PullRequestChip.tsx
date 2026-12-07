@@ -35,13 +35,11 @@ function StateIcon({ pr }: { pr: ThreadPullRequest }) {
   return <Icon size={12} aria-hidden className={cn("shrink-0", color)} />;
 }
 
-const CHIP_BASE_CLASS = "flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none";
-const CHIP_CLASS = `${CHIP_BASE_CLASS} transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
+const CHIP_CLASS = `flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
 
 function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
   event.stopPropagation();
-  if (!pr.url) return;
   // A chip belongs to its own thread, which is not always the open one: select it first so the right panel
   // that opens, and the page the person sees, is that thread's.
   activateThread(threadId);
@@ -55,16 +53,14 @@ const activatedChips = new WeakSet<Element>();
 
 function chipLabel(ranked: readonly ThreadPullRequest[], primary: ThreadPullRequest): string {
   if (ranked.length > 1) return `${ranked.length} pull requests, open list`;
-  return primary.url ? `PR #${primary.number}, ${primary.state}` : `PR #${primary.number}, ${primary.state}, no link`;
+  return `PR #${primary.number}, ${primary.state}`;
 }
 
 /**
  * The row's PR chip: the top-ranked PR's state icon and number, then `+N` for the rest when
  * several are linked. Pointing at it opens the shared hover list of every PR, and Arrow Down on the
  * focused chip opens it from the keyboard. Activating it (click, Enter, Space) opens a lone PR
- * directly, and with several PRs opens the thread's pull request list in the right panel. A lone PR
- * with no link has nothing to open and no list worth showing, so it renders as the static chip and
- * its label says it has no link, instead of a button that does nothing.
+ * directly, and with several PRs opens the thread's pull request list in the right panel.
  */
 export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked: readonly ThreadPullRequest[] }) {
   const handle = useContext(PullRequestListHandleContext);
@@ -83,8 +79,6 @@ export function PullRequestChip({ threadId, ranked }: { threadId: string; ranked
   const label = <><StateIcon pr={primary} />{primary.number}{ranked.length > 1 ? <span>+{ranked.length - 1}</span> : null}</>;
   const isLone = ranked.length === 1;
   if (!handle) return <span role="img" {...props}>{label}</span>;
-  // Nothing to open and no list worth showing, so it must not look or act like a button.
-  if (isLone && !primary.url) return <span role="img" {...props} className={CHIP_BASE_CLASS}>{label}</span>;
   const activate = (event: React.MouseEvent) => {
     if (isLone) openPullRequest(primary, threadId, event);
     else {
@@ -145,9 +139,6 @@ const PULL_REQUEST_LIST_CLOSE_DELAY_MS = 700;
 export const PULL_REQUEST_LINE_CLASS = "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-caption outline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
 
 function PullRequestMenuItem({ pr, threadId, numberWidth }: { pr: ThreadPullRequest; threadId: string; numberWidth: string }) {
-  if (!pr.url) {
-    return <MenuPrimitive.Item disabled className={cn(PULL_REQUEST_LINE_CLASS, "data-disabled:cursor-default")}><PullRequestLine pr={pr} numberWidth={numberWidth} /></MenuPrimitive.Item>;
-  }
   return (
     <MenuPrimitive.LinkItem href={pr.url} closeOnClick onClick={(event) => openPullRequest(pr, threadId, event)} className={PULL_REQUEST_LINE_CLASS}>
       <PullRequestLine pr={pr} numberWidth={numberWidth} />

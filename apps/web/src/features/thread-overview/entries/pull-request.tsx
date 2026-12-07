@@ -22,7 +22,7 @@ import {
   type ThreadPullRequest,
   type ThreadPullRequestState,
 } from "@mcode/contracts/models/thread-pull-request";
-import { CircleDashed, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useLinkContextMenu } from "@/features/links/link-context-menu";
 import { PullRequestStateIcon } from "@/features/pull-requests/tokens/PullRequestStateIcon";
@@ -84,16 +84,15 @@ function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: st
   return (
     <>
       <OverviewRowIcon>
-        {entry.link?.repository === null ? <CircleDashed size={16} aria-hidden /> : <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />}
+        <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />
       </OverviewRowIcon>
       <span className="shrink-0 font-mono text-caption font-normal tabular-nums text-muted">#{entry.number}</span>
-      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && entry.link?.repository !== null && "sr-only")}>{name}</span>
+      <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && "sr-only")}>{name}</span>
     </>
   );
 }
 
 function overviewPrName(entry: OverviewPrLink): string {
-  if (entry.link?.repository === null) return "Unknown repository";
   return entry.title?.trim() || `PR #${entry.number}`;
 }
 

@@ -916,8 +916,8 @@ interface WorkspaceState {
    */
   recordPrCreated: (threadId: string, prNumber: number, prUrl: string) => void;
   /**
-   * Record a pull request link even when its thread has not been loaded yet.
-   * The cached URL survives the subsequent thread-list load.
+   * Record a pull request's URL even when its thread has not been loaded yet, and carry its state onto the
+   * link the thread already holds. The cached URL survives the subsequent thread-list load.
    */
   recordPullRequestLink: (
     threadId: string,
@@ -2226,16 +2226,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
   recordPullRequestLink: (threadId, prNumber, prUrl, prStatus) => {
     set((state) => ({
+      // A new link is the server's to make: only it knows the repository, source and link version, and it pushes
+      // the link as soon as it commits. This only moves the state of a link the thread already holds.
       threads: state.threads.map((thread) => {
         if (thread.id !== threadId) return thread;
-        const previous = thread.pull_requests.find((pr) => pr.number === prNumber);
-        const link: ThreadPullRequest = {
-          number: prNumber,
-          state: previous?.state === "merged" ? "merged" : prStatus,
-          title: previous?.title ?? null,
-          url: prUrl,
-        };
-        return { ...thread, pull_requests: [...thread.pull_requests.filter((pr) => pr.number !== prNumber), link] };
+        return { ...thread, pull_requests: thread.pull_requests.map((pr) =>
+          pr.number === prNumber ? { ...pr, state: pr.state === "merged" ? "merged" : prStatus } : pr) };
       }),
       prUrlsByThreadId: { ...state.prUrlsByThreadId, [threadId]: prUrl },
     }));

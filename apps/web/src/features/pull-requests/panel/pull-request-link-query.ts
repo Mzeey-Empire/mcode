@@ -42,19 +42,14 @@ export function isOtherRepository(query: LinkQuery, ownRepository: string | null
 }
 
 /** Why a suggestion cannot be picked, or null when it can. */
-export type SuggestionBlock = "linked" | "number-only" | null;
+export type SuggestionBlock = "linked" | null;
 
-/**
- * Whether the thread already holds this pull request, or holds its number without a repository. A number-only
- * link is never matched to a repository by guessing, so its number blocks the pick until that link is unlinked.
- */
+/** Whether the thread already holds this pull request. */
 export function suggestionBlock(target: PullRequestTarget, links: readonly ThreadPullRequest[]): SuggestionBlock {
   const repository = repositoryOfPullRequestUrl(target.url)?.toLowerCase() ?? null;
   const held = links.find((link) => link.number === target.number);
   if (!held) return null;
-  const heldRepository = held.repository?.trim().toLowerCase();
-  if (!heldRepository) return "number-only";
-  return heldRepository === repository ? "linked" : null;
+  return held.repository.trim().toLowerCase() === repository ? "linked" : null;
 }
 
 /** The address a pick is linked by. A suggestion whose URL names no GitHub repository cannot be linked. */
@@ -107,15 +102,8 @@ export function linkOutcomeNotice(result: ThreadPullRequestLinkResult): LinkOutc
       return { done: true, text: "" };
     case "alreadyLinked":
       return { done: false, text: `#${result.link.number} is already linked to this thread.` };
-    case "numberTaken": {
-      const held = result.link.repository?.trim();
-      return {
-        done: false,
-        text: held
-          ? `#${result.link.number} is already linked from ${held}.`
-          : `Unlink the number-only #${result.link.number} first`,
-      };
-    }
+    case "numberTaken":
+      return { done: false, text: `#${result.link.number} is already linked from ${result.link.repository.trim()}.` };
     case "invalid":
     case "otherRepository":
     case "unreadable":

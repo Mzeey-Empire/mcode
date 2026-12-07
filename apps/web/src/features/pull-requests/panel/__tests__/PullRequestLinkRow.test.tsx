@@ -2,14 +2,13 @@ import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
 import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useDiffStore } from "@/stores/diffStore";
-import { useToastStore } from "@/stores/toastStore";
 import { PullRequestsListPanel } from "../PullRequestsListPanel";
 import { usePullRequestPanelStore } from "../pullRequestPanelStore";
 
@@ -20,7 +19,6 @@ vi.mock("@/transport", async (importOriginal) => ({
 
 const THREAD_ID = "thread-1";
 const linkThreadPullRequest = vi.mocked(mockTransport.linkThreadPullRequest);
-const unlinkThreadPullRequest = vi.mocked(mockTransport.unlinkThreadPullRequest);
 const listPullRequestTargets = vi.mocked(mockTransport.listPullRequestTargets);
 
 /** The suggestion cache outlives a test, so each test searches its own workspace. */
@@ -42,7 +40,6 @@ const TARGETS: readonly PullRequestTarget[] = [
 
 const LINKS: ThreadPullRequest[] = [
   createMockThreadPullRequest({ number: 42, repository: "acme/app", title: "Cache the lookup", source: "manual", linkVersion: "g1" }),
-  createMockThreadPullRequest({ number: 45, state: "unresolved", repository: null, title: null, linkVersion: null }),
 ];
 
 function linked(number: number): ThreadPullRequestLinkResult {
@@ -76,7 +73,6 @@ describe("PullRequestLinkRow", () => {
     workspaceId = `ws-link-${workspaceNumber}`;
     usePullRequestPanelStore.setState({ resolutions: {}, lists: {} });
     useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
-    useToastStore.setState({ toasts: [] });
     useWorkspaceStore.setState({
       linkChecks: {},
       threads: [createMockThread({ id: THREAD_ID, workspace_id: workspaceId, pull_requests: LINKS })],
@@ -119,8 +115,8 @@ describe("PullRequestLinkRow", () => {
     const field = await openField(user);
     await screen.findAllByRole("option");
 
-    // 46 leads the pickable ones (42 is linked, 45 is number-only); ArrowDown moves to 47.
-    await user.keyboard("{ArrowDown}");
+    // 45 leads the pickable ones (42 is linked); two ArrowDowns move to 47.
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(field).toHaveAttribute("aria-activedescendant", expect.stringMatching(/-47$/));
     await user.keyboard("{Enter}");
 
@@ -145,49 +141,8 @@ describe("PullRequestLinkRow", () => {
     expect(linkThreadPullRequest).not.toHaveBeenCalled();
   });
 
-  it("names the number-only link that holds a number, unlinks it from its row, and then links that number", async () => {
-    const user = userEvent.setup();
-    unlinkThreadPullRequest.mockResolvedValue({ outcome: "wasLinked" });
-    linkThreadPullRequest.mockResolvedValue(linked(45));
-    renderList();
-    await act(async () => {});
-    const field = await openField(user);
-    await user.type(field, "45");
-
-    const blocked = await screen.findByRole("option", { name: /Unlink the number-only #45 first/ });
-    expect(blocked).toHaveAttribute("aria-disabled", "true");
-    await user.keyboard("{Enter}");
-    expect(linkThreadPullRequest).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Unlink #45" }));
-
-    expect(unlinkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, 45);
-    expect(screen.queryByLabelText(/#45, unknown repository/)).not.toBeInTheDocument();
-    const freed = await screen.findByRole("option", { name: /#45.*Fix the flaky retry/ });
-    expect(freed).not.toHaveAttribute("aria-disabled");
-    // The unlink refreshes the search, and Enter ignores rows until that search settles and highlights one.
-    await waitFor(() => expect(field).toHaveAttribute("aria-activedescendant", freed.id));
-    await user.click(field);
-    await user.keyboard("{Enter}");
-    expect(linkThreadPullRequest).toHaveBeenCalledWith(THREAD_ID, "https://github.com/acme/app/pull/45");
-    expect(await screen.findByRole("button", { name: /Linked 45/ })).toBeVisible();
-  });
-
-  it("keeps the number-only link and says so when the server cannot be reached to unlink it", async () => {
-    const user = userEvent.setup();
-    unlinkThreadPullRequest.mockRejectedValue(new Error("offline"));
-    renderList();
-    await act(async () => {});
-
-    await user.click(screen.getByRole("button", { name: "Unlink #45" }));
-
-    expect(screen.getByLabelText(/#45, unknown repository/)).toBeVisible();
-    expect(useToastStore.getState().toasts[0]).toMatchObject({ kind: "failed", title: "Couldn’t unlink #45", meta: "offline" });
-  });
-
   it.each<[string, ThreadPullRequestLinkResult, string]>([
     ["another repository", { outcome: "otherRepository", reason: "PR must belong to the workspace repository (acme/app)." }, "PR must belong to the workspace repository (acme/app)."],
-    ["a number held by a number-only link", { outcome: "numberTaken", link: LINKS[1]! }, "Unlink the number-only #45 first"],
     ["a number held by another repository", { outcome: "numberTaken", link: createMockThreadPullRequest({ number: 9, repository: "acme/other" }) }, "#9 is already linked from acme/other."],
     ["a pull request that is already linked", { outcome: "alreadyLinked", link: LINKS[0]! }, "#42 is already linked to this thread."],
     ["an address that is not a pull request", { outcome: "invalid", reason: "Expected a GitHub pull request URL." }, "Expected a GitHub pull request URL."],

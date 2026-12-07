@@ -48,16 +48,11 @@ describe("isOtherRepository", () => {
 describe("suggestionBlock", () => {
   const links = [
     createMockThreadPullRequest({ number: 1, repository: "Acme/App" }),
-    createMockThreadPullRequest({ number: 2, repository: null }),
     createMockThreadPullRequest({ number: 3, repository: "acme/other" }),
   ];
 
   it("marks a pull request the thread holds, whatever the repository's capitals", () => {
     expect(suggestionBlock(target(1, "open"), links)).toBe("linked");
-  });
-
-  it("marks a number held without a repository, which is never matched by guessing", () => {
-    expect(suggestionBlock(target(2, "open"), links)).toBe("number-only");
   });
 
   it("leaves a number another repository holds to the server's numberTaken", () => {

@@ -29,16 +29,6 @@ describe("orderPullRequestList", () => {
     expect(ordered.map((entry) => entry.link.number)).toEqual([7, 8, 9]);
   });
 
-  it("closes the list with a link made by number alone, even below merged and closed ones", () => {
-    const ordered = orderPullRequestList([
-      { link: createMockThreadPullRequest({ number: 57, state: "unresolved", repository: null }), checks: null },
-      { link: link(8, "merged"), checks: null },
-      { link: link(9, "closed"), checks: null },
-    ]);
-
-    expect(ordered.map((entry) => entry.link.number)).toEqual([8, 9, 57]);
-  });
-
   it("keeps the newest pull request first among equals and leaves its input alone", () => {
     const input = [
       { link: link(10), checks: null },
@@ -76,14 +66,12 @@ describe("pull request tab ids", () => {
     expect(parsePullRequestTabEntryId(id)).toBeNull();
   });
 
-  it("opens nothing for a link made by number alone", () => {
-    expect(linkTabEntryId({ repository: null, number: 5 })).toBeNull();
-    expect(linkTabEntryId({ repository: "  ", number: 5 })).toBeNull();
+  it("names a link's tab by its lowercased repository and number", () => {
     expect(linkTabEntryId({ repository: "Acme/App", number: 5 })).toBe("acme/app#5");
   });
 
-  it("takes the thread's own repository from the first link that names one", () => {
-    expect(threadOwnRepository([{ repository: null }, { repository: "Acme/App" }])).toBe("acme/app");
-    expect(threadOwnRepository([{ repository: null }])).toBeNull();
+  it("takes the thread's own repository from its first link, and has none without links", () => {
+    expect(threadOwnRepository([{ repository: "Acme/App" }, { repository: "acme/app" }])).toBe("acme/app");
+    expect(threadOwnRepository([])).toBeNull();
   });
 });

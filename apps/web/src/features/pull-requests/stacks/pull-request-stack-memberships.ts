@@ -6,6 +6,9 @@ import {
   type PullRequestStacksResult,
 } from "@mcode/contracts/pull-requests";
 
+/** The fields of a pull request the stack reads need, so a pull request on screen with no link can take part. */
+export type StackReadLink = Pick<ThreadPullRequest, "number" | "state" | "repository">;
+
 /** A linked pull request whose GitHub stack is worth asking about. */
 export interface StackReadTarget {
   readonly owner: string;
@@ -14,14 +17,13 @@ export interface StackReadTarget {
 }
 
 /**
- * The links to ask GitHub about: unmerged links that name their repository. A merged or closed link no longer
- * decides how a stack reads, and a link made by number alone has no repository to ask.
+ * The links to ask GitHub about: the unmerged ones. A merged or closed link no longer decides how a stack reads.
  */
-export function stackReadTargets(links: readonly ThreadPullRequest[]): StackReadTarget[] {
+export function stackReadTargets(links: readonly StackReadLink[]): StackReadTarget[] {
   const targets: StackReadTarget[] = [];
   for (const link of links) {
     if (link.state !== "open" && link.state !== "draft") continue;
-    const [owner, repository] = (link.repository ?? "").split("/");
+    const [owner, repository] = link.repository.split("/");
     if (!owner || !repository) continue;
     targets.push({ owner, repository, number: link.number });
   }
@@ -44,13 +46,13 @@ export function stackReadRequest(targets: readonly StackReadTarget[]): PullReque
  * pull request; those fall back to their branches.
  */
 export function indexStackMemberships(
-  links: readonly ThreadPullRequest[],
+  links: readonly StackReadLink[],
   result: Extract<PullRequestStacksResult, { ok: true }>,
 ): StackMemberships {
   const repositoriesByNumber = new Map<number, Set<string>>();
   for (const link of links) {
     const repositories = repositoriesByNumber.get(link.number) ?? new Set<string>();
-    repositories.add((link.repository ?? "").toLowerCase());
+    repositories.add(link.repository.toLowerCase());
     repositoriesByNumber.set(link.number, repositories);
   }
   const memberships = new Map<number, PullRequestStackMembership>();

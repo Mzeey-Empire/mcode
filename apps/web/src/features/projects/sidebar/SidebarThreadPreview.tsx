@@ -182,13 +182,11 @@ function ThreadPreviewPullRequests({ threadId, ranked }: { threadId: string; ran
   return (
     <div className="-mx-2 flex min-h-0 shrink flex-col border-t border-border pt-2">
       <div className="scroll-fade-y">
-      {ranked.map((pr) => pr.url
-        ? (
-          <a key={pr.number} href={pr.url} onClick={(event) => openPreviewPullRequest(pr, threadId, event)} className={PULL_REQUEST_LINE_CLASS}>
-            <PullRequestLine pr={pr} numberWidth={numberWidth} />
-          </a>
-        )
-        : <div key={pr.number} className={PULL_REQUEST_LINE_CLASS}><PullRequestLine pr={pr} numberWidth={numberWidth} /></div>)}
+      {ranked.map((pr) => (
+        <a key={pr.number} href={pr.url} onClick={(event) => openPreviewPullRequest(pr, threadId, event)} className={PULL_REQUEST_LINE_CLASS}>
+          <PullRequestLine pr={pr} numberWidth={numberWidth} />
+        </a>
+      ))}
       </div>
     </div>
   );
@@ -196,7 +194,6 @@ function ThreadPreviewPullRequests({ threadId, ranked }: { threadId: string; ran
 
 function openPreviewPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
-  if (!pr.url) return;
   activateThread(threadId);
   openLink({ url: pr.url, threadId, event });
 }

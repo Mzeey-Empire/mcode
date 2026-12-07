@@ -1,5 +1,4 @@
 import type { StackMemberships } from "@mcode/contracts/models/pull-request-stack";
-import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -9,6 +8,7 @@ import {
   stackReadKey,
   stackReadRequest,
   stackReadTargets,
+  type StackReadLink,
 } from "./pull-request-stack-memberships";
 
 interface ThreadStacks {
@@ -30,7 +30,7 @@ export interface PullRequestStackStoreState {
    */
   load: (
     scope: string,
-    links: readonly ThreadPullRequest[],
+    links: readonly StackReadLink[],
     transport?: PullRequestStacksTransport,
     version?: string,
   ) => Promise<void>;
@@ -40,7 +40,7 @@ const NO_MEMBERSHIPS: StackMemberships = new Map();
 
 /** Ask GitHub, or return null when it could not answer, so the caller keeps what it knew. */
 async function readMemberships(
-  links: readonly ThreadPullRequest[],
+  links: readonly StackReadLink[],
   targets: ReturnType<typeof stackReadTargets>,
   transport: PullRequestStacksTransport | undefined,
 ): Promise<StackMemberships | null> {
@@ -90,7 +90,7 @@ export const usePullRequestStackStore = create<PullRequestStackStoreState>((set,
  */
 export function usePullRequestStackMemberships(
   threadId: string,
-  links: readonly ThreadPullRequest[],
+  links: readonly StackReadLink[],
   version = "",
 ): StackMemberships {
   useEffect(() => {
@@ -100,7 +100,7 @@ export function usePullRequestStackMemberships(
   return usePullRequestStackStore((state) => state.byThread[threadId]?.memberships) ?? NO_MEMBERSHIPS;
 }
 
-const NO_LINKS: readonly ThreadPullRequest[] = [];
+const NO_LINKS: readonly StackReadLink[] = [];
 
 /** The thread's own links, for callers that hold only the thread id. */
 export function useThreadStackMemberships(threadId: string): StackMemberships {

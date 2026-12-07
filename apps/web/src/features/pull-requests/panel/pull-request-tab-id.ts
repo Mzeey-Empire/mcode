@@ -20,20 +20,15 @@ export function parsePullRequestTabEntryId(
     : null;
 }
 
-/**
- * The tab id a stored link opens, or null for a link made by number alone: without a repository it names no
- * pull request, so there is nothing to look up and nothing to open.
- */
-export function linkTabEntryId(link: Pick<ThreadPullRequest, "repository" | "number">): string | null {
-  const repository = link.repository?.trim();
-  return repository ? pullRequestTabEntryId(repository, link.number) : null;
+/** The tab id a stored link opens. */
+export function linkTabEntryId(link: Pick<ThreadPullRequest, "repository" | "number">): string {
+  return pullRequestTabEntryId(link.repository, link.number);
 }
 
 /**
  * The repository the thread's links share, lowercased. A link can only point into the thread's own repository,
- * so any link that names one stands for it; null when no link does.
+ * so any link stands for it; null when the thread has none.
  */
 export function threadOwnRepository(links: readonly Pick<ThreadPullRequest, "repository">[]): string | null {
-  const named = links.find((link) => link.repository?.trim());
-  return named?.repository?.trim().toLowerCase() ?? null;
+  return links[0]?.repository.trim().toLowerCase() ?? null;
 }

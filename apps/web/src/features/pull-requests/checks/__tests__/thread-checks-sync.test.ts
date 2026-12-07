@@ -17,7 +17,7 @@ vi.mock("@/transport", async (importOriginal) => ({
   getTransport: () => mockTransport,
 }));
 
-const link = (number: number, linkVersion: string | null, state: "open" | "draft" | "merged" = "open") =>
+const link = (number: number, linkVersion: string, state: "open" | "draft" | "merged" = "open") =>
   createMockThreadPullRequest({ number, state, linkVersion });
 
 function threadWith(id: string, links: ReturnType<typeof link>[]) {
@@ -28,9 +28,9 @@ function answerFromStore() {
   vi.mocked(mockTransport.checkStatus).mockImplementation(async (threadId): Promise<ThreadChecks> => {
     const thread = useWorkspaceStore.getState().threads.find((candidate) => candidate.id === threadId);
     const links = (thread?.pull_requests ?? [])
-      .filter((pr) => pr.linkVersion != null && (pr.state === "open" || pr.state === "draft"))
+      .filter((pr) => pr.state === "open" || pr.state === "draft")
       .map((pr) => createMockLinkChecks({
-        prNumber: pr.number, linkVersion: pr.linkVersion ?? null, checks: createMockChecksStatus({ passing: pr.number }, 5),
+        prNumber: pr.number, linkVersion: pr.linkVersion, checks: createMockChecksStatus({ passing: pr.number }, 5),
       }));
     return { threadId, links };
   });
@@ -64,9 +64,9 @@ describe("startThreadChecksSync", () => {
     expect(Object.keys(useWorkspaceStore.getState().linkChecks.t1 ?? {})).toEqual(["10", "11", "12"]);
   });
 
-  it("asks nothing for a link without a generation or a merged link", async () => {
+  it("asks nothing for a merged link", async () => {
     answerFromStore();
-    useWorkspaceStore.setState({ threads: [threadWith("t1", [link(10, null), link(11, "g2", "merged")])] });
+    useWorkspaceStore.setState({ threads: [threadWith("t1", [link(11, "g2", "merged")])] });
 
     stop = startThreadChecksSync();
     await settle();
@@ -89,9 +89,9 @@ describe("startThreadChecksSync", () => {
     expect(vi.mocked(mockTransport.checkStatus).mock.calls.slice(2).map(([threadId]) => threadId).sort()).toEqual(["t1", "t2"]);
   });
 
-  it("reads a link that appears after load, once, and again after a repair gives a null-generation link its version", async () => {
+  it("reads a link that appears after load, once", async () => {
     answerFromStore();
-    useWorkspaceStore.setState({ threads: [threadWith("t1", [link(10, null)])] });
+    useWorkspaceStore.setState({ threads: [threadWith("t1", [])] });
     stop = startThreadChecksSync();
     await settle();
     expect(mockTransport.checkStatus).not.toHaveBeenCalled();

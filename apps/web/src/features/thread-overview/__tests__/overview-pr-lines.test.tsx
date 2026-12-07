@@ -42,13 +42,6 @@ function line(number: number): HTMLElement {
   return found;
 }
 
-it("shows a number-only link with its unknown repository label", async () => {
-  const unknown = createMockThreadPullRequest({ number: 57, repository: null, title: null, state: "unresolved", url: null });
-  useWorkspaceStore.setState({ threads: [{ ...thread, pull_requests: [unknown] }] });
-  render(<ThreadOverview thread={{ ...thread, pull_requests: [unknown] }} threadPaneWidth={1400} />);
-  expect(await within(line(57)).findByText("Unknown repository")).toBeVisible();
-});
-
 function summaryOf(number: number): HTMLElement | null {
   return within(line(number)).queryByTestId("pull-request-check-summary");
 }

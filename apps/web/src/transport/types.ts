@@ -340,7 +340,7 @@ export interface McodeTransport {
   listPullRequestTargets(params: PullRequestTargetsListParams): Promise<PullRequestTargetsListResult>;
   /** Link one pull request URL to a thread as a manual link; the outcome says why a refused one was refused. */
   linkThreadPullRequest(threadId: string, url: string): Promise<ThreadPullRequestLinkResult>;
-  /** Remove a thread's link by number, which also clears a link made by number alone. */
+  /** Remove a thread's link by number. */
   unlinkThreadPullRequest(threadId: string, number: number): Promise<{ outcome: "wasLinked" | "notLinked" }>;
   /** Start a watch of one of the thread's linked pull requests; a merged, closed or finished one starts none and says so. */
   watchThreadPullRequest(threadId: string, number: number): Promise<ThreadPullRequestWatchResult>;
