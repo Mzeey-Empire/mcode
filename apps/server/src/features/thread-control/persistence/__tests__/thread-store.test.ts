@@ -28,21 +28,15 @@ it.runIf(process.platform === "win32")("finds another thread at a Windows worktr
 });
 
 describe("whole thread index", () => {
-  it("reads a legacy-only PR as unresolved regardless of its legacy status", () => {
+  it("ignores legacy mirror writes after cutover", () => {
     const db = openMemoryDatabase();
     try {
       const workspace = new WorkspaceStore(db).create("Legacy", "/legacy");
       const threads = new ThreadStore(db);
       const thread = threads.create(workspace.id, "Legacy PR", "worktree", "feature");
       db.query("UPDATE threads SET pr_number = ?, pr_status = ? WHERE id = ?").run(42, "MERGED", thread.id);
-      expect(threads.findById(thread.id)?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null, linkVersion: null, repository: null,
-          source: null, linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, watch: null },
-      ]);
-      expect(threads.listAll()[0]?.pull_requests).toEqual([
-        { number: 42, state: "unresolved", title: null, url: null, linkVersion: null, repository: null,
-          source: null, linkedAt: null, headRepository: null, headBranch: null, baseBranch: null, watch: null },
-      ]);
+      expect(threads.findById(thread.id)?.pull_requests).toEqual([]);
+      expect(threads.listAll()[0]?.pull_requests).toEqual([]);
     } finally {
       db.close(true);
     }

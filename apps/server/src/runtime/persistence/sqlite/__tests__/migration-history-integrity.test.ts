@@ -8,6 +8,7 @@ import { z } from "zod";
 import { openDatabase } from "../database.js";
 import type { StartupRefusal } from "@mcode/contracts/startup-failure";
 import { DatabaseStartupRefusal } from "../startup-refusal.js";
+import { readLinks, unlinkThreadPullRequest } from "../../../../features/pull-requests/links/pull-request-link-funnel.js";
 
 const journalSchema = z.object({
   entries: z.array(z.object({
@@ -292,6 +293,46 @@ function expectRejectedRecovery(options: Parameters<typeof withDatabase>[0], sna
 describe("migration history integrity", () => {
   let directory: string;
   let databasePath: string;
+
+  it("cuts over number-only threads once and protects links from older running writers", () => {
+    const expand = copyCatalogue({ root: directory, lastIndex: 119, lineEndings: "lf" });
+    withDatabase({ dbPath: databasePath, catalogue: expand }, (db) => {
+      db.exec(`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('ws', 'Fixture', '/fixture', 'now', 'now');
+        INSERT INTO threads (id, workspace_id, title, branch, created_at, updated_at, pr_number)
+        VALUES ('empty', 'ws', 'Empty', 'feature', 'now', 'now', 10),
+          ('linked', 'ws', 'Linked', 'feature', 'now', 'now', 99);
+        INSERT INTO thread_pull_requests (thread_id, number, state, observed_at)
+        VALUES ('linked', 20, 'open', 'now'), ('linked', 30, 'merged', 'now');`);
+    });
+    withDatabase({ dbPath: databasePath, catalogue: sourceCatalogue }, (db) => {
+      expect(readLinks(db, "empty")).toMatchObject([{ number: 10, state: "unresolved", repository: null }]);
+      const links = readLinks(db, "linked");
+      expect(links.map((link) => link.number).sort()).toEqual([20, 30]);
+      db.exec(`DELETE FROM thread_pull_requests WHERE thread_id = 'linked';
+        INSERT INTO thread_pull_requests (thread_id, number, state, observed_at)
+        VALUES ('linked', 20, 'closed', 'later'), ('linked', 77, 'open', 'later');
+        UPDATE threads SET pr_number = 77, pr_status = 'open', branch = 'other' WHERE id = 'linked';`);
+      expect(readLinks(db, "linked")).toEqual(links);
+      expect(unlinkThreadPullRequest(db, "linked", 20).map((link) => link.number)).toEqual([30]);
+      unlinkThreadPullRequest(db, "linked", 30);
+      db.exec(`UPDATE threads SET pr_number = 77 WHERE id = 'linked';
+        INSERT INTO thread_pull_requests (thread_id, number, state, observed_at) VALUES ('linked', 77, 'open', 'later');`);
+      expect(readLinks(db, "linked")).toEqual([]);
+      db.exec("DELETE FROM threads WHERE id = 'empty'");
+      expect(db.query("SELECT number FROM thread_pull_requests WHERE thread_id = 'empty'").all()).toEqual([]);
+    });
+  });
+
+  it("refuses a build with link expansion but without the settled expand marker after cutover", () => {
+    withDatabase({ dbPath: databasePath, catalogue: sourceCatalogue }, () => undefined);
+    const older = copyCatalogue({ root: directory, lastIndex: 118, lineEndings: "lf" });
+    expectStartupRefusal({ dbPath: databasePath, catalogue: older }, { kind: "database-newer" });
+    const expand = copyCatalogue({ root: directory, lastIndex: 119, lineEndings: "lf" });
+    withDatabase({ dbPath: databasePath, catalogue: expand }, (db) => {
+      expect(db.query("SELECT raised_by FROM mcode_schema_compatibility").get())
+        .toEqual({ raised_by: "0120_pr_links_cutover" });
+    });
+  });
 
   beforeEach(() => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-migration-history-"));

@@ -51,6 +51,11 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
     expandedIn: "0113_curious_the_twelve",
     reason: "Older builds' No project sweep ignores retain_until and would delete a retained folder.",
   },
+  "0120_pr_links_cutover": {
+    breaks: [],
+    expandedIn: "0119_pr_links_expand_settled",
+    reason: "Only builds carrying the settled-link and pending-notice rules may open the cutover database.",
+  },
   "0112_eminent_millenium_guard": {
     breaks: [],
     expandedIn: "0112_eminent_millenium_guard",

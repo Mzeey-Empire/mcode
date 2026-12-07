@@ -317,12 +317,7 @@ describe("PullRequestForkDialog", () => {
     expect(workspaceState.setSelectedWorktree).toHaveBeenCalledWith(
       expect.objectContaining({ path: "C:/src/worktrees/review-existing" }),
     );
-    expect(workspaceState.recordPullRequestLink).toHaveBeenCalledWith(
-      "thread-created",
-      42,
-      detail.url,
-      "open",
-    );
+    expect(workspaceState.recordPullRequestLink).not.toHaveBeenCalled();
     expect(workspaceState.setActiveWorkspace).toHaveBeenCalledWith("workspace-previous");
     expect(workspaceState.setActiveThread).toHaveBeenCalledWith(
       "thread-previous",

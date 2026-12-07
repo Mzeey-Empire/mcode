@@ -56,6 +56,7 @@ describe("Review task owner transaction", () => {
       published.push(pullRequests);
     }, () => undefined);
     const committed = await repo.persistReviewTask(request);
+    expect(committed.thread.pull_requests[0]?.source).toBe("review");
     expect(committed.thread).toMatchObject({ worktree_path: "fixture-review", branch: "review-42", provider: "codex", model: "gpt-6-sol", reasoning_level: "high", interaction_mode: "build", permission_mode: "full", pull_requests: [createMockThreadPullRequest({ title: "Add the feature", url: "https://github.com/owner/repo/pull/42" })] });
     expect(committed.link).toMatchObject({ threadId: committed.thread.id, worktreePath: "fixture-review", pushRemote: "origin", pushRef: "feature" });
     expect(repo.findByPrimaryThreadId(committed.thread.id)?.primaryThreadId).toBe(committed.thread.id);

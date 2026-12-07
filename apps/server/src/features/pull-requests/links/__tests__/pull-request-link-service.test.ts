@@ -12,7 +12,7 @@ import { ThreadPullRequestLinkResultSchema } from "@mcode/contracts/thread-pull-
 
 async function setup() {
   const runtime = createThreadPersistenceTestRuntime();
-  runtime.database.run("INSERT INTO pull_request_link_cutover (id) VALUES (1)");
+
   const threads = new ThreadRepo(runtime.reader, runtime.writer);
   const workspaces = new WorkspaceRepo(runtime.reader, runtime.writer);
   const workspace = await workspaces.create("Links", "/fixture");
@@ -56,6 +56,7 @@ describe("intentional PR links", () => {
     await f.funnel.followBranch(f.thread.id, [{ number: 42, state: "open", title: "Feature", url: "https://github.com/owner/repo/pull/42" }]);
     await f.funnel.forgetBranch(f.thread.id);
     expect(f.service.list(f.thread.id)).toEqual([]);
+    f.database.exec("DROP TRIGGER pr_links_ignore_legacy_insert");
     f.database.query("INSERT INTO thread_pull_requests (thread_id, number, state, observed_at) VALUES (?, 42, 'unresolved', 'now')").run(f.thread.id);
     expect(await f.service.link(f.thread.id, "https://github.com/other/repo/pull/42", "agent"))
       .toMatchObject({ outcome: "numberTaken", link: { number: 42, repository: null, state: "unresolved" } });

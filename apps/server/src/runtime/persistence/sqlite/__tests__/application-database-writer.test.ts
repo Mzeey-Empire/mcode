@@ -17,6 +17,7 @@ import { WorkspaceRepo } from "../../../../features/projects/persistence/workspa
 import { workspaces } from "../schema.js";
 import type { ApplicationDatabaseWriterResponse } from "../application-database-writer-protocol.js";
 import { DatabaseStartupRefusal } from "../startup-refusal.js";
+import { loadMigrationCatalogue } from "../migration-catalogue.js";
 
 describe("application SQLite owner", () => {
   let directory: string;
@@ -114,8 +115,11 @@ describe("application SQLite owner", () => {
     openDatabase({ dbPath: damagedPath }).close(true);
     const damager = new Database(damagedPath, { strict: true });
     try {
-      // Drizzle's `id` column is not a rowid alias, so the rows are addressed by rowid.
-      damager.run("DELETE FROM __drizzle_migrations WHERE rowid IN (SELECT rowid FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 2)");
+      // Remove a schema-adding receipt: the newest steps may only mark releases or raise floors.
+      const storage = loadMigrationCatalogue(NodePath.join(process.cwd(), "drizzle")).entries
+        .find((entry) => entry.tag === "0118_unknown_green_goblin");
+      if (!storage) throw new Error("Missing link storage migration");
+      damager.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [storage.when]);
     } finally { damager.close(true); }
 
     const refused = new ApplicationDatabaseWriter(damagedPath, undefined, { bootstrap: true });

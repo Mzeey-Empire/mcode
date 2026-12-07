@@ -265,7 +265,11 @@ describe("openDatabase ledger guard", () => {
 
   it("refuses a cross-drive move database on a same-drive-only build", () => {
     const moveTag = "0117_workspace_move_copy";
+    const crossDriveBuild = writeCatalogue(directory, "cross-drive-workspace-moves", { before: "0118_unknown_green_goblin" });
     const older = writeCatalogue(directory, "before-cross-drive-moves", { before: moveTag });
+    NodeFS.rmSync(dbPath);
+    vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", crossDriveBuild);
+    openDatabase({ dbPath }).close(true);
     const before = NodeFS.readFileSync(dbPath);
     vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", older);
 
