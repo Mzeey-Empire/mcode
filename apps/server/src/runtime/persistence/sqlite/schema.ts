@@ -53,6 +53,7 @@ export const pullRequestWatches = sqliteTable("pull_request_watches", {
   endedReason: text("ended_reason"),
   pendingNotices: text("pending_notices").notNull().default("[]"),
   noticeClaim: text("notice_claim"),
+  baseline: text("baseline"),
 });
 
 export const workspaces = sqliteTable(

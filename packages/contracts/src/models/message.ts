@@ -11,7 +11,7 @@ import { HtmlVisualPlacementSchema, HtmlVisualSchema } from "./html-visual.js";
 import { PullRequestWatchEndReasonSchema } from "./thread-pull-request.js";
 
 /** Bounded PR evidence for a server wake, separate from strictly parsed notice metadata. */
-const pullRequestWakeSchema = lazySchema(() => z.array(z.object({
+export const PullRequestWakeEntrySchema = lazySchema(() => z.object({
   number: z.number().int().positive(),
   repository: z.string().min(1).max(512),
   watchInstance: z.string().min(1).max(256),
@@ -19,7 +19,8 @@ const pullRequestWakeSchema = lazySchema(() => z.array(z.object({
   failedCheckCount: z.number().int().nonnegative(),
   failedCheckNames: z.array(z.string().min(1).max(256)).max(16),
   endReason: PullRequestWatchEndReasonSchema.nullable(),
-}).strict()).max(32));
+}).strict());
+const pullRequestWakeSchema = lazySchema(() => z.array(PullRequestWakeEntrySchema()).max(32));
 
 /** PR entries delivered together in one wake. */
 export type PullRequestWake = z.infer<ReturnType<typeof pullRequestWakeSchema>>;

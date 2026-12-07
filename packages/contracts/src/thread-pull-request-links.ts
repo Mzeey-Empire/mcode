@@ -22,3 +22,12 @@ export const ThreadPullRequestUnlinkResultSchema = lazySchema(() => z.object({
 }));
 /** Public URL-link outcome. */
 export type ThreadPullRequestLinkResult = z.infer<ReturnType<typeof ThreadPullRequestLinkResultSchema>>;
+
+/** Start an opt-in watch of one of the thread's stored links. */
+export const ThreadPullRequestWatchParamsSchema = lazySchema(() => ThreadPullRequestUnlinkParamsSchema().extend({
+  until: z.enum(["checks", "merged"]).optional(),
+}));
+/** Immediate result; a satisfied or terminal PR never starts a watch. */
+export const ThreadPullRequestWatchResultSchema = lazySchema(() => z.object({
+  outcome: z.enum(["watching", "wasWatching", "notLinked", "merged", "closed", "until-reached"]),
+}));

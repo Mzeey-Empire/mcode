@@ -50,12 +50,15 @@ export class CiWatcherService {
   private readonly bumpTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
   private activeTicking = false;
   private passiveTicking = false;
+  private durablePolling = false;
+  private durablePolledAt = -Infinity;
 
   constructor(
     private readonly githubService: Pick<GithubService, "getPullRequestWatchSnapshots" | "cancelForRepoPath" | "cancelAllInFlight">,
     private readonly broadcast: BroadcastFn,
     private readonly onPullRequestStateChange?: PullRequestStateChangeFn,
     private readonly beforePoll?: (threadId: string) => Promise<void>,
+    private readonly pollDurableWatches?: (entries: readonly WatchEntry[]) => Promise<void>,
   ) {}
 
   /**
@@ -295,6 +298,7 @@ export class CiWatcherService {
     try {
       entries = await this.preparePollEntries(entries);
       if (entries.length === 0) return;
+      this.startDurablePoll([...this.active.values(), ...this.passive.values()]);
       const snapshots = await this.githubService.getPullRequestWatchSnapshots(entries.map((entry) => ({
         threadId: entry.threadId, prNumber: entry.prNumber, repoPath: entry.repoPath, repository: entry.repository,
       })));
@@ -308,6 +312,15 @@ export class CiWatcherService {
     } catch (error) {
       logger.debug("CiWatcher batch tick failed", { error: String(error) });
     }
+  }
+
+  private startDurablePoll(entries: WatchEntry[]): void {
+    if (!this.pollDurableWatches || this.durablePolling || Date.now() - this.durablePolledAt < 60_000) return;
+    this.durablePolling = true;
+    this.durablePolledAt = Date.now();
+    void Promise.resolve().then(() => this.pollDurableWatches?.(entries)).catch((error: unknown) => {
+      logger.debug("Durable PR watch batch failed", { error: String(error) });
+    }).finally(() => { this.durablePolling = false; });
   }
 
   private async applyWatchSnapshot(entry: WatchEntry, linkVersion: string, snapshot: PullRequestWatchSnapshot): Promise<void> {

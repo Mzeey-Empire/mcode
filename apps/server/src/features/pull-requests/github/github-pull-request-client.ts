@@ -1,5 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import { z } from "zod";
+import { readGithubWatchObservation } from "./github-watch-observation.js";
+import type { RemarkMarks } from "../status/pull-request-watch-state.js";
 import { parseResolvedPullRequest, resolvePullRequestQuery, ResolvePullRequestNotFoundError } from "./github-pull-request-resolve.js";
 import {
   repositoryPullRequestTargetsQuery, searchPullRequestTargetsQuery, parsePullRequestTargetPage,
@@ -2046,6 +2048,7 @@ function buildGithubReviewDraftMutation(
 /** GitHub CLI adapter for bounded, batched pull request inbox reads. */
 export class GithubPullRequestClient
 implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
+  private watchViewer: { login: Promise<string>; expiresAt: number } | null = null;
   constructor(
     private readonly runner: GithubPullRequestCommandRunner = new ExecFileGithubCommandRunner(),
   ) {}
@@ -2277,6 +2280,20 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient {
       scopes: parseScopes(parsedResponse.headers),
       fetchedAt: new Date(),
     };
+  }
+
+  /** Read a complete watch observation; any failed page fails this PR without advancing its baseline. */
+  async getWatchObservation(repository: string, number: number, signal: AbortSignal, marks?: RemarkMarks) {
+    if (!this.watchViewer || Date.now() >= this.watchViewer.expiresAt) {
+      const login = this.getViewer(signal).then((viewer) => viewer.actor.login);
+      const cached = { login, expiresAt: Date.now() + 10 * 60_000 };
+      this.watchViewer = cached;
+      void login.catch(() => { if (this.watchViewer === cached) this.watchViewer = null; });
+    }
+    const viewer = await this.watchViewer.login;
+    return readGithubWatchObservation({ repository, number, viewer, marks },
+      (path) => this.runJsonApi(["api", path], signal),
+      (query, variables) => this.runGraphql(query, variables, signal));
   }
 
   /** Load all requested relationship buckets through one GraphQL subprocess. */
