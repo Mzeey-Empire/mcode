@@ -28,23 +28,6 @@
 }
 
 /*
- * One diff row's code area. The hunk scrolls sideways row by row (PullRequestHunkScroller keeps the rows together), so
- * the scrollbar is hidden and the right edge fades while more of a long line lies beyond it. The hunk scroller sets
- * data-at-end once it has measured the row, so a row that has not been measured shows no fade.
- */
-.pr-hunk-scroller {
-  scrollbar-width: none;
-}
-
-.pr-hunk-scroller::-webkit-scrollbar {
-  display: none;
-}
-
-.pr-hunk-scroller[data-at-end="false"] {
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-
-/*
  * The description's rendered HTML, spaced as the prototype's .desc: 13px text on a 20px line, blocks 8px
  * apart, and headings at body size in semibold, so a description reads as the author's note, not a document.
  */

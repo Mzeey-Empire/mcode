@@ -10,8 +10,23 @@ import { usePullRequestReviewDraftStore } from "./pullRequestReviewDraftStore";
 const FILE_PAGE_SIZE = 100;
 const MAX_CODE_SNAPSHOTS = 25;
 
-/** Maximum raw, parsed, and token bytes retained for pull request Code. */
+/** Maximum raw, parsed, and token bytes retained for pull request Code, counted by {@link patchRetainedBytes}. */
 export const PULL_REQUEST_CODE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * How many bytes a loaded patch holds in all once the Code tab has parsed and drawn it, per byte of its text.
+ * The raw text is 1. The parsed diff the viewer keeps for it measured about 4.3 more (40 patches of 5.7 MiB
+ * held 24.7 MiB parsed), and 1 more covers the highlighted tokens, so a patch is counted at 6 times its text.
+ * It is an estimate, not a measurement, because the heap cannot be read per patch. It errs high on purpose, and
+ * it counts a patch whose file is folded too, though a folded file keeps no parsed diff. Evicting the patch is
+ * what releases the parsed diff, as an evicted file draws as an empty note.
+ */
+export const PULL_REQUEST_RETAINED_BYTES_PER_PATCH_BYTE = 6;
+
+/** The bytes a loaded patch of this many text bytes counts against {@link PULL_REQUEST_CODE_CACHE_MAX_BYTES}. */
+export function patchRetainedBytes(rawBytes: number): number {
+  return rawBytes * PULL_REQUEST_RETAINED_BYTES_PER_PATCH_BYTE;
+}
 
 /** Status for one independently cancellable Code read lane. */
 export type PullRequestCodeLaneStatus =
@@ -80,9 +95,6 @@ export interface PullRequestPatchLaneState {
   error: PullRequestError | null;
   result: PullRequestPatchSuccess | null;
   rawBytes: number;
-  parsedBytes: number;
-  tokenBytes: number;
-  estimatedBytes: number;
   lastAccessedAt: number;
 }
 
@@ -102,12 +114,6 @@ export interface ActivatePullRequestCodeSnapshotInput {
 export interface PullRequestFilesLoadOptions {
   append?: boolean;
   transport?: PullRequestTransport;
-}
-
-/** Absolute derived-cache sizes reported by the virtual diff renderer. */
-export interface PullRequestPatchDerivedBytes {
-  parsedBytes?: number;
-  tokenBytes?: number;
 }
 
 /** Public state and actions for pull request Code reads. */
@@ -130,11 +136,6 @@ export interface PullRequestCodeStoreState {
     file: PullRequestFile,
     transport?: PullRequestTransport,
   ) => Promise<void>;
-  reportPatchDerivedBytes: (
-    patchKey: string,
-    bytes: PullRequestPatchDerivedBytes,
-  ) => boolean;
-  clearPatchDerivedBytes: (patchKey: string) => void;
   touchPatch: (patchKey: string) => void;
   toggleFileExpanded: (path: string) => void;
   expandAll: (paths: readonly string[]) => void;
@@ -412,7 +413,7 @@ function patchCacheBytes(
   patches: Record<string, PullRequestPatchLaneState>,
 ): number {
   return Object.values(patches).reduce(
-    (total, patch) => total + patch.estimatedBytes,
+    (total, patch) => total + patchRetainedBytes(patch.rawBytes),
     0,
   );
 }
@@ -524,17 +525,11 @@ function patchLaneKey(entry: PullRequestCodeEntry, file: PullRequestFile): strin
   );
 }
 
-type RetainedPatchFields = Pick<
-  PullRequestPatchLaneState,
-  "result" | "rawBytes" | "parsedBytes" | "tokenBytes" | "estimatedBytes"
->;
+type RetainedPatchFields = Pick<PullRequestPatchLaneState, "result" | "rawBytes">;
 
 const EMPTY_RETAINED_PATCH_FIELDS: RetainedPatchFields = {
   result: null,
   rawBytes: 0,
-  parsedBytes: 0,
-  tokenBytes: 0,
-  estimatedBytes: 0,
 };
 
 function retainedPatchFields(
@@ -544,9 +539,6 @@ function retainedPatchFields(
   return {
     result: current.result,
     rawBytes: current.rawBytes,
-    parsedBytes: current.parsedBytes,
-    tokenBytes: current.tokenBytes,
-    estimatedBytes: current.estimatedBytes,
   };
 }
 
@@ -935,9 +927,6 @@ function completePatchLane(started: StartedPatchLane, result: PullRequestPatchSu
     error: null,
     result: boundedResult,
     rawBytes,
-    parsedBytes: 0,
-    tokenBytes: 0,
-    estimatedBytes: rawBytes,
     lastAccessedAt: nextAccess(),
   };
   const patches = evictPatchLru({ ...latest.patches, [started.patchKey]: completed }, started.patchKey);
@@ -1108,54 +1097,6 @@ export const usePullRequestCodeStore = create<PullRequestCodeStoreState>(
         if (patchPromises.get(started.patchKey) === promise) patchPromises.delete(started.patchKey);
       });
       return promise;
-    },
-
-    reportPatchDerivedBytes: (patchKey, bytes) => {
-      const state = get();
-      const lane = state.patches[patchKey];
-      if (!lane || lane.status !== "ready") return false;
-      const parsedBytes = Math.max(0, Math.floor(bytes.parsedBytes ?? lane.parsedBytes));
-      const tokenBytes = Math.max(0, Math.floor(bytes.tokenBytes ?? lane.tokenBytes));
-      const estimatedBytes = lane.rawBytes + parsedBytes + tokenBytes;
-      if (estimatedBytes > PULL_REQUEST_CODE_CACHE_MAX_BYTES) return false;
-      const candidate: PullRequestPatchLaneState = {
-        ...lane,
-        parsedBytes,
-        tokenBytes,
-        estimatedBytes,
-        lastAccessedAt: nextAccess(),
-      };
-      const patches = evictPatchLru(
-        { ...state.patches, [patchKey]: candidate },
-        patchKey,
-      );
-      if (patchCacheBytes(patches) > PULL_REQUEST_CODE_CACHE_MAX_BYTES) return false;
-      set({
-        patches,
-        patchPresentationRevision:
-          Object.keys(patches).length === Object.keys(state.patches).length
-            ? state.patchPresentationRevision
-            : state.patchPresentationRevision + 1,
-      });
-      return true;
-    },
-
-    clearPatchDerivedBytes: (patchKey) => {
-      const state = get();
-      const lane = state.patches[patchKey];
-      if (!lane) return;
-      set({
-        patches: {
-          ...state.patches,
-          [patchKey]: {
-            ...lane,
-            parsedBytes: 0,
-            tokenBytes: 0,
-            estimatedBytes: lane.rawBytes,
-            lastAccessedAt: nextAccess(),
-          },
-        },
-      });
     },
 
     touchPatch: (patchKey) => {
