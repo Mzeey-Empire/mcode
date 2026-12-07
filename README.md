@@ -4,11 +4,10 @@ AI agent orchestration desktop app. Run coding sessions across multiple provider
 
 ## Features
 
-- **Multi-provider** - Claude, Codex, and GitHub Copilot. Enable or disable each provider in settings.
-- **CLI path configuration** - Point each provider to a custom CLI binary path, or let Mcode find it on your system PATH.
+- **Multi-provider** - Claude, Codex, Cursor, Gemini, OpenCode, Devin, and GitHub Copilot. Enable or disable each provider in settings.
 - **Concurrent sessions** - Run multiple agent sessions in parallel across different projects.
 - **Config inheritance** - Picks up your existing provider config (`~/.claude/`, project `.claude/`, etc.).
-- **Worktree isolation** - Each thread gets its own git worktree so agents don't step on each other.
+- **Worktree isolation** - Run directly in a project, create an isolated worktree, or share an existing worktree.
 - **Live streaming** - Agent output and tool calls stream in real time.
 - **Keyboard-driven UX**
 
@@ -24,20 +23,19 @@ You also need at least one supported provider CLI installed:
 | Provider | Install | Min version |
 |----------|---------|-------------|
 | [Claude Code](https://claude.ai/download) | `bun add --global @anthropic-ai/claude-code` | SDK-compatible version recommended; older versions show a warning |
-| [Codex](https://github.com/openai/codex) | `bun add --global @openai/codex` | 0.37.0 |
+| [Codex](https://github.com/openai/codex) | `bun add --global @openai/codex` | 0.135.0 |
 | [GitHub Copilot](https://github.com/github/copilot) | `bun add --global @github/copilot` | — |
-
-Provider CLIs do not need to be on your system PATH. You can set a custom binary path per provider in **Settings > Providers**.
 
 Mcode uses your installed Claude Code and does not bundle a copy. Update Claude Code when Settings reports that its version is too old.
 
 ```bash
-git clone https://github.com/Mzeey-Emipre/mcode.git
+git clone https://github.com/Mzeey-Empire/mcode.git
 cd mcode
 bun run setup
 bun install
 bun run doctor
-bun run dev:desktop
+bun run --shell system agent:up --desktop
+bun run agent:ready
 ```
 
 ## Documentation
@@ -52,18 +50,6 @@ bun run dev:desktop
 - **[Architecture](ARCHITECTURE.md)** - System design, data model, IPC flow, and diagrams
 - **[Provider architecture](docs/internals/providers/provider-architecture.md)** - How providers are wired up
 - **[Settings schema](packages/contracts/src/models/settings.ts)** - All configurable settings
-
-## Tech Stack
-
-- Electron 35
-- TypeScript
-- React 19
-- SQLite
-- Claude Code CLI / Claude Agent SDK (provider adapters for Codex, Copilot)
-- shadcn/ui
-- Tailwind CSS 4
-- Zustand
-- Bun
 
 ## Installing Pre-built Downloads
 
