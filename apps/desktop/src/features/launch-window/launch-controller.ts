@@ -54,15 +54,19 @@ export class LaunchController {
     this.machine = next;
     // The card fades out on "ready", so while it holds a summary the fade waits for the hold to end.
     if (!(this.machine.state.kind === "ready" && this.summaryTimer !== undefined)) this.options.publish(this.machine.state);
-    if (this.machine.state.kind === "ready") {
+    this.followState();
+  }
+  private followState(): void {
+    const kind = this.machine.state.kind;
+    if (kind === "ready") {
       this.complete();
-    } else if (this.machine.state.kind === "failed") {
+    } else if (kind === "failed") {
       this.cancelPendingCard();
       clearTimeout(this.unansweredTimer);
       this.endSummaryHold();
       this.options.hideMain();
       this.showCardOnce();
-    } else if (this.machine.state.kind === "updating") this.scheduleCard();
+    } else if (kind === "updating") this.scheduleCard();
     else if (this.reportsChangedLinks()) this.holdSummary();
   }
   private complete(): void {
