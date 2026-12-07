@@ -43,7 +43,7 @@ describe("launch controller", () => {
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "version", "reveal", "close"]);
   });
-  it("shows the summary of a fast repair at once and closes the card 2500 ms later, revealing main on ready", () => {
+  it("shows the summary of a fast repair at once and reveals main and closes the card together 2500 ms later", () => {
     vi.useFakeTimers();
     const { controller, calls, published } = setup();
     controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
@@ -53,9 +53,10 @@ describe("launch controller", () => {
     controller.cardVisible();
     vi.advanceTimersByTime(50);
     controller.dispatch({ type: "ready" });
-    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    // Revealing the hidden main window would raise it over the card, so it waits for the hold.
+    expect(calls).toEqual(["hidden main", "card", "version"]);
     vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 50 - 1);
-    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    expect(calls).toEqual(["hidden main", "card", "version"]);
     // The card fades out on "ready", so the summary stays readable only if that state is withheld.
     expect(published).not.toContain("ready");
     vi.advanceTimersByTime(1);
@@ -90,7 +91,7 @@ describe("launch controller", () => {
     vi.advanceTimersByTime(500);
     controller.dispatch({ type: "ready" });
     vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 500 - 1);
-    expect(calls).toEqual(["hidden main", "card", "version", "reveal"]);
+    expect(calls).toEqual(["hidden main", "card", "version"]);
     vi.advanceTimersByTime(1);
     expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
   });
@@ -178,6 +179,63 @@ describe("launch controller", () => {
     expect(calls).toEqual(["hidden main", "card"]);
     controller.dispatch({ type: "ready" });
     expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+  });
+  it("gives a card that paints after the unseen-card bound its full hold while the launch is still running", () => {
+    vi.useFakeTimers();
+    const { controller, calls, published } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } } });
+    vi.advanceTimersByTime(3000);
+    controller.cardVisible();
+    vi.advanceTimersByTime(100);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 100 - 1);
+    expect(calls).toEqual(["hidden main", "card", "version"]);
+    expect(published).not.toContain("ready");
+    expect(controller.getCardState().kind).toBe("updated");
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+    expect(published.at(-1)).toBe("ready");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("closes a card that never painted at the bound when the launch is ready before it", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } } });
+    vi.advanceTimersByTime(1000);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 1000 - 1);
+    expect(calls).toEqual(["hidden main", "card", "version"]);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("closes a card that never painted at ready when the launch is ready after the bound", () => {
+    vi.useFakeTimers();
+    const { controller, calls, published } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 1, removed: 0 } } });
+    vi.advanceTimersByTime(4000);
+    expect(calls).toEqual(["hidden main", "card"]);
+    controller.dispatch({ type: "ready" });
+    expect(calls).toEqual(["hidden main", "card", "version", "reveal", "close"]);
+    expect(published.at(-1)).toBe("ready");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("keeps main hidden until a visible hold ends on an updated launch whose server answers during it", () => {
+    vi.useFakeTimers();
+    const { controller, calls } = setup();
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "working", stage: "repairing", done: 1, total: 3 } });
+    controller.dispatch({ type: "work", startupId: "a", work: { kind: "done", pullRequestLinks: { repaired: 2, removed: 0 } } });
+    controller.cardVisible();
+    vi.advanceTimersByTime(1000);
+    controller.dispatch({ type: "ready" });
+    vi.advanceTimersByTime(SUMMARY_MIN_VISIBLE_MS - 1000 - 1);
+    expect(calls.filter((call) => call === "reveal")).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(calls.slice(-2)).toEqual(["reveal", "close"]);
+    expect(calls.filter((call) => call === "reveal")).toHaveLength(1);
   });
   it.each([
     ["has no counts", undefined],

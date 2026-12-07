@@ -33,10 +33,12 @@ export class LaunchController {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private unansweredTimer: ReturnType<typeof setTimeout> | undefined;
   /**
-   * The repair summary hold: "awaiting-card" until the card paints, then "timed" for SUMMARY_MIN_VISIBLE_MS. While it
-   * is not "none", the server's answer waits for it.
+   * The repair summary hold. "awaiting-card" waits for the card to paint, but only for SUMMARY_MIN_VISIBLE_MS after the
+   * card was created. "bound-expired" is a card still unpainted past that bound while the launch runs: it holds nothing,
+   * and a late paint still gets the full visible hold, but the server's answer closes the card at once. "timed" is the
+   * visible hold of SUMMARY_MIN_VISIBLE_MS. While the hold is "awaiting-card" or "timed", the server's answer waits for it.
    */
-  private summaryHold: "none" | "awaiting-card" | "timed" = "none";
+  private summaryHold: "none" | "awaiting-card" | "bound-expired" | "timed" = "none";
   /** Runs the bound on waiting for the card to paint while "awaiting-card", then the visible hold while "timed". */
   private summaryTimer: ReturnType<typeof setTimeout> | undefined;
   private completed = false;
@@ -65,7 +67,7 @@ export class LaunchController {
   cardVisible(): void {
     if (this.cardIsVisible) return;
     this.cardIsVisible = true;
-    if (this.summaryHold === "awaiting-card") this.startVisibleHold();
+    if (this.summaryHold === "awaiting-card" || this.summaryHold === "bound-expired") this.startVisibleHold();
   }
   /** Apply process observations and release the main window exactly once. */
   dispatch(event: LaunchEvent): void {
@@ -77,6 +79,7 @@ export class LaunchController {
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
     this.machine = next;
+    if (this.machine.state.kind === "ready" && this.summaryHold === "bound-expired") this.endSummaryHold();
     // The card fades out on "ready", so while it holds a summary the fade waits for the hold to end.
     if (!(this.machine.state.kind === "ready" && this.summaryHold !== "none")) this.publishState();
     this.followState();
@@ -104,9 +107,13 @@ export class LaunchController {
     this.cancelPendingCard();
     clearTimeout(this.unansweredTimer);
     this.options.writeVersion();
+    // Revealing a hidden main window raises it over the card, so it waits for the hold with the card's close.
+    if (this.summaryHold === "none") this.revealMainAndCloseCard();
+  }
+  private revealMainAndCloseCard(): void {
     if (this.mainHidden) this.options.revealMain();
     this.mainHidden = false;
-    if (this.summaryHold === "none") this.options.closeCard();
+    this.options.closeCard();
   }
   private reportsChangedLinks(): boolean {
     const state = this.machine.state;
@@ -131,12 +138,20 @@ export class LaunchController {
     this.summaryHold = "timed";
     this.summaryTimer = setTimeout(() => this.endSummaryHoldOnSchedule(), SUMMARY_MIN_VISIBLE_MS);
   }
-  /** Until the launch completes, the hold ends quietly: completion then closes the card at once. */
+  /**
+   * Before the launch completes, a visible hold ends quietly and an unpainted card keeps waiting for a paint: closing
+   * the card now would quit the app. Completion then closes the card at once.
+   */
   private endSummaryHoldOnSchedule(): void {
+    if (!this.completed) {
+      if (this.summaryHold !== "awaiting-card") return this.endSummaryHold();
+      this.summaryHold = "bound-expired";
+      this.summaryTimer = undefined;
+      return;
+    }
     this.endSummaryHold();
-    if (!this.completed) return;
     this.publishState();
-    this.options.closeCard();
+    this.revealMainAndCloseCard();
   }
   private endSummaryHold(): void {
     clearTimeout(this.summaryTimer);
