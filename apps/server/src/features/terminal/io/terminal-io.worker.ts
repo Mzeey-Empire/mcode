@@ -155,13 +155,17 @@ function receiveHostMessage(hostId: number, hostGeneration: string, value: unkno
     } catch {
       // Main's parse rejects it too and fails the host.
     }
-    if (event?.kind === "output") {
-      dataPlane.hostOutput(event);
-      return;
-    }
-    if (event?.kind === "exit" && dataPlane.holdExit(event)) return;
+    if (event !== null && receiveHostEvent(event)) return;
   }
   post({ kind: "hostMessage", hostId, message: value });
+}
+
+function receiveHostEvent(event: PtyHostEvent): boolean {
+  if (event.kind === "output") {
+    dataPlane.hostOutput(event);
+    return true;
+  }
+  return event.kind === "exit" && dataPlane.holdExit(event);
 }
 
 function sendToHost(message: Extract<MainToIoMessage, { kind: "hostMessage" }>): void {
@@ -290,21 +294,32 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
         // The terminal closed; its view unmounts once it reads the exit.
       }
       return;
-    case "reattach":
     case "checkpoint":
-      try {
-        if (frame.t === "checkpoint") {
-          sendFrame(socket, JSON.stringify({ t: "checkpointed", id: frame.id, ...dataPlane.checkpoint(frame.ptyId, frame.seq, frame.data) } satisfies TerminalDataServerFrame));
-          return;
-        }
-        const { chunks, result } = dataPlane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
-        // One socket carries the replay and then the reply, so the client
-        // reads every replayed chunk before it learns the replay is done.
-        for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
-        sendFrame(socket, JSON.stringify({ t: "reattached", id: frame.id, result } satisfies TerminalDataServerFrame));
-      } catch (error) {
-        sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
-      }
+      receiveCheckpointFrame(socket, frame);
+      return;
+    case "reattach":
+      receiveReattachFrame(socket, frame);
+      return;
+  }
+}
+
+function receiveCheckpointFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "checkpoint" }>): void {
+  try {
+    sendFrame(socket, JSON.stringify({ t: "checkpointed", id: frame.id, ...dataPlane.checkpoint(frame.ptyId, frame.seq, frame.data) } satisfies TerminalDataServerFrame));
+  } catch (error) {
+    sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
+  }
+}
+
+function receiveReattachFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "reattach" }>): void {
+  try {
+    const { chunks, result } = dataPlane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
+    // One socket carries the replay and then the reply, so the client
+    // reads every replayed chunk before it learns the replay is done.
+    for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
+    sendFrame(socket, JSON.stringify({ t: "reattached", id: frame.id, result } satisfies TerminalDataServerFrame));
+  } catch (error) {
+    sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
   }
 }
 
@@ -357,22 +372,37 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
       hosts.get(message.hostId)?.kill(message.signal as NodeJS.Signals | undefined);
       return;
     case "route":
-      routes.set(message.ptyId, {
-        hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
-        phase: message.phase, commandSeq: 0n, closing: false,
-      });
-      dataPlane.route(message);
+      receiveRoute(message);
       return;
     case "unroute":
-      // A later phase may already own the terminal; only its own unroute removes it.
-      if (routes.get(message.ptyId)?.hostSessionId === message.hostSessionId) routes.delete(message.ptyId);
-      dataPlane.unroute(message.ptyId, message.hostSessionId);
+      receiveUnroute(message);
       return;
     case "input":
     case "resize":
     case "close":
       sendCommand(message, replyToMain(message.id));
       return;
+    default:
+      receiveDataPlaneMessage(message);
+  }
+};
+
+function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
+  routes.set(message.ptyId, {
+    hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
+    phase: message.phase, commandSeq: 0n, closing: false,
+  });
+  dataPlane.route(message);
+}
+
+function receiveUnroute(message: Extract<MainToIoMessage, { kind: "unroute" }>): void {
+  // A later phase may already own the terminal; only its own unroute removes it.
+  if (routes.get(message.ptyId)?.hostSessionId === message.hostSessionId) routes.delete(message.ptyId);
+  dataPlane.unroute(message.ptyId, message.hostSessionId);
+}
+
+function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open" | "inject" | "exited" | "remove" | "settings" }>): void {
+  switch (message.kind) {
     case "open":
       dataPlane.open(message.ptyId);
       return;
@@ -389,7 +419,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
       dataPlane.updateSettings(message);
       return;
   }
-};
+}
 
 const { dataChannel } = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
 if (dataChannel) listen(dataChannel);
