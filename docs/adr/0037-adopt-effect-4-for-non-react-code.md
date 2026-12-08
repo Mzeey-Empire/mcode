@@ -31,10 +31,12 @@ whose error channel is `never`. Passing an effect with an unmapped failure to
 it is a compile error, and a missing service is a compile error where layers
 are provided. Scoped acquisition registers cleanup next to the acquisition,
 but nothing stops unscoped acquisition; a CI coverage check lists raw effect
-owners (timers, `AbortController`, child processes, workers, tsyringe)
-outside Effect code against a reviewed allowlist.
+owners (child processes, workers, sockets and servers, filesystem
+watchers, timers, `AbortController`, tsyringe) outside Effect code against a
+reviewed allowlist.
 
-- **Effect owns effects.** Processes, sockets, timers, retries, cancellation,
+- **Effect owns effects.** Processes, workers, sockets and servers,
+  filesystem watchers, timers, retries, cancellation,
   resource scopes, service wiring and typed errors in `apps/server`,
   `packages/providers`, the `apps/desktop` main process, web lifecycle
   code (transport, browser automation host, terminal client, thread
@@ -71,9 +73,11 @@ outside Effect code against a reviewed allowlist.
   member names (`Context.Tag`, `Effect.Service`, `Layer.scoped`,
   `Effect.async`, `Effect.catchAll`) already fail the typecheck in 4.2.1, so
   an internal guide page lists them with their replacements. A lint rule in
-  `packages/oxlint-plugin` targets what the typecheck misses: imports of the
-  v3 `@effect/platform` package, whose npm latest is still the v3 line, and
-  of any other Effect 3 package.
+  `packages/oxlint-plugin` targets what the typecheck misses: imports of
+  `@effect/platform`, whose npm latest is still the v3 line, and of the
+  packages Effect 4 merged into `effect` (such as `@effect/schema`). Old 0.x
+  versions of the platform packages share import names with the v4 ones, so
+  the lint rule cannot see them; pinning the version in one place covers them.
 - **Tests stay on Vitest 4.1.** `@effect/vitest` 4.2.1 requires Vitest 5, so
   Effect tests use plain Vitest with a small Mcode helper.
 
@@ -87,9 +91,14 @@ outside Effect code against a reviewed allowlist.
   web build, the CommonJS Electron main bundle, the SWC-compiled server and
   the compiled Bun binary, and run Effect code in each shipped surface, before
   product code depends on it.
-- Hot paths are baselined before any of them moves, using the repo's heavy
-  stream save, SQLite profile and app startup harnesses. A slice that touches
-  one may regress the median and p95 of each metric by at most 5%.
+- A slice that touches a hot path runs the repo's heavy stream save, SQLite
+  profile or app startup harness on its own merge-base and on its head, on the
+  same machine in the same session, and compares that pair on the metrics the
+  harness reports (startup p50 and p90, SQLite medians, heavy stream lag p50
+  and p95). Higher time is worse, and the head may be at most 5% slower. A
+  calibration step before any migration measures run-to-run variation and sets
+  each harness's run count to stay under 5%, or records the larger bound a
+  harness can support.
 - The migration is complete when the coverage check reports no unlisted
   effect owner.
 - During the migration the codebase has two styles and two dependency
