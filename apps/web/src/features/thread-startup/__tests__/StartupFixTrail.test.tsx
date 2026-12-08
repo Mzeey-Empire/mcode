@@ -126,7 +126,7 @@ describe("fix thread links in the startup trail", () => {
     expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Fixing setup in Fix setup: install2[3-5]s$/);
     expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "live");
     expect(screen.getByRole("status")).toHaveTextContent("Fixing setup");
-    expect(actionNames()).toEqual(["Stop fix"]);
+    expect(actionNames()).toEqual(["Continue without setup", "Stop fix"]);
     expect(screen.queryByTestId("startup-detail")).toBeNull();
     expect(screen.getByTestId("startup-step-agent")).toHaveAttribute("data-tone", "pending");
 
@@ -145,10 +145,20 @@ describe("fix thread links in the startup trail", () => {
     expect(await screen.findByRole("button", { name: "Fix with agent" })).toBeInTheDocument();
   });
 
+  it("continues without setup while a fix runs, leaving the stop to the server", async () => {
+    act(() => useStartupFixStore.getState().apply(fix()));
+    renderTrail(failedSetup());
+
+    await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
+
+    expect(mockTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
+    expect(mockTransport.stopStartupFix).not.toHaveBeenCalled();
+  });
+
   it.each(["stopped", "failed", "completed"] as const)("shows the failed Setup step and its actions again after a %s fix", (state) => {
     act(() => useStartupFixStore.getState().apply(fix()));
     renderTrail(failedSetup());
-    expect(actionNames()).toEqual(["Stop fix"]);
+    expect(actionNames()).toEqual(["Continue without setup", "Stop fix"]);
 
     act(() => useStartupFixStore.getState().apply(fix({ state, revision: 2, endedAt: at(30) })));
 
