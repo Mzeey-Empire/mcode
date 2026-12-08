@@ -754,6 +754,7 @@ const actionStopNoteRecorder = workerOwnedTurnRuntime.progress ? new ActionStopN
 const startupFix = registerStartupFix({
   database: db, writer: databaseWriter,
   agentService,
+  runtime: container.resolve(TurnRuntimeController),
   environment: workspaceEnvironmentService, deletion: threadDeletionTeardownService, threads: threadService,
   owners: {
     threads: threadRepo, startups: threadStartupService, environment: workspaceEnvironmentService,

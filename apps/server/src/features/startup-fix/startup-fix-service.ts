@@ -53,6 +53,7 @@ interface StartupFixCheckout {
 export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
   private readonly checkouts = new Map<string, StartupFixCheckout>();
+  private readonly parentOperations = new Map<string, Promise<unknown>>();
   constructor(private readonly deps: StartupFixDeps) {}
 
   /** Replay a pending claim through Setup's serialized expected-attempt guard. */
@@ -155,8 +156,35 @@ export class StartupFixService {
 
   /** Release an action repair's checkout before admitting a parent message. */
   async beforeParentSend(parentThreadId: string): Promise<void> {
-    const checkout = this.heldCheckout(parentThreadId);
-    if (checkout && this.deps.store.get(checkout.fixId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
+    await this.admitParentTurn(parentThreadId, () => undefined);
+  }
+
+  /** Keep fix claims excluded until the parent has reserved its runtime slot. */
+  admitParentTurn<T>(parentThreadId: string, admit: () => T): Promise<T> {
+    return this.runParentOperation(parentThreadId, async () => {
+      const checkout = this.heldCheckout(parentThreadId);
+      if (checkout && this.deps.store.get(checkout.fixId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
+      return admit();
+    });
+  }
+
+  /** Serialize Setup's gate mutation with fix claims, releasing before Turn dispatch. */
+  recoverSetup<T>(parentThreadId: string, kind: "retry" | "continue", recover: () => Promise<T>): Promise<T> {
+    if (kind === "retry") this.requireInactive(parentThreadId);
+    return this.runParentOperation(parentThreadId, async () => {
+      if (kind === "continue") await this.stopForContinue(parentThreadId);
+      this.requireInactive(parentThreadId);
+      return recover();
+    });
+  }
+
+  private runParentOperation<T>(parentThreadId: string, operation: () => T | Promise<T>): Promise<T> {
+    const previous = this.parentOperations.get(parentThreadId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(operation);
+    this.parentOperations.set(parentThreadId, next);
+    return next.finally(() => {
+      if (this.parentOperations.get(parentThreadId) === next) this.parentOperations.delete(parentThreadId);
+    });
   }
 
   /** Start once per request and exclude any other running fix for the parent. */
@@ -165,6 +193,14 @@ export class StartupFixService {
     const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
     if (replay) return replay;
     this.requireInactive(parsed.threadId);
+    return this.runParentOperation(parsed.threadId, () => this.startFix(parsed));
+  }
+
+  private async startFix(parsed: StartupFixStartInput): Promise<StartupFix> {
+    const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
+    if (replay) return replay;
+    this.requireInactive(parsed.threadId);
+    this.requireParentIdle(parsed.threadId);
     const launch = parsed.target.kind === "setup" ? this.prepareSetup(parsed) : this.prepareAction(parsed.threadId, parsed.target.messageId);
     const claimed = await this.deps.store.insert(launch.fix, parsed.clientRequestId);
     if (!claimed.fix) throw active();
@@ -176,6 +212,7 @@ export class StartupFixService {
     };
     this.checkouts.set(parsed.threadId, checkout);
     try {
+      this.requireClaimStillAvailable(launch.fix);
       const thread = await this.deps.commands.createAndSend(launch.command, launch.options);
       return await this.deps.store.bindFixThread(launch.fix.fixId, thread.id);
     } catch (error) {
@@ -187,6 +224,11 @@ export class StartupFixService {
       const fix = this.deps.store.get(checkout.fixId);
       if (checkout.released || !fix || !this.fixThreadId(fix)) this.releaseCheckout(parsed.threadId, checkout);
     }
+  }
+
+  private requireClaimStillAvailable(fix: StartupFix): void {
+    this.requireParentIdle(fix.parentThreadId);
+    if (fix.target.kind === "setup" && this.requireFailedSetup(fix.parentThreadId).attempt.id !== fix.target.attemptId) throw unavailable();
   }
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */
@@ -271,9 +313,6 @@ export class StartupFixService {
 
   private prepareAction(threadId: string, messageId: string) {
     const { parent, marker } = this.requireStoppedAction(threadId, messageId);
-    if (this.isRuntimeBusy(threadId)) {
-      throw new StartupFixServiceError("STARTUP_FIX_TURN_RUNNING", "Wait for the current Turn to finish before fixing this action");
-    }
     const fix: StartupFix = {
       fixId: NodeCrypto.randomUUID(), parentThreadId: parent.id, fixThreadId: null,
       target: { kind: "action", actionId: marker.actionId, runId: marker.runId },
@@ -283,6 +322,12 @@ export class StartupFixService {
       buildActionFixHandoff({ parentThreadId: parent.id, parentTitle: parent.title, marker }));
     const options: CreateAndSendOptions = { setupSkip: { reason: "fixing-setup", sourceThreadId: parent.id } };
     return { fix, command, options };
+  }
+
+  private requireParentIdle(threadId: string): void {
+    if (this.isRuntimeBusy(threadId)) {
+      throw new StartupFixServiceError("STARTUP_FIX_TURN_RUNNING", "Wait for the current Turn to finish before starting a fix");
+    }
   }
 
   private requireStoppedAction(threadId: string, messageId: string) {

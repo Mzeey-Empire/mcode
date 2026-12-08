@@ -203,17 +203,15 @@ function validationError(error: ZodError): WorkspaceEnvironmentServiceError {
 
 /** Persists one private, system-local environment document per workspace. */
 export class WorkspaceEnvironmentService {
-  private setupRecoveryGuard: ((threadId: string) => void) | undefined;
-  private beforeContinueSetup: ((threadId: string) => Promise<void>) | undefined;
+  private setupRecoveryGuard: (<T>(threadId: string, kind: "retry" | "continue", recover: () => Promise<T>) => Promise<T>) | undefined;
 
   /** Compose checkout ownership checks without making Setup depend on repair orchestration. */
-  bindSetupRecoveryGuard(guard: (threadId: string) => void, beforeContinue?: (threadId: string) => Promise<void>): void {
+  bindSetupRecoveryGuard(guard: <T>(threadId: string, kind: "retry" | "continue", recover: () => Promise<T>) => Promise<T>): void {
     this.setupRecoveryGuard = guard;
-    this.beforeContinueSetup = beforeContinue;
   }
 
-  private requireSetupRecoveryAvailable(threadId: string): void {
-    this.setupRecoveryGuard?.(threadId);
+  private runSetupRecovery<T>(threadId: string, kind: "retry" | "continue", recover: () => Promise<T>): Promise<T> {
+    return this.setupRecoveryGuard ? this.setupRecoveryGuard(threadId, kind, recover) : recover();
   }
   private readonly mcodeDir: string;
   private readonly saveTails = new Map<string, Promise<void>>();
@@ -310,13 +308,16 @@ export class WorkspaceEnvironmentService {
   /** Release queued Turns without rerunning Setup, then claim them for post-commit dispatch. */
   async continueAutomaticSetup(input: { readonly threadId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
     return this.runAutomaticRecoveryOperation(input.threadId, async () => {
-      await this.beforeContinueSetup?.(input.threadId);
-      return this.performContinueAutomaticSetup(input);
+      const released = await this.runSetupRecovery(input.threadId, "continue", () => this.performContinueAutomaticSetup(input));
+      // Dispatch reserves the same parent's runtime, so it must follow the gate's critical section.
+      if (released) await this.drainReleasedAutomaticTurn(input.threadId);
+      await this.settleStartupAfterDrain(input.threadId);
+      this.requireAutomaticSetupThread(input.threadId);
+      return this.requireAutomaticRepository().snapshot(input.threadId);
     });
   }
 
-  private async performContinueAutomaticSetup(input: { readonly threadId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
-    this.requireSetupRecoveryAvailable(input.threadId);
+  private async performContinueAutomaticSetup(input: { readonly threadId: string }): Promise<boolean> {
     this.requireAutomaticSetupThread(input.threadId);
     const repository = this.requireAutomaticRepository();
     const current = repository.snapshot(input.threadId);
@@ -331,14 +332,10 @@ export class WorkspaceEnvironmentService {
     this.startupRunners.delete(input.threadId);
     if (state === "awaiting-approval" || state === "running") await repository.interruptCurrentAttempt(input.threadId);
     if (!await repository.continueWithoutSetup(input.threadId)) {
-      await this.settleStartupAfterDrain(input.threadId);
-      return repository.snapshot(input.threadId);
+      return false;
     }
     await this.skipStartupSetup(input.threadId, "user-skipped");
-    await this.drainReleasedAutomaticTurn(input.threadId);
-    await this.settleStartupAfterDrain(input.threadId);
-    this.requireAutomaticSetupThread(input.threadId);
-    return repository.snapshot(input.threadId);
+    return true;
   }
 
   /** Contain automatic Setup, then discard pending Turns when startup cancellation was requested. */
@@ -388,15 +385,15 @@ export class WorkspaceEnvironmentService {
       if ((this.automaticStopGenerations.get(input.threadId) ?? 0) !== stopGeneration) {
         return this.requireAutomaticRepository().snapshot(input.threadId);
       }
-      if (options && !this.isExpectedFailedAttempt(input.threadId, options.expectedAttemptId)) {
-        return this.requireAutomaticRepository().snapshot(input.threadId);
-      }
-      this.requireSetupRecoveryAvailable(input.threadId);
-      const thread = this.requireAutomaticSetupThread(input.threadId);
-      await this.startupRunners.get(input.threadId)?.cancel();
-      this.startupRunners.delete(input.threadId);
-      if (await this.requireAutomaticRepository().retryCurrentAttempt(input.threadId)) {
-        await this.startAutomaticSetup(thread);
+      const retried = await this.runSetupRecovery(input.threadId, "retry", async () => {
+        if (options && !this.isExpectedFailedAttempt(input.threadId, options.expectedAttemptId)) return false;
+        this.requireAutomaticSetupThread(input.threadId);
+        await this.startupRunners.get(input.threadId)?.cancel();
+        this.startupRunners.delete(input.threadId);
+        return this.requireAutomaticRepository().retryCurrentAttempt(input.threadId);
+      });
+      if (retried) {
+        await this.startAutomaticSetup(this.requireAutomaticSetupThread(input.threadId));
         this.requireAutomaticSetupThread(input.threadId);
       }
       return this.requireAutomaticRepository().snapshot(input.threadId);

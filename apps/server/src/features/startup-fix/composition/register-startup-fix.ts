@@ -9,26 +9,25 @@ import { StartupFixStore } from "../startup-fix-store.js";
 import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
 import { logger } from "@mcode/shared";
 import type { AgentService } from "../../agents/orchestration/agent-service.js";
+import type { TurnRuntimeController } from "../../agents/orchestration/turn-runtime-controller.js";
 
 /** Compose repair ownership, committed pushes and lifecycle guards with the existing owners. */
 export function registerStartupFix(input: {
   database: Database;
   writer: ApplicationDatabaseWriter;
   owners: Omit<StartupFixDeps, "store">;
-  environment: WorkspaceEnvironmentService;
-  deletion: ThreadDeletionTeardownService;
-  threads: ThreadService;
+  environment: Pick<WorkspaceEnvironmentService, "bindSetupRecoveryGuard">;
+  deletion: Pick<ThreadDeletionTeardownService, "bindStartupFixStop">;
+  threads: Pick<ThreadService, "bindStartupFixStop">;
   publish: (fix: StartupFix) => void;
-  agentService: Pick<AgentService, "onRuntimeReleased" | "bindStartupFixGuard">;
+  agentService: Pick<AgentService, "onRuntimeReleased">;
+  runtime: Pick<TurnRuntimeController, "bindStartupFixGuard">;
 }) {
   const store = new StartupFixStore(input.database, input.writer);
   const service = new StartupFixService({ ...input.owners, store });
   const unsubscribe = store.subscribe(input.publish);
-  input.agentService.bindStartupFixGuard((threadId) => service.beforeParentSend(threadId));
-  input.environment.bindSetupRecoveryGuard(
-    (threadId) => service.requireInactive(threadId),
-    (threadId) => service.stopForContinue(threadId),
-  );
+  input.runtime.bindStartupFixGuard((threadId, reserve) => service.admitParentTurn(threadId, reserve));
+  input.environment.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
   input.deletion.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
   input.threads.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
   const observer = new StartupFixOutcomeObserver(store, input.owners.startups, undefined, (fix) => service.runFollowUp(fix));

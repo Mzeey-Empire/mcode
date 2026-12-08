@@ -117,6 +117,81 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it.each(["retry", "continue"] as const)("serializes Setup %s behind a pending fix claim", async (kind) => {
+    const h = await harness();
+    const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
+    environment.bindSetupRecoveryGuard((threadId, recovery, recover) => h.service.recoverSetup(threadId, recovery, recover));
+    const claiming = deferred();
+    const commitClaim = deferred();
+    const insert = h.store.insert.bind(h.store);
+    h.store.insert = async (...args) => {
+      claiming.resolve();
+      await commitClaim.promise;
+      return insert(...args);
+    };
+    const starting = h.service.start(h.input);
+    await claiming.promise;
+    let settled = false;
+    const recovering = kind === "retry"
+      ? environment.retryAutomaticSetup({ threadId: h.parent.id })
+      : environment.continueAutomaticSetup({ threadId: h.parent.id });
+    const result = recovering.then(() => { settled = true; return "released"; }, (error: unknown) => { settled = true; return error; });
+    await h.writer.barrier();
+    expect(settled).toBe(false);
+    expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1" } });
+    commitClaim.resolve();
+    const fix = await starting;
+    if (kind === "retry") {
+      expect(await result).toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+      expect(h.store.get(fix.fixId)?.state).toBe("running");
+    } else {
+      expect(await result).toBe("released");
+      expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
+      expect(environment.getAutomaticSetup({ threadId: h.parent.id }).gate).toBe("released-by-continue");
+    }
+  });
+
+  it("fails a claimed fix when its parent starts a Turn during the claim", async () => {
+    const h = await harness();
+    const claiming = deferred();
+    const commitClaim = deferred();
+    const insert = h.store.insert.bind(h.store);
+    h.store.insert = async (...args) => {
+      claiming.resolve();
+      await commitClaim.promise;
+      return insert(...args);
+    };
+    const starting = h.service.start(h.input);
+    const rejected = expect(starting).rejects.toMatchObject({ code: "STARTUP_FIX_TURN_RUNNING" });
+    await claiming.promise;
+    h.deps.runtimePhase = (id) => id === h.parent.id ? "running" : undefined;
+    commitClaim.resolve();
+    await rejected;
+    expect(h.store.listAsParent(h.parent.id)).toMatchObject([{ state: "failed", fixThreadId: null }]);
+    expect(h.admitted).toEqual([]);
+  });
+
+  it("fails a claimed fix when its failed Setup attempt changes during the claim", async () => {
+    const h = await harness();
+    const claiming = deferred();
+    const commitClaim = deferred();
+    const insert = h.store.insert.bind(h.store);
+    h.store.insert = async (...args) => {
+      claiming.resolve();
+      await commitClaim.promise;
+      return insert(...args);
+    };
+    const starting = h.service.start(h.input);
+    const rejected = expect(starting).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    await claiming.promise;
+    h.db.prepare("INSERT INTO workspace_environment_automatic_setup_attempts (id, thread_id, state, reason, failed_action_id, created_at, started_at, finished_at) SELECT 'attempt-2', thread_id, state, reason, failed_action_id, created_at, started_at, finished_at FROM workspace_environment_automatic_setup_attempts WHERE id = 'attempt-1'").run();
+    h.db.prepare("UPDATE workspace_environment_setup_gates SET attempt_id = 'attempt-2' WHERE thread_id = ?").run(h.parent.id);
+    commitClaim.resolve();
+    await rejected;
+    expect(h.store.listAsParent(h.parent.id)).toMatchObject([{ state: "failed", fixThreadId: null }]);
+    expect(h.admitted).toEqual([]);
+  });
+
   it("fails an admission released without a Turn and permits a new fix", async () => {
     const h = await harness();
     const fix = await h.service.start(h.input);
@@ -125,6 +200,28 @@ describe("startup fix service", () => {
     const next = await h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() });
     expect(next.fixId).not.toBe(fix.fixId);
     expect(h.store.findActive(h.parent.id)?.fixId).toBe(next.fixId);
+  });
+
+  it("rejects a fix queued behind Continue releasing the failed Setup gate", async () => {
+    const h = await harness();
+    const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
+    const recovering = deferred();
+    const releaseRecovery = deferred();
+    environment.bindSetupRecoveryGuard((threadId, kind, recover) => h.service.recoverSetup(threadId, kind, async () => {
+      recovering.resolve();
+      await releaseRecovery.promise;
+      return recover();
+    }));
+    const continuing = environment.continueAutomaticSetup({ threadId: h.parent.id });
+    await recovering.promise;
+    const starting = h.service.start(h.input);
+    const rejected = expect(starting).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    releaseRecovery.resolve();
+    await continuing;
+    await rejected;
+    expect(environment.getAutomaticSetup({ threadId: h.parent.id }).gate).toBe("released-by-continue");
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+    expect(h.admitted).toEqual([]);
   });
 
   it("records a deleted fix thread as stopped during boot reconciliation", async () => {
@@ -271,7 +368,7 @@ describe("startup fix service", () => {
     const h = await harness();
     await h.service.start(h.input);
     const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
-    environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    environment.bindSetupRecoveryGuard((threadId, kind, recover) => h.service.recoverSetup(threadId, kind, recover));
     await expect(environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
     expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1", state: "failed" } });
   });
@@ -304,7 +401,7 @@ describe("startup fix service", () => {
   it("finishes a pending Setup follow-up superseded by another active fix", async () => {
     const h = await harness();
     const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
-    environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    environment.bindSetupRecoveryGuard((threadId, kind, recover) => h.service.recoverSetup(threadId, kind, recover));
     h.deps.environment = environment;
     const fix = await h.service.start(h.input);
     const completed = await h.store.settle(fix.fixId, "completed");
@@ -429,6 +526,56 @@ async function actionHarness() {
 }
 
 describe("action startup fixes", () => {
+  it("contains a fix claimed before a parent admission can reserve its runtime", async () => {
+    const h = await actionHarness();
+    const claiming = deferred();
+    const commitClaim = deferred();
+    const insert = h.store.insert.bind(h.store);
+    h.store.insert = async (...args) => {
+      claiming.resolve();
+      await commitClaim.promise;
+      return insert(...args);
+    };
+    const events: string[] = [];
+    const createAndSend = h.deps.commands.createAndSend;
+    h.deps.commands.createAndSend = async (command, options) => {
+      const thread = await createAndSend(command, options);
+      await h.startups.complete(command.startupId!);
+      events.push("fix started");
+      return thread;
+    };
+    h.deps.cancellation.agentService.stopSession = async () => { events.push("fix stopped"); };
+    const starting = h.service.start(h.input);
+    await claiming.promise;
+    const admitting = h.service.admitParentTurn(h.parent.id, () => { events.push("parent reserved"); });
+    await h.writer.barrier();
+    expect(events).toEqual([]);
+    commitClaim.resolve();
+    const fix = await starting;
+    await admitting;
+    expect(events).toEqual(["fix started", "fix stopped", "parent reserved"]);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
+  });
+
+  it("rejects a fix queued behind a parent runtime reservation", async () => {
+    const h = await actionHarness();
+    const reserving = deferred();
+    const reserve = deferred();
+    const admitting = h.service.admitParentTurn(h.parent.id, async () => {
+      reserving.resolve();
+      await reserve.promise;
+      h.deps.runtimePhase = (id) => id === h.parent.id ? "running" : undefined;
+    });
+    await reserving.promise;
+    const starting = h.service.start(h.input);
+    const rejected = expect(starting).rejects.toMatchObject({ code: "STARTUP_FIX_TURN_RUNNING" });
+    reserve.resolve();
+    await admitting;
+    await rejected;
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+    expect(h.admitted).toEqual([]);
+  });
+
   it("finishes a pending action follow-up when its action was removed", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);
@@ -551,7 +698,7 @@ describe("action startup fixes", () => {
     const second = h.service.beforeParentSend(h.parent.id).then(() => { admitted.push("second"); });
     await Promise.resolve();
     expect(admitted).toEqual([]);
-    h.environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    h.environment.bindSetupRecoveryGuard((threadId, kind, recover) => h.service.recoverSetup(threadId, kind, recover));
     await expect(h.environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
     await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
     release.resolve();

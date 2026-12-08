@@ -189,6 +189,13 @@ export function messageRepoForAgentServiceTest(service: AgentService): MessageRe
   return messages;
 }
 
+/** Return the real reservation boundary for composition tests that bypass the facade. */
+export function runtimeControllerForAgentServiceTest(service: AgentService): TurnRuntimeController {
+  const runtime = testRuntimeControllers.get(service);
+  if (!runtime) throw new Error("Agent service runtime is unavailable");
+  return runtime;
+}
+
 /** Return the file tracker used by a focused runtime fixture. */
 export function fileTrackerForAgentServiceTest(service: AgentService): TurnFileTracker {
   const tracker = testTrackers.get(service);

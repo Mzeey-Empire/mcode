@@ -149,7 +149,7 @@ async function setupFix(f: Awaited<ReturnType<typeof harness>>, runtimeReleaseTi
     },
   };
   const service = new StartupFixService(deps);
-  f.service.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId), (threadId) => service.stopForContinue(threadId));
+  f.service.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
   const fix = await service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } });
   return { service, store, fix, deps, release: () => { phase = undefined; }, running: () => { phase = "running"; }, finalizing: () => { phase = "finalizing"; },
     attempts: () => f.owned.db.query("SELECT id FROM workspace_environment_automatic_setup_attempts WHERE thread_id = ? ORDER BY created_at, id").all(ACTION_TEST_THREAD),
