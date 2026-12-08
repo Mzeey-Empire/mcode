@@ -1,7 +1,7 @@
 {
   "evalRoot": "F:/dev/guidance-eval",
   "repo": "F:/dev/worktrees/t3/mcode/t3-67f7f86a-61697abe59757b97",
-  "baseCommit": "TBD",
+  "baseCommit": "bb5586c69c2a",
   "runner": {
     "model": "claude-sonnet-5-5",
     "effort": "high",

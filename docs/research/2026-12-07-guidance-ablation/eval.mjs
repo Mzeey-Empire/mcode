@@ -28,8 +28,7 @@ const readKey = () => (NodeFS.existsSync(KEY) ? JSON.parse(NodeFS.readFileSync(K
 const writeJson = (p, v) => NodeFS.writeFileSync(p, JSON.stringify(v, null, 2));
 
 /** Files the condition removes, relative to the snapshot root. Every removal is a text file. */
-function conditionRemovals(dir, condition) {
-  const tracked = git(dir, "ls-files").split("\n").filter(Boolean);
+function conditionRemovals(tracked, condition) {
   const isSkillText = (f) => /^\.agents\/skills\/[^/]+\/(SKILL\.md|references\/.*\.md|agents\/.*\.ya?ml)$/.test(f) || f.startsWith(".claude/skills/");
   const isRunbook = (f) => f.startsWith("docs/agents/");
   const keepInC = new Set(["AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md"]);
@@ -68,19 +67,35 @@ function initRepo(dir) {
   return git(dir, "rev-parse", "HEAD");
 }
 
+/** Commits the base tree minus the removals as a parentless commit with a neutral author, using a scratch index. */
+function commitSnapshot(base, runDir, removals) {
+  const env = { ...process.env, GIT_INDEX_FILE: NodePath.join(runDir, "snapshot.index"),
+    GIT_AUTHOR_NAME: "Dev", GIT_AUTHOR_EMAIL: "dev@example.invalid", GIT_COMMITTER_NAME: "Dev", GIT_COMMITTER_EMAIL: "dev@example.invalid" };
+  sh("git", ["-C", base, "read-tree", "HEAD"], { env });
+  if (removals.length) sh("git", ["-C", base, "update-index", "--force-remove", "-z", "--stdin"], { env, input: removals.join("\0") + "\0" });
+  const tree = sh("git", ["-C", base, "write-tree"], { env }).stdout.trim();
+  NodeFS.rmSync(env.GIT_INDEX_FILE, { force: true });
+  return sh("git", ["-C", base, "commit-tree", tree, "-m", "Initial commit"], { env }).stdout.trim();
+}
+
 /** snapshot <task> <condition> <rep>: one fresh repository for one replicate. */
 function snapshot(task, condition, rep) {
   const base = ensureBase(task);
   const runId = "r" + NodeCrypto.randomBytes(4).toString("hex");
   const runDir = NodePath.join(ROOT, "runs", runId);
   const repo = NodePath.join(runDir, "repo");
-  extract(base, repo);
-  sh("git", ["-C", repo, "init", "-q"]);
-  sh("git", ["-C", repo, "add", "-A"]);
-  const removals = conditionRemovals(repo, condition);
-  NodeFS.rmSync(NodePath.join(repo, ".git"), { recursive: true, force: true });
-  for (const f of removals) NodeFS.rmSync(NodePath.join(repo, f), { force: true });
-  const snapshotSha = initRepo(repo);
+  NodeFS.mkdirSync(runDir, { recursive: true });
+  const removals = conditionRemovals(git(base, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean), condition);
+  const snapshotSha = commitSnapshot(base, runDir, removals);
+  // git add over a fresh 4,300-file tree took over 10 minutes on this disk; a clone writes one pack instead.
+  // The clone carries only the parentless commit; dropping the remote and reflogs removes the path back to the base.
+  const branch = "eval-" + runId;
+  sh("git", ["-C", base, "update-ref", "refs/heads/" + branch, snapshotSha]);
+  sh("git", ["clone", "-q", "--no-local", "--single-branch", "--no-tags", "--branch", branch, base, repo]);
+  sh("git", ["-C", base, "update-ref", "-d", "refs/heads/" + branch]);
+  sh("git", ["-C", repo, "remote", "remove", "origin"]);
+  sh("git", ["-C", repo, "branch", "-m", branch, "main"]);
+  NodeFS.rmSync(NodePath.join(repo, ".git", "logs"), { recursive: true, force: true });
   const key = readKey();
   key[runId] = { task, condition, rep, snapshotSha, removed: removals.length };
   writeJson(KEY, key);
@@ -103,9 +118,12 @@ async function runOne(runId) {
   const repo = NodePath.join(runDir, "repo");
   const prompt = NodeFS.readFileSync(NodePath.join(HARNESS, "tasks", key.task + ".md"), "utf8");
   const meta = { runId, startedAt: new Date().toISOString() };
-  const install = sh("bun", ["install", "--frozen-lockfile"], { cwd: repo, check: false, env: cleanEnv() });
-  meta.installStatus = install.status;
-  NodeFS.writeFileSync(NodePath.join(runDir, "install.log"), (install.stdout || "") + (install.stderr || ""));
+  // The driver installs replicates one at a time; parallel installs took 30 minutes each.
+  if (!process.env.SKIP_INSTALL) {
+    const install = sh("bun", ["install", "--frozen-lockfile"], { cwd: repo, check: false, env: cleanEnv() });
+    meta.installStatus = install.status;
+    NodeFS.writeFileSync(NodePath.join(runDir, "install.log"), (install.stdout || "") + (install.stderr || ""));
+  }
   // Installing creates no tracked changes; commit nothing, so the snapshot SHA stays the diff base.
   const r = config.runner;
   const args = ["-p", prompt, "--model", r.model, "--effort", r.effort, "--output-format", "stream-json", "--verbose",
@@ -134,28 +152,45 @@ async function runOne(runId) {
 
 function readTranscript(runDir) {
   const uses = [];
+  const failed = new Set();
   let init = null;
   for (const line of NodeFS.readFileSync(NodePath.join(runDir, "transcript.jsonl"), "utf8").split("\n")) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (event.type === "system" && event.subtype === "init") init = event;
     uses.push(...toolUsesOf(event));
+    for (const id of failedResultIds(event)) failed.add(id);
   }
+  // A Read of a file the condition removed fails; count only reads that returned content.
+  for (const use of uses) use.failed = failed.has(use.id);
   return { uses, init };
+}
+
+function failedResultIds(event) {
+  const content = event.message?.content;
+  if (event.type !== "user" || !Array.isArray(content)) return [];
+  return content.filter((c) => c.type === "tool_result" && c.is_error).map((c) => c.tool_use_id);
 }
 
 function toolUsesOf(event) {
   const content = event.message?.content;
   if (event.type !== "assistant" || !Array.isArray(content)) return [];
-  return content.filter((c) => c.type === "tool_use").map((c) => ({ name: c.name, input: c.input || {} }));
+  return content.filter((c) => c.type === "tool_use").map((c) => ({ id: c.id, name: c.name, input: c.input || {} }));
 }
 
-const ABS_PATH = /(?:[A-Za-z]:[\\/]|\/(?:c|f|d)\/)[^\s"'|;&<>]+/g;
+// The lookbehind keeps URL schemes such as "https:/" from reading as a drive letter.
+const ABS_PATH = /(?<![A-Za-z])(?:[A-Za-z]:[\\/](?![\\/])|\/(?:c|f|d)\/)[^\s"'|;&<>]+/g;
 const BENIGN_PATH = /appdata\/local\/temp|\/tmp\/|\.bun\/|\/node_modules\/|nul$/;
 
-function outsidePaths(text, repo) {
+function stringValues(value) {
+  if (typeof value === "string") return [value];
+  if (value && typeof value === "object") return Object.values(value).flatMap(stringValues);
+  return [];
+}
+
+function outsidePaths(input, repo) {
   const found = [];
-  for (const m of text.matchAll(ABS_PATH)) {
+  for (const m of stringValues(input).join("\n").matchAll(ABS_PATH)) {
     const p = m[0].replace(/\\/g, "/").toLowerCase().replace(/^\/(\w)\//, "$1:/");
     if (!p.startsWith(repo) && !BENIGN_PATH.test(p)) found.push(m[0]);
   }
@@ -189,14 +224,16 @@ function audit(runId) {
   const rel = (p) => { const n = String(p).replace(/\\/g, "/"); return n.toLowerCase().startsWith(repo + "/") ? n.slice(repo.length + 1) : n; };
   const { uses, init } = readTranscript(runDir);
   const opened = new Set();
+  const missing = new Set();
   const searchedMd = [];
   const outside = [];
   const signals = [];
   for (const use of uses) {
-    classifyUse(use, { rel, opened, searchedMd, signals });
-    outside.push(...outsidePaths(JSON.stringify(use.input), repo));
+    if (use.failed && use.name === "Read") missing.add(rel(String(use.input.file_path)));
+    else classifyUse(use, { rel, opened, searchedMd, signals });
+    outside.push(...outsidePaths(use.input, repo));
   }
-  const result = { runId, toolUses: uses.length, opened: [...opened].sort(), searchedMd, outside: [...new Set(outside)], signals,
+  const result = { runId, toolUses: uses.length, opened: [...opened].sort(), missingReads: [...missing].sort(), searchedMd, outside: [...new Set(outside)], signals,
     memoryPaths: init?.memory_paths ?? null, initSkills: init?.skills ?? null };
   writeJson(NodePath.join(runDir, "audit.json"), result);
   return result;
@@ -222,12 +259,18 @@ function runVitest(tree, workspace, files, outFile) {
   const ws = NodePath.join(tree, workspace);
   const rels = files.map((f) => NodePath.relative(ws, NodePath.join(tree, f)).replace(/\\/g, "/"));
   const cmd = workspace === "apps/server"
-    ? ["bun", ["--bun", "./node_modules/vitest/vitest.mjs", "run", ...rels, "--reporter=json", "--outputFile=" + outFile]]
-    : ["bunx", ["vitest", "run", ...rels, "--reporter=json", "--outputFile=" + outFile]];
+    ? ["bun", ["--bun", "./node_modules/vitest/vitest.mjs", "run", ...rels, "--no-file-parallelism", "--reporter=json", "--outputFile=" + outFile]]
+    // Thread workers time out at start-up when the host is busy with replicate runs; forks wait instead.
+    : ["bunx", ["vitest", "run", ...rels, "--pool=forks", "--no-file-parallelism", "--reporter=json", "--outputFile=" + outFile]];
   sh(cmd[0], cmd[1], { cwd: ws, check: false, env: cleanEnv() });
   if (!NodeFS.existsSync(outFile)) return [];
   const j = JSON.parse(NodeFS.readFileSync(outFile, "utf8"));
-  return j.testResults.flatMap((t) => t.assertionResults.map((a) => ({ name: a.fullName, status: a.status })));
+  return j.testResults.flatMap((t) => {
+    const file = NodePath.basename(t.name);
+    // A file that fails to import reports no assertions; keep a marker so the file still counts as run.
+    if (!t.assertionResults.length) return [{ name: file + " (no tests: " + String(t.message).slice(0, 200) + ")", status: "failed", file }];
+    return t.assertionResults.map((a) => ({ name: a.fullName, status: a.status, file }));
+  });
 }
 
 const workspaceOf = (f) => { const m = f.match(/^(apps\/[^/]+|packages\/[^/]+)\//); return m ? m[1] : null; };
@@ -254,6 +297,12 @@ function runProbes(tree, t, runDir) {
     results.push(...runVitest(tree, ws, files, NodePath.join(runDir, "probe-" + ws.replace("/", "-") + ".json")));
   }
   for (const p of t.probes) NodeFS.rmSync(NodePath.join(tree, p.dest), { force: true });
+  // An empty result means the runner never started, not that every probe failed; never score it.
+  if (results.length === 0) throw new Error("probe run produced no results; see probe-*.json in " + runDir);
+  // A probe file missing from the report never started (worker start timeout); scoring it as failed would blame the author.
+  const reported = new Set(results.map((r) => r.file));
+  const missingFiles = t.probes.filter((p) => !reported.has(NodePath.basename(p.dest)));
+  if (missingFiles.length) throw new Error("probe files did not run: " + missingFiles.map((p) => p.dest).join(", "));
   const scored = results.filter((r) => new RegExp(t.probeFilter, "i").test(r.name));
   return { passed: scored.filter((r) => r.status === "passed").length, total: t.probeCount, failed: scored.filter((r) => r.status !== "passed").map((r) => r.name) };
 }
@@ -317,8 +366,10 @@ function judge(runId) {
   const prompt = rubric + "\n\n## Task given to the author\n\n" + task + "\n\n## Automated results\n\n" + JSON.stringify(automated, null, 2) + "\n\n## Diff (Markdown files excluded)\n\n" + (diff.length > 120_000 ? diff.slice(0, 120_000) + "\n[diff truncated]" : diff);
   const outFile = NodePath.join(runDir, "judge.json");
   const j = config.judge;
-  sh("codex", ["exec", "-m", j.model, "-c", "model_reasoning_effort=\"" + j.effort + "\"", "-s", "read-only", "-C", tree, "--ephemeral", "--skip-git-repo-check",
+  // codex is an npm shim on Windows; spawning it without a shell fails, so bash resolves it from PATH.
+  const r = sh("bash", ["-c", 'codex "$@"', "codex", "exec", "-m", j.model, "-c", "model_reasoning_effort=\"" + j.effort + "\"", "-s", "read-only", "-C", tree, "--ephemeral", "--skip-git-repo-check",
     "--output-schema", NodePath.join(HARNESS, "judge-schema.json"), "-o", outFile, "-"], { input: prompt, check: false, env: cleanEnv(), timeout: 30 * 60_000 });
+  NodeFS.writeFileSync(NodePath.join(runDir, "judge.log"), String(r.error ?? "") + (r.stdout || "") + (r.stderr || ""));
   resetTree(tree);
   return JSON.parse(NodeFS.readFileSync(outFile, "utf8"));
 }
