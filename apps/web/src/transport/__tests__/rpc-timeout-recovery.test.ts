@@ -403,6 +403,31 @@ describe("interactive RPC timeout recovery", () => {
     expect(socket.readyState).toBe(3);
   });
 
+  it("gives an unanswered probe one wake grace even when push frames arrive between every paused tick", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+
+    // First paused tick: the probe is 55 s old, so it is granted until 15 s
+    // after the pause (client time 75 s). A push clears the silence grace but
+    // must not re-arm the probe's.
+    skipClientClock(50_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.push();
+
+    // Second paused tick, 11 s later: the probe is 56 s into its window.
+    skipClientClock(6_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    socket.push();
+
+    // Third paused tick passes the 75 s deadline. Re-granting here would move
+    // the same probe's deadline forward on every tick, forever.
+    skipClientClock(6_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(3);
+  });
+
   it("does not shorten a silence window that is already shorter than the grace window", async () => {
     socket.respondToHeartbeats = false;
     await vi.advanceTimersByTimeAsync(5_000);
@@ -423,6 +448,10 @@ describe("interactive RPC timeout recovery", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.advanceTimersByTimeAsync(2_000);
     socket.push();
+    // The probe is answered so the next gap tick sends a fresh one: an
+    // unanswered probe gets only one grace, whatever frames arrive.
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    await vi.advanceTimersByTimeAsync(0);
 
     skipClientClock(70_000);
     await vi.advanceTimersByTimeAsync(3_000);

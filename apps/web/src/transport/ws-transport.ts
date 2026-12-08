@@ -389,6 +389,9 @@ export function createWsTransport(
   // Set once a client gap has been forgiven; only real inbound traffic clears
   // it, so repeated pauses cannot keep a dead socket alive.
   let wakeGraceUsed = false;
+  // Per probe, not per inbound frame: push frames must not re-arm it, or each
+  // paused tick would push the same unanswered probe's deadline back again.
+  let probeGraceUsed = false;
   let terminalSelectionPromise: Promise<TerminalBackendCapabilities> | null = null;
   // Track consecutive auth failures so we apply backoff after 3 immediate
   // retries, preventing a tight loop when the token is persistently wrong.
@@ -659,20 +662,30 @@ export function createWsTransport(
   // answered, though, and many RPCs have no deadline of their own. A probe left
   // unanswered for the same limit means the request path is broken, so close
   // locally and let onclose reject pending calls and reconnect.
+  // A paused client (sleep, throttled tab, blocked renderer) could not hear the
+  // server either, so grant the server one short window to be heard.
+  function grantWakeGrace(now: number): void {
+    const graceStart = now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS);
+    if (!wakeGraceUsed) {
+      wakeGraceUsed = true;
+      lastInboundAt = Math.max(lastInboundAt, graceStart);
+    }
+    // A probe sent before the pause could not be answered to a paused client.
+    // Inbound frames re-arm the silence grace above, so the probe needs its own
+    // flag: otherwise a throttled renderer that sees a push between every tick
+    // would extend one unanswered probe forever.
+    if (probeInFlight && !probeGraceUsed) {
+      probeGraceUsed = true;
+      probeSentAt = Math.max(probeSentAt, graceStart);
+    }
+  }
+
   function heartbeatTick(): void {
     if (closed || ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
     const gap = now - lastTickAt;
     lastTickAt = now;
-    // A paused client (sleep, throttled tab, blocked renderer) could not hear
-    // the server either, so grant the server one short window to be heard.
-    if (gap > 2 * HEARTBEAT_INTERVAL_MS && !wakeGraceUsed) {
-      wakeGraceUsed = true;
-      const graceStart = now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS);
-      lastInboundAt = Math.max(lastInboundAt, graceStart);
-      // A probe sent before the pause could not be answered to a paused client.
-      if (probeInFlight) probeSentAt = Math.max(probeSentAt, graceStart);
-    }
+    if (gap > 2 * HEARTBEAT_INTERVAL_MS) grantWakeGrace(now);
     if (now - lastInboundAt >= SERVER_SILENCE_LIMIT_MS) {
       ws.close();
       return;
@@ -684,6 +697,7 @@ export function createWsTransport(
     if (probeInFlight) return;
     probeInFlight = true;
     probeSentAt = now;
+    probeGraceUsed = false;
     const socket = ws;
     const generation = heartbeatGeneration;
     const clearProbe = () => {
@@ -714,6 +728,7 @@ export function createWsTransport(
     probeInFlight = false;
     probeSentAt = 0;
     wakeGraceUsed = false;
+    probeGraceUsed = false;
   }
 
   function invalidateLiveTurnDiff(): void {
