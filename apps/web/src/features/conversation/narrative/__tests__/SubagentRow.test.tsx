@@ -26,6 +26,62 @@ function mountParallel(calls: ToolCall[], disclosure?: SubagentDisclosure) {
 const tile = (title = "Read detection module") => screen.getByRole("button", { name: new RegExp(`^${title}(,|$)`) });
 const hasBadge = (el: HTMLElement) => el.querySelector("[data-status-mark]") !== null;
 
+describe("subagent tile arrival", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    seed([entry("one", { title: "First" }), entry("two", { title: "Second" }), entry("three", { title: "Third" })]);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function group(ids: string[], isLive = true) {
+    const calls = ids.map((id) => agent(id));
+    return <SubagentProviderScope threadId="parent" isLive={isLive}>
+      <SubagentRow participants={calls} activities={calls.map(activity)} />
+    </SubagentProviderScope>;
+  }
+
+  it("glides only a tile arriving after mount and finishes without replaying on rerender or remount", () => {
+    const { container, rerender, unmount } = render(group(["one", "two"]));
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+    rerender(group(["one", "two", "three"]));
+    const arriving = tile("Third").closest(".animate-block-glide");
+    expect(arriving).not.toBeNull();
+    expect(container.querySelectorAll(".animate-block-glide")).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(100));
+    rerender(group(["one", "two", "three"]));
+    expect(tile("Third").closest(".animate-block-glide")).toBe(arriving);
+    act(() => vi.advanceTimersByTime(100));
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+    rerender(group(["one", "two", "three"]));
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+    unmount();
+    const remounted = render(group(["one", "two", "three"]));
+    expect(remounted.container.querySelector(".animate-block-glide")).toBeNull();
+  });
+
+  it("does not glide tiles added outside a live turn", () => {
+    const { container, rerender } = render(group(["one", "two"], false));
+    rerender(group(["one", "two", "three"], false));
+    expect(tile("Third")).toBeEnabled();
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+  });
+
+  it("shows a newly arriving live tile without a glide under reduced motion", () => {
+    vi.stubGlobal("matchMedia", (query: string): MediaQueryList => ({
+      matches: true, media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+    }));
+    const { container, rerender } = render(group(["one", "two"]));
+    rerender(group(["one", "two", "three"]));
+    expect(tile("Third")).toBeEnabled();
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+  });
+});
+
 describe("SubagentRow authoritative roster", () => {
   beforeEach(() => {
     vi.useFakeTimers();
