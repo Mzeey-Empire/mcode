@@ -4,7 +4,7 @@ import { CONTEXT_COMPACTED_NOTICE, type Message } from "@mcode/contracts/models/
 import { PLAN_ANSWER_MESSAGE_PREFIX } from "@mcode/contracts/models/plan-questions";
 import type { ToolCall } from "@/transport/types";
 import type { ToolCallTransition } from "../useToolCallTransitions";
-import { expandTranscriptNarrative, expandTranscriptToolGroups } from "../transcript-narrative-items";
+import { expandTranscriptNarrative, expandTranscriptToolGroups, isWorkFoldOpen } from "../transcript-narrative-items";
 import { createTranscriptItemProjector, type ChatVirtualItem, type PersistedNarrativeRecords, type TranscriptProjectionInput } from "../virtual-items";
 
 describe("transcript narrative rows", () => {
@@ -275,7 +275,7 @@ describe("context compaction notice", () => {
       toolCalls: [bash("before", 1200), bash("after", 1800)],
     });
     expect(expandTranscriptNarrative(projected, {}, new Set(), turn).map(transcriptLabel))
-      .toEqual(["Refactor", "tool-group", "notice", "tool-group", "narrative-indicator"]);
+      .toEqual(["Refactor", "live-work-fold", "tool-group", "notice", "tool-group", "narrative-indicator"]);
   });
 
   it("opens a saved turn's fold with the compaction where it happened", () => {
@@ -372,7 +372,7 @@ describe("html visual placement", () => {
       agentDisplayState: { phase: "streaming" }, agentStartTime: 1000, streamingText: "Here it is", toolCalls: [liveTool],
     });
     const keys = projected.map((item) => item.key);
-    expect(keys.slice(0, 4)).toEqual(["prompt", "narrative-flow", "visual-2", "live-answer"]);
+    expect(keys.slice(0, 5)).toEqual(["prompt", "live-work-fold:execution", "narrative-flow", "visual-2", "live-answer"]);
   });
 
   it("keeps a running turn's visual above its answer once the answer is saved mid-turn", () => {
@@ -382,7 +382,7 @@ describe("html visual placement", () => {
       agentDisplayState: { phase: "streaming" }, agentStartTime: 1000, streamingText: "Here it is", toolCalls: [liveTool],
     });
     const keys = projected.map((item) => item.key);
-    expect(keys.slice(0, 4)).toEqual(["prompt", "narrative-flow", "visual-2", "live-answer"]);
+    expect(keys.slice(0, 5)).toEqual(["prompt", "live-work-fold:execution", "narrative-flow", "visual-2", "live-answer"]);
   });
 
   it("keeps the same visual item when the running turn's reply streams on", () => {
@@ -543,3 +543,34 @@ function message(id: string, content: string, outcomeExecutionId?: string): Mess
 function rowLabel(row: { type: string; item?: { type: string } }): string {
   return row.type === "narrative-row" && row.item ? row.item.type : row.type;
 }
+
+describe("live work fold expansion", () => {
+  const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
+  const flow: ChatVirtualItem = {
+    type: "narrative-flow", key: "live", startTime: 1000, approvals: [], hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: true,
+    toolCalls: [{ id: "read-1", toolName: "Read", toolInput: { file_path: "a.md" }, output: "text", isError: false, isComplete: true, startedAt: 1200 }],
+  };
+
+  it("starts open, so the live rows show under the header", () => {
+    const rows = expandTranscriptNarrative([fold, flow], {}, new Set());
+    expect(rows.map((row) => row.type)).toEqual(["live-work-fold", "narrative-row"]);
+    expect(isWorkFoldOpen(fold, new Set())).toBe(true);
+  });
+
+  it("hides the live rows once the user closes it, and opens again on a second toggle", () => {
+    const closed = new Set([fold.key]);
+    expect(expandTranscriptNarrative([fold, flow], {}, closed).map((row) => row.type)).toEqual(["live-work-fold"]);
+    expect(isWorkFoldOpen(fold, closed)).toBe(false);
+  });
+
+  it("shows a just-started turn as a header with no rows", () => {
+    const empty: ChatVirtualItem = { ...flow, toolCalls: [] } as ChatVirtualItem;
+    expect(expandTranscriptNarrative([fold, empty], {}, new Set()).map((row) => row.type)).toEqual(["live-work-fold"]);
+  });
+
+  it("keeps a settled fold closed until it is toggled", () => {
+    const settled: ChatVirtualItem = { type: "work-fold", key: "work-fold:a1", messageId: "a1", messageContent: "", durationMs: 1000 };
+    expect(isWorkFoldOpen(settled, new Set())).toBe(false);
+    expect(isWorkFoldOpen(settled, new Set([settled.key]))).toBe(true);
+  });
+});

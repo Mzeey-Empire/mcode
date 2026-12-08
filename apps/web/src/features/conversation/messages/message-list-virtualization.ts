@@ -22,6 +22,7 @@ const PROVISIONAL_HEIGHT_BY_ITEM_TYPE: Record<ChatVirtualItem["type"], number> =
   "turn-changes": 76,
   "narrative-flow": 144,
   "work-fold": 32,
+  "live-work-fold": 32,
   "turn-meta-line": 24,
   "narrative-indicator": 32,
   "turn-end-notice": 56,
