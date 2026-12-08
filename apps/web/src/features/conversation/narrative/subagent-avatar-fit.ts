@@ -19,7 +19,7 @@ function stripWidth(count: number, total: number): number {
 
 /**
  * How many avatars the header draws. It starts at the cap and drops one at a time, down to 1, until the
- * strip leaves {@link MIN_FREE} between itself and what follows, so the words, time and chevron are never clipped.
+ * strip leaves {@link MIN_FREE} between itself and what follows, so avatars give way before the words, time and chevron do.
  * `room` is what the row has left once those are placed; undefined while the row has not been measured.
  */
 export function avatarsThatFit({ total, narrow, room }: {
