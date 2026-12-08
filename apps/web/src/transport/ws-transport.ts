@@ -486,9 +486,13 @@ export function createWsTransport(
       options?.onStatusChange?.("connected");
       startHeartbeat();
       invalidateLiveTurnDiff();
-      selectTerminalClientWithRecovery().then((capabilities) => {
-        if (capabilities.dataChannel) terminalData.connect();
-      }, () => {});
+      // Connecting early is only a warm-up: the first write or view asks for the
+      // same capabilities through resolveUrl, which reports a failure to its caller.
+      selectTerminalClientWithRecovery()
+        .then((capabilities) => {
+          if (capabilities.dataChannel) terminalData.connect();
+        })
+        .catch(() => undefined);
 
       // Reconcile runningThreadIds with the server's authoritative set.
       // The client-side optimistic Set is lost on reload/reconnect; this
