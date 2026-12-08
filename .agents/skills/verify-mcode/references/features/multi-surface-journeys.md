@@ -1,5 +1,8 @@
 # Multi-surface journeys
 
+Hosts: both
+Layer: integrated
+
 Read this file when a change crosses product surfaces. Use the linked feature files for selectors and surface-specific proof.
 
 ## Seven active tasks and controls

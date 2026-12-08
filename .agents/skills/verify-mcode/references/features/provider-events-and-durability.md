@@ -1,5 +1,8 @@
 # Provider events and durability proof
 
+Hosts: both
+Layer: integrated
+
 Use [the durability helper](../../scripts/live-durability.mjs) in an owned Electron session after its offline check. A prepared helper or offline pass does not prove the UI.
 
 Arm terminal rejection after a certified saved prefix and before native termination: the fault rejects only the canonical completion operation. SQLite lock exhaustion is failed or incomplete evidence, not a rejection pass. Interrupted never substitutes for completed.

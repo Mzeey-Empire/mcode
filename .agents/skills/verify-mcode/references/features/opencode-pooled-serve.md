@@ -1,5 +1,8 @@
 # OpenCode proof boundaries
 
+Hosts: api
+Layer: integrated
+
 An earlier OpenCode proof was blocked by exhausted quota. A prepared harness does not settle that provider row: report an unavailable account or model as a coverage gap.
 
 On Windows the CLI is a command shim. Kill only its captured PID tree, never processes found by name.

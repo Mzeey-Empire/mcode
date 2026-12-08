@@ -1,5 +1,8 @@
 # Resource lifecycle proof
 
+Hosts: api
+Layer: integrated
+
 Select the proof through [the feature map](README.md).
 
 ## Full shutdown proof
