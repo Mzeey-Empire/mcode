@@ -336,6 +336,16 @@ describe("SubagentRosterService", () => {
     expect(Object.fromEntries(latest)).toEqual({ "call:busy": "Reading auth.ts", "call:quiet": null, "call:done": null });
   });
 
+  it("reports the result summary only once the agent has ended and reported one", () => {
+    const { db, call, service } = harness();
+    message(db, "message", "claude");
+    call("busy", "message", { outputSummary: "partial" });
+    call("done", "message", { status: "completed", outputSummary: "Build repaired", sortOrder: 1 });
+    call("silent", "message", { status: "completed", outputSummary: "", sortOrder: 2 });
+    const summaries = new Map(service.loadRoster(request).entries.map((row) => [row.id, row.resultSummary]));
+    expect(Object.fromEntries(summaries)).toEqual({ "call:busy": null, "call:done": "Build repaired", "call:silent": null });
+  });
+
   it("marks unfinished work stopped after cancellation or parent stop, preserving completed work", async () => {
     const { db, call, service } = harness();
     message(db, "cancelled-message", "claude", "cancelled");

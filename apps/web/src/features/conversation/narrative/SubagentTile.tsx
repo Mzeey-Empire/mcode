@@ -36,10 +36,15 @@ const NEEDS_YOU_LOOK = "border-primary shadow-[inset_0_0_0_1px_var(--primary)] "
   + "[--tile-fill:color-mix(in_srgb,var(--primary)_7%,var(--background))] "
   + "hover:[--tile-fill:color-mix(in_srgb,var(--primary)_12%,var(--background))]";
 
+/** Line 2: what a live agent is doing, or what a settled agent reported. The roster never sets both. */
+function secondLine(entry: SubagentRosterEntry): string | null {
+  return entry.latestStep ?? entry.resultSummary;
+}
+
 function accessibleName(entry: SubagentRosterEntry, time: string | null): string {
   return [
     entry.title, subagentStatusLabel(entry.status), providerLabel(entry.provider),
-    subagentRunLabel(entry), time, entry.latestStep,
+    subagentRunLabel(entry), time, secondLine(entry),
   ].filter(Boolean).join(", ");
 }
 
@@ -74,20 +79,21 @@ function tileClass(entry: SubagentRosterEntry | undefined): string {
 }
 
 function TileText({ title, entry, time }: { readonly title: string; readonly entry: SubagentRosterEntry | undefined; readonly time: string | null }) {
+  const line = entry ? secondLine(entry) : null;
   return (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="min-w-0 flex-1 text-fade text-sm font-medium text-ink">{title}</span>
         {entry && <TileCluster entry={entry} time={time} />}
       </span>
-      {entry?.latestStep && <span className="block text-fade text-xs text-muted">{entry.latestStep}</span>}
+      {line && <span className="block text-fade text-xs text-muted">{line}</span>}
     </span>
   );
 }
 
 /**
  * One subagent as a tile: provider mark with a status badge, title, a right cluster, and the agent's latest step
- * while it works. The whole tile is the button that opens the subagent, so it carries no Stop or Open of its own.
+ * while it works or its result once it has ended. The whole tile is the button that opens the subagent, so it carries no Stop or Open of its own.
  */
 export function SubagentTile({ view, now, onSelect }: SubagentTileProps) {
   const entry = view.kind === "resolved" ? view.entry : undefined;

@@ -128,6 +128,16 @@ describe("SubagentRow authoritative roster", () => {
     expect(tile()).toHaveAccessibleName("Read detection module, Running, Claude, 48s");
   });
 
+  it("shows a settled agent's result as the second line, and none when it reported nothing", () => {
+    const settled = { status: "finished", endedAt: "2026-10-10T10:00:30.000Z" } as const;
+    seed([entry("agent-1", { ...settled, resultSummary: "Fixed the build" })]);
+    mount();
+    expect(tile()).toHaveTextContent("Fixed the build");
+    expect(tile()).toHaveAccessibleName("Read detection module, Finished, Claude, 30s, Fixed the build");
+    act(() => seed([entry("agent-1", { ...settled, resultSummary: null })], 2));
+    expect(tile()).toHaveTextContent(/^Read detection module30s$/);
+  });
+
   it("names model and effort after the provider and skips what is unknown", () => {
     seed([entry("agent-1", { model: "claude-opus-4-7", reasoningEffort: "high", latestStep: "Grep detect" })]);
     mount();

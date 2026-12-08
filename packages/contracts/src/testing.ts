@@ -132,7 +132,7 @@ export function createMockThreadAttention(overrides: Partial<ThreadAttention> = 
 export function createMockSubagentRosterEntry(overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
   return {
     id: "call:agent-1", provider: "claude", title: "Read detection module", prompt: null, subagentType: null,
-    model: null, reasoningEffort: null, stepCount: 0, latestStep: null, status: "running",
+    model: null, reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "running",
     startedAt: DEFAULT_TIMESTAMP, endedAt: null, tier: "meta", canStop: false,
     sourceToolCallId: "agent-1", childThreadId: null, sourceMessageId: null, parentEntryId: null,
     ...overrides,

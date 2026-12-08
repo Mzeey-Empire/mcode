@@ -52,7 +52,7 @@ import { ThreadOverview } from "./ThreadOverview";
 
 function rosterEntry(id: string, overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
   return { id: `call:${id}`, provider: "codex", title: id, prompt: null, subagentType: null, model: null, reasoningEffort: null,
-    stepCount: 0, latestStep: null, status: "finished", startedAt: "2026-10-10T10:00:00.000Z", endedAt: null,
+    stepCount: 0, latestStep: null, resultSummary: null, status: "finished", startedAt: "2026-10-10T10:00:00.000Z", endedAt: null,
     tier: "transcript", canStop: false, sourceToolCallId: id, childThreadId: null,
     sourceMessageId: null, parentEntryId: null, ...overrides };
 }

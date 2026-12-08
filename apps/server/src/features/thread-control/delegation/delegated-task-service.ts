@@ -176,7 +176,7 @@ export class DelegatedTaskService {
       const status = rosterStatus(snapshot.state);
       return {
         id: delegatedTaskRosterEntryId(task.taskId), provider: task.plan.providerId, model: task.plan.modelId,
-        title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null,
+        title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null, resultSummary: null,
         status, startedAt: new Date(task.createdAt).toISOString(),
         endedAt: this.latestAttempt(task)?.endedAt ?? null,
         tier: snapshot.threadId ? "transcript" : "meta", canStop: isLiveSubagentStatus(status),

@@ -39,7 +39,7 @@ beforeEach(() => {
 function entry(overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
   return {
     id: "call:explore", provider: "codex", title: "Explore", prompt: "Map the rail",
-    subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, status: "finished",
+    subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "finished",
     startedAt: "2026-10-13T10:00:00.000Z", endedAt: "2026-10-13T10:00:09.000Z", tier: "steps", canStop: false,
     sourceToolCallId: "explore", childThreadId: null, sourceMessageId: "message-7", parentEntryId: null,
     ...overrides,

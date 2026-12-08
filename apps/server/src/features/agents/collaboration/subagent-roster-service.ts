@@ -262,6 +262,7 @@ export class SubagentRosterService {
       id, provider: row.provider, status, tier: "transcript",
       // The canonical status is the live one, so a step from a narrative that lags it must not outlive the agent.
       latestStep: isLiveSubagentStatus(status) ? narrative?.latestStep ?? null : null,
+      resultSummary: isLiveSubagentStatus(status) ? null : narrative?.resultSummary ?? null,
       canStop: isLiveSubagentStatus(status) && this.withStopAvailability(parentId, row).canStop,
       sourceToolCallId, childThreadId: row.id, sourceMessageId: narrative?.sourceMessageId ?? null,
       parentEntryId: canonicalParentEntryId(row, children),
