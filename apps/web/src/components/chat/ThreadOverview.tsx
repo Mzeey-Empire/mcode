@@ -29,7 +29,7 @@ export function ThreadOverview({ thread, threadPaneWidth }: ThreadOverviewProps)
   const state = useOverviewState(thread, presentation.presentation !== "hidden", closeOverlay);
   const subject: OverviewSubject = { kind: "thread", thread };
   return (<OverviewContext.Provider value={state}>
-    <OverviewMount subject={subject} subjectKey={key} presentation={presentation} ciDot={state.ciDot}>
+    <OverviewMount subject={subject} scope={scope} presentation={presentation} ciDot={state.ciDot}>
       <OverviewDialogs thread={thread} />
     </OverviewMount>
   </OverviewContext.Provider>);

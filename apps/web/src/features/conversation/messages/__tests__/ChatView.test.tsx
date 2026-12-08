@@ -221,6 +221,7 @@ import {
   getThreadSwitchTelemetryCounters,
 } from "@/lib/thread-switch-telemetry";
 import { OVERVIEW_CANVAS_RESERVE_CSS } from "@/lib/composer-layout";
+import { rightPanelActiveTab, useDiffStore } from "@/stores/diffStore";
 import { ChatView } from "../ChatView";
 import { emptyWorktreeListing } from "@/features/projects/state/worktree-listing";
 import { transcriptShown } from "@/transport/launch-marks";
@@ -485,6 +486,49 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Workspace" })).not.toBeInTheDocument();
+  });
+
+  // The canvas shows the starting thread's own right panel, not the new-thread one the card came from.
+  it("opens the starting thread's Environment panel from the Overview gear", async () => {
+    const realRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "thread-preparing-shell" ? new DOMRect(0, 0, 1400, 900) : realRect.call(this);
+    });
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+    });
+    const user = userEvent.setup();
+    const preparing = { ...makeThread(), clientPreparing: true };
+    setupWorkspaceMock(defaultWorkspaceState({ threads: [preparing] }));
+    await renderChatView();
+
+    const card = within(screen.getByTestId("thread-preparing-shell")).getByTestId("thread-overview-card");
+    await user.click(within(card).getByRole("button", { name: "Open Project settings" }));
+
+    const panels = useDiffStore.getState();
+    expect(panels.getRightPanelVisible("ws-1", "thread-1")).toBe(true);
+    expect(rightPanelActiveTab(panels.getRightPanel("ws-1", "thread-1"))).toBe("environment");
+    expect(panels.getRightPanelVisible("ws-1", null)).toBe(false);
+  });
+
+  it("does not dock a starting thread's Overview while that thread's right panel is open", async () => {
+    const realRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "thread-preparing-shell" ? new DOMRect(0, 0, 1400, 900) : realRect.call(this);
+    });
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      useDiffStore.setState({ rightPanelByThread: {}, rightPanelFallbackByWorkspace: {} });
+    });
+    useDiffStore.getState().showRightPanel("ws-1", "thread-1");
+    const preparing = { ...makeThread(), clientPreparing: true };
+    setupWorkspaceMock(defaultWorkspaceState({ threads: [preparing] }));
+    await renderChatView();
+
+    const shell = screen.getByTestId("thread-preparing-shell");
+    expect(within(shell).queryByTestId("thread-overview-card")).toBeNull();
+    expect(within(shell).getByTestId("chat-composer-stage")).not.toHaveStyle({ paddingRight: OVERVIEW_CANVAS_RESERVE_CSS });
   });
 
   it("gives a preparing No project thread no card and no reserve until its folder exists", async () => {

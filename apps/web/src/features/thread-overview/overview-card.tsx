@@ -3,6 +3,7 @@ import { OVERVIEW_CARD_WIDTH } from "@/lib/composer-layout";
 import type { OverviewPresentation } from "@/stores/overviewStore";
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { OverviewProjectSettingsButton } from "./entries/project-actions";
+import type { OverviewScope } from "./overview-presentation";
 import { OVERVIEW_SECTIONS, type OverviewEntry } from "./overview-registry";
 import type { OverviewSubject } from "./overview-subject";
 import "./overview-card.css";
@@ -10,6 +11,8 @@ import "./overview-card.css";
 /** Props for {@link OverviewCard}. */
 export interface OverviewCardProps {
   subject: OverviewSubject;
+  /** The card's store key and the right panel scope its canvas shows. */
+  scope: OverviewScope;
   entries: readonly OverviewEntry[];
   presentation: Exclude<OverviewPresentation, "hidden">;
   className?: string;
@@ -42,7 +45,7 @@ function useMoreBelow() {
  * The Overview card: its title, then the registered entries grouped by section. Sections with
  * nothing to show, and the dividers around them, hide themselves in CSS.
  */
-export function OverviewCard({ subject, entries, presentation, className, style }: OverviewCardProps) {
+export function OverviewCard({ subject, scope, entries, presentation, className, style }: OverviewCardProps) {
   const { scrollerRef, contentRef, moreBelow, measure } = useMoreBelow();
   return (
     <div
@@ -56,7 +59,7 @@ export function OverviewCard({ subject, entries, presentation, className, style 
         <div ref={contentRef} className="flex flex-col gap-1 p-4">
           <div data-testid="thread-overview-card-header" className="-mr-2 flex h-8 shrink-0 items-center">
             <span className="min-w-0 flex-1 text-fade text-sm font-medium text-muted">Overview</span>
-            <OverviewProjectSettingsButton subject={subject} />
+            <OverviewProjectSettingsButton scope={scope} />
           </div>
           <div className="flex flex-col gap-1">
             {OVERVIEW_SECTIONS.map((section) => (

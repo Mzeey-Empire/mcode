@@ -17,8 +17,9 @@ export function canDockOverview(rightPanelVisible: boolean, canvasWidth: number)
 }
 
 /**
- * Where one Overview lives: its store key, and the right panel scope whose visibility decides
- * whether the card can dock. A new thread's panel scope has no thread id.
+ * Where one Overview lives: its store key, and the right panel scope the canvas shows. That panel's
+ * visibility decides whether the card can dock, and the card opens its tools there. A new thread's
+ * panel scope has no thread id.
  */
 export interface OverviewScope {
   readonly key: OverviewSubjectKey;
@@ -34,6 +35,14 @@ export function threadOverviewScope(thread: { id: string; workspace_id: string }
 /** The Overview scope of a workspace's new thread. */
 export function newThreadOverviewScope(workspaceId: string): OverviewScope {
   return { key: newThreadOverviewKey(workspaceId), workspaceId, threadId: null };
+}
+
+/**
+ * The Overview scope of a thread that is still starting. It keeps the new-thread card, which has no
+ * durable Overview to hand over to yet, but the canvas already shows the thread's own right panel.
+ */
+export function startingThreadOverviewScope(thread: { id: string; workspace_id: string }): OverviewScope {
+  return { key: newThreadOverviewKey(thread.workspace_id), workspaceId: thread.workspace_id, threadId: thread.id };
 }
 
 /** The resolved Overview state for one chat canvas. */

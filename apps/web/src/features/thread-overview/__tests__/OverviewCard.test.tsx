@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OverviewCard } from "../overview-card";
+import { newThreadOverviewScope } from "../overview-presentation";
 import type { OverviewEntry, OverviewSectionId } from "../overview-registry";
 import type { OverviewSubject } from "../overview-subject";
 
@@ -14,8 +15,8 @@ const cardCss = NodeFS.readFileSync(
   "utf8",
 );
 
-// A new-thread subject, because a thread's title gear reads the Overview context these layout tests do not mount.
 const subject: OverviewSubject = { kind: "new-thread", workspaceId: "card-workspace" };
+const scope = newThreadOverviewScope("card-workspace");
 
 function entry(id: string, section: OverviewSectionId, visible: boolean): OverviewEntry {
   return {
@@ -47,6 +48,7 @@ describe("OverviewCard", () => {
     render(
       <OverviewCard
         subject={subject}
+        scope={scope}
         presentation="docked"
         entries={[
           entry("lane-row", "lane", true),
@@ -69,6 +71,7 @@ describe("OverviewCard", () => {
     render(
       <OverviewCard
         subject={subject}
+        scope={scope}
         presentation="overlay"
         entries={[entry("lane-empty", "lane", false), entry("usage-row", "usage", true)]}
       />,
