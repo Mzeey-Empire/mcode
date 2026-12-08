@@ -15,7 +15,7 @@ const NOW = new Date("2026-10-10T10:00:48.000Z");
 const finished = { status: "finished", endedAt: "2026-10-10T10:00:40.000Z" } as const;
 const START = "2026-10-10T10:00:00.000Z";
 
-const member = (id: string, extra: Partial<StillRunningMember> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
+const member = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt" | "exit">> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
 const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
 const tileOf = (title: string) => tileButton(title)?.closest<HTMLElement>("[data-tile]");
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
