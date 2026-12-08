@@ -100,12 +100,12 @@ const TERMINAL_LATE_CREATE_CLEANUP_TIMEOUT_MS = 10_000;
 /** Maximum Terminal creates whose late responses still need exact cleanup. */
 const MAX_PENDING_TERMINAL_CREATE_CLEANUPS = 8;
 
-/** Interval between liveness probes on an open socket. */
+/** Interval between liveness checks on an open socket. */
 const HEARTBEAT_INTERVAL_MS = 5_000;
-/** Consecutive checks without a reply before reconnecting. */
-const HEARTBEAT_MAX_MISSED_CHECKS = 3;
-/** Bounds outstanding probes while the interval decides connection health. */
-const HEARTBEAT_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS * HEARTBEAT_MAX_MISSED_CHECKS;
+/** Silence after which the socket is treated as hung; far above the 5-15 s event-loop stalls of a loaded host. */
+const SERVER_SILENCE_LIMIT_MS = 60_000;
+/** Time a socket gets to hear from the server after the client itself was paused (sleep, throttled tab). */
+const WAKE_GRACE_MS = 15_000;
 /** Deadline for `agent.send` so a composer submit cannot park forever on a dead socket. */
 const SEND_MESSAGE_TIMEOUT_MS = 20_000;
 
@@ -380,8 +380,18 @@ export function createWsTransport(
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let heartbeatGeneration = 0;
-  let heartbeatReceived = true;
-  let missedHeartbeatChecks = 0;
+  // performance.now() timestamps: the wall clock can jump backward and would
+  // silently disable the silence limit.
+  let lastInboundAt = 0;
+  let lastTickAt = 0;
+  let probeInFlight = false;
+  let probeSentAt = 0;
+  // Set once a client gap has been forgiven; only real inbound traffic clears
+  // it, so repeated pauses cannot keep a dead socket alive.
+  let wakeGraceUsed = false;
+  // Per probe, not per inbound frame: push frames must not re-arm it, or each
+  // paused tick would push the same unanswered probe's deadline back again.
+  let probeGraceUsed = false;
   let terminalSelectionPromise: Promise<TerminalBackendCapabilities> | null = null;
   // Track consecutive auth failures so we apply backoff after 3 immediate
   // retries, preventing a tight loop when the token is persistently wrong.
@@ -540,6 +550,7 @@ export function createWsTransport(
     freshTurnDiffThreads.clear();
     resetReady();
     ws = new WebSocket(targetUrl ?? url);
+    const socket = ws;
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
@@ -604,7 +615,16 @@ export function createWsTransport(
       });
     };
 
-    ws.onmessage = (event) => handleSocketMessage(event.data);
+    ws.onmessage = (event) => {
+      // Any frame proves the server is alive, so count it before parsing or
+      // channel suppression can drop it. A replaced socket must not vouch for
+      // its replacement.
+      if (ws === socket) {
+        lastInboundAt = performance.now();
+        wakeGraceUsed = false;
+      }
+      handleSocketMessage(event.data);
+    };
 
     ws.onclose = (event: CloseEvent) => {
       freshTurnDiffThreads.clear();
@@ -635,36 +655,71 @@ export function createWsTransport(
     pending = new Map();
   }
 
-  // A half-open socket answers nothing and never fires `close`; without a
-  // probe, reconnect and runtime resync wait forever while the UI shows stale
-  // streaming state. Tolerate temporary stalls, then close locally so onclose
-  // drives recovery. A reply proves RPC responsiveness, not turn progress.
+  // A paused client (sleep, throttled tab, blocked renderer) could not hear the
+  // server either, so grant the server one short window to be heard. A grace is
+  // spent only when it moves a deadline forward: a short pause that leaves the
+  // deadline alone must not use up the grace a later long sleep needs.
+  function grantWakeGrace(now: number): void {
+    const graceStart = now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS);
+    if (!wakeGraceUsed && graceStart > lastInboundAt) {
+      wakeGraceUsed = true;
+      lastInboundAt = graceStart;
+    }
+    // A probe sent before the pause could not be answered to a paused client.
+    // Inbound frames re-arm the silence grace above, so the probe needs its own
+    // flag: otherwise a throttled renderer that sees a push between every tick
+    // would extend one unanswered probe forever. A grace spent late in the
+    // probe's window leaves a later long sleep no grace; that costs one
+    // reconnect for a server already 45 s silent, which is accepted on purpose.
+    if (probeInFlight && !probeGraceUsed && graceStart > probeSentAt) {
+      probeGraceUsed = true;
+      probeSentAt = graceStart;
+    }
+  }
+
+  // A slow server is not a dead one: a loaded host can stall its event loop for
+  // seconds while push frames keep flowing. Any inbound frame proves the socket
+  // carries traffic, so silence alone catches a hung server or a half-open
+  // socket, which never fires `close`. Frames do not prove requests are being
+  // answered, though, and many RPCs have no deadline of their own. A probe left
+  // unanswered for the same limit means the request path is broken, so close
+  // locally and let onclose reject pending calls and reconnect.
   function heartbeatTick(): void {
     if (closed || ws.readyState !== WebSocket.OPEN) return;
-    if (!heartbeatReceived && ++missedHeartbeatChecks >= HEARTBEAT_MAX_MISSED_CHECKS) {
+    const now = performance.now();
+    const gap = now - lastTickAt;
+    lastTickAt = now;
+    if (gap > 2 * HEARTBEAT_INTERVAL_MS) grantWakeGrace(now);
+    if (now - lastInboundAt >= SERVER_SILENCE_LIMIT_MS) {
       ws.close();
       return;
     }
-    heartbeatReceived = false;
+    if (probeInFlight && now - probeSentAt >= SERVER_SILENCE_LIMIT_MS) {
+      ws.close();
+      return;
+    }
+    if (probeInFlight) return;
+    probeInFlight = true;
+    probeSentAt = now;
+    probeGraceUsed = false;
     const socket = ws;
     const generation = heartbeatGeneration;
-    void rpc<string>("app.version", {}, { timeoutMs: HEARTBEAT_TIMEOUT_MS }).then(
-      () => {
-        // A delayed reply from a previous connection must not clear its
-        // replacement's missed checks.
-        if (ws !== socket || generation !== heartbeatGeneration) return;
-        heartbeatReceived = true;
-        missedHeartbeatChecks = 0;
-      },
-      () => {
-        // A timeout or RPC error leaves the reply missing. The interval owns
-        // the failure threshold so one failed probe cannot force a reconnect.
-      },
-    );
+    const clearProbe = () => {
+      // A settled probe from a previous connection must not free its
+      // replacement's probe slot.
+      if (ws !== socket || generation !== heartbeatGeneration) return;
+      probeInFlight = false;
+    };
+    // No RPC deadline: a timeout would free the probe slot before the age check
+    // above could close the socket. Closing rejects the call instead.
+    void rpc<string>("app.version", {}).then(clearProbe, clearProbe);
   }
 
   function startHeartbeat(): void {
     stopHeartbeat();
+    const now = performance.now();
+    lastInboundAt = now;
+    lastTickAt = now;
     heartbeatTimer = setInterval(heartbeatTick, HEARTBEAT_INTERVAL_MS);
   }
 
@@ -674,8 +729,10 @@ export function createWsTransport(
       heartbeatTimer = null;
     }
     heartbeatGeneration++;
-    heartbeatReceived = true;
-    missedHeartbeatChecks = 0;
+    probeInFlight = false;
+    probeSentAt = 0;
+    wakeGraceUsed = false;
+    probeGraceUsed = false;
   }
 
   function invalidateLiveTurnDiff(): void {

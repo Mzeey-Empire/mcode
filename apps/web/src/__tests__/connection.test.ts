@@ -235,7 +235,7 @@ describe("4001 auth failure handling", () => {
 });
 
 describe("liveness heartbeat", () => {
-  it("closes a silent socket when the heartbeat goes unanswered", async () => {
+  it("closes a silent socket after 60 seconds without a frame", async () => {
     vi.useFakeTimers();
     const statusSpy = vi.fn();
     const transport = createWsTransport("ws://localhost:1234", {
@@ -245,7 +245,7 @@ describe("liveness heartbeat", () => {
 
     await vi.advanceTimersByTimeAsync(5_000);
     statusSpy.mockClear();
-    await vi.advanceTimersByTimeAsync(14_999);
+    await vi.advanceTimersByTimeAsync(54_999);
     expect(mockWsInstance.readyState).toBe(MockWebSocket.OPEN);
     expect(statusSpy).not.toHaveBeenCalledWith("reconnecting");
     await vi.advanceTimersByTimeAsync(1);
