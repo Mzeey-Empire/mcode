@@ -18,8 +18,7 @@ interface NarrationLineProps {
   isStreaming: boolean;
 }
 
-/** The agent's narration, always shown in full with wrapping. */
-export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
+function useRevealedNarration(text: string, isStreaming: boolean) {
   const line = narrationLineText(isStreaming ? committedStreamingText(text).committed : text);
   const fades = useSentenceFades(line ? `${line} ` : "", isStreaming);
   const revealed: ReactNode[] = [];
@@ -30,6 +29,12 @@ export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
     cursor = range.end;
   }
   revealed.push(line.slice(cursor));
+  return revealed;
+}
+
+/** The agent's narration, always shown in full with wrapping. */
+export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
+  const revealed = useRevealedNarration(text, isStreaming);
 
   return (
     <div className="min-w-0 max-w-full break-words text-body-small text-ink">
