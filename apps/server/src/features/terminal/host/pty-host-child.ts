@@ -63,7 +63,11 @@ export function spawnPtyHostChild(
   }) as unknown as PtyHostChild;
 }
 
-function createHostContainment(
+/**
+ * Places a spawned PTY host in a Windows job object or relies on its POSIX
+ * process group, killing the host when Windows containment fails.
+ */
+export function createHostContainment(
   pid: number | undefined,
   hostRuntime: Pick<import("@mcode/shared/node/host-runtime").HostRuntime, "platform" | "architecture">,
   terminateOnFailure: () => void,

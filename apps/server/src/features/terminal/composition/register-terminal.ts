@@ -13,8 +13,8 @@ import { PtyPidRegistry } from "../host/pty-pid-registry.js";
 import {
   resolvePtyHostEntryPath,
   resolvePtyHostExecutable,
-  spawnPtyHostChild,
 } from "../host/pty-host-child.js";
+import { TerminalIoWorker } from "../io/worker-pty-host-child.js";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../backends/terminal-backend.js";
 import { LegacyTerminalBackend } from "../backends/legacy/legacy-terminal-backend.js";
 import { TerminalService as LegacyTerminalService } from "../backends/legacy/terminal-service.js";
@@ -61,10 +61,12 @@ export function registerTerminalBackends(container: DependencyContainer): void {
     useFactory: (c: DependencyContainer) => {
       if (ptyHost) return ptyHost;
       const hostRuntime = c.resolve<HostRuntime>("HostRuntime");
+      // One worker per server process; it starts on the first spawn and serves every host generation.
+      const terminalIo = new TerminalIoWorker();
       ptyHost = new PtyHostSupervisor({
         platform: terminalPlatform(hostRuntime.platform),
         cleanupLedger: c.resolve(PtyHostCleanupLedger),
-        spawnHost: () => spawnPtyHostChild({
+        spawnHost: () => terminalIo.spawnHost({
           platform: hostRuntime.platform,
           architecture: hostRuntime.architecture,
           entryPath: resolvePtyHostEntryPath(process.argv[1] ?? process.cwd(), process.env),

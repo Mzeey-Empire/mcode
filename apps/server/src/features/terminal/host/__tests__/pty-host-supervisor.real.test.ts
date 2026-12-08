@@ -13,9 +13,9 @@ import {
 } from "../../testing/terminal-workload-corpus.js";
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
 import type { PtyHostCreate } from "../pty-host-adapter.js";
-import { spawnPtyHostChild } from "../pty-host-child.js";
 import type { PtyHostEvent } from "../pty-host-protocol.js";
 import { PtyHostSupervisor, type PtyHostChild } from "../pty-host-supervisor.js";
+import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
 
 const SECOND_SESSION_ID = "12345678-abcd-4abc-8abc-abcdefabcdef";
 const nativeRequire = NodeModule.createRequire(import.meta.url);
@@ -219,6 +219,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         const events: PtyHostEvent[] = [];
         const diagnostics: string[] = [];
         const children: PtyHostChild[] = [];
+        const terminalIo = new TerminalIoWorker();
         supervisor = new PtyHostSupervisor({
           platform: TEST_PLATFORM,
           cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -227,7 +228,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           heartbeatUnhealthyMs: 10_000,
           operationTimeoutMs: 20_000,
           spawnHost: () => {
-            const child = spawnPtyHostChild({
+            const child = terminalIo.spawnHost({
               platform: process.platform,
               architecture: process.arch,
               entryPath,

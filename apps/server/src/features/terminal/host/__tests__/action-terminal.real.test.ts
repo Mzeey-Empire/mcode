@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as NodeModule from "node:module";
 import { build } from "esbuild";
 import { PtyHostSupervisor } from "../pty-host-supervisor.js";
-import { spawnPtyHostChild } from "../pty-host-child.js";
+import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD } from "../../testing/action-terminal-test-fixture.js";
 
@@ -22,10 +22,11 @@ async function createRealHost(root: string): Promise<PtyHostSupervisor> {
     banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
     define: { "import.meta.url": "__importMetaUrl" },
   });
+  const terminalIo = new TerminalIoWorker();
   return new PtyHostSupervisor({
     platform: "windows", cleanupLedger: new InMemoryPtyHostCleanupLedger(),
     startupTimeoutMs: 20000, heartbeatDegradedMs: 5000, heartbeatUnhealthyMs: 10000, operationTimeoutMs: 20000,
-    spawnHost: () => spawnPtyHostChild({
+    spawnHost: () => terminalIo.spawnHost({
       platform: "win32", architecture: process.arch, entryPath, executablePath,
       env: {
         ...process.env, ELECTRON_RUN_AS_NODE: "1",

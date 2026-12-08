@@ -36,6 +36,7 @@ describe("buildServerRuntimeBundles", () => {
       "features/agents/canonical/canonical-agent-writer.worker.js",
       "features/agents/execution/execution.worker.js",
       "runtime/process/process-start.worker.js",
+      "features/terminal/io/terminal-io.worker.js",
     ];
     for (const entryFile of entryFiles) {
       const entryPath = NodePath.join(fixtureServerRoot, "dist-tsc", entryFile);
@@ -52,6 +53,7 @@ describe("buildServerRuntimeBundles", () => {
       NodePath.join(outDir, "canonical-agent-writer.worker.cjs"),
       NodePath.join(outDir, "execution.worker.cjs"),
       NodePath.join(outDir, "process-start.worker.cjs"),
+      NodePath.join(outDir, "terminal-io.worker.cjs"),
     ];
     await buildServerRuntimeBundles({
       serverRoot: fixtureServerRoot,
@@ -78,6 +80,7 @@ describe("buildServerRuntimeBundles", () => {
       "canonical-agent-writer.worker.cjs",
       "execution.worker.cjs",
       "process-start.worker.cjs",
+      "terminal-io.worker.cjs",
     ].map((fileName) =>
       NodeURL.pathToFileURL(
         NodePath.join(resourcesRoot, "app.asar.unpacked", "dist", "server", fileName),
