@@ -448,7 +448,7 @@ function seedTaskRoster(title: string): void {
   useSubagentRosterStore.setState({ loads: new Map([["parent", { kind: "ready", roster: {
     owningParentThreadId: "parent", epoch: "boot", revision: 1, truncated: false,
     entries: [{ id: "task:task-123", provider: "codex", title, prompt: null, subagentType: null, model: null,
-      reasoningEffort: null, stepCount: 0, latestStep: null, status: "running", startedAt: "2026-10-10T10:00:00.000Z",
+      reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "running", startedAt: "2026-10-10T10:00:00.000Z",
       endedAt: null, tier: "transcript", canStop: true, sourceToolCallId: null, childThreadId: "child",
       sourceMessageId: null, parentEntryId: null }],
   } }]]) });

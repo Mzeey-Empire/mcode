@@ -24,7 +24,7 @@ const NO_FOLDS = new Set<string>();
 
 function childEntry(): SubagentRosterEntry {
   return { id: "thread:child", provider: "claude", title: "Fix login", prompt: null, subagentType: null, model: null,
-    reasoningEffort: null, stepCount: 0, latestStep: null, status: "needs-you", startedAt: "2026-10-10T10:00:00.000Z", endedAt: null,
+    reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "needs-you", startedAt: "2026-10-10T10:00:00.000Z", endedAt: null,
     tier: "transcript", canStop: false, sourceToolCallId: "delegate", sourceMessageId: "message", childThreadId: CHILD, parentEntryId: null };
 }
 

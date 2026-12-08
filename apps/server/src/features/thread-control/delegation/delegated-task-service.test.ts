@@ -1375,7 +1375,7 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
     const request = { owningParentThreadId: f.coordinator.id };
     expect(f.roster.loadRoster(request).entries).toEqual([{
       id: `task:${task.taskId}`, provider: "codex", model: "gpt-test", title: "Review", prompt: "Find bugs",
-      subagentType: null, reasoningEffort: null, stepCount: 0, latestStep: null, status: "running",
+      subagentType: null, reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "running",
       startedAt: new Date(f.tasks.get(task.taskId)?.createdAt ?? 0).toISOString(), endedAt: null,
       tier: "transcript", canStop: true, childThreadId: task.threadId,
       sourceToolCallId: null, sourceMessageId: null, parentEntryId: null,
