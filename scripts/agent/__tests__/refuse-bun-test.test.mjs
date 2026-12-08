@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_OPTIONAL_REF_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "../bun-test-options.mjs";
+import { BUN_OPTIONAL_INSPECT_OPTIONS, BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_OPTIONAL_REF_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "../bun-test-options.mjs";
 
 const root = process.cwd();
 const message = "bun test runs Bun's own test runner";
@@ -40,6 +40,7 @@ describe("Bun test guard", () => {
     }
     expect(run(["--timeout", "30000", "apps/web/src/components/chat/__tests__/composer-overlay-layout.test.tsx"]).stderr).toContain(message);
     expect(run(["--conditions", "custom", test]).stderr).not.toContain(message);
+    expect(run(["--env-file", ".env.example", test]).stderr).not.toContain(message);
     expect(run(["composer-overlay-layout"]).stderr).toContain(message);
     expect(run(["--conditions", "custom", test, "apps/web/src/components/chat/__tests__/composer-overlay-layout.test.tsx"]).stderr).toContain(message);
   }, 60_000);
@@ -55,10 +56,12 @@ describe("Bun test guard", () => {
     expect(numeric.status).toBe(0);
   }, 30_000);
   it("knows every value-taking option the installed Bun lists", () => {
-    const help = NodeChildProcess.spawnSync(process.execPath, ["test", "--help"], { cwd: root, encoding: "utf8", windowsHide: true }).stdout;
-    const listed = [...help.matchAll(/^\s+(?:(-\w), )?(--[\w-]+)=<val>/gm)];
-    expect(listed.length).toBeGreaterThan(0);
-    const known = new Set([...BUN_TEST_VALUE_OPTIONS, ...BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, ...BUN_TEST_OPTIONAL_REF_OPTIONS]);
-    expect(listed.map((match) => match[2]).filter((option) => !known.has(option))).toEqual([]);
+    const help = [["test", "--help"], ["--help"]]
+      .map((args) => NodeChildProcess.spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", windowsHide: true }).stdout)
+      .join("\n");
+    const listed = [...help.matchAll(/^\s+(?:(-\w), )?(--[\w-]+)=<val>/gm)].flatMap((match) => match.slice(1).filter(Boolean));
+    expect(listed).toContain("--env-file");
+    const known = new Set([...BUN_TEST_VALUE_OPTIONS, ...BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, ...BUN_TEST_OPTIONAL_REF_OPTIONS, ...BUN_OPTIONAL_INSPECT_OPTIONS]);
+    expect(listed.filter((option) => !known.has(option))).toEqual([]);
   });
 });

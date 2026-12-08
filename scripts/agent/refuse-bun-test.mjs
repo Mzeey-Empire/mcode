@@ -2,7 +2,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import { BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "./bun-test-options.mjs";
+import { BUN_OPTIONAL_INSPECT_OPTIONS, BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "./bun-test-options.mjs";
 
 const root = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
 const message = "bun test runs Bun's own test runner, which skips this workspace's Vitest config. Run `bun run test:files <path>` or `bun run --cwd <workspace> test`.";
@@ -20,6 +20,7 @@ for (let index = args.indexOf("test") + 1; index < args.length; index++) {
   const argument = args[index];
   if (BUN_TEST_VALUE_OPTIONS.has(argument)) index++;
   else if (BUN_TEST_OPTIONAL_NUMERIC_OPTIONS.has(argument) && /^\d+$/.test(args[index + 1] ?? "")) index++;
+  else if (BUN_OPTIONAL_INSPECT_OPTIONS.has(argument) && /^(?:\d+|[\w.-]*:\S*)$/.test(args[index + 1] ?? "")) index++;
   else if (!argument.startsWith("-")) paths.push(argument);
 }
 const cwd = NodePath.relative(root, process.cwd()).split(NodePath.sep)[0];
