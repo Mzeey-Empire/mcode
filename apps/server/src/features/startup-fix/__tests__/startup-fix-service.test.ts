@@ -445,4 +445,14 @@ describe("action startup fixes", () => {
     await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
   });
+
+  it("lets parent sends through while an ended fix thread keeps working", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    h.deps.runtimeReleaseTimeoutMs = 0;
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId ? "running" : undefined;
+    await h.service.beforeParentSend(h.parent.id);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", stopCause: null });
+  });
 });

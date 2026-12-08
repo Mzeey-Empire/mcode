@@ -140,8 +140,8 @@ export class StartupFixService {
 
   /** Release an action repair's checkout before admitting a parent message. */
   async beforeParentSend(parentThreadId: string): Promise<void> {
-    const fix = this.deps.store.findActive(parentThreadId) ?? this.deps.store.listAsParent(parentThreadId)[0];
-    if (fix?.target.kind === "action") await this.stopForContinue(parentThreadId);
+    // Only a running fix shares the checkout; an ended fix thread is an ordinary thread the user may keep using.
+    if (this.deps.store.findActive(parentThreadId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
   }
 
   /** Start once per request and exclude any other running fix for the parent. */
