@@ -179,7 +179,7 @@ function MergedName({ name, callKind }: { name: string; callKind: MergedKind }) 
 
 /**
  * Settled reads, searches or listings of one kind as a single row. Up to
- * three names read inline; more read as a count whose chevron wraps the names.
+ * three names read inline; more read as a count. Opening lists each call and its output disclosure.
  */
 export function MergedCallsRow({ callKind, calls, expansion }: {
   callKind: MergedKind;
@@ -203,19 +203,17 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
         icon={Icon}
         label={verb}
         child
-        disclosure={inline ? undefined : { open, onToggle: toggle, controlsId: open ? panelId : undefined }}
+        disclosure={{ open, onToggle: toggle, controlsId: open ? panelId : undefined }}
       >
         {inline
           ? names.map((name) => <MergedName key={name} name={name} callKind={callKind} />)
           : <span className="whitespace-nowrap text-sm text-ink">{`${names.length} ${noun[1]}`}</span>}
       </NarrativeToolRow>
-      {inline ? null : (
-        <AnimatedCollapsible open={open} instant={instant}>
-          <div id={panelId} className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 px-2 pb-1 pl-8 font-mono text-code text-ink">
-            {names.map((name) => <span key={name} className="break-all">{name}</span>)}
-          </div>
-        </AnimatedCollapsible>
-      )}
+      <AnimatedCollapsible open={open} instant={instant}>
+        <ul id={panelId} className="ml-3.5 min-w-0 max-w-full border-l border-tree pb-1 pl-2">
+          {calls.map((call) => <ToolCallDetailRow key={call.id} toolCall={call} />)}
+        </ul>
+      </AnimatedCollapsible>
     </div>
   );
 }
