@@ -14,7 +14,7 @@ const ARGV = ["devin", "auth", "login"] as const;
 
 beforeEach(() => {
   vi.mocked(mockTransport.terminalCreate).mockReset().mockResolvedValue({ ptyId: "pty-home-1", shell: "pwsh" });
-  vi.mocked(mockTransport.terminalWrite).mockClear();
+  vi.mocked(mockTransport.terminalData.write).mockClear();
   vi.mocked(mockTransport.terminalKill).mockReset().mockResolvedValue(undefined);
   vi.mocked(mockTransport.listProviderStatus).mockClear();
   useWorkspaceStore.setState({ activeWorkspaceId: null, activeThreadId: null, threads: [], workspaces: [] });
@@ -43,7 +43,7 @@ describe("signInToSignedOutProvider", () => {
 
     signInToSignedOutProvider("claude");
 
-    await vi.waitFor(() => expect(mockTransport.terminalWrite).toHaveBeenCalledWith("pty-home-live", "claude /login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-live", "claude /login\r"));
   });
 
   it("does nothing once the provider is no longer signed out", () => {
@@ -53,7 +53,7 @@ describe("signInToSignedOutProvider", () => {
     signInToSignedOutProvider("codex");
 
     expect(mockTransport.terminalCreate).not.toHaveBeenCalled();
-    expect(mockTransport.terminalWrite).not.toHaveBeenCalled();
+    expect(mockTransport.terminalData.write).not.toHaveBeenCalled();
   });
 });
 
@@ -61,7 +61,7 @@ describe("signInToProvider", () => {
   it("opens a home-scope terminal with no project and types the login command", async () => {
     signInToProvider(ARGV);
 
-    await vi.waitFor(() => expect(mockTransport.terminalWrite).toHaveBeenCalledWith("pty-home-1", "devin auth login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-1", "devin auth login\r"));
     expect(mockTransport.terminalCreate).toHaveBeenCalledWith("home");
     expect(useTerminalStore.getState().terminals.home?.map(({ id }) => id)).toEqual(["pty-home-1"]);
     expect(useTerminalStore.getState().activeTerminalByScope.home).toBe("pty-home-1");
@@ -71,7 +71,7 @@ describe("signInToProvider", () => {
     signInToProvider(ARGV);
     signInToProvider(ARGV);
 
-    await vi.waitFor(() => expect(mockTransport.terminalWrite).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledTimes(1));
     expect(mockTransport.terminalCreate).toHaveBeenCalledTimes(1);
     expect(useTerminalStore.getState().terminals.home).toHaveLength(1);
   });
@@ -81,7 +81,7 @@ describe("signInToProvider", () => {
 
     signInToProvider(["codex", "login"]);
 
-    await vi.waitFor(() => expect(mockTransport.terminalWrite).toHaveBeenCalledWith("pty-home-live", "codex login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-live", "codex login\r"));
     expect(mockTransport.terminalCreate).not.toHaveBeenCalled();
   });
 });

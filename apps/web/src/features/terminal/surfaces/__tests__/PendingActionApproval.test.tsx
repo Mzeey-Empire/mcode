@@ -15,7 +15,7 @@ beforeEach(() => {
   vi.mocked(mockTransport.approveWorkspaceEnvironmentCommand).mockReset();
   vi.mocked(mockTransport.startWorkspaceAction).mockReset();
   vi.mocked(mockTransport.terminalKill).mockReset();
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
 });
 
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";

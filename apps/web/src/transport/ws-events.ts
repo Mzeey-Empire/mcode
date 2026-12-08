@@ -19,7 +19,6 @@ import { forgetInFlightReviewProbes } from "@/hooks/useReviewState";
 import { refreshTurnSnapshotsAfterPersist } from "@/lib/turn-snapshot-refresh";
 import { appendServerNoticeOnceLoaded, useThreadStore } from "@/stores/threadStore";
 import { getThreadRecord, patchThreadRecord } from "@/stores/thread-record";
-import { useTerminalStore } from "@/features/terminal/state/terminalStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useProviderAvailabilityStore } from "@/stores/providerAvailabilityStore";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
@@ -27,7 +26,6 @@ import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
 import { useProviderModelsStore } from "@/stores/providerModelsStore";
 import { usePlanStore } from "@/stores/planStore";
 import { clearFileListCache } from "@/components/chat/useFileAutocomplete";
-import { emitPtyData, emitPtyExit } from "@/features/terminal/adapters/pty-data-registry";
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";
 import { applyActionRun } from "@/features/terminal/state/applyActionRun";
 import { keepExpiredNoProjectSends, useThreadStartupStore } from "@/features/thread-startup";
@@ -62,115 +60,12 @@ function noteCheckoutMoved(): void {
   }, CHECKOUT_EPOCH_COALESCE_MS);
 }
 
-/** Encoder reused across all legacy JSON terminal.data frames. */
-const _legacyEncoder = new TextEncoder();
-
-/** Maximum PTY payload size accepted by the client (4 MB). */
-const MAX_PTY_PAYLOAD_BYTES = 4 * 1024 * 1024;
-
-type PtyDataDetail = { ptyId: string; payload: Uint8Array; seq: number };
-
-/**
- * Estimates decoded byte length from a base64 string without allocating.
- */
-function approxBase64DecodedBytes(encoded: string): number {
-  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-  return Math.floor((encoded.length * 3) / 4) - padding;
-}
-
-function logOversizedPtyPayload(ptyId: string, byteLength: number, approximate = false): void {
-  const measured = approximate ? `~${byteLength}` : byteLength;
-  console.warn(
-    `[ws-events] dropped oversized terminal.data payload (${measured} bytes) for PTY ${ptyId}`,
-  );
-}
-
-function decodeBase64Payload(encoded: string): Uint8Array | null {
-  try {
-    const binary = atob(encoded);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    return bytes;
-  } catch {
-    console.warn("[ws-events] dropped terminal.data frame: invalid base64 payload");
-    return null;
-  }
-}
-
-function acceptPtyPayload(
-  ptyId: string,
-  payload: Uint8Array,
-  approximate = false,
-): Uint8Array | null {
-  if (payload.byteLength <= MAX_PTY_PAYLOAD_BYTES) return payload;
-  logOversizedPtyPayload(ptyId, payload.byteLength, approximate);
-  return null;
-}
-
-function decodeBase64PtyPayload(ptyId: string, payload: string): Uint8Array | null {
-  const approximateBytes = approxBase64DecodedBytes(payload);
-  if (approximateBytes > MAX_PTY_PAYLOAD_BYTES) {
-    logOversizedPtyPayload(ptyId, approximateBytes, true);
-    return null;
-  }
-  const decoded = decodeBase64Payload(payload);
-  return decoded ? acceptPtyPayload(ptyId, decoded) : null;
-}
-
-function decodeArrayPtyPayload(ptyId: string, payload: number[]): Uint8Array | null {
-  if (payload.length > MAX_PTY_PAYLOAD_BYTES) {
-    logOversizedPtyPayload(ptyId, payload.length);
-    return null;
-  }
-  return new Uint8Array(payload);
-}
-
-function decodeIndexedPtyPayload(
-  ptyId: string,
-  payload: Record<string, number>,
-): Uint8Array | null {
-  return decodeArrayPtyPayload(ptyId, Object.values(payload));
-}
-
-function decodePtyPayload(data: Record<string, unknown>, ptyId: string): Uint8Array | null {
-  const payload = data["payload"];
-  if (payload instanceof Uint8Array) return acceptPtyPayload(ptyId, payload);
-  if (typeof payload === "string" && data["encoding"] === "base64") {
-    return decodeBase64PtyPayload(ptyId, payload);
-  }
-  if (Array.isArray(payload)) return decodeArrayPtyPayload(ptyId, payload as number[]);
-  if (payload && typeof payload === "object") return decodeIndexedPtyPayload(ptyId, payload as Record<string, number>);
-  return typeof data["data"] === "string" ? _legacyEncoder.encode(data["data"]) : null;
-}
-
-function handleTerminalData(data: unknown): void {
-  const record = data as Record<string, unknown>;
-  if (typeof record["ptyId"] !== "string") return;
-  const ptyId = record["ptyId"];
-  const sequence = typeof record["seq"] === "number" ? record["seq"] : 0;
-  const payload = decodePtyPayload(record, ptyId);
-  if (!payload) return;
-  if (payload.byteLength > MAX_PTY_PAYLOAD_BYTES) {
-    console.warn(
-      `[ws-events] dropping oversized terminal.data payload (${payload.byteLength} bytes) for PTY ${ptyId}`,
-    );
-    return;
-  }
-  emitPtyData({ ptyId, payload, seq: sequence } satisfies PtyDataDetail);
-}
-
 /**
  * Wire up push channel listeners that forward server events to the
  * appropriate Zustand stores. Call once at app startup.
  *
  * Push channels handled:
  * - `agent.canonical` -- canonical semantic batches forwarded to threadStore
- * - `terminal.data` -- PTY output forwarded to xterm via ptyDataRegistry
- * - `terminal.exit` -- PTY exit forwarded via ptyDataRegistry
- * - Reconnect-gap banners are emitted from ws-transport after `terminal.reattach` RPC
- *   (there is no `terminal.reconnectGap` push channel on the server)
  * - `thread.status` -- thread status changes reflected in threadStore
  * - `thread.startup.updated` -- lifecycle snapshots reconciled by startup ID and revision
  * - `thread.lifecycleChanged` -- completion, reopen, or cleanup state persisted by the server
@@ -222,28 +117,6 @@ export function startPushListeners(): void {
       const parsed = WS_CHANNELS["agent.canonical"].safeParse(data);
       if (!parsed.success) return;
       useThreadStore.getState().handleCanonicalProgress(parsed.data);
-    }),
-  );
-
-  // terminal.data: forward PTY output to the registered TerminalView callback.
-  // Supports multiple payload encodings for forward/backward compatibility:
-  //   - Uint8Array: direct binary WebSocket frames (preferred)
-  //   - base64 string: IPC path (current) — compact JSON-safe encoding
-  //   - number[]: legacy IPC path (pre-base64 servers)
-  //   - indexed object: very old servers that sent raw Uint8Array through JSON.stringify
-  //   - string "data" field: legacy JSON fallback
-  unsubs.push(
-    pushEmitter.on("terminal.data", handleTerminalData),
-  );
-
-  // terminal.exit: broadcast exit event
-  unsubs.push(
-    pushEmitter.on("terminal.exit", (data) => {
-      const payload = WS_CHANNELS["terminal.exit"].parse(data);
-      emitPtyExit(payload);
-      useTerminalStore.getState().recordTerminalExit(payload.ptyId, {
-        code: payload.exitCode === undefined ? payload.code : payload.exitCode, signal: null, reason: "natural",
-      });
     }),
   );
 

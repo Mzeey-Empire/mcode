@@ -11,7 +11,7 @@ vi.mock("@/transport", () => ({
 }));
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
 });
 
 import { summonTab } from "@/lib/summon-tab";

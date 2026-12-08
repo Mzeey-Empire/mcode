@@ -8,9 +8,7 @@ import { getTransport } from "@/transport";
 
 function typeSignInCommand(ptyId: string, argv: readonly string[]): void {
   // argv comes from a fixed adapter constant (see ProviderSignIn), so joining it into shell input is safe.
-  getTransport()
-    .terminalWrite(ptyId, `${argv.join(" ")}\r`)
-    .catch((err: unknown) => console.error("[signInToProvider] Failed to type the sign-in command", err));
+  getTransport().terminalData.write(ptyId, `${argv.join(" ")}\r`);
 }
 
 function liveHomeTerminalId(): string | null {

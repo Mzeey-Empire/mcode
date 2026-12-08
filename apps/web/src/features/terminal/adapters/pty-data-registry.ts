@@ -69,6 +69,11 @@ export function onPtyReconnectGap(ptyId: string, cb: PtyReconnectGapCallback): (
   return () => { reconnectGapListeners.delete(ptyId); };
 }
 
+/** The PTYs that have a view listening for output, which a reconnect must reattach. */
+export function ptyIdsWithDataListener(): string[] {
+  return [...dataListeners.keys()];
+}
+
 /** Dispatch a data event to the registered listener for the given PTY. */
 export function emitPtyData(detail: PtyDataPayload): void {
   dataListeners.get(detail.ptyId)?.(detail);

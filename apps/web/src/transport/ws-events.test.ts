@@ -28,8 +28,6 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useCompletionStore } from "@/features/projects/sidebar/completion-store";
 import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
 import { useDiffStore } from "@/stores/diffStore";
-import { useTerminalStore } from "@/features/terminal/state/terminalStore";
-import { onPtyExit } from "@/features/terminal/adapters/pty-data-registry";
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";
 import { useThreadStartupStore } from "@/features/thread-startup";
 import { clearFileListCache } from "@/components/chat/useFileAutocomplete";
@@ -753,39 +751,5 @@ describe("ws-events files.changed", () => {
 
     expect(clearFileListCache).toHaveBeenCalledWith("ws-1", undefined);
     expect(useDiffStore.getState().diffRevisionByScope["ws-1"]).toBe(1);
-  });
-});
-
-describe("ws-events terminal.exit", () => {
-  afterEach(() => {
-    stopPushListeners();
-    vi.useRealTimers();
-  });
-
-  it("reports a natural exit and keeps the exited terminal until it is closed", () => {
-    vi.useFakeTimers();
-    useTerminalStore.setState({
-      terminals: {
-        "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell" }],
-      },
-      ptyToThread: { "pty-1": "thread-1" },
-    });
-    const onExit = vi.fn();
-    const unsubscribe = onPtyExit("pty-1", onExit);
-    startPushListeners();
-
-    pushEmitter.emit("terminal.exit", { ptyId: "pty-1", code: 7 });
-
-    expect(onExit).toHaveBeenCalledWith({ ptyId: "pty-1", code: 7 });
-    vi.advanceTimersByTime(60_000);
-    expect(useTerminalStore.getState().terminals["thread-1"]).toEqual([
-      expect.objectContaining({
-        id: "pty-1",
-        state: "exited",
-        exitCode: 7,
-        exit: { code: 7, signal: null, reason: "natural" },
-      }),
-    ]);
-    unsubscribe();
   });
 });

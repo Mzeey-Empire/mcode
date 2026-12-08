@@ -15,7 +15,7 @@ beforeEach(() => {
   vi.mocked(mockTransport.terminalKill).mockReset();
   vi.mocked(mockTransport.terminalHasChildren).mockReset();
   vi.mocked(mockTransport.terminalCreate).mockReset();
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
   vi.mocked(mockTransport.terminalDiagnostics).mockReset();
   vi.mocked(mockTransport.openIn).mockReset();
   vi.mocked(mockTransport.listOpenInApps).mockReset().mockResolvedValue([]);

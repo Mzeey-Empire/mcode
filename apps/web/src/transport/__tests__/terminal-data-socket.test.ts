@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { useTerminalStore } from "@/features/terminal/state/terminalStore";
+import { createWsTransport } from "../ws-transport";
+
+const CAPABILITIES = {
+  contractVersion: 0,
+  backend: "legacy",
+  publicFrameVersion: 0,
+  recovery: { replay: true, checkpoint: true, gap: true },
+  dataChannel: { port: 4242 },
+};
+
+/** A browser WebSocket stand-in that records what the client sends. */
+class FakeSocket {
+  static readonly OPEN = 1;
+  static instances: FakeSocket[] = [];
+
+  onopen: (() => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
+  binaryType = "blob";
+  readyState = 0;
+  readonly sent: string[] = [];
+
+  constructor(readonly url: string) {
+    FakeSocket.instances.push(this);
+  }
+
+  send(raw: string | ArrayBuffer): void {
+    if (typeof raw !== "string") return;
+    this.sent.push(raw);
+    // The main socket's watchdog probes with app.version; a silent socket would be closed.
+    const frame = JSON.parse(raw) as { id?: string; method?: string };
+    if (frame.method === "app.version") queueMicrotask(() => this.reply(frame.id ?? "", "0.0.1"));
+  }
+
+  close(): void {
+    this.serverClose(1000);
+  }
+
+  open(): void {
+    this.readyState = FakeSocket.OPEN;
+    this.onopen?.();
+  }
+
+  serverClose(code = 1006): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason: "" });
+  }
+
+  reply(id: string, result: unknown): void {
+    this.deliver(JSON.stringify({ id, result }));
+  }
+
+  deliver(data: string | ArrayBuffer): void {
+    this.onmessage?.({ data });
+  }
+
+  frames(): Array<Record<string, unknown>> {
+    return this.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+  }
+}
+
+function dataSockets(): FakeSocket[] {
+  return FakeSocket.instances.filter((socket) => socket.url.includes(":4242"));
+}
+
+function latestCapabilitiesRequest(main: FakeSocket): string {
+  const request = [...main.frames()].reverse().find((frame) => frame.method === "terminal.capabilities");
+  if (typeof request?.id !== "string") throw new Error("Expected a terminal.capabilities request");
+  return request.id;
+}
+
+function binaryFrame(ptyId: string, seq: number, text: string): ArrayBuffer {
+  const frame = encodeTerminalDataFrame(ptyId, seq, new TextEncoder().encode(text));
+  return frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer;
+}
+
+describe("terminal data socket", () => {
+  let transport: ReturnType<typeof createWsTransport>;
+  let main: FakeSocket;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    FakeSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    transport = createWsTransport("ws://fixture.invalid:4000/?token=secret");
+    main = FakeSocket.instances[0]!;
+    main.open();
+    await vi.advanceTimersByTimeAsync(0);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => {
+    transport.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("connects to the advertised port with the main socket's host and query", () => {
+    expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4242/?token=secret"]);
+  });
+
+  it("reattaches every open view with its last seq after the data socket reconnects", async () => {
+    transport.terminalSubscribe("pty-a", { onData: vi.fn() });
+    transport.terminalSubscribe("pty-b", { onData: vi.fn() });
+    const closedView = transport.terminalSubscribe("pty-c", { onData: vi.fn() });
+    closedView();
+    transport.ptySetLastSeq("pty-a", 7);
+    dataSockets()[0]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    dataSockets()[0]!.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    // A reconnect asks the main socket for the data port again: the server may have restarted.
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const reconnected = dataSockets()[1];
+    if (!reconnected) throw new Error("Expected the data socket to reconnect");
+    reconnected.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const reattaches = reconnected.frames()
+      .filter((frame) => frame.t === "reattach")
+      .map((frame) => ({ ptyId: frame.ptyId, lastSeq: frame.lastSeq }))
+      .sort((left, right) => String(left.ptyId).localeCompare(String(right.ptyId)));
+    expect(reattaches).toEqual([
+      { ptyId: "pty-a", lastSeq: 7 },
+      { ptyId: "pty-b", lastSeq: -1 },
+    ]);
+  });
+
+  it("sends typed input on the data socket and never on the main socket", async () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    transport.terminalData.write("pty-a", "ls\r");
+
+    expect(data.frames()).toContainEqual({ t: "write", ptyId: "pty-a", data: "ls\r" });
+    expect(main.sent.join("")).not.toContain("ls\\r");
+    expect(main.frames().map((frame) => frame.method)).not.toContain("terminal.write");
+  });
+
+  it("holds input typed while the socket connects and sends it in order once open", async () => {
+    transport.terminalData.write("pty-a", "e");
+    transport.terminalData.write("pty-a", "cho\r");
+    const data = dataSockets()[0]!;
+    expect(data.sent).toEqual([]);
+
+    data.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(data.frames()).toEqual([
+      { t: "write", ptyId: "pty-a", data: "e" },
+      { t: "write", ptyId: "pty-a", data: "cho\r" },
+    ]);
+  });
+
+  it("delivers replayed output before the reattach reply on the one socket", async () => {
+    const seen: Array<number | string> = [];
+    transport.terminalSubscribe("pty-a", { onData: (event) => seen.push(event.seq) });
+    const data = dataSockets()[0]!;
+    data.open();
+    const reply = transport.terminalData.reattach("pty-a", -1, true).then((result) => {
+      seen.push("reply");
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const request = data.frames().find((frame) => frame.t === "reattach");
+    expect(request).toMatchObject({ ptyId: "pty-a", lastSeq: -1, cold: true });
+
+    data.deliver(binaryFrame("pty-a", 0, "one"));
+    data.deliver(binaryFrame("pty-a", 1, "two"));
+    data.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta", replayThrough: 1 } }));
+
+    await expect(reply).resolves.toEqual({ mode: "delta", replayThrough: 1 });
+    expect(seen).toEqual([0, 1, "reply"]);
+  });
+
+  it("tells the view its terminal exited and keeps the exited terminal until it is closed", async () => {
+    useTerminalStore.setState({
+      terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell" }] },
+      ptyToThread: { "pty-1": "thread-1" },
+    });
+    const onExit = vi.fn();
+    transport.terminalSubscribe("pty-1", { onExit });
+    const data = dataSockets()[0]!;
+    data.open();
+
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-1", code: 7 }));
+
+    expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ ptyId: "pty-1", code: 7, state: "exited" }));
+    await vi.waitFor(() => {
+      expect(useTerminalStore.getState().terminals["thread-1"]).toEqual([
+        expect.objectContaining({
+          id: "pty-1",
+          state: "exited",
+          exitCode: 7,
+          exit: { code: 7, signal: null, reason: "natural" },
+        }),
+      ]);
+    });
+  });
+});

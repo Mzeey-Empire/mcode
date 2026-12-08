@@ -67,14 +67,11 @@ export interface TerminalCheckpoint {
 /** Server-authoritative Terminal session projected into the renderer store. */
 export type TerminalActiveSession = LegacyTerminalRecord;
 
-/** Client-side adapter for the legacy Terminal backend. */
+/** Client-side adapter for the legacy Terminal backend's control RPCs; input, flow control and replay use the data socket. */
 export interface TerminalClient {
   create(threadId: string, replacesSessionId?: string): Promise<LegacyTerminalCreateResult>;
-  write(ptyId: string, data: string): Promise<void>;
   resize(ptyId: string, cols: number, rows: number): Promise<void>;
   kill(ptyId: string): Promise<void>;
-  pause(ptyId: string): Promise<void>;
-  resume(ptyId: string): Promise<void>;
   /** Subscribes a renderer controller to one client's attachment delivery. */
   subscribe(ptyId: string, subscription: TerminalClientSubscription): () => void;
   /** Detaches a renderer because its shell is being replaced. */
@@ -85,12 +82,6 @@ export interface TerminalClient {
   /** Delivers a reconnect gap through this client's event ownership. */
   notifyReconnectGap(ptyId: string): void;
   killByThread(threadId: string): Promise<void>;
-  reattach(
-    ptyId: string,
-    lastSeq: number,
-    cold?: boolean,
-  ): Promise<TerminalClientReattachResult>;
-  checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }>;
   listActive(): Promise<TerminalActiveSession[]>;
   hasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;
   /** Returns the typed, bounded, already-redacted diagnostics bundle. */

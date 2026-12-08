@@ -1,16 +1,16 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const terminalPause = vi.mocked(mockTransport.terminalPause);
-const terminalResume = vi.mocked(mockTransport.terminalResume);
+const terminalPause = vi.mocked(mockTransport.terminalData.pause);
+const terminalResume = vi.mocked(mockTransport.terminalData.resume);
 
 vi.mock("@/transport", () => ({
   getTransport: () => mockTransport,
 }));
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
-  vi.mocked(mockTransport.terminalResume).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.resume).mockReset().mockResolvedValue(undefined);
 });
 
 // Import AFTER vi.mock — vitest hoists vi.mock to the top automatically,

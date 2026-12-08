@@ -8,7 +8,7 @@ const transport = {
   restartWorkspaceAction: vi.mocked(mockTransport.restartWorkspaceAction),
   stopWorkspaceAction: vi.mocked(mockTransport.stopWorkspaceAction),
   getWorkspaceActionRun: vi.mocked(mockTransport.getWorkspaceActionRun),
-  terminalPause: vi.mocked(mockTransport.terminalPause),
+  dataPause: vi.mocked(mockTransport.terminalData.pause),
 };
 
 const openUrlInPreview = vi.hoisted(() => vi.fn());
@@ -19,7 +19,7 @@ beforeEach(() => {
   vi.mocked(mockTransport.restartWorkspaceAction).mockReset();
   vi.mocked(mockTransport.stopWorkspaceAction).mockReset();
   vi.mocked(mockTransport.getWorkspaceActionRun).mockReset();
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
 });
 vi.mock("@/features/preview", () => ({ openUrlInPreview }));
 

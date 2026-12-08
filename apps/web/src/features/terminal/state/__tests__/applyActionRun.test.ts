@@ -7,8 +7,8 @@ vi.mock("@/transport", () => ({
 }));
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
-  vi.mocked(mockTransport.terminalResume).mockReset();
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.resume).mockReset();
 });
 
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";

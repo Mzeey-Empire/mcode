@@ -101,7 +101,7 @@ interface TerminalState {
 /** Resume belongs to TerminalView: its data listener must be attached before output flows. */
 function pauseReplacedTerminal(previous: string | null, next: string | null): void {
   if (!previous || previous === next) return;
-  getTransport().terminalPause(previous).catch(() => {});
+  getTransport().terminalData.pause(previous);
 }
 
 function generateLabel(existing: readonly TerminalInstance[]): string {

@@ -117,7 +117,7 @@ describe("ThreadTurnEndNotice", () => {
   };
 
   it("runs the provider's sign-in command from the status store when Sign in is clicked", () => {
-    vi.mocked(mockTransport.terminalWrite).mockClear();
+    vi.mocked(mockTransport.terminalData.write).mockClear();
     useProviderStatusStore.setState({ statuses: [{
       providerId: "claude",
       auth: { state: "signed_out", signIn: { kind: "terminal", argv: ["claude", "/login"] } },
@@ -128,7 +128,7 @@ describe("ThreadTurnEndNotice", () => {
     render(<ThreadTurnEndNotice threadId="thread-1" turnId="turn-1" providerId="claude" notice={SIGNED_OUT_NOTICE} />);
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(mockTransport.terminalWrite).toHaveBeenCalledWith("pty-home-live", "claude /login\r");
+    expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-live", "claude /login\r");
   });
 
   it("hides Sign in when the thread's provider is unknown", () => {

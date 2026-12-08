@@ -6,10 +6,10 @@ import type {
   TerminalClient,
   TerminalCheckpoint,
   TerminalClientSubscription,
-  TerminalClientReattachResult,
   TerminalRpcCall,
   TerminalActiveSession,
 } from "../terminal-client";
+import type { TerminalDataClient } from "../terminal-data-socket";
 import {
   emitPtyReconnectGap,
   onPtyData,
@@ -19,7 +19,10 @@ import {
 
 /** Validates and adapts version 0 Terminal RPCs to the client transport seam. */
 export class LegacyTerminalClient implements TerminalClient {
-  constructor(private readonly rpc: TerminalRpcCall) {}
+  constructor(
+    private readonly rpc: TerminalRpcCall,
+    private readonly data: TerminalDataClient,
+  ) {}
 
   /** Creates one legacy PTY. */
   async create(threadId: string, replacesSessionId?: string): Promise<LegacyTerminalCreateResult> {
@@ -29,11 +32,6 @@ export class LegacyTerminalClient implements TerminalClient {
     // Older servers ignore replacesPtyId and still need the exited record removed.
     if (replacesSessionId) await this.kill(replacesSessionId);
     return created;
-  }
-
-  /** Writes input to one legacy PTY. */
-  async write(ptyId: string, data: string): Promise<void> {
-    await this.rpc("terminal.write", { ptyId, data });
   }
 
   /** Resizes one legacy PTY. */
@@ -46,17 +44,7 @@ export class LegacyTerminalClient implements TerminalClient {
     await this.rpc("terminal.kill", { ptyId });
   }
 
-  /** Pauses output from one legacy PTY. */
-  async pause(ptyId: string): Promise<void> {
-    await this.rpc("terminal.pause", { ptyId });
-  }
-
-  /** Resumes output from one legacy PTY. */
-  async resume(ptyId: string): Promise<void> {
-    await this.rpc("terminal.resume", { ptyId });
-  }
-
-  /** Detaches the legacy renderer through its compatibility RPC. */
+  /** Saves the renderer's checkpoint and holds the PTY's output while no view is attached. */
   async detachForSwitch(
     ptyId: string,
     checkpoint?: Promise<TerminalCheckpoint | undefined>,
@@ -65,9 +53,9 @@ export class LegacyTerminalClient implements TerminalClient {
       ? await withTerminalTimeout(checkpoint).catch(() => undefined)
       : undefined;
     await withTerminalTimeout(
-      (state ? this.checkpoint(ptyId, state.seq, state.data) : Promise.resolve())
+      (state ? this.data.checkpoint(ptyId, state.seq, state.data) : Promise.resolve())
         .catch(() => undefined)
-        .then(() => this.pause(ptyId)),
+        .then(() => this.data.pause(ptyId)),
     );
   }
 
@@ -98,20 +86,6 @@ export class LegacyTerminalClient implements TerminalClient {
   /** Closes all legacy PTYs for one scope. */
   async killByThread(threadId: string): Promise<void> {
     await this.rpc("terminal.killByThread", { threadId });
-  }
-
-  /** Reattaches to one legacy PTY and restores retained output. */
-  async reattach(
-    ptyId: string,
-    lastSeq: number,
-    cold?: boolean,
-  ): Promise<TerminalClientReattachResult> {
-    return WS_METHODS()["terminal.reattach"].result.parse(await this.rpc("terminal.reattach", { ptyId, lastSeq, cold }));
-  }
-
-  /** Stores one bounded legacy renderer checkpoint. */
-  async checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
-    return WS_METHODS()["terminal.checkpoint"].result.parse(await withTerminalTimeout(this.rpc("terminal.checkpoint", { ptyId, seq, data })));
   }
 
   /** Lists all active legacy PTYs. */
