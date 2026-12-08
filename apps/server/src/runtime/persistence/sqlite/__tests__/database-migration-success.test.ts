@@ -102,7 +102,8 @@ describe("successful database migration recovery", () => {
   const originalMigrationsDirectory = process.env.MCODE_DRIZZLE_MIGRATIONS_DIR;
 
   function previousLinkDatabase(): void {
-    const current = NodePath.join(process.cwd(), "drizzle");
+    const current = NodePath.join(directory, "link-conversion-release");
+    copyMigrationsThrough(NodePath.join(process.cwd(), "drizzle"), current, "0122_pr_links_convert");
     const previous = NodePath.join(directory, "before-conversion");
     copyMigrationsThrough(current, previous, "0121_overconfident_pixie");
     process.env.MCODE_DRIZZLE_MIGRATIONS_DIR = previous;

@@ -1,4 +1,4 @@
-CREATE TABLE `startup_action_fixes` (
+CREATE TABLE IF NOT EXISTS `startup_action_fixes` (
 	`id` text PRIMARY KEY NOT NULL,
 	`parent_thread_id` text NOT NULL,
 	`fix_thread_id` text,
@@ -23,6 +23,6 @@ CREATE TABLE `startup_action_fixes` (
 	CONSTRAINT "startup_action_fixes_target" CHECK(("startup_action_fixes"."target" = 'setup' AND "startup_action_fixes"."setup_attempt_id" IS NOT NULL AND "startup_action_fixes"."action_run_id" IS NULL) OR ("startup_action_fixes"."target" = 'action' AND "startup_action_fixes"."action_run_id" IS NOT NULL AND "startup_action_fixes"."setup_attempt_id" IS NULL))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `idx_startup_action_fixes_active` ON `startup_action_fixes` (`parent_thread_id`) WHERE "startup_action_fixes"."state" = 'running';--> statement-breakpoint
-CREATE UNIQUE INDEX `idx_startup_action_fixes_thread` ON `startup_action_fixes` (`fix_thread_id`);--> statement-breakpoint
-CREATE UNIQUE INDEX `idx_startup_action_fixes_request` ON `startup_action_fixes` (`parent_thread_id`,`client_request_id`);
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_active` ON `startup_action_fixes` (`parent_thread_id`) WHERE "startup_action_fixes"."state" = 'running';--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_thread` ON `startup_action_fixes` (`fix_thread_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_request` ON `startup_action_fixes` (`parent_thread_id`,`client_request_id`);

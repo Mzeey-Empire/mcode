@@ -100,6 +100,9 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
 
 /** Migrations after the floor migration that are not auto-additive but do not break older builds. */
 export const COMPATIBLE_STEPS: Readonly<Record<string, CompatibleStep>> = {
+  "0123_gray_epoch": {
+    reason: "The unique fix keys belong only to the new startup_action_fixes table. Older builds never insert into that table, so their writes are unchanged.",
+  },
   "0122_pr_links_convert": {
     reason: "Release N accepts imported sources; its explicit links supply repositories and its source-null observation inserts are already ignored after cutover.",
   },
