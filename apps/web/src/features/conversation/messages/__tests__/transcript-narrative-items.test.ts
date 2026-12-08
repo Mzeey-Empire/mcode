@@ -221,7 +221,7 @@ describe("transcript narrative rows", () => {
       committedAssistantBody: "Done", persistedNarrativeByMessage: records,
     });
     const open = expandTranscriptNarrative(projected, records, new Set(["work-fold:answer"]), turn);
-    expect(open.map(rowLabel)).toEqual(["work-fold", "thought", "message"]);
+    expect(open.map(rowLabel)).toEqual(["thought", "message"]);
   });
 
   it("keeps a stopped turn's only receipt when nothing else ran", () => {
