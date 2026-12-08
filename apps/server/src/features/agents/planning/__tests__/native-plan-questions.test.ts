@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { IProviderRegistry, TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { createCodexProvider } from "@mcode/providers";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -82,6 +83,7 @@ function createProvider(child: NativeProcess) {
           acceptedThrough: 1, durableThrough: 1, eventCount: batch.events.length },
         delivery: { ingress: "queued" },
       }) },
+      effect: { runner: { run: runBoundary, start: startBoundary } },
     },
     codex: { settings: { get: async () => ({ cliPath: "codex" }) },
       attachments: { persistGeneratedImageFromPath: () => { throw new Error("Unexpected image"); } },

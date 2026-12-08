@@ -228,6 +228,47 @@ afterEach(() => {
 const STEER_ID = "1d7f7a1e-58a1-4d0b-9a55-4f4b3c0f6a10";
 
 describe("Codex provider lifecycle through native transport", () => {
+  it("clears the Stop deadline after a mid-stream interrupt and fences late output", async () => {
+    const f = createProvider();
+    try {
+      await f.provider.sendTurn(request);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      f.child.stdout.write(answerLine("before Stop"));
+      await settleIo();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await f.provider.stopSession(request.sessionId);
+      expect(vi.getTimerCount()).toBe(0);
+      f.child.stdout.write(answerLine("late after Stop"));
+      await settleIo();
+      expect(turnTexts(f.events)).toEqual(["before Stop"]);
+      expect(turnEnds(f.events)).toEqual([{ type: AgentEventType.Ended, threadId: request.threadId,
+        turnExecutionId: request.turnExecutionId, outcome: "cancelled" }]);
+      expect(f.child.kill).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); await f.provider.shutdown(); }
+  });
+
+  it("clears the replacement deadline after a mid-stream interrupt and fences late old output", async () => {
+    const f = createProvider();
+    try {
+      await f.provider.sendTurn(request);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      f.child.stdout.write(answerLine("before interrupt"));
+      await settleIo();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await f.provider.sendTurn({ ...request, turnId: "turn-2", turnExecutionId: STEER_ID });
+      await settleIo();
+      await settleIo();
+      expect(f.starts()).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+      f.child.stdout.write(answerLine("late old output"));
+      f.child.complete("native-turn-2");
+      await settleIo();
+      expect(turnTexts(f.events)).toEqual(["before interrupt"]);
+      expect(turnEnds(f.events)).toEqual([{ type: AgentEventType.Ended, threadId: request.threadId,
+        turnExecutionId: request.turnExecutionId, outcome: "cancelled" }]);
+    } finally { vi.useRealTimers(); await f.provider.shutdown(); }
+  });
+
   it("starts the replacement without a bare interrupt when the old start fails before binding", async () => {
     const f = createProvider();
     f.child.holdTurnStart = true;

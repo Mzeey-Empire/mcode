@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
 import type { Settings } from "@mcode/contracts/models/settings";
 import type { ProviderFactoryInput, ProviderHostPorts } from "@mcode/providers";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { registerClaudeProvider } from "../claude-provider-registration.js";
 import { registerCodexProvider } from "../codex-provider-registration.js";
 import { registerCursorProvider } from "../cursor-provider-registration.js";
@@ -21,6 +22,7 @@ function inertHost(platform: NodeJS.Platform) {
     grants: { consume: io },
     events: { submit: io },
     turns: { open: io, settleBackgroundTool: io },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
   };
   return { host, io };
 }

@@ -20,7 +20,8 @@ import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
 import { makeBoundaryRunner } from "@mcode/shared/effect";
-import { ManagedRuntime } from "effect";
+import { Layer, ManagedRuntime } from "effect";
+import { shutdownProviderResources } from "./provider-shutdown.js";
 import { SettingsEffects, SettingsLive } from "../../features/settings/settings-service.js";
 import { diag } from "@mcode/shared/diagnostics";
 import { disposeServerDiagnostics, recordServerExitError, setServerDiagnosticsLifecycle, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
@@ -179,7 +180,7 @@ import { TurnRuntimeController } from "../../features/agents/orchestration/turn-
 import { TurnFileEvidenceLedger } from "../../features/agents/execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../features/agents/execution/turn-persisted-publication.js";
 import { SettingsService } from "../../features/settings/settings-service.js";
-import { warmCodexProviderVersion } from "@mcode/providers";
+import { CodexLifecycle, makeCodexLifecycleLayer, warmCodexProviderVersion } from "@mcode/providers";
 import { sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
 import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
@@ -370,18 +371,26 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const effectRuntime = ManagedRuntime.make(SettingsLive);
+const effectRuntime = ManagedRuntime.make(Layer.mergeAll(SettingsLive, makeCodexLifecycleLayer()));
 const effectRunner = makeBoundaryRunner(effectRuntime);
 // Inside runStartupOrExit so a settings layer defect is recorded as a startup failure, like a container failure.
-const container = await runStartupOrExit(
-  async () => setupContainer(getMcodeDir(), {
-    authToken: AUTH_TOKEN,
-    singleInstance: SINGLE_INSTANCE,
-    instanceToken: INSTANCE_TOKEN,
-    worktreeIdentity: WORKTREE_IDENTITY,
-    hostname: "127.0.0.1",
-    port: resolveTerminalDataPort(process.env),
-  }, { effectRunner, settingsService: await effectRunner.run(SettingsEffects) }),
+const { container, codexLifecycle } = await runStartupOrExit(
+  async () => {
+    const codexLifecycle = await effectRunner.run(CodexLifecycle);
+    const container = await setupContainer(getMcodeDir(), {
+      authToken: AUTH_TOKEN,
+      singleInstance: SINGLE_INSTANCE,
+      instanceToken: INSTANCE_TOKEN,
+      worktreeIdentity: WORKTREE_IDENTITY,
+      hostname: "127.0.0.1",
+      port: resolveTerminalDataPort(process.env),
+    }, {
+      effectRunner,
+      settingsService: await effectRunner.run(SettingsEffects),
+      codexLifecycle,
+    });
+    return { container, codexLifecycle };
+  },
   startupFailureTarget(getMcodeDir()),
 );
 // Before anything spawns, so Windows puts each child in the job when it creates it.
@@ -1448,10 +1457,13 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => providerCatalogService.close());
 
       // 2. Shutdown provider registry
-      shutdownCoordinator.setPhase("shutdown providers");
-      await captureCleanupFailure(() => providerRegistry.shutdown());
-      shutdownCoordinator.setPhase("shutdown provider event workers");
-      await captureCleanupFailure(() => providerEventIngress.stopAdmissionAndDrain());
+      await shutdownProviderResources({
+        providers: providerRegistry,
+        codexLifecycle,
+        ingress: providerEventIngress,
+        setPhase: (phase) => shutdownCoordinator.setPhase(phase),
+        captureCleanupFailure,
+      });
       shutdownCoordinator.setPhase("save stopped background commands");
       await captureCleanupFailure(() => backgroundTools.noteStoppedCommandsAtShutdown(backgroundCommands));
       browserAutomationBroker.shutdown();
