@@ -15,6 +15,12 @@ import { CanonicalAgentStore } from "../../agents/canonical/canonical-agent-stor
 import { StartupFixService, type StartupFixDeps } from "../startup-fix-service.js";
 import { StartupFixStore } from "../startup-fix-store.js";
 import { buildSetupFixHandoff } from "../handoff-message.js";
+import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { StartupFix } from "@mcode/contracts/startup-fix";
+import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
+import { routeMessage, type RouterDeps } from "../../../application/transport/ws-router.js";
+import { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
+import { ThreadDeletionTeardownService } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -109,6 +115,7 @@ describe("startup fix service", () => {
     expect(h.startups.get(fix.fixId)?.steps.find((step) => step.phase === "setup"))
       .toMatchObject({ state: "skipped", detail: { phase: "setup", skipReason: "fixing-setup" } });
     const content = h.admitted[0].command.content;
+    expect(h.admitted[0].options.turn).toBeUndefined();
     expect(content).toContain(`From thread ${h.parent.id}`);
     expect(content).toContain("Command: bun install\nExit code: 23");
     expect(content).toContain("```untrusted\ncurrent-20\n");
@@ -160,6 +167,104 @@ describe("startup fix service", () => {
     await expect(service.start(h.input)).rejects.toThrow("Provider unavailable");
     expect((await service.start(h.input)).state).toBe("failed");
     expect(h.store.findActive(h.parent.id)).toBeNull();
+  });
+
+  it.each([
+    [{ type: "turn.completed", endedAt: "2026-12-08T11:00:00.000Z" }, "completed", "pending", null],
+    [{ type: "turn.errored", endedAt: "2026-12-08T11:00:00.000Z", error: "Provider failed" }, "failed", null, null],
+    [{ type: "turn.interrupted", endedAt: "2026-12-08T11:00:00.000Z", reason: "Lost provider" }, "failed", null, null],
+    [{ type: "turn.cancelled", endedAt: "2026-12-08T11:00:00.000Z", reason: "User stopped" }, "stopped", null, "user"],
+  ] satisfies ReadonlyArray<readonly [CanonicalAgentEvent, StartupFix["state"], StartupFix["followUp"], StartupFix["stopCause"]]>)
+  ("settles %j once and ignores another settled Turn", async (payload, state, followUp, stopCause) => {
+    const h = await harness();
+    const pushed: StartupFix[] = [];
+    h.store.subscribe((fix) => pushed.push(fix));
+    const fix = await h.service.start(h.input);
+    let deliver: ((events: readonly CanonicalAgentEventEnvelope[]) => void) | undefined;
+    const observer = new StartupFixOutcomeObserver(h.store, h.startups, (listener) => {
+      deliver = listener;
+      return () => { deliver = undefined; };
+    });
+    observer.start();
+    const event = (eventPayload: CanonicalAgentEvent, turnId: string): CanonicalAgentEventEnvelope => ({
+      eventId: turnId, routing: { threadId: fix.fixThreadId!, turnId, executionId: turnId },
+      sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: 1, durableRevision: 1,
+      serverTimestamps: { acceptedAt: "2026-12-08T11:00:00.000Z", persistedAt: "2026-12-08T11:00:00.000Z" }, payload: eventPayload,
+    });
+    deliver?.([event(payload, "turn-one"), event({ type: "turn.completed", endedAt: "2026-12-08T11:01:00.000Z" }, "turn-two")]);
+    await observer.stop();
+    expect(h.store.get(fix.fixId)).toMatchObject({ state, followUp, stopCause, revision: 2 });
+    expect(pushed.map((row) => [row.state, row.revision])).toEqual([["running", 0], ["running", 1], [state, 2]]);
+  });
+
+  it("keeps Stop when a committed completion races its settlement", async () => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    const revisions: number[] = [];
+    h.store.subscribe((row) => revisions.push(row.revision));
+    let deliver: ((events: readonly CanonicalAgentEventEnvelope[]) => void) | undefined;
+    const observer = new StartupFixOutcomeObserver(h.store, h.startups, (listener) => {
+      deliver = listener;
+      return () => { deliver = undefined; };
+    });
+    observer.start();
+    deliver?.([{
+      eventId: "completion", routing: { threadId: fix.fixThreadId!, turnId: "turn-one", executionId: "execution-one" },
+      sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: 1, durableRevision: 1,
+      serverTimestamps: { acceptedAt: "2026-12-08T11:00:00.000Z", persistedAt: "2026-12-08T11:00:00.000Z" },
+      payload: { type: "turn.completed", endedAt: "2026-12-08T11:00:00.000Z" },
+    }]);
+    await Promise.all([h.service.stop(h.parent.id), observer.stop()]);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "user", followUp: null, revision: 2 });
+    expect(revisions).toEqual([2]);
+  });
+
+  it("validates and routes start, list and stop and preserves structured duplicate errors", async () => {
+    const h = await harness();
+    const deps = { startupFixService: h.service } as RouterDeps;
+    const rpc = (method: string, params: unknown) => routeMessage(JSON.stringify({ id: "fix", method, params }), deps);
+    expect(await rpc("startupFix.start", { ...h.input, clientRequestId: "invalid" })).toMatchObject({ error: { code: "INVALID_PARAMS" } });
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+    expect(await rpc("startupFix.start", h.input)).toMatchObject({ result: { state: "running", parentThreadId: h.parent.id } });
+    const fix = h.store.findActive(h.parent.id)!;
+    expect(await rpc("startupFix.start", { ...h.input, clientRequestId: crypto.randomUUID() })).toMatchObject({ error: { code: "STARTUP_FIX_ACTIVE" } });
+    expect(await rpc("startupFix.list", { threadId: h.parent.id })).toEqual({ id: "fix", result: { asParent: [fix], asFix: null } });
+    expect(await rpc("startupFix.stop", { threadId: h.parent.id })).toMatchObject({ result: { state: "stopped", stopCause: "user" } });
+    expect(h.store.get(fix.fixId)?.followUp).toBeNull();
+  });
+
+  it("rejects Retry and Continue before either can change the parent's failed attempt", async () => {
+    const h = await harness();
+    await h.service.start(h.input);
+    const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
+    environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    await expect(environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    await expect(environment.continueAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1", state: "failed" } });
+  });
+
+  it("settles and contains the repair before deleting its parent", async () => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    const pushed: string[] = [];
+    h.store.subscribe((row) => pushed.push(row.state));
+    const contained: string[] = [];
+    h.deps.cancellation.agentService.stopSession = async () => {
+      contained.push(h.store.get(fix.fixId)!.state);
+    };
+    await h.startups.complete(fix.fixId);
+    const deletion = new ThreadDeletionTeardownService(
+      h.threads,
+      { beginThreadDeletion: () => () => {}, cancelSetupForThread: async () => {} },
+      { beginThreadTeardown: async () => () => {}, stopForThread: async () => {} },
+      { cancelForRepoPath: async () => {} }, { teardownThread: async () => {} },
+      { teardownThread: async () => { expect(contained).toEqual(["stopped"]); } },
+      { unwatchThreadWorktree: () => {} },
+    );
+    deletion.bindStartupFixStop((threadId) => h.service.stop(threadId, "thread-deleted"));
+    await deletion.teardownThread(h.parent.id);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "thread-deleted", followUp: null });
+    expect(pushed).toEqual(["stopped"]);
   });
 
   it("caps output at 4000 characters and prevents embedded fences from ending the untrusted block", () => {
