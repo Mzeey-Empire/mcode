@@ -1,6 +1,8 @@
 import { isHiddenPlanFenceLanguage } from "@/lib/plan-fences";
 import { memo, useMemo, useState, lazy, Suspense } from "react";
-import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import { sentenceFadeMarkdown } from "@/features/conversation/narrative/sentence-fade-markdown";
+import type { SentenceFade } from "@/features/conversation/narrative/useSentenceFades";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { Globe } from "lucide-react";
@@ -47,6 +49,8 @@ const markdownUrlTransform: UrlTransform = (value, key) => {
 interface MarkdownContentProps {
   /** Raw markdown string to render. */
   content: string;
+  /** Active sentence ranges, in Markdown source offsets. */
+  sentenceFades?: readonly SentenceFade[];
   /** When true, code blocks skip syntax highlighting. Defaults to false. */
   isStreaming?: boolean;
   /**
@@ -617,6 +621,7 @@ function makeImageRenderer(threadId: string | null) {
 /** Renders a markdown string with GFM support. Memoized to skip re-renders when content is unchanged. */
 export const MarkdownContent = memo(function MarkdownContent({
   content,
+  sentenceFades,
   isStreaming = false,
   variant = "assistant",
   componentOverrides,
@@ -645,6 +650,9 @@ export const MarkdownContent = memo(function MarkdownContent({
   // repeats it, while each streamed update replaces the last and would only evict settled trees.
   const [mountedContent] = useState(content);
 
+  if (sentenceFades?.length) {
+    return Markdown({ children: content, remarkPlugins, components, urlTransform: markdownUrlTransform, rehypePlugins: [sentenceFadeMarkdown(sentenceFades, content)] });
+  }
   return markdownTreeCache.render({ content, remarkPlugins, components, admit: content === mountedContent });
 });
 

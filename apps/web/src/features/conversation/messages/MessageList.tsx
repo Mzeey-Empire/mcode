@@ -1,6 +1,7 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { VirtualRows } from "@/components/ui/VirtualRows";
 import { cn } from "@/lib/utils";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { recordThreadPositioned } from "@/lib/thread-switch-telemetry";
 import { rememberScrollTop, recallScrollPosition } from "@/components/chat/scrollPositionMemory";
 import { STICKY_USER_MESSAGE_ESTIMATED_HEIGHT } from "@/components/chat/StickyUserMessage";
@@ -457,6 +458,32 @@ function useForkPointReport(
   }, [onForkPointChange, threadId, pointKind, pointMessageId]);
 }
 
+function GlidingRow({ rowKey, pending, reducedMotion, className, children }: {
+  rowKey: string;
+  pending: Map<string, number>;
+  reducedMotion: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  const [startedAt] = useState(() => pending.get(rowKey));
+  const [gliding, setGliding] = useState(() => startedAt !== undefined && Date.now() - startedAt < 200);
+  useEffect(() => {
+    pending.delete(rowKey);
+    if (!gliding) return;
+    const timer = window.setTimeout(() => setGliding(false), Math.max(0, 200 - (Date.now() - (startedAt ?? 0))));
+    return () => window.clearTimeout(timer);
+  }, [gliding, pending, rowKey, startedAt]);
+  return (
+    <div
+      data-performance-virtual-item-key={isMessageListPerformanceBuild() ? rowKey : undefined}
+      className={cn(className, gliding && !reducedMotion && "animate-block-glide")}
+      style={gliding ? { animationDelay: `-${Math.max(0, Date.now() - (startedAt ?? 0))}ms` } : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data: MessageListData }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -475,6 +502,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const autoOpenedFolds = useRef(new Set<string>());
   const { items, stillRunningIds } =
     useMessageListItems({ ...data, expandedFolds: expandedGroups, expandedGroups: presentGroups, leadingContent: props.leadingContent, afterFirstUserContent: props.afterFirstUserContent });
+  const reducedMotion = usePrefersReducedMotion();
+  const seenRows = useRef(new Set(items.map((item) => item.key)));
+  const pendingGlides = useRef(new Map<string, number>());
+  for (const item of items) {
+    if (seenRows.current.has(item.key)) continue;
+    seenRows.current.add(item.key);
+    if (data.isAgentRunning && !reducedMotion && !data.loading && !data.isLoadingMore && !data.isLoadingNewer) pendingGlides.current.set(item.key, Date.now());
+  }
   const touchParallelGroup = useTranscriptParallelFold(items, expandedGroups, toggleExpandedGroup);
   const toggleGroup = useCallback((key: string, linkedKeys?: readonly string[], anchorKey = key) => {
     autoOpenedFolds.current.delete(key);
@@ -693,7 +728,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
-          <div className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))} data-performance-virtual-item-key={isMessageListPerformanceBuild() ? item.key : undefined}>
+          <GlidingRow rowKey={item.key} pending={pendingGlides.current} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))}>
             <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
             <div
               className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip", highlightedKey === id && "animate-flash-highlight")}
@@ -710,7 +745,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               )}
             </div>
             </div>
-          </div>
+          </GlidingRow>
       )} />
       </StillRunningAgentsProvider>
       </SubagentPreviewScope>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NarrationLine, narrationLineText } from "../NarrationLine";
 
@@ -16,11 +16,26 @@ function stubLayout(widths: { natural: number; visible: number }) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("NarrationLine", () => {
+  it("reveals completed sentences and finishes an interrupted line without a fade", () => {
+    vi.useFakeTimers();
+    stubLayout({ natural: 200, visible: 400 });
+    const { container, rerender } = render(<NarrationLine text="First partial" isStreaming />);
+    expect(container.textContent).toBe("");
+    rerender(<NarrationLine text="First sentence. More partial" isStreaming />);
+    expect(container.textContent).toBe("First sentence.");
+    expect(screen.getByText("First sentence.")).toHaveClass("animate-sentence-fade");
+    act(() => vi.advanceTimersByTime(280));
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    rerender(<NarrationLine text="First sentence. More partial" isStreaming={false} />);
+    expect(container.textContent).toBe("First sentence. More partial");
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+  });
   it("flattens markdown into one line", () => {
     expect(narrationLineText("## Plan\n- **Read** the `file`\n- Then edit")).toBe("Plan Read the file Then edit");
   });
