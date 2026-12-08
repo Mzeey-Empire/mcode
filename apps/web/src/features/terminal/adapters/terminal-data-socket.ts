@@ -23,6 +23,8 @@ const MAX_HELD_INPUT_BYTES = 1_048_576;
 export interface TerminalDataClient {
   /** Sends keystrokes. Input typed while the socket connects is held and sent in order once it opens. */
   write(ptyId: string, data: string): void;
+  /** Sends dimensions on the same ordered channel as subsequent input. */
+  resize(ptyId: string, cols: number, rows: number): Promise<void>;
   /** Asks the server to hold a terminal's output. Idempotent; the latest request is replayed after a reconnect. */
   pause(ptyId: string): void;
   /** Asks the server to release a terminal's output. Idempotent. */
@@ -121,7 +123,22 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   write(ptyId: string, data: string): void {
-    const frame = JSON.stringify({ t: "write", ptyId, data } satisfies TerminalDataClientFrame);
+    for (let start = 0; start < data.length;) {
+      let end = Math.min(start + 65_536, data.length);
+      const last = data.charCodeAt(end - 1);
+      if (end < data.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+      this.sendInputFrame({ t: "write", ptyId, data: data.slice(start, end) });
+      start = end;
+    }
+  }
+
+  resize(ptyId: string, cols: number, rows: number): Promise<void> {
+    this.sendInputFrame({ t: "resize", ptyId, cols, rows });
+    return Promise.resolve();
+  }
+
+  private sendInputFrame(input: TerminalDataClientFrame): void {
+    const frame = JSON.stringify(input);
     if (this.isOpen()) {
       this.socket?.send(frame);
       return;

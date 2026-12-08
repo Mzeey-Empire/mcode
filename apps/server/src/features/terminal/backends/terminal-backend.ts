@@ -98,6 +98,8 @@ export abstract class TerminalBackend {
   ): Promise<void>;
   abstract killByThread(threadId: string, includeActions?: boolean): Promise<void>;
   abstract shutdown(): Promise<void>;
+  /** Closes terminal input admission before asynchronous server shutdown. */
+  stopInputAdmission(): void {}
   abstract setGracefulKill(enabled: boolean): void;
   abstract listActiveSessions(): LegacyTerminalRecord[];
   abstract hasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;

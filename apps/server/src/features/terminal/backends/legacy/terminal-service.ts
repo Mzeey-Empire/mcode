@@ -108,6 +108,7 @@ export class TerminalService {
   private readonly hostSessions = new Map<string, PtySession>();
   private readonly threadIndex = new Map<string, Set<string>>();
   private lastScrollback: number;
+  private lastDataSettings: TerminalDataSettings;
   private readonly unsubscribeSettings: () => void;
   private readonly unsubscribeHost: () => void;
   private readonly unsubscribeTerminalData: () => void;
@@ -125,12 +126,17 @@ export class TerminalService {
     // so running sessions honour the new retention window.
     const terminal = this.settingsService.get().terminal;
     this.lastScrollback = terminal.behavior.scrollback;
-    this.host.terminalData.updateSettings(terminalDataSettings(terminal));
+    this.lastDataSettings = terminalDataSettings(terminal);
+    this.host.terminalData.updateSettings(this.lastDataSettings);
     this.unsubscribeSettings = this.settingsService.on("change", (next) => {
       // Unrelated settings edits stay off the worker.
-      if (next.terminal.behavior.scrollback === this.lastScrollback) return;
+      const settings = terminalDataSettings(next.terminal);
+      if (settings.scrollback === this.lastDataSettings.scrollback &&
+          settings.highBytes === this.lastDataSettings.highBytes &&
+          settings.lowBytes === this.lastDataSettings.lowBytes) return;
       this.lastScrollback = next.terminal.behavior.scrollback;
-      this.host.terminalData.updateSettings(terminalDataSettings(next.terminal));
+      this.lastDataSettings = settings;
+      this.host.terminalData.updateSettings(settings);
     });
     this.unsubscribeHost = this.host.subscribe((event) => this.handleHostEvent(event));
     this.unsubscribeTerminalData = this.host.terminalData.subscribeTerminalData((event) => this.handleTerminalData(event));
@@ -215,6 +221,7 @@ export class TerminalService {
         this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind });
       }
     } catch (error) {
+      this.host.unroute(session.id, hostId);
       this.hostSessions.delete(hostId);
       if (currentProcess(session) === process) {
         session.phase = { kind: "exited", exitCode: null };
@@ -453,6 +460,11 @@ export class TerminalService {
     await Promise.all(ids.map((id) => this.kill(id)));
   }
 
+  /** Refuses socket input before asynchronous shutdown work starts. */
+  stopInputAdmission(): void {
+    this.host.terminalData.stopInputAdmission();
+  }
+
   /** Stops the host after in-flight creations settle; its shutdown follows every command already sent. */
   async shutdown(): Promise<void> {
     this.unsubscribeSettings();
@@ -519,6 +531,11 @@ export class TerminalService {
   }
 
   private handleTerminalData(event: TerminalDataEvent): void {
+    if (event.kind === "resized") {
+      const session = this.sessions.get(event.ptyId);
+      if (session) { session.cols = event.cols; session.rows = event.rows; }
+      return;
+    }
     // The worker sends a command's output before releasing its exit, so it
     // reaches the action owner while the command phase is still current.
     this.sessions.get(event.ptyId)?.action?.events.emitOutput(event.bytes);

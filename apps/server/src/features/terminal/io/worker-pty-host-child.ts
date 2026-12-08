@@ -177,6 +177,12 @@ export class WorkerPtyHostChild extends NodeEvents.EventEmitter implements PtyHo
  * The worker also owns terminal output; this is main's side of it.
  */
 export class TerminalIoWorker implements PtyHostCommandChannel {
+  private readonly inputAdmission = new Int32Array(new SharedArrayBuffer(4));
+
+  /** Closes input admission synchronously, including on the worker thread. */
+  stopInputAdmission(): void {
+    Atomics.store(this.inputAdmission, 0, 1);
+  }
   private worker: Worker | null = null;
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
@@ -194,7 +200,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Resolves with the data socket's port once it listens. */
   async dataChannelReady(): Promise<{ readonly port: number }> {
-    this.worker ?? this.start();
+    if (!this.worker) this.start();
     return { port: await this.listening };
   }
 
@@ -282,7 +288,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   }
 
   private start(): Worker {
-    const worker = this.createWorker({ dataChannel: this.dataChannelConfig });
+    const worker = this.createWorker({ dataChannel: this.dataChannelConfig, inputAdmission: this.inputAdmission.buffer });
     // An idle worker must not keep a stopping server alive. Bun's Worker has
     // unref; the DOM Worker type the server compiles against omits it.
     if ("unref" in worker && typeof worker.unref === "function") worker.unref();
@@ -330,6 +336,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
         this.resolveListening(message.port);
         return;
       case "actionOutput":
+      case "resized":
         for (const listener of this.dataListeners) listener(message);
         return;
     }

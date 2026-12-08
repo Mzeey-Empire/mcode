@@ -9,6 +9,8 @@ import { TerminalDataPlane, defaultTerminalDataSettings, type TerminalDataSettin
  * sends through pause, resume, reattach and checkpoint.
  */
 export class InMemoryTerminalDataChannel implements TerminalDataChannel {
+  /** This test channel admits no socket input. */
+  stopInputAdmission(): void {}
   private readonly listeners = new Set<(event: TerminalDataEvent) => void>();
   private readonly outputListeners = new Set<(ptyId: string, seq: number, bytes: Uint8Array) => void>();
   private readonly exitListeners = new Set<(frame: TerminalExitFrame) => void>();

@@ -26,6 +26,10 @@ const LEGACY_CAPABILITIES = Object.freeze({
 /** Adapts the frozen version 0 Terminal service to the boot-selected backend seam. */
 @injectable()
 export class LegacyTerminalBackend extends TerminalBackend {
+  /** Closes the worker's input admission at the main transport boundary. */
+  override stopInputAdmission(): void {
+    this.terminalService.stopInputAdmission();
+  }
   constructor(
     private readonly terminalService: TerminalService,
     @inject("ThreadRepo") private readonly threads: ThreadRepo,

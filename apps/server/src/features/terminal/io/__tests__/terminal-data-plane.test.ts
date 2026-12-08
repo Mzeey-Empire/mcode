@@ -17,20 +17,41 @@ function hostOutput(sessionId: string, hostGeneration: string, outputSeq: number
 
 function createPlane() {
   const delivered: Array<{ seq: number; text: string }> = [];
+  const releasedExits: string[] = [];
   const sinks: TerminalDataSinks = {
     output: (_ptyId, seq, bytes) => delivered.push({ seq, text: Buffer.from(bytes).toString() }),
     exit: () => undefined,
     actionOutput: () => undefined,
-    releaseExit: () => undefined,
+    releaseExit: (event) => releasedExits.push(`${event.sessionId}:${event.code}`),
     overflow: () => {
       throw new Error("unexpected fence overflow");
     },
   };
   const plane = new TerminalDataPlane(sinks, { scrollback: 1_000, highBytes: 1_048_576, lowBytes: 524_288 });
-  return { plane, delivered };
+  return { plane, delivered, releasedExits };
 }
 
 describe("TerminalDataPlane", () => {
+  it("releases an already-held exit when its failed session is abandoned", () => {
+    const { plane, releasedExits } = createPlane();
+    plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "early"));
+    expect(plane.holdExit({
+      contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION, hostGeneration: "1",
+      code: 7, finalOutputSeq: "1", signal: null, reason: "natural",
+    })).toBe(true);
+    plane.unroute("terminal", FIRST_SESSION);
+    expect(releasedExits).toEqual([`${FIRST_SESSION}:7`]);
+  });
+  it("discards output after abandoning an unrouted session so its late exit is not fenced", () => {
+    const { plane } = createPlane();
+    plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "early"));
+    plane.unroute("terminal", FIRST_SESSION);
+    plane.hostOutput(hostOutput(FIRST_SESSION, "1", 2, "late"));
+    expect(plane.holdExit({
+      contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
+      hostGeneration: "1", code: 0, finalOutputSeq: "2", signal: null, reason: "natural",
+    })).toBe(false);
+  });
   it("continues one terminal's seq across a host restart, so reattach replays without a gap", () => {
     const { plane, delivered } = createPlane();
     plane.open("terminal");

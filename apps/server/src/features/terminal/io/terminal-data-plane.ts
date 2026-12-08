@@ -88,6 +88,7 @@ export class TerminalDataPlane {
   private readonly terminals = new Map<string, TerminalOutput>();
   private readonly routedSessions = new Map<string, string>();
   private readonly fences = new Map<string, Fence>();
+  private readonly abandonedSessions = new Map<string, string>();
   private fencedBytes = 0;
 
   constructor(
@@ -150,16 +151,26 @@ export class TerminalDataPlane {
   /** Stops recording one host session; a later phase's route is left alone. */
   unroute(ptyId: string, hostSessionId: string): void {
     const terminal = this.terminals.get(ptyId);
+    const generation = terminal?.route?.hostGeneration;
     if (terminal?.route?.hostSessionId === hostSessionId) terminal.route = null;
     if (this.routedSessions.get(hostSessionId) === ptyId) this.routedSessions.delete(hostSessionId);
+    this.abandon(hostSessionId, generation);
+  }
+
+  private abandon(hostSessionId: string, hostGeneration: string | undefined): void {
     // A session main gave up on before routing it: its output has no terminal
     // to land in, but main still needs its exit.
     const fence = this.takeFence(hostSessionId);
+    this.abandonedSessions.set(hostSessionId, fence?.hostGeneration ?? hostGeneration ?? "");
     if (fence?.exit) this.sinks.releaseExit(fence.exit);
   }
 
   /** Records one host output event, holding it until main routes its session. */
   hostOutput(event: HostOutput): void {
+    if (this.abandonedSessions.has(event.sessionId)) {
+      this.abandonedSessions.set(event.sessionId, event.hostGeneration);
+      return;
+    }
     const ptyId = this.routedSessions.get(event.sessionId);
     if (ptyId !== undefined) {
       this.recordHostOutput(ptyId, event);
@@ -182,6 +193,7 @@ export class TerminalDataPlane {
    * exit only after that output is recorded. Returns false when nothing is held.
    */
   holdExit(event: HostExit): boolean {
+    this.abandonedSessions.delete(event.sessionId);
     const fence = this.fences.get(event.sessionId);
     if (!fence) return false;
     fence.exit = event;
@@ -190,6 +202,9 @@ export class TerminalDataPlane {
 
   /** Forgets output held for a host generation that has exited. */
   hostExited(hostGeneration: string): void {
+    for (const [sessionId, generation] of this.abandonedSessions) {
+      if (generation === hostGeneration) this.abandonedSessions.delete(sessionId);
+    }
     for (const [sessionId, fence] of this.fences) {
       if (fence.hostGeneration === hostGeneration) this.takeFence(sessionId);
     }

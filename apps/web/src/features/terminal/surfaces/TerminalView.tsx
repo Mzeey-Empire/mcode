@@ -1133,7 +1133,7 @@ export const TerminalView = memo(function TerminalView({
           terminalScroll.restoreAfterResize(ptyId, term, intent);
         },
         sendResize: ({ cols, rows }) =>
-          transport.terminalResize(ptyId, cols, rows).catch(() => {}),
+          transport.terminalData.resize(ptyId, cols, rows).catch(() => {}),
       });
       resizeControllerRef.current = resizeController;
       flushResizeRpcRef.current = resizeController.flushResize;

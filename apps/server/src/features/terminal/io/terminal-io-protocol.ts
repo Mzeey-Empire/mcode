@@ -76,10 +76,12 @@ export const IoToMainMessageSchema = lazySchema(() => z.discriminatedUnion("kind
   z.object({ kind: z.literal("listening"), port: z.number().int().min(1).max(65_535) }).strict(),
   /** Command-phase output for ActionTerminalEvents, sent before the session's exit. */
   z.object({ kind: z.literal("actionOutput"), ptyId, bytes }).strict(),
+  z.object({ kind: z.literal("resized"), ptyId, cols: dimension, rows: dimension }).strict(),
 ]));
 
 /** Data socket settings the worker receives as workerData when main asks it to listen. */
 export const TerminalIoWorkerDataSchema = lazySchema(() => z.object({
+  inputAdmission: z.custom<SharedArrayBuffer>((value) => value instanceof SharedArrayBuffer).optional(),
   dataChannel: z.object({
     authToken: z.string(),
     singleInstance: z.boolean(),

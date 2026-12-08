@@ -118,6 +118,8 @@ export function createWsServer(deps: WsServerDeps): {
   stopAdmissionAndDrain(): Promise<void>;
 } {
   const admission = new RequestAdmission();
+  const terminalRelays = new Set<import("node:stream").Duplex>();
+  let acceptingTerminalConnections = true;
   let wss: WebSocketServer;
   const httpServer = NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
     const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -133,7 +135,7 @@ export function createWsServer(deps: WsServerDeps): {
   });
 
   wss = new WebSocketServer({
-    server: httpServer,
+    noServer: true,
     maxPayload: 45 * 1024 * 1024,
     perMessageDeflate: {
       zlibDeflateOptions: { level: 6 },
@@ -148,10 +150,52 @@ export function createWsServer(deps: WsServerDeps): {
     },
   });
 
-  // The ws library forwards httpServer 'error' events to wss via
-  // `error: this.emit.bind(this, 'error')`. Without this listener, an
-  // EADDRINUSE on httpServer would crash the process before listen()'s
-  // EADDRINUSE retry handler in index.ts has a chance to run.
+  httpServer.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.searchParams.get("terminalData") !== "1") {
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+      return;
+    }
+    if (!acceptingTerminalConnections) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    const channel = deps.terminalService.capabilities().dataChannel;
+    if (!channel || !validateInstanceAttachment(req, deps).ok || !matchesAuthToken(extractToken(req), deps.authToken)) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    terminalRelays.add(socket);
+    socket.on("close", () => terminalRelays.delete(socket));
+    // Relay raw bytes so the worker owns framing, authentication and flow
+    // control even when only the main HTTPS endpoint is publicly reachable.
+    const upstream = NodeHTTP.request({
+      hostname: "127.0.0.1", port: channel.port, path: req.url,
+      headers: req.headers,
+    });
+    upstream.on("upgrade", (response, target, upstreamHead) => {
+      if (socket.destroyed) { target.destroy(); return; }
+      socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+      for (let index = 0; index < response.rawHeaders.length; index += 2) {
+        socket.write(`${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}\r\n`);
+      }
+      socket.write("\r\n");
+      if (upstreamHead.length) socket.write(upstreamHead);
+      if (head.length) target.write(head);
+      socket.pipe(target).pipe(socket);
+      socket.on("error", () => target.destroy());
+      target.on("error", () => socket.destroy());
+      socket.on("close", () => target.destroy());
+      target.on("close", () => socket.destroy());
+    });
+    upstream.on("response", () => socket.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+    socket.on("close", () => upstream.destroy());
+    upstream.end();
+  });
+
+  // A WebSocket upgrade failure must not become an unhandled server error.
   wss.on("error", (err) => {
     logger.error("WebSocketServer error", {
       error: (err as NodeJS.ErrnoException).message,
@@ -237,7 +281,11 @@ export function createWsServer(deps: WsServerDeps): {
     });
   });
 
-  return { httpServer, wss, stopAdmissionAndDrain: () => admission.stopAdmissionAndDrain() };
+  return { httpServer, wss, stopAdmissionAndDrain: async () => {
+    acceptingTerminalConnections = false;
+    await admission.stopAdmissionAndDrain();
+    for (const socket of terminalRelays) socket.destroy();
+  } };
 }
 
 /** Routes authenticated HTTP endpoints that require an asynchronous handler. */

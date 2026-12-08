@@ -6,6 +6,7 @@ import type { TerminalDataClient } from "../terminal-data-socket";
 function dataClient(overrides: Partial<TerminalDataClient> = {}): TerminalDataClient {
   return {
     write: vi.fn(),
+    resize: vi.fn().mockResolvedValue(undefined),
     pause: vi.fn(),
     resume: vi.fn(),
     reattach: vi.fn(),

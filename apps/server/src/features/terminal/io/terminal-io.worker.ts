@@ -279,20 +279,14 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
     socket.close(1008, "Invalid terminal frame");
     return;
   }
+  if (frame.t === "write" || frame.t === "resize") {
+    receiveInputFrame(frame);
+    return;
+  }
   switch (frame.t) {
-    case "write":
-      // A write races its terminal's exit as typing always has; with no reply
-      // to carry it, a write the host can no longer take is dropped.
-      sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, () => undefined);
-      return;
     case "pause":
     case "resume":
-      try {
-        if (frame.t === "pause") dataPlane.pause(frame.ptyId);
-        else dataPlane.resume(frame.ptyId);
-      } catch {
-        // The terminal closed; its view unmounts once it reads the exit.
-      }
+      receiveFlowFrame(frame);
       return;
     case "checkpoint":
       receiveCheckpointFrame(socket, frame);
@@ -300,6 +294,27 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
     case "reattach":
       receiveReattachFrame(socket, frame);
       return;
+  }
+}
+
+function receiveFlowFrame(frame: Extract<TerminalDataClientFrame, { t: "pause" | "resume" }>): void {
+  try {
+    if (frame.t === "pause") dataPlane.pause(frame.ptyId);
+    else dataPlane.resume(frame.ptyId);
+  } catch {
+    // The terminal closed; its view unmounts once it reads the exit.
+  }
+}
+
+function receiveInputFrame(frame: Extract<TerminalDataClientFrame, { t: "write" | "resize" }>): void {
+  if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return;
+  if (frame.t === "resize") {
+    sendCommand({ kind: "resize", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows }, (error) => {
+      if (error === undefined) post({ kind: "resized", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows });
+    });
+  } else {
+    // An exit can race a write; closed terminals drop input as before.
+    sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, () => undefined);
   }
 }
 
@@ -421,5 +436,7 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
   }
 }
 
-const { dataChannel } = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
+const workerData = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
+const { dataChannel } = workerData;
+const inputAdmission = workerData.inputAdmission ? new Int32Array(workerData.inputAdmission) : null;
 if (dataChannel) listen(dataChannel);

@@ -148,6 +148,42 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       await supervisor.start();
       await supervisor.create({
         sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
+        protectedEnv: protectedEnv(), cols: 80, rows: 24,
+      });
+      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      // Nothing is awaited between sends, so each is stamped while the previous one is still in flight.
+      await Promise.all([
+        supervisor.resize("terminal", 100, 30),
+        supervisor.write("terminal", "echo one\r"),
+        supervisor.write("terminal", "echo two\r"),
+        supervisor.close({ ptyId: "terminal", sessionId: SESSION_ID, hostGeneration: "1", reason: "user" }),
+      ]);
+      const acknowledged = events.flatMap((event) => (event.kind === "commandAck" ? [event.appliedCommandSeq] : []));
+      expect(acknowledged).toEqual(["1", "2", "3"]);
+      expect(events.find((event) => event.kind === "exit")).toMatchObject({ sessionId: SESSION_ID, reason: "user-close" });
+      expect(events.filter((event) => event.kind === "failure")).toEqual([]);
+      await expect(supervisor.write("terminal", "late")).rejects.toThrow("PTY is not running");
+    } finally {
+      await supervisor.shutdown();
+    }
+  }, 40_000);
+
+  it("orders socket resize before input and refuses further input at the shutdown boundary", async () => {
+    const terminalIo = createTestTerminalIo();
+    const supervisor = new PtyHostSupervisor({
+      platform: TEST_PLATFORM,
+      cleanupLedger: new InMemoryPtyHostCleanupLedger(),
+      startupTimeoutMs: 20_000,
+      operationTimeoutMs: 20_000,
+      commands: terminalIo,
+      spawnHost: (hostGeneration) => terminalIo.spawnHost(hostOptions(), hostGeneration),
+    });
+    const events: PtyHostEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    try {
+      await supervisor.start();
+      await supervisor.create({
+        sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
         protectedEnv: ["SystemRoot", "ComSpec"].flatMap((name) => {
           const value = process.env[name];
           return value === undefined ? [] : [{ name, value }];
@@ -156,13 +192,26 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       });
       supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
 
-      // Nothing is awaited between sends, so each is stamped while the previous one is still in flight.
-      await Promise.all([
-        supervisor.resize("terminal", 100, 30),
-        supervisor.write("terminal", "echo one\r"),
-        supervisor.write("terminal", "echo two\r"),
-        supervisor.close({ ptyId: "terminal", sessionId: SESSION_ID, hostGeneration: "1", reason: "user" }),
-      ]);
+      const { port } = await terminalIo.dataChannelReady();
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+      await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+      try {
+        socket.send(JSON.stringify({ t: "resize", ptyId: "terminal", cols: 100, rows: 30 }));
+        socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "echo one\r" }));
+        socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "echo two\r" }));
+        await vi.waitFor(() => expect(events.filter((event) => event.kind === "commandAck")).toHaveLength(3));
+        terminalIo.stopInputAdmission();
+        socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "echo forbidden\r" }));
+        // A reply on this socket proves the worker processed the preceding write.
+        const replied = new Promise<void>((resolve) => {
+          socket.onmessage = (event) => { if (typeof event.data === "string" && JSON.parse(event.data).t === "reattached") resolve(); };
+        });
+        socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
+        await replied;
+        await supervisor.close({ ptyId: "terminal", sessionId: SESSION_ID, hostGeneration: "1", reason: "user" });
+      } finally {
+        socket.close();
+      }
 
       const acknowledged = events.flatMap((event) => (event.kind === "commandAck" ? [event.appliedCommandSeq] : []));
       expect(acknowledged).toEqual(["1", "2", "3"]);

@@ -37,6 +37,7 @@ export type TerminalReattachResult = z.infer<ReturnType<typeof TerminalReattachR
 export const TerminalDataClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("t", [
     z.object({ t: z.literal("write"), ptyId, data: z.string().max(65_536) }).strict(),
+    z.object({ t: z.literal("resize"), ptyId, cols: z.number().int().positive(), rows: z.number().int().positive() }).strict(),
     z.object({ t: z.literal("pause"), ptyId }).strict(),
     z.object({ t: z.literal("resume"), ptyId }).strict(),
     z.object({ t: z.literal("reattach"), id: requestId, ptyId, lastSeq: seq, cold: z.boolean().optional() }).strict(),

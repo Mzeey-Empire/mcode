@@ -227,6 +227,7 @@ const transportDefaults: Partial<McodeTransport> = {
   terminalCreate: vi.fn().mockResolvedValue({ ptyId: "pty-mock-1", shell: "pwsh" }),
   terminalData: {
     write: vi.fn(),
+    resize: vi.fn().mockResolvedValue(undefined),
     pause: vi.fn(),
     resume: vi.fn(),
     reattach: vi.fn().mockResolvedValue({ mode: "delta" }),

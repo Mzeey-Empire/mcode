@@ -65,7 +65,7 @@ class FakeSocket {
 }
 
 function dataSockets(): FakeSocket[] {
-  return FakeSocket.instances.filter((socket) => socket.url.includes(":4242"));
+  return FakeSocket.instances.filter((socket) => socket.url.includes("terminalData=1"));
 }
 
 function latestCapabilitiesRequest(main: FakeSocket): string {
@@ -102,8 +102,33 @@ describe("terminal data socket", () => {
     vi.unstubAllGlobals();
   });
 
-  it("connects to the advertised port with the main socket's host and query", () => {
-    expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4242/?token=secret"]);
+  it("keeps the configured remote endpoint and authentication query", () => {
+    expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4000/?token=secret&terminalData=1"]);
+  });
+
+  it.each(["ws://localhost:4000/", "wss://fixture.invalid:443/"])("keeps a browser's tunnel or TLS endpoint at %s", async (endpoint) => {
+    transport.close();
+    transport = createWsTransport(`${endpoint}?token=secret`);
+    main = FakeSocket.instances.at(-1)!;
+    main.open();
+    await vi.advanceTimersByTimeAsync(0);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const expected = new URL(`${endpoint}?token=secret`);
+    expected.searchParams.set("terminalData", "1");
+    expect(dataSockets().at(-1)?.url).toBe(expected.toString());
+  });
+
+  it("connects a local desktop directly to the worker", async () => {
+    transport.close();
+    vi.stubGlobal("desktopBridge", { getServerUrl: vi.fn() });
+    transport = createWsTransport("ws://127.0.0.1:4000/?token=secret");
+    main = FakeSocket.instances.at(-1)!;
+    main.open();
+    await vi.advanceTimersByTimeAsync(0);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeSocket.instances.at(-1)?.url).toBe("ws://127.0.0.1:4242/?token=secret");
   });
 
   it("reattaches every open view with its last seq after the data socket reconnects", async () => {
@@ -145,6 +170,29 @@ describe("terminal data socket", () => {
     expect(data.frames()).toContainEqual({ t: "write", ptyId: "pty-a", data: "ls\r" });
     expect(main.sent.join("")).not.toContain("ls\\r");
     expect(main.frames().map((frame) => frame.method)).not.toContain("terminal.write");
+  });
+
+  it("splits a large paste into ordered valid frames without splitting a surrogate pair", () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    const paste = "a".repeat(65_535) + "😀" + "b".repeat(65_536);
+    transport.terminalData.write("pty-a", paste);
+    const writes = data.frames().filter((frame) => frame.t === "write");
+    expect(writes.map((frame) => String(frame.data).length)).toEqual([65_535, 65_536, 2]);
+    expect(writes.map((frame) => frame.data).join("") === paste).toBe(true);
+    expect(data.readyState).toBe(FakeSocket.OPEN);
+  });
+
+  it("keeps a connecting terminal's resize ahead of subsequent input", () => {
+    void transport.terminalData.resize("pty-a", 120, 40);
+    transport.terminalData.write("pty-a", "pwd\r");
+    const data = dataSockets()[0]!;
+    data.open();
+    expect(data.frames()).toEqual([
+      { t: "resize", ptyId: "pty-a", cols: 120, rows: 40 },
+      { t: "write", ptyId: "pty-a", data: "pwd\r" },
+    ]);
+    expect(main.frames().some((frame) => frame.method === "terminal.resize")).toBe(false);
   });
 
   it("holds input typed while the socket connects and sends it in order once open", async () => {

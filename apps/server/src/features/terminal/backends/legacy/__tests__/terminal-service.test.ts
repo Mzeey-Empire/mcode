@@ -117,6 +117,7 @@ function createService(options: {
 } = {}) {
   const environment = options.environment ?? { PATH: process.env.PATH ?? "" };
   const host = new FakeHost();
+  let notifySettings = (_next: ReturnType<typeof settings.get>): void => {};
   const settings = {
     get: () => ({
       terminal: {
@@ -124,7 +125,10 @@ function createService(options: {
         flowControl: { serverHighBytes: 1_024, serverLowBytes: 512 },
       },
     }),
-    on: () => () => undefined,
+    on: (_event: string, listener: typeof notifySettings) => {
+      notifySettings = listener;
+      return () => undefined;
+    },
   };
   const service = new TerminalService(
     {
@@ -154,7 +158,11 @@ function createService(options: {
       platform: "windows",
     },
   };
-  return { host, service, launch };
+  return { host, service, launch, updateFlowControl: (serverHighBytes: number, serverLowBytes: number) => {
+    const next = settings.get();
+    next.terminal.flowControl = { serverHighBytes, serverLowBytes };
+    notifySettings(next);
+  } };
 }
 
 function output(sessionId: string, text: string, outputSeq = "1") {
@@ -204,6 +212,17 @@ function socketClient(host: { readonly terminalData: InMemoryTerminalDataChannel
 }
 
 describe("TerminalService home scope", () => {
+  it("uses threshold-only settings edits for terminals created afterward", async () => {
+    const { service, launch, host, updateFlowControl } = createService();
+    updateFlowControl(2, 1);
+    const created = await service.create("home", launch);
+    const client = socketClient(host);
+    host.emit(output(created.ptyId, "first!", "1"));
+    host.emit(output(created.ptyId, "second", "2"));
+    client.resume(created.ptyId);
+    expect(client.data.map(([, , bytes]) => Buffer.from(bytes).toString())).toEqual(["second"]);
+    await service.shutdown();
+  });
   it("starts a home-scope shell in the home directory with the home launch scope", async () => {
     const { service, launch, host } = createService({ knownWorkspaces: false });
     const created = await service.create("home", launch);

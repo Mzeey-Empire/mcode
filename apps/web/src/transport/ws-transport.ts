@@ -790,9 +790,15 @@ export function createWsTransport(
     resolveUrl: async (fresh) => {
       const capabilities = await (fresh ? selectTerminalClientWithRecovery() : terminalCapabilities());
       if (!capabilities.dataChannel) throw new Error("The server has no terminal data channel");
-      // The data socket lives on the main socket's host, with its token and worktree.
       const dataUrl = new URL(url);
-      dataUrl.port = String(capabilities.dataChannel.port);
+      // Local desktop traffic bypasses main. Remote deployments retain their
+      // configured TLS endpoint and single exposed port through the relay.
+      if (window.desktopBridge?.getServerUrl && dataUrl.protocol === "ws:" &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(dataUrl.hostname)) {
+        dataUrl.port = String(capabilities.dataChannel.port);
+      } else {
+        dataUrl.searchParams.set("terminalData", "1");
+      }
       return dataUrl.toString();
     },
     onExit: (exit) => {

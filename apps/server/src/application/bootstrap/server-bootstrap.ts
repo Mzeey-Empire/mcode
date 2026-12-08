@@ -370,7 +370,7 @@ const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
   singleInstance: SINGLE_INSTANCE,
   instanceToken: INSTANCE_TOKEN,
   worktreeIdentity: WORKTREE_IDENTITY,
-  hostname: HOST,
+  hostname: "127.0.0.1",
   port: resolveTerminalDataPort(process.env),
 }), startupFailureTarget(getMcodeDir()));
 // Before anything spawns, so Windows puts each child in the job when it creates it.
@@ -1373,6 +1373,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => plannedRestart.record());
       // Admission is closed, so a scheduled resume that came due now would be refused; the next start fires it.
       turnResumeScheduler.beginShutdown();
+      terminalService.stopInputAdmission();
       const drained = stopAdmissionAndDrain();
       await coordinatorWake.dispose();
 
