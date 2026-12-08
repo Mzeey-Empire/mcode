@@ -333,8 +333,10 @@ export async function hydrateRunningThreadsFromServer(
   rpcCall: (method: string, params: unknown) => Promise<unknown>,
 ): Promise<void> {
   const beforeHydration = useThreadStore.getState();
+  // An idle cached thread can start while the snapshot RPC is in flight.
+  const observedThreadIds = new Set([...beforeHydration.records.keys(), ...beforeHydration.runningThreadIds]);
   const observed = new Map(
-    [...beforeHydration.runningThreadIds].map((threadId) => {
+    [...observedThreadIds].map((threadId) => {
       const record = beforeHydration.records.get(threadId);
       return [threadId, {
         turnExecutionId: record?.turnExecutionId ?? null,
