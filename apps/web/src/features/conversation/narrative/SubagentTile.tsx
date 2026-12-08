@@ -1,11 +1,14 @@
+import { useContext } from "react";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { providerLabel, ProviderIcon } from "@/components/ui/provider-icon";
 import { STATUS_LABEL_TEXT_CLASS } from "@/components/ui/status-mark";
+import { TooltipTrigger } from "@/components/ui/tooltip";
 import { elapsed } from "@/features/subagents/live-duration";
 import { subagentStatusLabel } from "@/features/subagents/subagent-status";
 import { subagentRunLabel } from "@/features/subagents/subagent-kind";
 import { SubagentStatusMark } from "@/features/subagents/SubagentStatusMark";
 import { cn } from "@/lib/utils";
+import { SubagentPreviewHandleContext } from "./SubagentPreview";
 import type { SubagentRosterTarget } from "./types";
 
 /** What a tile shows before the roster has an entry for its call: only the call's own title, and nothing to open. */
@@ -99,16 +102,20 @@ function TileText({ title, entry, time }: { readonly title: string; readonly ent
 export function SubagentTile({ view, now, onSelect }: SubagentTileProps) {
   const entry = view.kind === "resolved" ? view.entry : undefined;
   const time = entry ? elapsed(entry, now) : null;
+  const handle = useContext(SubagentPreviewHandleContext);
   const open = () => {
     if (entry) onSelect?.(entry.id, isLiveSubagentStatus(entry.status) ? "active" : "finished");
   };
+  const button = (
+    <button type="button" disabled={!entry} onClick={open}
+      aria-label={entry ? accessibleName(entry, time) : undefined} className={tileClass(entry)}>
+      {entry && <Avatar entry={entry} />}
+      <TileText title={view.title} entry={entry} time={time} />
+    </button>
+  );
   return (
     <span className="flex min-w-0">
-      <button type="button" disabled={!entry} onClick={open}
-        aria-label={entry ? accessibleName(entry, time) : undefined} className={tileClass(entry)}>
-        {entry && <Avatar entry={entry} />}
-        <TileText title={view.title} entry={entry} time={time} />
-      </button>
+      {entry && handle ? <TooltipTrigger handle={handle} payload={entry} render={button} /> : button}
       <span role="status" className="sr-only">{entry ? subagentStatusLabel(entry.status) : ""}</span>
     </span>
   );
