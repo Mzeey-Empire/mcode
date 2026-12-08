@@ -4,6 +4,7 @@
  */
 
 import { setupContainer } from "../composition/container.js";
+import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
 import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
 import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
@@ -393,6 +394,7 @@ workspaceEnvironmentService.setAutomaticSetupDispatcher({
   const approvalService = container.resolve(ApprovalService);
   const planTurnService = container.resolve(PlanTurnService);
   const goalLifecycleService = container.resolve(GoalLifecycleService);
+  const threadTitleService = container.resolve(ThreadTitleService);
   const subagentRosterService = container.resolve(SubagentRosterService);
   const stopObservingSubagentRosters = subagentRosterService.observeCommittedEvents();
 const turnRecoveryService = container.resolve(TurnRecoveryService);
@@ -1051,6 +1053,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   approvalService,
   planTurnService,
   goalLifecycleService,
+  threadTitleService,
   subagentRosterService,
   turnRecoveryService,
   turnResumeScheduler,

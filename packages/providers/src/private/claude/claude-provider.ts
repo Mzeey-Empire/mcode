@@ -1,4 +1,5 @@
 import { diag } from "@mcode/shared/diagnostics";
+import { renameSession } from "@anthropic-ai/claude-agent-sdk";
 import { SUBAGENT_REPORTING } from "@mcode/contracts/providers/interfaces";
 /**
  * Claude Agent SDK provider adapter.
@@ -2592,6 +2593,18 @@ export class ClaudeProvider
         pending.resolve("cancelled");
         this.publishApprovalDecision(requestId, pending, { status: "cancelled", reason: pending.unanswerable ? "unanswerable" : "turn_ended" });
       }
+    }
+  }
+
+  /** Mirror a title to the known native Claude session. */
+  async setSessionTitle(sessionId: string, title: string): Promise<void> {
+    const sdkSessionId = this.sdkSessionIds.get(sessionId);
+    const session = this.runtime.get(sessionId);
+    if (!sdkSessionId || !session) return;
+    try {
+      await renameSession(sdkSessionId, title, { dir: session.cwd });
+    } catch (error) {
+      logger.warn("Claude session title update failed", { sessionId, error: String(error) });
     }
   }
 

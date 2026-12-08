@@ -258,6 +258,7 @@ export interface RouterDeps {
   planTurnService: PlanTurnService;
   /** Owns thread goal commands and goal lifecycle reads. */
   goalLifecycleService: GoalLifecycleService;
+  threadTitleService: import("../../features/agents/titles/thread-title-service.js").ThreadTitleService;
   /** Owns sub-agent roster and independent cancellation. */
   subagentRosterService: SubagentRosterService;
   /** Owns restart reconciliation and explicit turn recovery actions. */

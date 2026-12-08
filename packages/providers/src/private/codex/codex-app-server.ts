@@ -1389,6 +1389,14 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     );
   }
 
+  /** Set the current native thread's display title when its id is known. */
+  async setSessionTitle(name: string): Promise<void> {
+    if (!this.threadId) return;
+    await this.rpc.sendRequest<{ threadId: string; name: string }, Record<string, never>>(
+      "thread/name/set", { threadId: this.threadId, name }, 10000,
+    );
+  }
+
   /** Set or update the native Codex thread goal. */
   async setGoal(objective: string): Promise<ThreadGoal> {
     return this.updateGoal({ objective, status: "active" });

@@ -12,6 +12,7 @@ import type { ThreadStartup, ThreadStartupStepDetail } from "@mcode/contracts/th
 
 import { ThreadService } from "../../thread-control/index.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import { ThreadTitleService } from "../titles/thread-title-service.js";
 import type { ThreadCreateLineage } from "../../thread-control/persistence/thread-store.js";
 import { normalizeWorktreePath } from "../../projects/git/worktree-path.js";
 import { GitRepositoryService, OriginFetchError } from "../../projects/git/git-repository-service.js";
@@ -81,6 +82,7 @@ export interface CreateThreadForTurnInput {
 }
 
 interface BranchedInitialTurnParams {
+  titleSeeded: boolean;
   options?: CreateAndSendOptions;
   workspaceId: string;
   content: string;
@@ -148,6 +150,7 @@ export class ThreadCreationCoordinator {
     private readonly plans: () => PlanTurnService | undefined = () => undefined,
     private readonly startups: () => ThreadStartupService | undefined = () => undefined,
     private readonly pullRequestPicks: () => PullRequestPickPorts | undefined = () => undefined,
+    private readonly threadTitleService: Pick<ThreadTitleService, "generateInitialTitle"> = { generateInitialTitle: async () => {} },
   ) {}
 
   /** Provision a thread and prepare its first command without acquiring runtime authority. */
@@ -317,6 +320,7 @@ export class ThreadCreationCoordinator {
       existingWorktreePath, existingWorktreeBaseBranch, attachments, reasoningLevel,
       provider, interactionMode, parentThreadId, forkedFromMessageId,
       title: command.title ?? titleFrom(displayContent ?? content),
+      titleSeeded: command.title === undefined,
       thinking, fastMode, devinMode, displayContent, mentions,
       previewAnnotations, selectedTextComments, goalObjective, orchestrationMode,
     };
@@ -352,6 +356,7 @@ export class ThreadCreationCoordinator {
       const startPoint = await this.resolveStartPoint(params, startupId);
       const thread = await this.linkPickedPullRequest(
         await this.createStandaloneThread(params, { ...creation, startPoint }, startupId), pick);
+      this.generateTitle(params, thread);
       await this.startManagedSetup(startupId, startup?.kind);
       if (params.options?.setupSkip) {
         await this.skipImplementSetup(params, startupId);
@@ -390,6 +395,14 @@ export class ThreadCreationCoordinator {
         ] })
         : await this.threads.create(input.workspaceId, input.title, "direct", input.branch, true, input.provider, input.lineage);
     return this.configure(created, input);
+  }
+
+  private generateTitle(params: BranchedInitialTurnParams, thread: Thread): void {
+    if (!params.titleSeeded) return;
+    const cwd = thread.worktree_path || this.workspaces.findById(params.workspaceId)?.path || process.cwd();
+    void this.threadTitleService.generateInitialTitle({
+      threadId: thread.id, seed: params.title, content: params.displayContent ?? params.content, cwd,
+    });
   }
 
   private async createStandaloneThread(
@@ -801,6 +814,7 @@ export class ThreadCreationCoordinator {
       orchestrationMode: params.orchestrationMode,
     }, this.branchedLifecycle(startup));
     await this.finishBranchedStartup(startup, provisioned.thread);
+    this.generateTitle(params, provisioned.thread);
     const providerWireOverride = await this.initialPlanPrompt(provisioned.thread.id, params.provider,
       params.interactionMode, params.content);
     return {

@@ -123,6 +123,8 @@ export const WS_CHANNELS = {
     threadId: z.string(),
     worktreePath: z.string().nullable(),
   }),
+  /** A thread's persisted title changed. */
+  "thread.titleChanged": z.object({ threadId: z.string(), title: z.string() }),
   "thread.activity": z.object({
     threadId: z.string(),
     at: z.string().datetime(),

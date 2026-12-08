@@ -378,6 +378,18 @@ export interface IGoalCapable extends IAgentProvider {
   getGoalLookup?(sessionId: string): GoalLookupResult | Promise<GoalLookupResult>;
 }
 
+/** A provider that can name its native session using the Mcode session id. */
+export interface IThreadTitleCapable extends IAgentProvider {
+  /** Set the native session's display title. */
+  setSessionTitle(sessionId: string, title: string): Promise<void>;
+}
+
+/** Narrow a provider to one supporting native session titles. */
+export function isThreadTitleCapable(provider: IAgentProvider): provider is IThreadTitleCapable {
+  const candidate = provider as Partial<IThreadTitleCapable>;
+  return typeof candidate.setSessionTitle === "function";
+}
+
 /**
  * Type guard: returns true when the provider implements session goals.
  * Narrows `IAgentProvider` to `IGoalCapable` so the goal methods are callable
