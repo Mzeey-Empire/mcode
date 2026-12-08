@@ -61,3 +61,28 @@ it("keeps stop evidence out of provider handoff history while retaining user con
   expect(history.map(({ role, content }) => ({ role, content })))
     .toEqual([{ role: "user", content: "Build a health route" }]);
 });
+
+it("persists the first dismissal across repeated requests and final run updates", async () => {
+  const f = await fixture();
+  const note = await f.messages.createActionStop(f.thread.id, marker);
+  const first = await f.messages.dismissActionStop(f.thread.id, note.id, "2026-12-08T10:05:00.000Z");
+  const repeated = await f.messages.dismissActionStop(f.thread.id, note.id, "2026-12-08T10:06:00.000Z");
+  await f.messages.createActionStop(f.thread.id, marker);
+  expect(first?.actionStop?.dismissedAt).toBe("2026-12-08T10:05:00.000Z");
+  expect(repeated).toEqual(first);
+  expect(f.messages.findById(note.id)?.actionStop).toEqual({
+    ...marker, dismissedAt: "2026-12-08T10:05:00.000Z",
+  });
+});
+
+it("does not dismiss another thread's stop note, an ordinary message, or a missing message", async () => {
+  const f = await fixture();
+  const note = await f.messages.createActionStop(f.thread.id, marker);
+  const ordinary = await f.messages.create(f.thread.id, "user", "Continue", 2);
+  const at = "2026-12-08T10:05:00.000Z";
+  expect(await f.messages.dismissActionStop("another-thread", note.id, at)).toBeNull();
+  expect(await f.messages.dismissActionStop(f.thread.id, ordinary.id, at)).toBeNull();
+  expect(await f.messages.dismissActionStop(f.thread.id, "missing", at)).toBeNull();
+  expect(f.messages.findById(note.id)?.actionStop?.dismissedAt).toBeNull();
+  expect(f.messages.findById(ordinary.id)?.content).toBe("Continue");
+});

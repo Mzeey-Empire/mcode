@@ -21,6 +21,9 @@ const assistantInput = z.object({
 
 /** Message writes admitted to the shared database owner. */
 export const messageWriteOperations = {
+  dismissActionStop: databaseWriteOperation("message.dismissActionStop", z.tuple([
+    z.string(), z.string(), z.string().datetime(),
+  ]), MessageSchema().nullable()),
   createActionStop: databaseWriteOperation("message.createActionStop", z.tuple([
     z.string(), ActionStopMarkerSchema(),
   ]), MessageSchema()),

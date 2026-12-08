@@ -397,6 +397,19 @@ export class MessageStore {
     })();
   }
 
+  /** Dismiss only a stop note owned by this thread, preserving its first dismissal instant. */
+  dismissActionStop(threadId: string, messageId: string, dismissedAt: string): Message | null {
+    return this.db.transaction(() => {
+      const message = this.findByIdInThread(threadId, messageId);
+      if (!message?.actionStop) return null;
+      if (message.actionStop.dismissedAt !== null) return message;
+      const marker = ActionStopMarkerSchema().parse({ ...message.actionStop, dismissedAt });
+      this.orm.update(messages).set({ actionStop: JSON.stringify(marker) })
+        .where(and(eq(messages.threadId, threadId), eq(messages.id, messageId))).run();
+      return { ...message, actionStop: marker };
+    })();
+  }
+
   /** Create a visible system message carrying bounded provider notice metadata. */
   createSystemNotice(
     threadId: string,

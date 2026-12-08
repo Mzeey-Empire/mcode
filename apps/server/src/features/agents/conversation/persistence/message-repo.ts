@@ -39,6 +39,11 @@ export class MessageRepo {
     return this.writer.execute(messageWriteOperations.createActionStop, input);
   }
 
+  /** Commit a stop note's first dismissal and return the persisted message. */
+  dismissActionStop(...input: Parameters<MessageStore["dismissActionStop"]>): Promise<ReturnType<MessageStore["dismissActionStop"]>> {
+    return this.writer.execute(messageWriteOperations.dismissActionStop, input);
+  }
+
   /** Replace the notices under one key with a single notice after the thread's latest message. */
   replaceKeyedSystemNotice(...input: Parameters<MessageStore["replaceKeyedSystemNotice"]>): Promise<ReturnType<MessageStore["replaceKeyedSystemNotice"]>> {
     return this.writer.execute(messageWriteOperations.replaceKeyedSystemNotice, input);

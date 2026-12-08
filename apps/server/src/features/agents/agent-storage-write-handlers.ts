@@ -31,6 +31,7 @@ function messageHandlers(db: Database): ReadonlyMap<string, (input: unknown) => 
   const store = new MessageStore(db);
   const ops = messageWriteOperations;
   return new Map([
+    [ops.dismissActionStop.name, databaseWriteHandler(ops.dismissActionStop, input => store.dismissActionStop(...input))],
     [ops.createActionStop.name, databaseWriteHandler(ops.createActionStop, input => store.createActionStop(...input))],
     [ops.create.name, databaseWriteHandler(ops.create, input => store.create(...input))],
     [ops.createSystemNotice.name, databaseWriteHandler(ops.createSystemNotice, input => store.createSystemNotice(...input))],
