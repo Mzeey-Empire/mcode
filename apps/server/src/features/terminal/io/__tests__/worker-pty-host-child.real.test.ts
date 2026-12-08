@@ -11,6 +11,7 @@ import { PtyHostSupervisor } from "../../host/pty-host-supervisor.js";
 import type { SpawnPtyHostChildOptions } from "../../host/pty-host-child.js";
 import { TerminalIoWorker } from "../worker-pty-host-child.js";
 import { connectDataSocket, type DataSocketReader } from "./data-socket-reader.js";
+import { TerminalDataSocket } from "../../../../../../web/src/features/terminal/adapters/terminal-data-socket.js";
 
 const DATA_TOKEN = "data-socket-token";
 
@@ -102,11 +103,78 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
       define: { "import.meta.url": "__importMetaUrl" },
     });
+    await build({
+      entryPoints: [NodePath.resolve(process.cwd(), "src/features/terminal/io/__tests__/pty-input-host.fixture.ts")],
+      outfile: NodePath.join(tempDir, "input-host.cjs"),
+      bundle: true, platform: "node", target: "node22", format: "cjs",
+    });
   }, 30_000);
 
   afterAll(() => {
     NodeFS.rmSync(tempDir, { recursive: true, force: true });
   });
+
+  it("delivers every Unicode paste byte through the worker and production host parser", async () => {
+    const terminalIo = createTestTerminalIo();
+    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
+    const received: string[] = [];
+    let ready = false;
+    child.on("message", (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("kind" in message)) return;
+      if (message.kind === "ready") ready = true;
+      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const client = new TerminalDataSocket({ resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) });
+    try {
+      await vi.waitFor(() => expect(ready).toBe(true));
+      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      const paste = "a".repeat(65_535) + "😀" + "é".repeat(32_768) + "終\r";
+      client.write("terminal", paste);
+      await vi.waitFor(() => expect(received.join("")).toBe(paste));
+    } finally {
+      client.dispose();
+      child.kill("SIGKILL");
+      child.disposeContainment?.();
+    }
+  }, 20_000);
+
+  it("reports stalled host IPC exhaustion and refuses later suffixes after the pipe drains", async () => {
+    const terminalIo = createTestTerminalIo();
+    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
+    const received: string[] = [];
+    let ready = false;
+    child.on("message", (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("kind" in message)) return;
+      if (message.kind === "ready") ready = true;
+      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+    const controls: unknown[] = [];
+    socket.onmessage = (event: MessageEvent<unknown>) => {
+      if (typeof event.data === "string") controls.push(JSON.parse(event.data));
+    };
+    const write = (data: string) => socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data }));
+    try {
+      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
+      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      write("stall");
+      await vi.waitFor(() => expect(received).toEqual(["stall"]));
+      for (let index = 0; index < 32; index += 1) write("x".repeat(65_536));
+      await vi.waitFor(() => expect(controls).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
+      await new Promise((resolve) => setTimeout(resolve, 2_100));
+      const rejections = controls.length;
+      write("suffix\r");
+      await vi.waitFor(() => expect(controls.length).toBeGreaterThan(rejections));
+      await expect(terminalIo.input("terminal", "barrier")).rejects.toThrow();
+      expect(received).not.toContain("suffix\r");
+    } finally {
+      socket.close();
+      child.kill("SIGKILL");
+      child.disposeContainment?.();
+    }
+  }, 20_000);
 
   it("accepts an authenticated data client when terminal settings start the worker first", async () => {
     const terminalIo = createTestTerminalIo();

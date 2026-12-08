@@ -68,6 +68,7 @@ interface Route {
   commandSeq: bigint;
   /** Set once close is sent: the host accepts nothing after its close barrier. */
   closing: boolean;
+  inputRejected: boolean;
 }
 
 const hosts = new Map<number, NodeChildProcess.ChildProcess>();
@@ -196,6 +197,7 @@ function commandTarget(message: HostCommand): CommandTarget | string {
   if (!route) return `PTY not found: ${message.ptyId}`;
   if (message.kind === "close" && message.hostSessionId !== route.hostSessionId) return "PTY host session is stale";
   if (route.closing) return "PTY is not running";
+  if (message.kind === "input" && route.inputRejected) return "PTY input was rejected; reopen the terminal";
   const hostId = hostIdsByGeneration.get(route.hostGeneration);
   const child = hostId === undefined ? undefined : hosts.get(hostId);
   if (hostId === undefined || !child) return "PTY host channel is closed";
@@ -280,7 +282,7 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
     return;
   }
   if (frame.t === "write" || frame.t === "resize") {
-    receiveInputFrame(frame);
+    receiveInputFrame(socket, frame);
     return;
   }
   switch (frame.t) {
@@ -306,15 +308,25 @@ function receiveFlowFrame(frame: Extract<TerminalDataClientFrame, { t: "pause" |
   }
 }
 
-function receiveInputFrame(frame: Extract<TerminalDataClientFrame, { t: "write" | "resize" }>): void {
-  if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return;
+function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "write" | "resize" }>): void {
+  const reject = () => {
+    const route = routes.get(frame.ptyId);
+    if (route) route.inputRejected = true;
+    const notice = JSON.stringify({ t: "inputRejected", ptyId: frame.ptyId } satisfies TerminalDataServerFrame);
+    // All clients must stop sending suffixes to a terminal with incomplete input.
+    if (route) broadcast(notice);
+    else sendFrame(socket, notice);
+  };
+  if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return reject();
   if (frame.t === "resize") {
     sendCommand({ kind: "resize", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows }, (error) => {
       if (error === undefined) post({ kind: "resized", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows });
+      else reject();
     });
   } else {
-    // An exit can race a write; closed terminals drop input as before.
-    sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, () => undefined);
+    sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, (error) => {
+      if (error !== undefined) reject();
+    });
   }
 }
 
@@ -405,7 +417,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
   routes.set(message.ptyId, {
     hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
-    phase: message.phase, commandSeq: 0n, closing: false,
+    phase: message.phase, commandSeq: 0n, closing: false, inputRejected: false,
   });
   dataPlane.route(message);
 }

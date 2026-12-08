@@ -7,7 +7,10 @@ import {
   emitPtyData,
   emitPtyExit,
   emitPtyReconnectGap,
+  emitPtyInputRejected,
+  clearPtyInputRejected,
   ptyIdsWithDataListener,
+  type PtyDataPayload,
   type PtyExitPayload,
 } from "./pty-data-registry";
 import type { TerminalClientReattachResult } from "./terminal-client";
@@ -16,8 +19,11 @@ const RECONNECT_MIN_MS = 250;
 const RECONNECT_MAX_MS = 5_000;
 /** A reattach or checkpoint whose reply never arrives must not leave its view waiting. */
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Input typed while the socket connects; beyond this a paste would outlast the wait, so it is dropped. */
+/** Input held while connecting; exhaustion rejects the paste and blocks further input. */
 const MAX_HELD_INPUT_BYTES = 1_048_576;
+const MAX_INPUT_FRAME_BYTES = 65_536;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** What the terminal view reads and writes on the data socket. */
 export interface TerminalDataClient {
@@ -78,8 +84,10 @@ export class TerminalDataSocket implements TerminalDataClient {
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly onOpen: Array<() => void> = [];
-  private heldInput: string[] = [];
+  private heldInput: Array<{ ptyId: string; raw: string; bytes: number }> = [];
   private heldInputBytes = 0;
+  private readonly rejectedInput = new Set<string>();
+  private readonly reconnectOutput = new Map<string, PtyDataPayload[]>();
   private readonly flow = new Map<string, "pause" | "resume">();
   private readonly lastSeq = new Map<string, number>();
 
@@ -108,6 +116,8 @@ export class TerminalDataSocket implements TerminalDataClient {
     this.reconnectTimer = null;
     this.rejectPending(new Error("Terminal data socket closed"));
     this.onOpen.length = 0;
+    this.reconnectOutput.clear();
+    for (const ptyId of this.rejectedInput) clearPtyInputRejected(ptyId);
     this.socket?.close();
     this.socket = null;
   }
@@ -123,32 +133,49 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   write(ptyId: string, data: string): void {
-    for (let start = 0; start < data.length;) {
-      let end = Math.min(start + 65_536, data.length);
-      const last = data.charCodeAt(end - 1);
-      if (end < data.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
-      this.sendInputFrame({ t: "write", ptyId, data: data.slice(start, end) });
+    if (this.rejectedInput.has(ptyId)) return;
+    const bytes = encoder.encode(data);
+    const frames: TerminalDataClientFrame[] = [];
+    for (let start = 0; start < bytes.length;) {
+      let end = Math.min(start + MAX_INPUT_FRAME_BYTES, bytes.length);
+      // A continuation byte belongs to the character that starts in this frame.
+      while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+      frames.push({ t: "write", ptyId, data: decoder.decode(bytes.subarray(start, end)) });
       start = end;
     }
+    this.sendInputFrames(ptyId, frames);
   }
 
   resize(ptyId: string, cols: number, rows: number): Promise<void> {
-    this.sendInputFrame({ t: "resize", ptyId, cols, rows });
+    this.sendInputFrames(ptyId, [{ t: "resize", ptyId, cols, rows }]);
     return Promise.resolve();
   }
 
-  private sendInputFrame(input: TerminalDataClientFrame): void {
-    const frame = JSON.stringify(input);
+  private sendInputFrames(ptyId: string, inputs: TerminalDataClientFrame[]): void {
+    if (this.rejectedInput.has(ptyId)) return;
+    const frames = inputs.map((input) => {
+      const raw = JSON.stringify(input);
+      return { ptyId, raw, bytes: encoder.encode(raw).byteLength };
+    });
     if (this.isOpen()) {
-      this.socket?.send(frame);
+      for (const frame of frames) this.socket?.send(frame.raw);
       return;
     }
-    // Held, not dropped: the old RPC parked typing across a reconnect too.
-    if (this.heldInputBytes + frame.length <= MAX_HELD_INPUT_BYTES) {
-      this.heldInput.push(frame);
-      this.heldInputBytes += frame.length;
+    const bytes = frames.reduce((total, frame) => total + frame.bytes, 0);
+    if (this.heldInputBytes + bytes > MAX_HELD_INPUT_BYTES) {
+      this.rejectInput(ptyId);
+      return;
     }
+    this.heldInput.push(...frames);
+    this.heldInputBytes += bytes;
     this.connect();
+  }
+
+  private rejectInput(ptyId: string): void {
+    this.rejectedInput.add(ptyId);
+    this.heldInput = this.heldInput.filter((frame) => frame.ptyId !== ptyId);
+    this.heldInputBytes = this.heldInput.reduce((total, frame) => total + frame.bytes, 0);
+    emitPtyInputRejected(ptyId);
   }
 
   pause(ptyId: string): void {
@@ -218,13 +245,13 @@ export class TerminalDataSocket implements TerminalDataClient {
     this.hasOpened = true;
     this.attempts = 0;
     this.reconnectDelay = RECONNECT_MIN_MS;
-    for (const frame of this.heldInput) socket.send(frame);
-    this.heldInput = [];
-    this.heldInputBytes = 0;
     if (reconnecting) {
       this.reattachOpenViews();
       this.options.onReconnect?.();
     }
+    for (const frame of this.heldInput) socket.send(frame.raw);
+    this.heldInput = [];
+    this.heldInputBytes = 0;
     // A pause or resume asked for during the outage still holds.
     for (const [ptyId, state] of this.flow) socket.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
     for (const send of this.onOpen.splice(0)) send();
@@ -236,22 +263,40 @@ export class TerminalDataSocket implements TerminalDataClient {
    */
   private reattachOpenViews(): void {
     for (const ptyId of ptyIdsWithDataListener()) {
+      const output: PtyDataPayload[] = [];
+      this.reconnectOutput.set(ptyId, output);
       void this.reattach(ptyId, this.lastSeq.get(ptyId) ?? -1).then((result) => {
+        if (this.reconnectOutput.get(ptyId) !== output) return;
         if (result.mode === "reset") {
           this.lastSeq.set(ptyId, result.discardThrough);
           emitPtyReconnectGap({ ptyId });
         } else if (result.mode === "checkpoint") {
           this.lastSeq.set(ptyId, result.checkpointThrough);
         }
+        this.flushReconnectOutput(ptyId, output);
       }).catch(() => {
-        // A closed terminal fails to reattach; its exit already reached its view.
+        if (this.reconnectOutput.get(ptyId) !== output) return;
+        emitPtyReconnectGap({ ptyId });
+        this.flushReconnectOutput(ptyId, output);
       });
+    }
+  }
+
+  private flushReconnectOutput(ptyId: string, output: PtyDataPayload[]): void {
+    this.reconnectOutput.delete(ptyId);
+    output.sort((left, right) => left.seq - right.seq);
+    let lastSeq = this.lastSeq.get(ptyId) ?? -1;
+    for (const frame of output) {
+      if (frame.seq <= lastSeq) continue;
+      emitPtyData(frame);
+      lastSeq = frame.seq;
     }
   }
 
   private handleClose(socket: TerminalDataWebSocket): void {
     if (this.socket !== socket) return;
     this.socket = null;
+    this.reconnectOutput.clear();
     this.rejectPending(new Error("Terminal data socket disconnected"));
     this.scheduleReconnect();
   }
@@ -285,7 +330,9 @@ export class TerminalDataSocket implements TerminalDataClient {
     if (view[0] !== TERMINAL_DATA_TAG) return;
     try {
       const { ptyId, payload, seq } = decodeTerminalDataFrame(view);
-      emitPtyData({ ptyId, payload, seq });
+      const output = this.reconnectOutput.get(ptyId);
+      if (output) output.push({ ptyId, payload, seq });
+      else emitPtyData({ ptyId, payload, seq });
     } catch (error) {
       console.warn("[terminal] dropped a malformed output frame", error);
     }
@@ -300,6 +347,10 @@ export class TerminalDataSocket implements TerminalDataClient {
     }
     if (!parsed.success) return;
     const frame = parsed.data;
+    if (frame.t === "inputRejected") {
+      this.rejectInput(frame.ptyId);
+      return;
+    }
     if (frame.t === "exit") {
       this.flow.delete(frame.ptyId);
       const exit: PtyExitPayload = { ptyId: frame.ptyId, code: frame.code, exitCode: frame.exitCode };

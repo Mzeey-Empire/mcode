@@ -4,7 +4,7 @@ import { act } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { emitPtyData, onPtyData } from "@/features/terminal/adapters/pty-data-registry";
+import { clearPtyInputRejected, emitPtyData, emitPtyInputRejected, onPtyData } from "@/features/terminal/adapters/pty-data-registry";
 import { dropRemountAnchor } from "../terminalRemountScroll";
 import { dispatchTerminalClear } from "../terminalClear";
 import { TERMINAL_THEME_TOKENS } from "../terminalTheme";
@@ -142,7 +142,21 @@ describe("TerminalView Clear", () => {
     writeCompletes = [];
     serializedScreen = OLD_SCREEN;
     dropRemountAnchor("pty-clear");
+    clearPtyInputRejected("pty-clear");
     useSettingsStore.setState({ settings: getDefaultSettings(), loaded: true });
+  });
+
+  it("shows rejected input and disables typing across a view remount", async () => {
+    const view = render(<TerminalView ptyId="pty-clear" visible={true} threadActive={true} />);
+    await settle();
+    act(() => emitPtyInputRejected("pty-clear"));
+    expect(view.getByRole("status").textContent).toContain("Terminal input could not be delivered in full. Input is blocked.");
+    expect(term.options.disableStdin).toBe(true);
+    view.unmount();
+    const remounted = render(<TerminalView ptyId="pty-clear" visible={true} threadActive={true} />);
+    await settle();
+    expect(remounted.getByRole("status").textContent).toContain("Input is blocked.");
+    expect(term.options.disableStdin).toBe(true);
   });
 
   it("checkpoints the cleared screen at the last painted sequence so a remount shows only new output", async () => {
