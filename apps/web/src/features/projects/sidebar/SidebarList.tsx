@@ -49,14 +49,14 @@ import { reactProfilingEnabled } from "@/performance/ReactPerformanceProfiler";
  * measured heights. A short guess overlaps rows until the measurement lands a frame later.
  */
 const PROVISIONAL_HEIGHT: Record<Exclude<SidebarItem["kind"], "thread" | "draft">, number> = {
-  project: 32, "draft-divider": 17, "show-more": 32, "older-bar": 32, empty: 0, "end-spacer": 12,
+  project: 32, "draft-divider": 17, "show-more": 36, "older-bar": 32, empty: 0, "end-spacer": 12,
 };
-const PROVISIONAL_THREAD_HEIGHT: Record<Extract<SidebarItem, { kind: "thread" }>["layout"], number> = { grouped: 54, flat: 78 };
-const PROVISIONAL_DRAFT_HEIGHT: Record<Extract<SidebarItem, { kind: "draft" }>["layout"], number> = { grouped: 36, flat: 60 };
+const PROVISIONAL_THREAD_HEIGHT: Record<Extract<SidebarItem, { kind: "thread" }>["layout"], number> = { grouped: 62, flat: 90 };
+const PROVISIONAL_DRAFT_HEIGHT: Record<Extract<SidebarItem, { kind: "draft" }>["layout"], number> = { grouped: 40, flat: 68 };
 const CLOSED_THREAD_HEIGHT = 32;
 
-// One 20px text-label line inside py-1, the "No closed threads" line rendered below.
-const EMPTY_CLOSED_HEIGHT = 28;
+// One 24px text-body line inside py-1, the "No closed threads" line rendered below.
+const EMPTY_CLOSED_HEIGHT = 32;
 
 function provisionalHeight(item: SidebarItem, closedScope: boolean): number {
   if (item.kind === "empty" && item.scope === "completed") return EMPTY_CLOSED_HEIGHT;
@@ -239,7 +239,7 @@ function ShowMoreRow({ item }: { item: Extract<SidebarItem, { kind: "show-more" 
   const toggleShowMore = useSidebarUiStore((state) => state.toggleShowMore);
   const label = item.expanded ? "Show less" : `Show more (${item.hidden})`;
   return (
-    <Button {...HOVER_ROW_PROPS} variant="ghost" size="compact" onClick={() => toggleShowMore(item.workspaceId)} className="mt-0.5 mb-1 h-auto w-full justify-start rounded-md px-2 py-1 text-caption font-normal text-muted/55 hover:bg-transparent hover:text-ink dark:hover:bg-transparent">
+    <Button {...HOVER_ROW_PROPS} variant="ghost" size="compact" onClick={() => toggleShowMore(item.workspaceId)} className="mt-0.5 mb-1 h-auto w-full justify-start rounded-md px-2 py-1 text-body-small font-normal text-muted/55 hover:bg-transparent hover:text-ink dark:hover:bg-transparent">
       {label}
     </Button>
   );
@@ -254,7 +254,7 @@ function DraftDivider() {
 }
 
 function EmptyRow({ item }: { item: Extract<SidebarItem, { kind: "empty" }> }) {
-  return item.scope === "completed" ? <p className="px-2 py-1 text-label text-muted">No closed threads</p> : null;
+  return item.scope === "completed" ? <p className="px-2 py-1 text-body font-medium text-muted">No closed threads</p> : null;
 }
 
 function GroupHeaderRow({ item, ctx, dropEdge }: { item: Extract<SidebarItem, { kind: "project" }>; ctx: SidebarRowContext; dropEdge: DropEdge | null }) {

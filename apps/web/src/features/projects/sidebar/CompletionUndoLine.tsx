@@ -37,7 +37,7 @@ export function CompletionUndoLine({ onOpen, flying }: CompletionUndoLineProps) 
     onOpen(thread.workspace_id, thread.id);
   };
   return (
-    <div data-testid="completion-undo-line" className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 px-2 text-label text-muted">
+    <div data-testid="completion-undo-line" className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 px-2 text-body font-medium text-muted">
       <span className="shrink-0">Closed</span>
       <button type="button" onClick={open} className="text-fade min-w-0 flex-1 text-left text-ink hover:underline hover:underline-offset-2">
         {thread.title}

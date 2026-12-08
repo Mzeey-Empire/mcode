@@ -32,10 +32,10 @@ function stopRowEvent(event: React.SyntheticEvent): void {
 
 function StateIcon({ pr }: { pr: ThreadPullRequest }) {
   const { Icon, color } = getPullRequestStateVisual(pr.state);
-  return <Icon size={12} aria-hidden className={cn("shrink-0", color)} />;
+  return <Icon size={14} aria-hidden className={cn("shrink-0", color)} />;
 }
 
-const CHIP_CLASS = `flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
+const CHIP_CLASS = `flex h-5 font-mono shrink-0 items-center gap-1 rounded-md px-1 text-body-small tabular-nums text-muted outline-none transition-colors hover:bg-selected/60 hover:text-ink focus-visible:ring-2 focus-visible:ring-focus/70 data-popup-open:bg-selected/60 hover:underline underline-offset-2`;
 
 function openPullRequest(pr: ThreadPullRequest, threadId: string, event: React.MouseEvent): void {
   event.preventDefault();
@@ -135,8 +135,8 @@ export function PullRequestLine({ pr, numberWidth }: { pr: ThreadPullRequest; nu
 // 300ms still dropped QA's steep path 4 times in 6 in the desktop app; 700ms kept it 12 of 12.
 const PULL_REQUEST_LIST_CLOSE_DELAY_MS = 700;
 
-/** The classes of one 24px PR line, in the chip's list and in the hover card alike. */
-export const PULL_REQUEST_LINE_CLASS = "flex h-6 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-caption outline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
+/** The classes of one 28px PR line, in the chip's list and in the hover card alike. */
+export const PULL_REQUEST_LINE_CLASS = "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-body-small outline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
 
 function PullRequestMenuItem({ pr, threadId, numberWidth }: { pr: ThreadPullRequest; threadId: string; numberWidth: string }) {
   return (

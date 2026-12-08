@@ -46,8 +46,8 @@ interface DraftRowProps {
 }
 
 const SURFACE_CLASS: Record<DraftItem["layout"], string> = {
-  flat: "min-h-[60px] flex-col justify-center p-2",
-  grouped: "h-9 items-center gap-2 pr-2 pl-2",
+  flat: "min-h-[68px] flex-col justify-center p-2",
+  grouped: "h-10 items-center gap-2 pr-2 pl-2",
 };
 
 function DraftRow({ item, workspaceName, draft, isActive, onOpen, onDiscard, onContextMenu }: DraftRowProps) {
@@ -83,12 +83,12 @@ type DraftBodyProps = Pick<DraftRowProps, "draft" | "isActive" | "onDiscard">;
 function FlatDraftBody({ draft, isActive, workspaceName, onDiscard }: DraftBodyProps & { workspaceName: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex h-4 min-w-0 items-center gap-1 text-caption text-muted">
+      <div className="flex h-5 min-w-0 items-center gap-1 text-body-small text-muted">
         <ProjectIcon workspaceId={draft.workspaceId} name={workspaceName} size={16} noProject={draft.workspaceId === NO_PROJECT_GROUP_KEY} />
         <span className="text-fade min-w-0 flex-1">{workspaceName}</span>
         <DraftCorner draft={draft} onDiscard={onDiscard} />
       </div>
-      <div className="mt-2 flex h-5 min-w-0 items-center gap-2">
+      <div className="mt-2 flex h-6 min-w-0 items-center gap-2">
         <DraftTag />
         <DraftTitle draft={draft} isActive={isActive} />
         <DraftProvider draft={draft} />
@@ -103,7 +103,7 @@ function GroupedDraftBody({ draft, isActive, onDiscard }: DraftBodyProps) {
     <>
       <DraftTag iconOnly={narrow} />
       <DraftTitle draft={draft} isActive={isActive} />
-      <div className="flex shrink-0 items-center gap-2 text-caption text-muted">
+      <div className="flex shrink-0 items-center gap-2 text-body-small text-muted">
         <DraftCorner draft={draft} onDiscard={onDiscard} />
         <DraftProvider draft={draft} />
       </div>
@@ -121,7 +121,7 @@ function draftTitle(draft: ThreadDraft): string {
 
 function DraftTitle({ draft, isActive }: Pick<DraftRowProps, "draft" | "isActive">) {
   return (
-    <span data-testid="draft-title" className={cn("text-fade min-w-0 flex-1 text-label", isActive ? "text-ink" : "text-muted")}>
+    <span data-testid="draft-title" className={cn("text-fade min-w-0 flex-1 text-body font-medium", isActive ? "text-ink" : "text-muted")}>
       {draftTitle(draft)}
     </span>
   );
@@ -132,7 +132,7 @@ function DraftProvider({ draft }: { draft: ThreadDraft }) {
   if (!provider) return null;
   return (
     <div aria-label={`Provider, ${providerLabel(provider)}`} className="flex h-5 w-4 shrink-0 items-center justify-center opacity-(--provider-mark-opacity)">
-      <ProviderIcon provider={provider} size={12} />
+      <ProviderIcon provider={provider} size={14} />
     </div>
   );
 }
@@ -142,7 +142,7 @@ function DraftCorner({ draft, onDiscard }: Pick<DraftRowProps, "draft" | "onDisc
   return (
     <div className="relative grid shrink-0 items-center justify-items-end">
       {/* The time and the trash swap in one frame: a crossfade draws "4m" over the trash icon. */}
-      <span className="col-start-1 row-start-1 text-caption tabular-nums text-muted group-hover/row:opacity-0 group-focus-visible/row:opacity-0">
+      <span className="col-start-1 row-start-1 text-body-small tabular-nums text-muted group-hover/row:opacity-0 group-focus-visible/row:opacity-0">
         {edited}
       </span>
       <Tooltip>
@@ -161,7 +161,7 @@ function DraftCorner({ draft, onDiscard }: Pick<DraftRowProps, "draft" | "onDisc
               }}
               className="col-start-1 row-start-1 size-5 shrink-0 rounded-md p-0 text-muted opacity-0 shadow-none hover:bg-transparent hover:text-ink group-hover/row:opacity-100 group-focus-visible/row:opacity-100 focus-visible:opacity-100"
             >
-              <Trash2 size={12} aria-hidden />
+              <Trash2 size={14} aria-hidden />
             </Button>
           }
         />

@@ -28,9 +28,9 @@ function ViewMenu() {
   const setView = useSidebarUiStore((s) => s.setView);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="mr-auto flex h-8 min-w-0 items-center gap-1 rounded-control px-2 text-body-small font-medium text-ink transition-colors duration-(--duration-fast) hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus data-popup-open:bg-hover">
+      <DropdownMenuTrigger className="mr-auto flex h-8 min-w-0 items-center gap-1 rounded-control px-2 text-body font-medium text-ink transition-colors duration-(--duration-fast) hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-focus data-popup-open:bg-hover">
         {VIEW_LABEL[view]}
-        <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted" />
+        <ChevronDown aria-hidden className="size-4 shrink-0 text-muted" />
       </DropdownMenuTrigger>
       <DropdownMenuContent>
         {VIEWS.map((option) => (
@@ -96,7 +96,7 @@ export function ProjectSidebar() {
         flip={cause === "push"}
         overlay={showDropWell(model, hasProjects, hasThreads) ? <div className="absolute inset-y-0 right-1.5 left-0"><ProjectDropWell /></div> : null}
       />
-      {error && <p className="px-1.5 py-1 text-xs text-destructive">{error}</p>}
+      {error && <p className="px-1.5 py-1 text-sm text-destructive">{error}</p>}
       {overlays}
     </div>
   );
