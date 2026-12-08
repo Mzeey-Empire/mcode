@@ -136,7 +136,7 @@ export function PullRequestLine({ pr, numberWidth }: { pr: ThreadPullRequest; nu
 const PULL_REQUEST_LIST_CLOSE_DELAY_MS = 700;
 
 /** The classes of one 28px PR line, in the chip's list and in the hover card alike. */
-export const PULL_REQUEST_LINE_CLASS = "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-body-smalloutline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
+export const PULL_REQUEST_LINE_CLASS = "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-body-small outline-none data-highlighted:bg-selected hover:bg-selected focus-visible:bg-selected";
 
 function PullRequestMenuItem({ pr, threadId, numberWidth }: { pr: ThreadPullRequest; threadId: string; numberWidth: string }) {
   return (

@@ -119,7 +119,7 @@ function SidebarThreadPreview({ workspaceName, noProject, thread }: { workspaceN
     <div data-testid={`thread-preview-${thread.id}`} className="-mx-2 flex min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto px-2 text-ink">
       <div className="min-w-0 shrink-0 text-body font-semibold [overflow-wrap:anywhere]">{thread.title}</div>
       <div className="grid shrink-0 gap-1.5 text-sm text-muted">
-        <PreviewFact label={`Project, ${workspaceName}`} icon={<ProjectIcon workspaceId={thread.workspace_id} name={workspaceName} size={16}noProject={noProject} />}>
+        <PreviewFact label={`Project, ${workspaceName}`} icon={<ProjectIcon workspaceId={thread.workspace_id} name={workspaceName} size={16} noProject={noProject} />}>
           {workspaceName}
         </PreviewFact>
         {noProject ? null : <ThreadPreviewBranch thread={thread} />}
