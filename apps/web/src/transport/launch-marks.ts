@@ -31,6 +31,7 @@ export function observeUsableLaunch(store: StartupStore, connected: Promise<unkn
     if (!disposed) timeout = setTimeout(dispose, LAUNCH_USABLE_LIMIT_MS);
   }, dispose);
   function dispose() {
+    if (disposed) return;
     disposed = true;
     clearTimeout(timeout);
     observer.disconnect();
