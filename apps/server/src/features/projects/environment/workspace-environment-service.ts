@@ -204,10 +204,12 @@ function validationError(error: ZodError): WorkspaceEnvironmentServiceError {
 /** Persists one private, system-local environment document per workspace. */
 export class WorkspaceEnvironmentService {
   private setupRecoveryGuard: ((threadId: string) => void) | undefined;
+  private beforeContinueSetup: ((threadId: string) => Promise<void>) | undefined;
 
   /** Compose checkout ownership checks without making Setup depend on repair orchestration. */
-  bindSetupRecoveryGuard(guard: (threadId: string) => void): void {
+  bindSetupRecoveryGuard(guard: (threadId: string) => void, beforeContinue?: (threadId: string) => Promise<void>): void {
     this.setupRecoveryGuard = guard;
+    this.beforeContinueSetup = beforeContinue;
   }
 
   private requireSetupRecoveryAvailable(threadId: string): void {
@@ -307,6 +309,13 @@ export class WorkspaceEnvironmentService {
 
   /** Release queued Turns without rerunning Setup, then claim them for post-commit dispatch. */
   async continueAutomaticSetup(input: { readonly threadId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
+    return this.runAutomaticRecoveryOperation(input.threadId, async () => {
+      await this.beforeContinueSetup?.(input.threadId);
+      return this.performContinueAutomaticSetup(input);
+    });
+  }
+
+  private async performContinueAutomaticSetup(input: { readonly threadId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
     this.requireSetupRecoveryAvailable(input.threadId);
     this.requireAutomaticSetupThread(input.threadId);
     const repository = this.requireAutomaticRepository();
@@ -1363,8 +1372,8 @@ export class WorkspaceEnvironmentService {
   }
 
   private isExpectedFailedAttempt(threadId: string, expectedAttemptId: string): boolean {
-    const attempt = this.requireAutomaticRepository().snapshot(threadId).attempt;
-    return attempt?.id === expectedAttemptId && attempt.state === "failed";
+    const snapshot = this.requireAutomaticRepository().snapshot(threadId);
+    return snapshot.gate === "blocked" && snapshot.attempt?.id === expectedAttemptId && snapshot.attempt.state === "failed";
   }
 
   private runAutomaticRecoveryOperation<T>(threadId: string, operation: () => Promise<T>): Promise<T> {

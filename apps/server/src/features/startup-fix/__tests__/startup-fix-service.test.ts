@@ -251,13 +251,12 @@ describe("startup fix service", () => {
     expect(h.store.get(fix.fixId)?.followUp).toBeNull();
   });
 
-  it("rejects Retry and Continue before either can change the parent's failed attempt", async () => {
+  it("rejects Retry before it can change the parent's failed attempt", async () => {
     const h = await harness();
     await h.service.start(h.input);
     const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
     environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
     await expect(environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
-    await expect(environment.continueAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
     expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1", state: "failed" } });
   });
 

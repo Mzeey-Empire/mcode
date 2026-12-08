@@ -24,7 +24,10 @@ export function registerStartupFix(input: {
   const store = new StartupFixStore(input.database, input.writer);
   const service = new StartupFixService({ ...input.owners, store });
   const unsubscribe = store.subscribe(input.publish);
-  input.environment.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId));
+  input.environment.bindSetupRecoveryGuard(
+    (threadId) => service.requireInactive(threadId),
+    (threadId) => service.stopForContinue(threadId),
+  );
   input.deletion.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
   input.threads.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
   const observer = new StartupFixOutcomeObserver(store, input.owners.startups, undefined, (fix) => service.runFollowUp(fix));
