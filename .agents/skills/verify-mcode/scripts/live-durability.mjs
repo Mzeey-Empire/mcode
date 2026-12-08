@@ -17,8 +17,6 @@ check runs focused verifier contracts, fresh scratch SQLite fault checks, and
 native ACP Devin/Codex fixture checks. It never connects to an app or account.
 
 For real UI proof, import this module in the owned Electron Playwright session.
-Read references/features/provider-events-and-durability.md for the journey,
-explicit runtime/database identity, result conditions, and cleanup.
 Evidence stays under this worktree's .dev/verification/live-durability/.`;
 
 function run(executable, args) {

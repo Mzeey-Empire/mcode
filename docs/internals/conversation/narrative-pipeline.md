@@ -36,4 +36,4 @@ Never move or insert nodes within a React-owned subtree by hand. A cursor moved 
 
 Steps include top-level sub-agent calls. Three Reads and one Agent are four steps, of which one is a sub-agent. Subtracting the Agent changes the meaning rather than fixing a double count.
 
-Use the [feature proof map](../../../.agents/skills/verify-mcode/references/features/README.md) for live paths. Check parallel nesting, reasoning, streaming order, settling while reading, and reload. Report live evidence separately from focused test results.
+For live paths, check parallel nesting, reasoning, streaming order, settling while reading, and reload. Report live evidence separately from focused test results.

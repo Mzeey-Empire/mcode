@@ -39,8 +39,7 @@ function TurnPickerPlaceholder({ children }: { readonly children: string }) {
 /**
  * The Turn view's operand picker. It follows the latest turn until the user
  * pins an older one; picking the newest row returns to following. Ordinals
- * come from the server so they match the conversation. See CONTEXT.md,
- * "Turn view".
+ * come from the server so they match the conversation.
  */
 export function TurnPicker({ threadId }: { threadId: string }) {
   const reviewTurns = useDiffStore((s) => s.reviewTurnsByThread[threadId]);

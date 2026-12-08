@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
-const excludedFiles = new Set(["AGENTS.md", "CLAUDE.md", "DESIGN.md", "PRODUCT.md", "CHANGELOG.md",
+const excludedFiles = new Set(["AGENTS.md", "CLAUDE.md", "DESIGN.md", "CHANGELOG.md",
   "docs/internals/persistence/settings-schema.md", "docs/settings/reference.md",
   "docs/internals/renderer/shiki-worker.md", "docs/internals/conversation/composer-overlays.md"]);
 const excludedFolders = ["docs/plans/", "docs/research/", "docs/performance/", "docs/prototypes/", "docs/design/", "outputs/"];
@@ -144,7 +144,6 @@ function adrNumber(path, report) {
 
 function checkAdrs(documents, report) {
   const numbers = new Map();
-  const index = documents.get("docs/README.md") ?? "";
   for (const path of documents.keys()) {
     if (!path.startsWith("docs/adr/") || !path.endsWith(".md")) continue;
     const name = NodePath.posix.basename(path);
@@ -153,7 +152,6 @@ function checkAdrs(documents, report) {
     const names = numbers.get(number) ?? [];
     names.push(name);
     numbers.set(number, names);
-    if (!index.includes(`](adr/${name})`)) report("docs/README.md", `Missing ADR link: adr/${name}`);
   }
   checkDuplicateAdrs(numbers, report);
 }

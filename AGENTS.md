@@ -4,11 +4,8 @@ Electron + TypeScript desktop app that orchestrates multi-provider agent session
 
 ## Start here
 
-- [CONTEXT.md](CONTEXT.md): the domain glossary. Most product terms are defined there, not in code.
-- [ARCHITECTURE.md](ARCHITECTURE.md): processes, ownership, and data flow.
-- [docs/agents/runtime.md](docs/agents/runtime.md): starting the app, environment variables, and where runtime files live.
-- [PRODUCT.md](PRODUCT.md) before scoping a feature; [DESIGN.md](DESIGN.md) before changing UI.
-- Subsystem traps: [narrative pipeline](docs/internals/conversation/narrative-pipeline.md), [providers](docs/internals/providers/provider-architecture.md), [database migrations](docs/internals/persistence/db-migrations.md), [UI components](docs/internals/renderer/ui-components.md).
+- [DESIGN.md](DESIGN.md) before changing UI.
+- Subsystem traps: [narrative pipeline](docs/internals/conversation/narrative-pipeline.md), [providers](docs/internals/providers/provider-architecture.md), [database migrations](docs/internals/persistence/db-migrations.md).
 
 ## Engineering taste
 
@@ -31,7 +28,6 @@ Other agents and dev servers run on this machine.
 
 ## Verifying
 
-- Read [docs/internals/testing/writing-tests.md](docs/internals/testing/writing-tests.md) before you write or keep a test.
 - Before you commit, run `bun run check:changed` and act on the notes it prints. Rerun chosen tests with `bun run test:files <path>...`; typecheck one workspace with `bun run --cwd <workspace> typecheck`.
 - Lint rules carry the UI and test conventions; their messages name the fix.
 - When a CI job fails, find the failing tests with [docs/agents/ci-failures.md](docs/agents/ci-failures.md) instead of downloading the whole log.
@@ -41,7 +37,7 @@ Other agents and dev servers run on this machine.
 - Decide each surface: web (`apps/web`), Electron (`apps/desktop`), shared code, every provider adapter, and contracts.
 - Reverse states: a way in needs a way out and a way to see it.
 - The timeline's indicators, typing state, and turn footers transition cleanly.
-- UI pull requests embed before and after captures from the [Electron live-testing](.agents/skills/electorn-live-testing/SKILL.md) harness (`gh pr create --attach`). Local `.dev/` paths are not evidence.
+- UI pull requests embed before and after captures from `.agents/skills/electorn-live-testing/scripts/capture.mjs` (`gh pr create --attach`). Local `.dev/` paths are not evidence.
 
 ## Documentation
 
