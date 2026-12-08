@@ -143,9 +143,78 @@ function blockBoundaryAfter(line: Line, terminated: boolean, boundary: number): 
   return boundary;
 }
 
+/** Source offsets after complete sentences in plain Markdown paragraphs. */
+export function completedSentenceEnds(text: string): number[] {
+  const ends: number[] = [];
+  let fence: OpenFence | null = null;
+  let plain = true;
+  let ticks = 0;
+  let brackets = 0;
+  let linkDestination = 0;
+  const emphasis = new Set<string>();
+  for (const line of toLines(text)) {
+    if (fence) {
+      if (isFenceClose(line.text, fence)) fence = null;
+      continue;
+    }
+    fence = matchFenceOpen(line.text);
+    if (fence) continue;
+    if (!line.text.trim()) {
+      plain = true;
+      continue;
+    }
+    if (/^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+/.test(line.text) || /^\s*(?:\||#{1,6}\s|>| {4}|\t)/.test(line.text)) plain = false;
+    if (!plain) continue;
+    for (let index = line.start; index < line.end; index += 1) {
+      const char = text[index];
+      if (char === "\\") {
+        index += 1;
+        continue;
+      }
+      if (char === "`") {
+        let end = index + 1;
+        while (text[end] === "`") end += 1;
+        const count = end - index;
+        if (!ticks) ticks = count;
+        else if (ticks === count) ticks = 0;
+        index = end - 1;
+        continue;
+      }
+      if (ticks) continue;
+      if (char === "[") brackets += 1;
+      if (char === "]") brackets = Math.max(0, brackets - 1);
+      if (char === "(" && (text[index - 1] === "]" || linkDestination)) linkDestination += 1;
+      if (char === ")" && linkDestination) linkDestination -= 1;
+      if (char === "*" || char === "_" || char === "~") {
+        let end = index + 1;
+        while (text[end] === char) end += 1;
+        const marker = text.slice(index, end);
+        if (emphasis.has(marker)) emphasis.delete(marker);
+        else emphasis.add(marker);
+        index = end - 1;
+        continue;
+      }
+      if (brackets || linkDestination || !char || !/[.!?]/.test(char)) continue;
+      const ending = /^[.!?](?:["'’”\])}]|\*+|_+|~+)*\s+/.exec(text.slice(index));
+      if (ending) {
+        const unclosed = new Set(emphasis);
+        let balanced = true;
+        for (const marker of ending[0].matchAll(/\*+|_+|~+/g)) {
+          if (!unclosed.delete(marker[0])) balanced = false;
+        }
+        if (!balanced || unclosed.size) continue;
+        emphasis.clear();
+        ends.push(index + ending[0].length);
+        index += ending[0].length - 1;
+      }
+    }
+  }
+  return ends;
+}
+
 /**
  * The prefix of streamed markdown that can no longer change shape: everything
- * up to the last block boundary outside an open fence. A boundary is the end
+ * up to the last safe sentence or block boundary outside an open fence. A block boundary is the end
  * of a newline-terminated whitespace-only line outside a fence, the start of
  * a list item line outside a fence, or the end of a newline-terminated fence
  * closing line. `committed + tail === text` always.
@@ -168,5 +237,7 @@ export function committedStreamingText(text: string): { committed: string; tail:
     fence = matchFenceOpen(line.text);
     if (!fence) boundary = blockBoundaryAfter(line, terminated, boundary);
   }
+  const sentences = completedSentenceEnds(text);
+  boundary = Math.max(boundary, sentences.at(-1) ?? 0);
   return { committed: text.slice(0, boundary), tail: text.slice(boundary) };
 }

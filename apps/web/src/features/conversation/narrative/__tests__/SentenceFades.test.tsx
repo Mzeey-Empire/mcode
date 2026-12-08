@@ -1,0 +1,87 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MarkdownContent } from "@/components/chat/MarkdownContent";
+import { committedStreamingText } from "../streaming-blocks";
+import { useSentenceFades } from "../useSentenceFades";
+import { DeltaBlock } from "../DeltaBlock";
+
+function StreamingMarkdown({ text, streaming = true }: { text: string; streaming?: boolean }) {
+  const content = streaming ? committedStreamingText(text).committed : text;
+  const fades = useSentenceFades(content, streaming);
+  return <MarkdownContent content={content} sentenceFades={fades} />;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("sentence reveal", () => {
+  it("renders a completed list item and keeps a half list and open fence out of Markdown", async () => {
+    const { container, rerender } = render(<DeltaBlock text={"- **First item**\n- **Partial"} isStreaming />);
+    expect(await screen.findByText("First item")).toHaveProperty("tagName", "STRONG");
+    expect(container.textContent?.trim()).toBe("First item");
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+    rerender(<DeltaBlock text={"- **First item**\n\n```ts\nconst partial"} isStreaming />);
+    expect(await screen.findByLabelText("ts assembling")).toBeInTheDocument();
+    expect(container.querySelector("code")).toBeNull();
+    expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe("First item ts assembling");
+  });
+  it("continues a sentence fade on rerender, settles it, and only fades the next sentence", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<StreamingMarkdown text="First sentence. Next" />);
+    const first = screen.getByText("First sentence.");
+    expect(first).toHaveClass("animate-sentence-fade");
+    act(() => vi.advanceTimersByTime(140));
+    rerender(<StreamingMarkdown text="First sentence. Next sent" />);
+    expect(screen.getByText("First sentence.")).toBe(first);
+    act(() => vi.advanceTimersByTime(140));
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    rerender(<StreamingMarkdown text="First sentence. Next sentence! More" />);
+    expect(container.textContent).toBe("First sentence. Next sentence!");
+    expect(container.querySelectorAll(".animate-sentence-fade")).toHaveLength(1);
+    expect(container.querySelector(".animate-sentence-fade")?.textContent).toBe("Next sentence!");
+  });
+
+  it("completes interrupted text immediately and removes an active fade", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<StreamingMarkdown text="First sentence. Partial **bold" />);
+    expect(container.querySelectorAll(".animate-sentence-fade")).toHaveLength(1);
+    rerender(<StreamingMarkdown text="First sentence. Partial **bold" streaming={false} />);
+    expect(container.textContent).toBe("First sentence. Partial **bold");
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+  });
+
+  it("preserves inline Markdown while holding an unfinished construct", () => {
+    const { container, rerender } = render(<StreamingMarkdown text="Use **bold** and `code. text` safely. Then **part" />);
+    expect(container.textContent).toBe("Use bold and code. text safely.");
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
+    expect(container.querySelector("code")?.textContent).toBe("code. text");
+    rerender(<StreamingMarkdown text="Use **bold** and `code. text` safely. Then **partial** text. More" />);
+    expect(container.querySelectorAll("strong")).toHaveLength(2);
+    expect(container.textContent).toBe("Use bold and code. text safely. Then partial text.");
+  });
+
+  it("keeps sentence pacing with reduced motion and adds no fade", () => {
+    vi.stubGlobal("matchMedia", (query: string): MediaQueryList => ({
+      matches: true, media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+    }));
+    const { container, rerender } = render(<StreamingMarkdown text="First sentence. Partial" />);
+    expect(container.textContent).toBe("First sentence.");
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
+    rerender(<StreamingMarkdown text="First sentence. Partial" streaming={false} />);
+    expect(container.textContent).toBe("First sentence. Partial");
+  });
+
+  it("maps entity and escape offsets to the new sentence without replaying earlier text", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<StreamingMarkdown text={"One &amp; two\\*. More"} />);
+    act(() => vi.advanceTimersByTime(280));
+    rerender(<StreamingMarkdown text={"One &amp; two\\*. More &lt; three. Tail"} />);
+    expect(container.textContent).toBe("One & two*. More < three.");
+    expect(container.querySelectorAll(".animate-sentence-fade")).toHaveLength(1);
+    expect(container.querySelector(".animate-sentence-fade")?.textContent).toBe("More < three.");
+  });
+});
