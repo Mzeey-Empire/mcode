@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { openMemoryDatabase } from "../../../../runtime/persistence/sqlite/database.js";
 import { WorkspaceStore } from "../../../projects/persistence/workspace-store.js";
 import { ThreadStore } from "../../../thread-control/persistence/thread-store.js";
@@ -24,44 +24,75 @@ describe("sanitizeThreadTitle", () => {
   });
 });
 
-describe("ThreadTitleService", () => {
-  it.each([
-    ["seed", "Preserve login after refresh"],
-    ["renamed", "My chosen title"],
-    ["failure", "Fix login"],
-    ["timeout", "Fix login"],
-  ])("preserves the correct title for %s", async (scenario, expected) => {
-    const db = openMemoryDatabase();
-    try {
-      const workspace = new WorkspaceStore(db).create("Fixture", "/fixture");
-      const threads = new ThreadStore(db);
-      const thread = threads.create(workspace.id, "Fix login", "direct", "main");
-      let finish: (text: string) => void = () => {};
-      const completion = {
-        complete: async (): Promise<UtilityCompletion> => {
-          if (scenario === "failure") throw new Error("Completion unavailable");
-          const text = await new Promise<string>((resolve) => { finish = resolve; });
-          return { text, provider: "claude", model: "utility" };
-        },
-      };
-      const service = new ThreadTitleService({
-        findById: (id) => threads.findById(id),
-        replaceTitleIfUnchanged: async (...args) => threads.replaceTitleIfUnchanged(...args),
-      }, completion, { resolve: () => { throw new Error("No active session"); } });
-      if (scenario === "timeout") vi.useFakeTimers();
-      const pending = service.generateInitialTitle({ threadId: thread.id, seed: "Fix login", content: "Fix login after refresh", cwd: "/fixture" });
-      if (scenario === "renamed") threads.updateTitle(thread.id, "My chosen title");
-      if (scenario === "timeout") await vi.advanceTimersByTimeAsync(20_000);
-      else finish("Preserve login after refresh");
-      await pending;
-      expect(threads.findById(thread.id)?.title).toBe(expected);
-      if (scenario === "timeout") {
-        finish("Late generated title");
-        await Promise.resolve();
-        expect(threads.findById(thread.id)?.title).toBe("Fix login");
-      }
-    } finally {
-      db.close(true);
-    }
+describe("ThreadTitleService.generateInitialTitle", () => {
+  const SEED = "Fix login";
+  // One migrated database for the block: opening one per case takes seconds and times out on a loaded machine.
+  let db: ReturnType<typeof openMemoryDatabase>;
+  let threads: ThreadStore;
+  let workspaceId: string;
+
+  beforeAll(() => {
+    db = openMemoryDatabase();
+    workspaceId = new WorkspaceStore(db).create("Fixture", "/fixture").id;
+    threads = new ThreadStore(db);
+  });
+  afterAll(() => db.close(true));
+
+  /** A completion the test answers by hand, so it can act while generation is in flight. */
+  function deferredCompletion() {
+    let answer: (text: string) => void = () => {};
+    const completion = {
+      complete: (): Promise<UtilityCompletion> =>
+        new Promise<string>((resolve) => { answer = resolve; })
+          .then((text) => ({ text, provider: "claude", model: "utility" })),
+    };
+    return { completion, answer: (text: string) => answer(text) };
+  }
+
+  function serviceWith(completion: { complete: () => Promise<UtilityCompletion> }) {
+    return new ThreadTitleService({
+      findById: (id) => threads.findById(id),
+      replaceTitleIfUnchanged: async (...args) => threads.replaceTitleIfUnchanged(...args),
+    }, completion, { resolve: () => { throw new Error("No active session"); } });
+  }
+
+  function start(service: ThreadTitleService) {
+    const thread = threads.create(workspaceId, SEED, "direct", "main");
+    const pending = service.generateInitialTitle({ threadId: thread.id, seed: SEED, content: "Fix login after refresh", cwd: "/fixture" });
+    return { threadId: thread.id, pending };
+  }
+
+  it("replaces the seed with the generated title", async () => {
+    const { completion, answer } = deferredCompletion();
+    const { threadId, pending } = start(serviceWith(completion));
+    answer('"Preserve login after refresh."');
+    await pending;
+    expect(threads.findById(threadId)?.title).toBe("Preserve login after refresh");
+  });
+
+  it("keeps a title the user set while generation ran", async () => {
+    const { completion, answer } = deferredCompletion();
+    const { threadId, pending } = start(serviceWith(completion));
+    threads.updateTitle(threadId, "My chosen title");
+    answer("Preserve login after refresh");
+    await pending;
+    expect(threads.findById(threadId)?.title).toBe("My chosen title");
+  });
+
+  it("keeps the seed when the utility model fails", async () => {
+    const { threadId, pending } = start(serviceWith({ complete: () => Promise.reject(new Error("Completion unavailable")) }));
+    await expect(pending).resolves.toBeUndefined();
+    expect(threads.findById(threadId)?.title).toBe(SEED);
+  });
+
+  it("keeps the seed when the utility model answers after the timeout", async () => {
+    vi.useFakeTimers();
+    const { completion, answer } = deferredCompletion();
+    const { threadId, pending } = start(serviceWith(completion));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await pending;
+    answer("Late generated title");
+    await vi.runAllTimersAsync();
+    expect(threads.findById(threadId)?.title).toBe(SEED);
   });
 });
