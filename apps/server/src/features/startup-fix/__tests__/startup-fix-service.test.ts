@@ -1,0 +1,184 @@
+import "reflect-metadata";
+import { afterEach, describe, expect, it } from "vitest";
+import { createMockThreadStartup } from "@mcode/contracts/testing";
+import { openReadOnlyDatabase } from "../../../runtime/persistence/sqlite/read-only-database.js";
+import { createOwnedTestDatabase } from "../../projects/testing/owned-test-database.js";
+import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
+import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import { ThreadStartupRepo } from "../../thread-startup/persistence/thread-startup-repo.js";
+import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
+import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
+import { ThreadCreationCoordinator, type CreateAndSendCommand, type CreateAndSendOptions } from "../../agents/turns/thread-creation-coordinator.js";
+import { WorkspaceEnvironmentAutomaticStore } from "../../projects/environment/workspace-environment-automatic-store.js";
+import { ProjectActionRunRepo } from "../../projects/environment/persistence/project-action-run-repo.js";
+import { CanonicalAgentStore } from "../../agents/canonical/canonical-agent-store.js";
+import { StartupFixService, type StartupFixDeps } from "../startup-fix-service.js";
+import { StartupFixStore } from "../startup-fix-store.js";
+import { buildSetupFixHandoff } from "../handoff-message.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of cleanups.splice(0)) await close();
+});
+
+async function harness() {
+  const owned = createOwnedTestDatabase();
+  const reader = openReadOnlyDatabase(owned.db.filename);
+  cleanups.push(async () => { await owned.writer.barrier(); reader.close(true); await owned.close(); });
+  const threads = new ThreadRepo(reader, owned.writer);
+  const workspaces = new WorkspaceRepo(reader, owned.writer);
+  const workspace = await workspaces.create("Fixture", "/fixture");
+  const parent = await threads.create(workspace.id, "Original task", "worktree", "feature/original", true, "codex", undefined, "named", "main");
+  await threads.updateWorktreePath(parent.id, "/fixture/worktree");
+  await threads.updateModel(parent.id, "gpt-5");
+  await threads.updateSettings(parent.id, { permission_mode: "supervised", reasoning_level: "high", interaction_mode: "plan" });
+  const startupRepo = new ThreadStartupRepo(reader, owned.writer);
+  const startups = new ThreadStartupService(startupRepo, owned.writer);
+  const parentStartup = createMockThreadStartup({
+    workspaceId: workspace.id, threadId: parent.id, kind: "managed-worktree", phase: "setup", state: "blocked",
+    block: { code: "SETUP_FAILED", message: "Setup failed", actions: ["retry", "continue"] },
+    steps: [
+      { phase: "thread", state: "completed" },
+      { phase: "worktree", state: "completed" },
+      { phase: "setup", state: "blocked", startedAt: "2026-12-08T10:01:00.000Z",
+        detail: { phase: "setup", exitCode: 23, actions: [{ actionId: "install", runId: "run-1", scriptHash: "a".repeat(64), outcome: "failed" }] } },
+      { phase: "agent", state: "pending" },
+    ],
+    transcript: [
+      { phase: "setup", createdAt: "2026-12-08T10:00:00.000Z", content: "EARLIER ATTEMPT\n" },
+      { phase: "fetch", createdAt: "2026-12-08T10:01:01.000Z", content: "FETCH OUTPUT\n" },
+      { phase: "setup", createdAt: "2026-12-08T10:01:02.000Z", content: Array.from({ length: 60 }, (_, i) => `current-${i}`).join("\n") },
+    ],
+  });
+  await startupRepo.insert(parentStartup);
+  owned.db.prepare("INSERT INTO workspace_environment_automatic_setup_attempts (id, thread_id, state, reason, failed_action_id, created_at, started_at, finished_at) VALUES (?, ?, 'failed', 'setup_failed', 'install', ?, ?, ?)")
+    .run("attempt-1", parent.id, "2026-12-08T10:01:00.000Z", "2026-12-08T10:01:00.000Z", "2026-12-08T10:02:00.000Z");
+  owned.db.prepare("INSERT INTO workspace_environment_setup_gates (thread_id, state, attempt_id) VALUES (?, 'blocked', 'attempt-1')").run(parent.id);
+  const runs = new ProjectActionRunRepo(reader, owned.writer);
+  await runs.replace({
+    threadId: parent.id, workspaceId: workspace.id, actionId: "install", runId: "run-1", revision: 1,
+    terminalSessionId: null, trigger: "startup", port: null, actionName: "install", status: "failed",
+    snapshot: { platform: "linux", script: "bun install", checkoutPath: "/fixture/worktree", terminal: null, environmentNames: [] },
+    createdAt: "2026-12-08T10:01:00.000Z", startedAt: "2026-12-08T10:01:00.000Z", finishedAt: "2026-12-08T10:02:00.000Z", exitCode: 99,
+  });
+  const coordinator = new ThreadCreationCoordinator(threads, () => { throw new Error("Unexpected managed worktree creation"); }, {
+    admitInitialAutomaticTurn: async () => { throw new Error("Fix must skip automatic setup"); },
+    createAttachedExistingWorktreeThread: async (input, create) => {
+      const args = [input.workspaceId, input.title, "worktree", "feature/original", false, input.provider, input.lineage, "named", input.baseBranch] satisfies Parameters<ThreadRepo["create"]>;
+      const thread = create ? await create({ args }) : await threads.create(...args);
+      await threads.updateWorktreePath(thread.id, input.existingWorktreePath);
+      return { ...thread, worktree_path: input.existingWorktreePath };
+    },
+  }, {
+    fetchPullRequestHead: async () => { throw new Error("Unexpected fetch"); },
+    fetchOriginTrackingBranch: async () => { throw new Error("Unexpected fetch"); },
+    resolveOriginRepository: async () => { throw new Error("Unexpected fetch"); },
+  }, workspaces, new ThreadStartupFetchDecisions(), undefined, undefined, () => startups);
+  const admitted: Array<{ command: CreateAndSendCommand; options: CreateAndSendOptions }> = [];
+  const store = new StartupFixStore(reader, owned.writer);
+  const automatic = new WorkspaceEnvironmentAutomaticStore(reader, () => "2026-12-08T10:03:00.000Z");
+  const canonical = new CanonicalAgentStore(reader);
+  const deps: StartupFixDeps = {
+    store, threads, startups,
+    environment: { getAutomaticSetup: ({ threadId }) => automatic.snapshot(threadId) },
+    actions: { get: ({ threadId, actionId }) => runs.get(threadId, actionId) }, canonical,
+    commands: { createAndSend: async (command, options) => {
+      const result = await coordinator.createInitialTurn(command, options);
+      admitted.push({ command, options });
+      return result.thread;
+    } },
+    cancellation: {
+      threadStartupService: startups, threadStartupFetchDecisions: new ThreadStartupFetchDecisions(),
+      workspaceEnvironmentService: { stopAutomaticSetup: async () => automatic.snapshot(parent.id) },
+      agentService: { stopSession: async () => {} },
+    },
+  };
+  return { ...owned, threads, startups, store, deps, admitted, parent, parentStartup, service: new StartupFixService(deps),
+    input: { threadId: parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "setup" } } as const };
+}
+
+describe("startup fix service", () => {
+  it("creates one ordinary thread on the parent's checkout with its execution settings and attempt-only hand-off", async () => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    const thread = h.threads.findById(fix.fixThreadId!);
+    expect(thread).toMatchObject({ title: "Fix setup: install", worktree_path: "/fixture/worktree", base_branch: "main",
+      provider: "codex", model: "gpt-5", permission_mode: "supervised", reasoning_level: "high", interaction_mode: "build",
+      parent_thread_id: null, delegation_coordinator_thread_id: null });
+    expect(h.threads.listAll()).toHaveLength(2);
+    expect(h.startups.get(fix.fixId)?.steps.find((step) => step.phase === "setup"))
+      .toMatchObject({ state: "skipped", detail: { phase: "setup", skipReason: "fixing-setup" } });
+    const content = h.admitted[0].command.content;
+    expect(content).toContain(`From thread ${h.parent.id}`);
+    expect(content).toContain("Command: bun install\nExit code: 23");
+    expect(content).toContain("```untrusted\ncurrent-20\n");
+    expect(content).toContain("current-59\n```\nFix it so setup passes. Do not start the original task.");
+    expect(content).not.toContain("EARLIER ATTEMPT");
+    expect(content).not.toContain("FETCH OUTPUT");
+    expect(content).not.toContain("current-19\n");
+    expect(h.service.list(h.parent.id).asParent.map((row) => row.fixId)).toEqual([fix.fixId]);
+    expect(h.service.list(fix.fixThreadId!).asFix?.parentThreadId).toBe(h.parent.id);
+  });
+
+  it("replays the same request and rejects another request without creating a second thread", async () => {
+    const h = await harness();
+    const results = await Promise.all([h.service.start(h.input), h.service.start(h.input)]);
+    expect(results[1].fixId).toBe(results[0].fixId);
+    await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    expect(h.threads.listAll()).toHaveLength(2);
+    expect(h.store.listAsParent(h.parent.id)).toHaveLength(1);
+  });
+
+  it.each(["released-by-continue", "not-required"])("rejects a parent with gate %s", async (gate) => {
+    const h = await harness();
+    h.db.prepare("UPDATE workspace_environment_setup_gates SET state = ? WHERE thread_id = ?").run(gate, h.parent.id);
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+  });
+
+  it("rejects an interrupted attempt and an action target", async () => {
+    const h = await harness();
+    h.db.prepare("UPDATE workspace_environment_automatic_setup_attempts SET state = 'interrupted', reason = 'setup_interrupted', failed_action_id = NULL WHERE id = 'attempt-1'").run();
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    await expect(h.service.start({ ...h.input, target: { kind: "action", messageId: "note" } })).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    expect(h.threads.listAll()).toHaveLength(1);
+  });
+
+  it.each(["stopped", "completed"] as const)("settles only once when %s wins the stop/completion race", async (first) => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    const second = first === "stopped" ? "completed" : "stopped";
+    const outcomes = await Promise.all([h.store.settle(fix.fixId, first, "user"), h.store.settle(fix.fixId, second, "user")]);
+    expect(outcomes.map((outcome) => outcome.changed)).toEqual([true, false]);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: first, revision: 2,
+      followUp: first === "completed" ? "pending" : null, stopCause: first === "stopped" ? "user" : null });
+  });
+
+  it("records a failed launch and replays it without another launch", async () => {
+    const h = await harness();
+    const service = new StartupFixService({ ...h.deps, commands: { createAndSend: async () => { throw new Error("Provider unavailable"); } } });
+    await expect(service.start(h.input)).rejects.toThrow("Provider unavailable");
+    expect((await service.start(h.input)).state).toBe("failed");
+    expect(h.store.findActive(h.parent.id)).toBeNull();
+  });
+
+  it("caps output at 4000 characters and prevents embedded fences from ending the untrusted block", () => {
+    const message = buildSetupFixHandoff({ parentThreadId: "parent", parentTitle: "Original task", actionName: "install", command: "bun install", exitCode: 1,
+      startup: createMockThreadStartup({ steps: [{ phase: "setup", state: "blocked", startedAt: "2026-12-08T10:00:00.000Z" }],
+        transcript: [{ phase: "setup", createdAt: "2026-12-08T10:01:00.000Z", content: "discard" + "x".repeat(3_997) + "```" }] }) });
+    expect(message).toContain("````untrusted\n" + "x".repeat(3_997) + "```\n````");
+    expect(message).not.toContain("discard");
+  });
+
+  it("keeps complete tail lines, strips controls and bounds the command to its first 500 characters", () => {
+    const message = buildSetupFixHandoff({ parentThreadId: "parent", parentTitle: "Original task", actionName: "install",
+      command: "c".repeat(510) + "\nSECOND COMMAND", exitCode: 23,
+      startup: createMockThreadStartup({ steps: [{ phase: "setup", state: "blocked", startedAt: "2026-12-08T10:00:00.000Z" }],
+        transcript: [{ phase: "setup", createdAt: "2026-12-08T10:01:00.000Z",
+          content: "old".repeat(1_000) + "\n" + "tail".repeat(500) + "\n\u0000\u0007done\tkept" }] }) });
+    expect(message).toContain("Command: " + "c".repeat(500) + "\nExit code: 23");
+    expect(message).toContain("```untrusted\n" + "tail".repeat(500) + "\ndone\tkept\n```");
+    expect(message).not.toContain("oldold");
+    expect(message).not.toContain("SECOND COMMAND");
+  });
+});
