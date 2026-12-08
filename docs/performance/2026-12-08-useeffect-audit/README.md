@@ -7,7 +7,7 @@ The UI freezes. This audit checks whether `useEffect` and `useLayoutEffect` caus
 ## Status
 
 - **Effects reviewed:** all 512 production effects in `apps/web`, in 243 files. The review found 27 issues; 2 were high.
-- **Profiling:** done for streaming (100 and 1,000 messages) and for the sidebar. Subagent detail and composer typing are not measured yet. See [Measured results](#measured-results).
+- **Profiling:** done for streaming (100 and 1,000 messages, plus a CPU-profiled run) and for the sidebar. Subagent detail and composer typing are not measured. See [Long-task attribution](#long-task-attribution-streaming-workload-cpu-profiles).
 - **Trail:** [playbook.md](playbook.md) and [decisions.tsv](decisions.tsv).
 
 ## Measured results
@@ -16,14 +16,47 @@ These runs used the repaired harness on revision `131981f1d`, in Electron with a
 
 | Suspect | Workload | Result | Verdict |
 |---|---|---|---|
-| `MessageList.tsx:538` rows layout effect | `streaming`, 100 messages, 5 samples | `vlistRows` per token: median 4.7 ms, p95 7.5 ms, max 15.3 ms. A token takes 18.7 ms end to end (200 tokens in a median 3,733 ms). | VERIFIED as a main cost, about 25% of each token. It is not a freeze: the slowest call was 15.3 ms, under the 50 ms long-task line. |
+| `MessageList.tsx:538` rows layout effect | `streaming`, 100 messages, 5 samples | `vlistRows` per token: median 4.7 ms, p95 7.5 ms, max 15.3 ms. A token takes 18.7 ms end to end (200 tokens in a median 3,733 ms). | NOT VERIFIED against the playbook rule, which counts main-thread time inside long tasks; this run measured elapsed time per token. It takes about 25% of each token, and its slowest call was 15.3 ms. |
 | same | `streaming`, 1,000 messages (temporary edit, not committed), 5 samples | `vlistRows`: median 6.1 ms, p95 8.7 ms, max 13.7 ms. A token takes 25.9 ms end to end (median 5,179 ms). | It grows slowly with thread length: 10 times the messages took 1.3 times the time. It explains 1.4 ms of the 7.2 ms extra per token. The other 5.8 ms is not attributed, because the harness saves CPU profiles for sidebar workloads only. |
 | `sidebar-motion.ts:111` `domVisibleKeys` | `sidebarStream`, 500 threads, 5 samples | 0.5 ms in a 3,741 ms CPU profile (`useSidebarMotion` also 0.5 ms). Sidebar commits: p95 5.5 ms. | NOT VERIFIED |
 | `SubagentDetailTab.tsx:128` projection | `subagentDetailExpand` | The fixture seed works now. In all three attempts the worker then timed out in `page.waitForFunction` (30 s), or the page closed. | INCONCLUSIVE: more harness drift in the workload's UI waits |
 | `useComposerFormController.ts:582` draft persist | none | No typing workload exists in the harness. | INCONCLUSIVE |
-| `useFileAutocomplete.ts:372` | Bun microbenchmark | 0.7 ms at 4,552 files and 6.3 ms at 50,000 files | NOT VERIFIED for normal repos |
+| `useFileAutocomplete.ts:372` | Bun microbenchmark | 0.7 ms at 4,552 files and 6.3 ms at 50,000 files | Probably not the cause (Bun benchmark only) |
 
-**What this means:** none of the measured suspects produces a freeze, meaning a long task of 50 ms or more, in these workloads. The streaming path does get slower as threads get longer: at 1,000 messages a token takes 25.9 ms, beyond one 60 fps frame. The `MessageList` rows rebuild is about a quarter of that. The reported freezes are not reproduced here. Finding them needs a Chromium trace recorded during a real freeze, on real data.
+**Long tasks (found by the trail review):** every streaming sample has two back-to-back long tasks. At 100 messages they last 93 to 281 ms, then 53 to 67 ms. At 1,000 messages they last 160 to 202 ms, then 69 to 84 ms. This is the freeze-shaped signal, and nothing has attributed it yet. Each pair comes at the start of a sample, so the likely cause is switching to the fixture thread and mounting its messages, not per-token streaming. That is an inference. Attributed below: they come from the thread switch.
+
+**Caveats:**
+- The streaming workload now sends 200 complete paragraphs, waiting for each one to render before sending the next. Ordinary streaming sends partial paragraphs.
+- The `userAwayPreserved` check can pass before the away token renders: the Jump to latest pill already exists, and the away token has no paragraph break, so it never shows on screen. The check is weaker than intended.
+- The 1,000-message run used an uncommitted edit (`makeMessages(threadId, 1000, "stream")`), and the harness does not assert the message count.
+- The `@` search figure comes from a throwaway Bun benchmark, not an Electron keystroke measurement.
+
+## Long-task attribution (streaming workload, CPU profiles)
+
+Run `u6-streaming`: 5 samples, each with a CPU profile (`.dev/verification/performance/u6-streaming-traces/`), correctness passed. The profiler adds overhead: the long tasks measured 176 to 288 ms here, against 93 to 281 ms without it.
+
+The longest task in every sample is one synchronous React render and commit, scheduled from a microtask. It happens when the sample switches to the fixture thread and mounts its 100 messages, before the first token streams. So **this is the thread-switch freeze, not a streaming freeze**. Every switch to a thread in the real app runs the same path.
+
+| Inside the longest task (ms; inclusive, so rows overlap) | s0 | s1 | s2 | s3 | s4 |
+|---|---|---|---|---|---|
+| Whole busy span | 140 | 271 | 286 | 236 | 288 |
+| React render (`renderRootSync`) | 65 | 121 | 122 | 110 | 131 |
+| Layout effects (`flushLayoutEffects`) | 48 | 98 | 96 | 78 | 97 |
+| ↳ `MessageList` rows effect: `applyPosition`, including its `scrollTo` forced layout (`virtual-viewport.ts`) | 22 | 47 | 48 | 39 | 46 |
+| ↳ `MessageList` rows effect: `setRows` | 13 | 30 | 28 | 25 | 29 |
+| ↳ `useMoreBelow` measure, which reads `scrollHeight` (`thread-overview/overview-card.tsx`) | 17 | 34 | 27 | 22 | 30 |
+| ↳ `SidebarList` `publishRows` layout effect | 11 | 24 | 22 | 19 | 22 |
+| Passive effects | 13 | 27 | 28 | 25 | 28 |
+| Garbage collection | 7 | 12 | 26 | 12 | 18 |
+
+**Verdicts under the playbook rule** (20% or more of long-task time):
+- **Layout effects as a group: VERIFIED**, at 34 to 36% of the longest task in every sample.
+- **`MessageList.tsx:538` rows effect: VERIFIED on thread switch.** `applyPosition` alone is 16 to 17%, and `setRows` adds more. It runs `setRows`, then forces layout with `scrollTo`, then reads `getBoundingClientRect`, all before paint. During streaming, by contrast, it stays under 16 ms per token (see above).
+- **`useMoreBelow` (overview card): NOT VERIFIED alone** (8 to 12%), but it is a forced layout inside the same task. The code review missed it.
+- **`SidebarList` `publishRows`: NOT VERIFIED alone** (8 to 9%).
+- **React render: VERIFIED** (44 to 47%). That is component work while mounting 100 messages, not effects.
+
+**Bottom line:** the freeze people feel is most likely the thread switch. That is one 100 to 290 ms block of render plus layout effects, about a third of it from layout effects that force layout before paint. Long threads make it worse. Streaming adds steady per-token cost on top but no long tasks.
 
 ## Harness repairs (committed on this branch)
 
@@ -85,7 +118,7 @@ Still broken: `subagentDetailExpand` UI waits time out. Cold Electron starts som
 
 | Lead | What it does | Result |
 |---|---|---|
-| `components/chat/useFileAutocomplete.ts:372` (`filterMentionSuggestions`) | Builds a suggestion object for every workspace file on each `@` keystroke. | Ruled out for normal repos. Benchmarked in Bun on this repo's file list: median 0.68 ms at 4,552 files, 2.6 ms at 20,000, 6.3 ms at 50,000 (max 12.4 ms). This is a microbenchmark outside Electron, so it only gives the order of magnitude. |
+| `components/chat/useFileAutocomplete.ts:372` (`filterMentionSuggestions`) | Builds a suggestion object for every workspace file on each `@` keystroke. | Probably not the cause in normal repos (not measured in Electron). Benchmarked in Bun on this repo's file list: median 0.68 ms at 4,552 files, 2.6 ms at 20,000, 6.3 ms at 50,000 (max 12.4 ms). This is a microbenchmark outside Electron, so it only gives the order of magnitude. |
 | `features/projects/sidebar/sidebar-motion.ts:111`, called at `:215` | `domVisibleKeys` runs `querySelectorAll` and `getBoundingClientRect` on every row during render, each time the sidebar model's identity changes. This forces a layout during render. | Not measured. |
 | `features/subagents/detail/SubagentDetailTab.tsx:128` | `projectCanonicalMessageList` rebuilds the child's whole message list on every `canonicalState` change, only to find the first user message. | Not measured. The harness workload `subagentDetailExpand` measures only opening the tab, not keeping it open while the subagent streams. |
 
