@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
@@ -9,6 +9,7 @@ import { useSubagentRosterStore } from "@/features/subagents/state/subagentRoste
 import { NarrativeRow } from "../NarrativeRow";
 import { SubagentRow } from "../SubagentRow";
 import { SubagentProviderScope } from "../subagent-provider";
+import type { SubagentDisclosure } from "../subagent-disclosure";
 import type { SubagentActivity } from "../types";
 
 function agent(id = "agent-1", overrides: Partial<ToolCall> = {}): ToolCall {
@@ -41,14 +42,12 @@ function mount(call = agent(), onSelect = vi.fn()) {
   return onSelect;
 }
 
-function mountParallel(calls: ToolCall[], onOpen = vi.fn()) {
+function mountParallel(calls: ToolCall[], disclosure?: SubagentDisclosure) {
   render(<SubagentProviderScope threadId="parent">
-    <SubagentRow participants={calls} activities={calls.map(activity)} onOpenSubagents={onOpen} />
+    <SubagentRow participants={calls} activities={calls.map(activity)} disclosure={disclosure} />
   </SubagentProviderScope>);
-  return onOpen;
 }
 
-const START = "2026-10-10T10:00:00.000Z";
 const tile = (title = "Read detection module") => screen.getByRole("button", { name: new RegExp(`^${title}(,|$)`) });
 const hasBadge = (el: HTMLElement) => el.querySelector("[data-status-mark]") !== null;
 
@@ -232,30 +231,189 @@ describe("SubagentRow authoritative roster", () => {
     expect(container.querySelector('[data-tool-call-id="child-read"], [data-tool-call-id="child-grep"]')).toBeNull();
   });
 
-  it("keeps two tiles and aggregates the rest as working and finished", () => {
-    seed([
-      entry("one", { title: "First" }), entry("two", { title: "Second" }),
-      entry("three", { title: "Third" }), entry("four", { title: "Fourth" }),
-      entry("five", { title: "Fifth", status: "finished", endedAt: "2026-10-10T10:00:30.000Z" }),
-    ]);
-    const onOpen = mountParallel(["one", "two", "three", "four", "five"].map((id) => agent(id)));
-    expect(tile("First")).toBeInTheDocument();
-    expect(tile("Second")).toBeInTheDocument();
-    expect(screen.queryByText("Third")).not.toBeInTheDocument();
-    const overflow = screen.getByRole("button", { name: "Open full Subagents roster, +2 working, 1 finished" });
-    expect(overflow).toHaveTextContent("+2 working, 1 finished");
-    fireEvent.click(overflow);
-    expect(onOpen.mock.calls).toEqual([["active"]]);
-  });
+  describe("a turn's subagents", () => {
+    const ids = ["one", "two", "three", "four", "five", "six", "seven"];
+    const agentName = (id: string) => `Agent ${ids.indexOf(id) + 1}`;
+    const stamp = (second: number) => `2026-10-10T10:00:${String(second).padStart(2, "0")}.000Z`;
+    function seedMany(count: number, overrides: Record<string, Partial<SubagentRosterEntry>> = {}) {
+      seed(ids.slice(0, count).map((id, index) => entry(id, { title: agentName(id), startedAt: stamp(index), ...overrides[id] })));
+    }
+    const mountMany = (count: number, disclosure?: SubagentDisclosure) => mountParallel(ids.slice(0, count).map((id) => agent(id)), disclosure);
+    const header = () => screen.getByRole("button", { name: /^Subagents,/ });
+    const tileTitles = () => screen.getAllByRole("button")
+      .flatMap((button) => /^Agent \d/.exec(button.getAttribute("aria-label") ?? "") ?? []);
+    const settled = { status: "finished", endedAt: stamp(40) } as const;
+    const avatarProviders = () => [...header().querySelectorAll("[data-provider-icon]")].map((icon) => icon.getAttribute("data-provider-icon"));
 
-  it("drops the plus sign from finished when nothing remaining is working", () => {
-    seed([
-      entry("one", { title: "First" }), entry("two", { title: "Second" }),
-      entry("three", { title: "Third", status: "stopped", endedAt: START }),
-      entry("four", { title: "Fourth", status: "finished", endedAt: START }),
-    ]);
-    const onOpen = mountParallel(["one", "two", "three", "four"].map((id) => agent(id)));
-    fireEvent.click(screen.getByRole("button", { name: "Open full Subagents roster, +2 finished" }));
-    expect(onOpen.mock.calls).toEqual([["finished"]]);
+    it("draws one agent as its tile alone, with no header", () => {
+      seedMany(1);
+      mountMany(1);
+      expect(screen.queryByRole("button", { name: /^Subagents,/ })).not.toBeInTheDocument();
+      expect(tile("Agent 1")).toBeInTheDocument();
+    });
+
+    it("counts two lineage calls that resolve to one roster entry as one agent", () => {
+      seedMany(1);
+      mountParallel([agent("one"), agent("nested", { parentToolCallId: "one" })]);
+      expect(screen.queryByRole("button", { name: /^Subagents,/ })).not.toBeInTheDocument();
+    });
+
+    it("heads two or more agents with one row that is the group's toggle", () => {
+      seedMany(2);
+      mountMany(2);
+      expect(header()).toHaveAttribute("aria-expanded", "true");
+      expect(header()).toHaveTextContent("Subagents");
+      expect(tileTitles()).toEqual(["Agent 1", "Agent 2"]);
+      fireEvent.click(header());
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: /^Agent 1/ })).not.toBeInTheDocument();
+    });
+
+    it("lists tiles and avatars in start order whatever order the roster and the calls come in", () => {
+      seed([
+        entry("late", { title: "Late", provider: "cursor", startedAt: stamp(30) }),
+        entry("first", { title: "First", provider: "claude", startedAt: stamp(5) }),
+        entry("middle", { title: "Middle", provider: "codex", startedAt: stamp(10) }),
+      ]);
+      mountParallel([agent("late"), agent("middle"), agent("first")]);
+      expect(avatarProviders()).toEqual(["claude", "codex", "cursor"]);
+      const order = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label")?.split(",")[0]);
+      expect(order).toEqual(["Subagents", "First", "Middle", "Late"]);
+    });
+
+    it("says in words only what needs the user, and nothing when nothing does", () => {
+      seedMany(4, { one: { status: "needs-you" }, two: { status: "needs-you" }, three: { status: "failed", endedAt: stamp(30) } });
+      mountMany(4);
+      expect(header()).toHaveTextContent("2 needs you");
+      expect(header()).toHaveTextContent("1 failed");
+      act(() => seedMany(4, { one: { status: "stopped", endedAt: stamp(30) }, two: settled }));
+      expect(header()).not.toHaveTextContent(/needs you|failed/);
+    });
+
+    it("shows the group's wall clock, which runs from the first start while any agent runs", () => {
+      seed([entry("one", { title: "A", startedAt: stamp(0), ...settled, endedAt: stamp(10) }), entry("two", { title: "B", startedAt: stamp(20) })]);
+      mountParallel([agent("one"), agent("two")]);
+      expect(header()).toHaveTextContent("48s");
+      act(() => { vi.advanceTimersByTime(5_000); });
+      expect(header()).toHaveTextContent("53s");
+    });
+
+    it("freezes the group's clock at the last end once every agent has ended", () => {
+      seed([entry("one", { title: "A", startedAt: stamp(0), ...settled, endedAt: stamp(10) }), entry("two", { title: "B", startedAt: stamp(20), ...settled, endedAt: stamp(45) })]);
+      mountParallel([agent("one"), agent("two")]);
+      expect(header()).toHaveTextContent("45s");
+      act(() => { vi.advanceTimersByTime(5_000); });
+      expect(header()).toHaveTextContent("45s");
+    });
+
+    it("opens while any agent runs or needs you, and shuts once all have settled", () => {
+      seedMany(2, { two: { status: "needs-you" }, one: settled });
+      mountMany(2);
+      expect(header()).toHaveAttribute("aria-expanded", "true");
+      act(() => seedMany(2, { one: settled, two: settled }));
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("keeps the user's choice when the default changes after it", () => {
+      seedMany(2);
+      mountMany(2);
+      fireEvent.click(header());
+      act(() => seedMany(2, { one: settled, two: settled }));
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(header());
+      act(() => seed([entry("one", { title: "Agent 1", ...settled }), entry("two", { title: "Agent 2", ...settled })], 3));
+      expect(header()).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("hands its open state to the row's owner, so it survives the row unmounting", () => {
+      seedMany(2);
+      const disclosure = { groupOpen: false, moreOpen: false, onGroupChange: vi.fn(), onMoreToggle: vi.fn() } satisfies SubagentDisclosure;
+      mountMany(2, disclosure);
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(header());
+      expect(disclosure.onGroupChange.mock.calls).toEqual([[true]]);
+    });
+
+    it("moves the toggle's motion off for the keyboard and on for a click", () => {
+      seedMany(2);
+      mountMany(2);
+      const chevron = () => header().querySelector("svg.lucide-chevron-right");
+      fireEvent.click(header(), { detail: 1 });
+      expect(chevron()).not.toHaveClass("transition-none");
+      fireEvent.click(header(), { detail: 0 });
+      expect(chevron()).toHaveClass("transition-none");
+    });
+
+    it("shows five tiles and a plus tile that counts the other two when seven agents ran", () => {
+      seedMany(7);
+      mountMany(7);
+      expect(tileTitles()).toEqual(["Agent 1", "Agent 2", "Agent 3", "Agent 4", "Agent 5"]);
+      expect(screen.getByRole("button", { name: "+2 working" })).toBeInTheDocument();
+    });
+
+    it("shows all six tiles with no plus tile at the cap", () => {
+      seedMany(6);
+      mountMany(6);
+      expect(tileTitles()).toHaveLength(6);
+      expect(screen.queryByRole("button", { name: /^\+\d/ })).not.toBeInTheDocument();
+    });
+
+    it("promotes a hidden failed agent into view in place of the latest ordinary tile", () => {
+      seedMany(7, { seven: { status: "failed", endedAt: stamp(30) } });
+      mountMany(7);
+      expect(tileTitles()).toEqual(["Agent 1", "Agent 2", "Agent 3", "Agent 4", "Agent 7"]);
+      expect(screen.getByRole("button", { name: "+2 working" })).toBeInTheDocument();
+    });
+
+    it("expands the plus tile in place into every tile and a Show fewer tile, and folds back", () => {
+      seedMany(7, { six: settled, seven: { status: "stopped", endedAt: stamp(30) } });
+      mountMany(7);
+      fireEvent.click(screen.getByRole("button", { name: "+1 stopped, 1 finished" }));
+      expect(tileTitles()).toHaveLength(7);
+      expect(screen.getAllByRole("button").at(-1)).toHaveAccessibleName("Show fewer");
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(tileTitles()).toHaveLength(5);
+      expect(screen.getByRole("button", { name: /^\+/ })).toBeInTheDocument();
+    });
+
+    it("keeps the plus tile open in the owner's state", () => {
+      seedMany(7);
+      const disclosure = { groupOpen: undefined, moreOpen: true, onGroupChange: vi.fn(), onMoreToggle: vi.fn() } satisfies SubagentDisclosure;
+      mountMany(7, disclosure);
+      expect(tileTitles()).toHaveLength(7);
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(disclosure.onMoreToggle).toHaveBeenCalledTimes(1);
+    });
+
+    describe("in a narrow column", () => {
+      const rect = (width: number) => ({ x: 0, y: 0, width, height: 32, top: 0, left: 0, right: width, bottom: 32, toJSON: () => ({}) });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it("draws five avatars and a plus count when wide, and three when the column is 390 wide or less", () => {
+        seedMany(7);
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect(1280));
+        mountMany(7);
+        expect(avatarProviders()).toHaveLength(5);
+        expect(header()).toHaveTextContent("+2");
+        cleanup();
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect(390));
+        mountMany(7);
+        expect(avatarProviders()).toHaveLength(3);
+        expect(header()).toHaveTextContent("+4");
+      });
+
+      it("drops avatars one at a time, to one, before the words, time and chevron lose room", () => {
+        seedMany(7);
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect(390));
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(90);
+        mountMany(7);
+        expect(avatarProviders()).toHaveLength(2);
+        cleanup();
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(120);
+        mountMany(7);
+        expect(avatarProviders()).toHaveLength(1);
+        expect(header()).toHaveTextContent("+6");
+      });
+    });
   });
 });

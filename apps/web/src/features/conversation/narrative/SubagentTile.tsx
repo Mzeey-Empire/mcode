@@ -48,7 +48,8 @@ function accessibleName(entry: SubagentRosterEntry, time: string | null): string
   ].filter(Boolean).join(", ");
 }
 
-function Avatar({ entry }: { readonly entry: SubagentRosterEntry }) {
+/** A subagent's provider mark with its status badge; the badge's cutout ring follows `--tile-fill`. */
+export function Avatar({ entry }: { readonly entry: SubagentRosterEntry }) {
   return (
     <span className="relative flex size-6 shrink-0 items-center justify-center">
       <ProviderIcon provider={entry.provider} size={24} />
