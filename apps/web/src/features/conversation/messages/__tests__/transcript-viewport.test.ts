@@ -91,6 +91,44 @@ describe("transcript viewport", () => {
     expect(writes).toEqual([{ from: 1900, to: 1800, unchanged: false }]);
   });
 
+  describe("installing rows at a position", () => {
+    let writes: number[];
+
+    beforeEach(() => {
+      view.destroy();
+      const setter = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")?.set;
+      if (!setter) throw new Error("Missing native scroll setter");
+      writes = [];
+      vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (this: Element, top: number) {
+        writes.push(top);
+        setter.call(this, top);
+      });
+      const container = document.createElement("div");
+      document.body.append(container);
+      view = new TranscriptViewport(container, (next) => { hosts = next; }, (next) => { position = next; });
+    });
+
+    it("lands a reading row in the install's own scroll, without visiting the end first", () => {
+      view.setRows(rows, { position: { kind: "reading", key: "9", offset: 25 } });
+      expect(writes).toEqual([925]);
+      expect(position).toEqual({ kind: "reading", key: "9", offset: 25 });
+      expect(hosts.some((host) => host.id === "9")).toBe(true);
+    });
+
+    it("lands an absolute offset, then reads the row it landed in", () => {
+      view.setRows(rows, { position: { kind: "offset", top: 450 } });
+      expect(writes).toEqual([450]);
+      expect(view.viewport.scrollTop).toBe(450);
+      expect(position).toEqual({ kind: "reading", key: "4", offset: 50 });
+    });
+
+    it("follows the end when the install asks for it", () => {
+      view.setRows(rows, { position: { kind: "end" } });
+      expect(writes).toEqual([1800]);
+      expect(position).toEqual({ kind: "end" });
+    });
+  });
+
   it("supports a non-chat list without initial or automatic end following", () => {
     view.destroy();
     const container = document.createElement("div");

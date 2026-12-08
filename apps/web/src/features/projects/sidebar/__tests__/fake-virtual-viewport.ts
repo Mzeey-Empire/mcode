@@ -73,9 +73,6 @@ export class FakeVirtualViewport {
   moveTo(position: unknown, smooth?: boolean): void {
     this.moves.push({ position, smooth });
   }
-  restoreOffset(top: number): void {
-    this.viewport.scrollTop = top;
-  }
   rowTop(): undefined {
     return undefined;
   }

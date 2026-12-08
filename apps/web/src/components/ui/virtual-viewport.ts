@@ -53,6 +53,12 @@ export interface SetRowsOptions {
    * not animate, and reduced motion animates nothing.
    */
   readonly flip?: boolean;
+  /**
+   * Take this position as part of the install, so the rows land once instead of at the old position
+   * first and then moving. An `offset` position scrolls to that offset and then becomes the reading
+   * row it landed in.
+   */
+  readonly position?: ViewportPosition;
 }
 
 /** Options for {@link VirtualViewport.moveTo}. */
@@ -324,11 +330,25 @@ export class VirtualViewport {
     const restoreFocus = focused instanceof HTMLElement && this.viewport.contains(focused);
     this.reconcileRows(rows);
     this.list.setItems([...this.rows]);
-    this.applyPosition(true);
+    if (options.position) this.land(options.position);
+    else this.applyPosition(true);
     if (before) this.playFlip(before);
     if (restoreFocus && focused.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
     }
+  }
+
+  /** An explicit move, as `moveTo` makes it, so the anchor correction a content change needs must not undo it. */
+  private land(position: ViewportPosition): void {
+    this.context.cancelScroll();
+    this.animating = false;
+    this.position = position;
+    this.applyPosition();
+    if (position.kind === "offset") {
+      this.position = this.readingPosition();
+      this.onPosition(this.position);
+    }
+    this.pinReadingAnchor();
   }
 
   private reconcileRows(rows: readonly VirtualRow[]): void {
@@ -593,14 +613,6 @@ export class VirtualViewport {
       this.position = this.readingPosition();
       this.applyPosition();
     }
-    this.pinReadingAnchor();
-  }
-
-  /** Restores an absolute offset and captures its row anchor. */
-  restoreOffset(top: number): void {
-    this.context.scrollTo(top);
-    this.position = this.readingPosition();
-    this.applyPosition();
     this.pinReadingAnchor();
   }
 

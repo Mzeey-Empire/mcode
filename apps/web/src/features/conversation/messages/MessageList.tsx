@@ -339,19 +339,22 @@ export function MessageList(props: MessageListProps) {
   );
 }
 
-function restoreTranscriptPosition(view: TranscriptViewport, threadId: string | null | undefined, items: readonly MessageListItem[]): void {
+const TAIL_POSITION: TranscriptPosition = { kind: "end" };
+
+/**
+ * Where a thread's transcript opens: the saved row, else the saved message, else the saved offset. The first
+ * row install takes this position, so the rows land once instead of at the tail first and then moving.
+ */
+function savedTranscriptPosition(threadId: string | null | undefined, items: readonly MessageListItem[]): TranscriptPosition {
   const saved = threadId ? recallScrollPosition(threadId) : undefined;
-  if (!saved || saved.atTail) {
-    view.moveTo({ kind: "end" });
-    return;
-  }
+  if (!saved || saved.atTail) return TAIL_POSITION;
   if (saved.rowAnchor && items.some((item) => item.key === saved.rowAnchor?.key)) {
-    view.moveTo({ kind: "reading", ...saved.rowAnchor });
-    return;
+    return { kind: "reading", ...saved.rowAnchor };
   }
   const anchor = items.find((item) => item.type === "message" && item.message.id === saved.anchorMessageId);
-  if (anchor) view.moveTo({ kind: "reading", key: anchor.key, offset: -(saved.anchorTop ?? 0) });
-  else view.restoreOffset(saved.scrollTop);
+  return anchor
+    ? { kind: "reading", key: anchor.key, offset: -(saved.anchorTop ?? 0) }
+    : { kind: "offset", top: saved.scrollTop };
 }
 
 /**
@@ -510,7 +513,8 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       current.data.renderedThreadId,
       view.viewport.scrollTop,
       position.kind === "end",
-      findViewportMessageAnchor(view.viewport),
+      // The tail restores without a message anchor, so a reader following the end skips the DOM walk.
+      position.kind === "end" ? undefined : findViewportMessageAnchor(view.viewport),
       position.kind === "reading" ? { key: position.key, offset: position.offset } : view.getReadingAnchor(),
       withoutKeys(current.expandedGroups, autoOpenedFolds.current),
     );
@@ -538,13 +542,15 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   useLayoutEffect(() => {
     const view = controllerRef.current;
     if (!view) return;
+    // An empty loading window leaves restoration pending, so the saved position waits for rows to land on.
+    const firstInstall = !restored.current && !(data.loading && items.length === 0);
+    const rows = items.map((item) => ({ id: item.key, height: estimateMessageListItemHeight(item) }));
+    // Set before the install so the position it reports is the first one saved.
+    if (firstInstall) restored.current = true;
     measureMessageListPerformance("vlistRows", () => {
-      view.setRows(items.map((item) => ({ id: item.key, height: estimateMessageListItemHeight(item) })));
+      view.setRows(rows, firstInstall ? { position: savedTranscriptPosition(data.renderedThreadId, items) } : undefined);
     });
-    if (restored.current || data.loading && items.length === 0) return;
-    restored.current = true;
-    restoreTranscriptPosition(view, data.renderedThreadId, items);
-    if (data.renderedThreadId === data.activeThreadId && data.activeThreadId) {
+    if (firstInstall && data.renderedThreadId === data.activeThreadId && data.activeThreadId) {
       recordThreadPositioned(data.activeThreadId);
     }
   }, [items, data.loading, data.renderedThreadId, data.activeThreadId]);
