@@ -62,7 +62,7 @@ CONTEXT.md, ARCHITECTURE.md, PRODUCT.md, DESIGN.md, docs/README.md, pull-request
 
 ## Restored after review
 
-The electorn-live-testing and verify-mcode skills and docs/agents/runtime.md, which the skills link to, were restored. Neither task needed a live proof or a running app, so no run could have used them, and the prune rule did not require in-scope files to be relevant to a task.
+Every file the prune deleted was restored. The prune rule deleted any in-scope file that failed to add 2 points, without requiring that either task could use it, and probes saturated, so a 2-point gain was out of reach. The two tasks needed no live proof, running app, product scoping, architecture or pull request work. Only writing-tests.md and ui-components.md were exercised, and the judge's test score was 2 in every run, so it could not show their effect either.
 
 ## Limits
 

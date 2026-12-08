@@ -38,6 +38,7 @@ const cases = [
   ["mismatched skill name", { ".agents/skills/sample/SKILL.md": skill, ".claude/skills/sample/SKILL.md": skill.replace("name: sample", "name: other") }, ".agents/skills/sample/SKILL.md", 1, "Skill name and description must match .claude/skills/sample/SKILL.md"],
   ["unregistered skill location", { "SKILL.md": skill }, "SKILL.md", 1, "SKILL.md must live in .agents/skills or .claude/skills"],
   ["duplicate ADR number", { "docs/adr/0040-a.md": "", "docs/adr/0040-b.md": "", "docs/README.md": "[a](adr/0040-a.md) [b](adr/0040-b.md)" }, "docs/adr", 1, "Duplicate ADR number 0040: 0040-a.md, 0040-b.md"],
+  ["missing ADR index entry", { "docs/adr/0040-a.md": "", "docs/README.md": "" }, "docs/README.md", 1, "Missing ADR link: adr/0040-a.md"],
   ["ADR number outside four digits", { "docs/adr/040-a.md": "" }, "docs/adr/040-a.md", 1, "ADR filename must start with a 4-digit number"],
   ["baseline number with different filenames", { "docs/adr/0018-a.md": "", "docs/adr/0018-b.md": "", "docs/README.md": "[a](adr/0018-a.md) [b](adr/0018-b.md)" }, "docs/adr", 1, "Duplicate ADR number 0018: 0018-a.md, 0018-b.md"],
 ];

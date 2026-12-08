@@ -7,7 +7,8 @@ import type { DiffViewMode } from "@/stores/diffStore";
  * The kind of picked operand a comparison view shows on the left of header
  * row 2. `"branch"` picks a base and target ref pair, `"commit"` picks one
  * commit, and `"turn"` follows the latest turn or pins one. Views without an
- * operand (Since you looked, Unstaged, Staged, All turns) are fixed comparisons.
+ * operand (Since you looked, Unstaged, Staged, All turns) are fixed comparisons. See
+ * CONTEXT.md, "Comparison".
  */
 export type ReviewViewOperand = "branch" | "commit" | "turn";
 
