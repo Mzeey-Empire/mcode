@@ -1098,7 +1098,9 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Mirror the title to a known native Codex thread. */
-  async setSessionTitle(sessionId: string, title: string): Promise<void> {
+  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+    const { sessionId } = target;
+    // Only a live runtime delivers: thread/name/set needs a thread loaded in the app-server, so target.nativeSessionId alone is not enough.
     const state = this.runtime.get(sessionId);
     if (!state?.server.threadId) return;
     try {

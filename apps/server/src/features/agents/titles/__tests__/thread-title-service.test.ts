@@ -53,7 +53,7 @@ describe("ThreadTitleService.generateInitialTitle", () => {
     return new ThreadTitleService({
       findById: (id) => threads.findById(id),
       replaceTitleIfUnchanged: async (...args) => threads.replaceTitleIfUnchanged(...args),
-    }, completion, { resolve: () => { throw new Error("No active session"); } });
+    }, completion, { resolve: () => { throw new Error("No active session"); } }, { findById: () => undefined });
   }
 
   function start(service: ThreadTitleService) {

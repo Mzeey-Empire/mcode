@@ -2596,13 +2596,15 @@ export class ClaudeProvider
     }
   }
 
-  /** Mirror a title to the known native Claude session. */
-  async setSessionTitle(sessionId: string, title: string): Promise<void> {
-    const sdkSessionId = this.sdkSessionIds.get(sessionId);
-    const session = this.runtime.get(sessionId);
-    if (!sdkSessionId || !session) return;
+  /** Mirror a title to the known native Claude session, loaded or not. */
+  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+    const { sessionId } = target;
+    // renameSession edits the session file on disk, so an evicted or never-resumed runtime does not block it.
+    const sdkSessionId = this.sdkSessionIds.get(sessionId) ?? target.nativeSessionId;
+    if (!sdkSessionId) return;
+    const dir = this.runtime.get(sessionId)?.cwd ?? target.cwd;
     try {
-      await renameSession(sdkSessionId, title, { dir: session.cwd });
+      await renameSession(sdkSessionId, title, { dir });
     } catch (error) {
       logger.warn("Claude session title update failed", { sessionId, error: String(error) });
     }

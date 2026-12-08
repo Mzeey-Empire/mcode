@@ -3,6 +3,7 @@ import { logger } from "@mcode/shared";
 import { isThreadTitleCapable, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { UtilityCompletionService } from "../../../shared/completion/utility-completion-service.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 
 const TITLE_PROMPT = "Write a short title (3 to 7 words) that will help the user recognize this coding-agent thread weeks later. Name the subject and the outcome the user wants. Leave out the project name, model names, tools, output formats, and incidental instructions. No quotes, labels, or trailing punctuation. Reply with the title only.";
 
@@ -26,6 +27,7 @@ export class ThreadTitleService {
     @inject(ThreadRepo) private readonly threads: Pick<ThreadRepo, "findById" | "replaceTitleIfUnchanged">,
     @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
     @inject("IProviderRegistry") private readonly providers: Pick<IProviderRegistry, "resolve">,
+    @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
   ) {}
 
   /** Generate a title without delaying creation or overwriting a user rename. */
@@ -58,7 +60,9 @@ export class ThreadTitleService {
       if (!thread) return;
       const provider = this.providers.resolve((thread.provider ?? "claude") as ProviderId);
       if (!isThreadTitleCapable(provider)) return;
-      await provider.setSessionTitle(`mcode-${threadId}`, title);
+      // The row persists the native id and directory, so a provider can rename a session whose runtime is not loaded.
+      const cwd = thread.worktree_path || this.workspaces.findById(thread.workspace_id)?.path || process.cwd();
+      await provider.setSessionTitle({ sessionId: `mcode-${threadId}`, nativeSessionId: thread.sdk_session_id, cwd }, title);
     } catch (error) {
       logger.warn("Provider session title update failed", { threadId, error: String(error) });
     }

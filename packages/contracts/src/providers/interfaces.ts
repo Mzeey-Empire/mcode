@@ -380,8 +380,14 @@ export interface IGoalCapable extends IAgentProvider {
 
 /** A provider that can name its native session using the Mcode session id. */
 export interface IThreadTitleCapable extends IAgentProvider {
-  /** Set the native session's display title. */
-  setSessionTitle(sessionId: string, title: string): Promise<void>;
+  /**
+   * Set the native session's display title.
+   *
+   * `target` carries what the thread row persists, so a provider can rename a native session whose runtime is
+   * not loaded: `sessionId` is the Mcode session id, `nativeSessionId` the provider's own id when one is known,
+   * and `cwd` the directory the native session was started in.
+   */
+  setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void>;
 }
 
 /** Narrow a provider to one supporting native session titles. */
