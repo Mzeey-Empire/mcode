@@ -7,7 +7,7 @@ interface PointerPoint {
 }
 
 /**
- * Keeps hover previews shut while the sidebar scrolls. Rows slide under a resting pointer during a
+ * Keeps hover previews shut while a list scrolls. Rows slide under a resting pointer during a
  * scroll, and each one they pass fires a hover that would mount and position a preview. A scroll
  * closes previews that hover opened and rejects new hover opens until the list settles and the
  * pointer itself moves. Focus opens are never blocked, so keyboard previews keep working.
