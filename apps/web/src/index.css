@@ -89,6 +89,7 @@
      variables: `duration-(--duration-fast)`, `z-(--layer-toast)`. */
   --duration-fast: 120ms;
   --duration-standard: 180ms;
+  --glide-dur: 200ms;
   --duration-overlay: 240ms;
   --layer-base: 0;
   --layer-sticky: 10;
