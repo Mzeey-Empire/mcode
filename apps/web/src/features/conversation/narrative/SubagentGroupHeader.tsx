@@ -92,7 +92,7 @@ function AttentionWords({ needsYou, failed }: { readonly needsYou: number; reado
 
 /**
  * The one row that heads a group of two or more subagents, and the whole row toggles the group.
- * Collapsed it carries one avatar per agent in start order, so a closed group still shows who is doing what; expanded the
+ * Collapsed it carries avatars in start order, up to a cap and then "+N", so a closed group still shows who is doing what; expanded the
  * tiles show that, so the avatars go. Words appear only for what needs the user. The time and chevron end the row and never wrap.
  */
 export function SubagentGroupHeader({ entries, open, now, instant, panelId, onToggle }: SubagentGroupHeaderProps) {
