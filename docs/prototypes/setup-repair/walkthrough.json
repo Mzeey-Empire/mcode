@@ -1,0 +1,25 @@
+{
+  "page": "prototype.html",
+  "widths": [
+    1440,
+    390
+  ],
+  "states": {
+    "failed": "Run-before failure, thread held: Setup failed row with command and exit 1, the cause line, Show output, Fix with agent, Continue without setup, Retry setup, pending Start thread",
+    "output": "The same failure with Show output open: the full install output under the cause line",
+    "fixing": "Fix with agent clicked: the Setup row reads \"Fixing setup in <fix thread>\" (live), Rerun/Start thread pending, Continue without setup and Stop fix offered",
+    "rerunning": "Fix thread finished (Fixed setup in 41s): Setup reruns once, Start thread pending",
+    "refailed": "Setup failed again after the fix: Fixed setup row above, same actions offered again",
+    "fix-failed": "The fix thread failed: Fix failed row above the Setup failed row, same actions offered again",
+    "fix-stopped": "The fix thread was stopped by the user: Fix stopped row, same actions offered again",
+    "fix-thread": "The fix thread opened from its link: a normal sidebar thread on the same worktree, finished, with the agent summary",
+    "fix-thread-live": "The fix thread while it still runs, with a live Editing row",
+    "continued-while-fixing": "Continue without setup clicked while the fix runs: Setup skipped, first message runs in the parent thread while the fix thread keeps working on the same worktree",
+    "together": "Run-together failure while a turn streams: a note in the stream \"web stopped\" with the error line, Restart, Open terminal, Dismiss; no Fix with agent until the turn ends",
+    "together-idle": "The same note with the thread idle: Fix with agent now appears; the sidebar row reads \"now\"",
+    "together-idle-queued": "Fix with agent clicked on the note: it becomes \"Fixing web in <fix thread>\" with Stop fix",
+    "skipped": "Continue without setup clicked: Skipped setup and a live Starting thread row",
+    "retrying": "Retry setup clicked: Running setup (live) and pending Start thread"
+  },
+  "motion": []
+}

@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>a-on-the-step</title>
+<style>
+:root {
+  --neutral-50: oklch(99% 0.005 260);
+  --neutral-100: oklch(95.5% 0.005 260);
+  --neutral-200: oklch(90% 0.005 260);
+  --neutral-300: oklch(65% 0.005 260);
+  --neutral-400: oklch(50% 0.010 260);
+  --neutral-500: oklch(28% 0.005 260);
+  --neutral-600: oklch(24% 0.005 260);
+  --neutral-700: oklch(22% 0.005 260);
+  --neutral-800: oklch(19% 0.005 260);
+  --neutral-900: oklch(16% 0.005 260);
+  --neutral-950: oklch(12% 0.005 260);
+  --amber-50: oklch(99% 0.005 75);
+  --amber-100: oklch(96% 0.025 75);
+  --amber-200: oklch(92% 0.055 75);
+  --amber-300: oklch(86% 0.090 75);
+  --amber-400: oklch(80% 0.130 75);
+  --amber-500: oklch(72% 0.170 75);
+  --amber-600: oklch(68% 0.170 75);
+  --amber-700: oklch(52% 0.170 75);
+  --amber-800: oklch(48% 0.170 75);
+  --amber-900: oklch(34% 0.100 75);
+  --amber-950: oklch(22% 0.055 75);
+  --blue-50: oklch(98.5% 0.009 260);
+  --blue-100: oklch(95.5% 0.025 260);
+  --blue-200: oklch(90% 0.050 260);
+  --blue-300: oklch(82% 0.090 260);
+  --blue-400: oklch(70% 0.140 260);
+  --blue-500: oklch(62% 0.190 264);
+  --blue-600: oklch(52% 0.170 264);
+  --blue-700: oklch(50% 0.160 260);
+  --blue-800: oklch(40% 0.135 260);
+  --blue-900: oklch(31% 0.095 260);
+  --blue-950: oklch(22% 0.055 260);
+  --sage-50: oklch(98.5% 0.007 145);
+  --sage-100: oklch(96% 0.035 145);
+  --sage-200: oklch(90% 0.050 145);
+  --sage-300: oklch(84% 0.090 145);
+  --sage-400: oklch(78% 0.130 145);
+  --sage-500: oklch(65% 0.130 145);
+  --sage-600: oklch(52% 0.120 145);
+  --sage-700: oklch(43% 0.100 145);
+  --sage-800: oklch(34% 0.070 145);
+  --sage-900: oklch(26% 0.035 145);
+  --sage-950: oklch(18% 0.020 145);
+  --clay-50: oklch(98.5% 0.007 25);
+  --clay-100: oklch(96% 0.045 25);
+  --clay-200: oklch(90% 0.080 25);
+  --clay-300: oklch(84% 0.105 25);
+  --clay-400: oklch(78% 0.130 25);
+  --clay-500: oklch(65% 0.200 25);
+  --clay-600: oklch(57.7% 0.190 27.3);
+  --clay-700: oklch(52% 0.140 25);
+  --clay-800: oklch(37% 0.090 25);
+  --clay-900: oklch(26% 0.045 25);
+  --clay-950: oklch(18% 0.025 25);
+  --violet-50: oklch(98.5% 0.009 293);
+  --violet-100: oklch(95.5% 0.025 293);
+  --violet-200: oklch(90% 0.050 293);
+  --violet-300: oklch(82% 0.090 293);
+  --violet-400: oklch(70% 0.140 293);
+  --violet-500: oklch(62% 0.190 293);
+  --violet-600: oklch(52% 0.170 293);
+  --violet-700: oklch(50% 0.160 293);
+  --violet-800: oklch(40% 0.135 293);
+  --violet-900: oklch(31% 0.095 293);
+  --violet-950: oklch(22% 0.055 293);
+  --layer-tooltip: 60;
+  --duration-fast: 120ms;
+  --duration-standard: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --size-focus-ring: 2px;
+  --size-focus-offset: 2px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-control: 10px;
+  --radius-composer: 14px;
+  --spacing-text-fade: 24px;
+  --font-sans: "Public Sans Variable", "Public Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+.dark {
+  --provider-mark-opacity: 0.7;
+  /* Page and background are both black; panels lift by sitting lighter than the page, and edges where
+     two black surfaces meet carry a --border hairline instead of a tone step. */
+  --page: oklch(0% 0 0);
+  --background: oklch(0% 0 0);
+  --ink: var(--neutral-100);
+  --panel: oklch(13% 0.003 260);
+  --primary: var(--amber-500);
+  --primary-hover: var(--amber-600);
+  --primary-ink: var(--neutral-900);
+  --button-secondary: color-mix(in oklch, var(--neutral-100) 12%, transparent);
+  /* See-through ink tints, so one value reads on the page, on panels, and in menus. */
+  --hover: color-mix(in oklch, var(--neutral-100) 5%, transparent);
+  --muted: var(--neutral-300);
+  --selected: color-mix(in oklch, var(--neutral-100) 12%, transparent);
+  /* Opaque covers over scrolling or stacked content can't be see-through; mixing in srgb against the
+     background matches how the browser composites the tint, so a cover looks the same as the tint at rest. */
+  --hover-solid: color-mix(in srgb, var(--neutral-100) 5%, oklch(0% 0 0));
+  --selected-solid: color-mix(in srgb, var(--neutral-100) 12%, oklch(0% 0 0));
+  --field: var(--neutral-600);
+  --destructive: var(--clay-500);
+  --destructive-ink: var(--neutral-900);
+  --button-secondary-hover: color-mix(in oklch, var(--neutral-100) 18%, transparent);
+  --button-destructive-hover: var(--clay-400);
+  --border: oklch(19% 0.003 260);
+  --tree: oklch(34% 0.005 260);
+  --control-border: var(--neutral-400);
+  --focus: var(--blue-500);
+  --link: var(--blue-400);
+  --capability: oklch(78% 0.105 328);
+  --file-reference: oklch(80% 0.070 205);
+  --success: var(--sage-400);
+  --error: var(--clay-400);
+  --warning: oklch(82% 0.110 92);
+  --info: var(--blue-400);
+  --status-label-attention: var(--primary);
+  --status-label-success: var(--success);
+  --status-label-error: var(--error);
+  --draft: var(--blue-400);
+  --pr-merged: var(--violet-400);
+  --selection: color-mix(in oklch, var(--blue-500) 30%, transparent);
+  --scrollbar-thumb: color-mix(in oklch, var(--ink) 22%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklch, var(--ink) 38%, transparent);
+  /* Menus and pickers use the screens' heavier shadow, not the style guide's
+     0 8px 24px at 24% (decisions.md D2). */
+  --elevation-popover: 0 16px 40px oklch(0 0 0 / 0.45);
+  --elevation-floating: 0 8px 24px oklch(0 0 0 / 0.40);
+  --elevation-dialog: 0 16px 48px oklch(0 0 0 / 0.40);
+  --segment-on: color-mix(in oklch, var(--ink) 12%, transparent);
+  --segment-edge: color-mix(in oklch, var(--ink) 14%, transparent);
+
+  /* Diff palette — sage and clay tinted for the cool dark surface */
+  --diff-add-bg: var(--sage-900);
+  --diff-add-bg-hover: oklch(0.32 0.055 145);
+  --diff-add-gutter: oklch(0.50 0.11 145);
+  --diff-add-text: oklch(0.86 0.09 145);
+  --diff-add-strong: oklch(0.78 0.13 145);
+  --diff-remove-bg: var(--clay-900);
+  --diff-remove-bg-hover: oklch(0.32 0.065 25);
+  --diff-remove-gutter: oklch(0.55 0.13 25);
+  --diff-remove-text: oklch(0.86 0.09 25);
+  --diff-remove-strong: oklch(0.78 0.13 25);
+  --diff-band: var(--neutral-800);
+}
+
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+html { color-scheme: dark; }
+body { background: var(--page); color: var(--ink); font: 400 14px/20px var(--font-sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
+#root { display: flex; flex-direction: column; height: 100vh; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
+.mono { font-family: var(--font-mono); font-variant-ligatures: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+svg.i { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; pointer-events: none; }
+
+/* Overflowing text fades its last 24px, never an ellipsis (index.css text-fade). */
+.fade { overflow: hidden; white-space: nowrap; min-width: 0; }
+@supports (animation-timeline: scroll()) {
+  .fade { animation: fade-inline linear both; animation-timeline: scroll(self inline); }
+}
+@keyframes fade-inline { from, to { mask-image: linear-gradient(to right, black calc(100% - var(--spacing-text-fade)), transparent); } }
+
+:focus-visible { outline: var(--size-focus-ring) solid var(--focus); outline-offset: var(--size-focus-offset); }
+
+/* Buttons: button.tsx. compact = h-8 px-3 gap-2, rounded-control, text-button. */
+.btn { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; height: 32px; padding: 0 12px; gap: 8px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; user-select: none; transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.btn.ghost { color: var(--ink); }
+.btn.ghost:hover { background: var(--hover); }
+.acts .btn.ghost { color: var(--muted); }
+.acts .btn.ghost:hover { color: var(--ink); }
+.btn.ghost:active { background: var(--selected); }
+.btn.cap { font-size: 12px; line-height: 16px; font-weight: 400; padding: 0 8px; }
+/* The error-role recovery button: error text on a faint error tint. Not amber, not solid red. */
+.btn.fix .sub { font-weight: 400; opacity: 0.75; }
+.btn.fix { color: var(--error); background: color-mix(in oklch, var(--error) 14%, transparent); padding: 0 12px; font-size: 12px; line-height: 16px; font-weight: 400; }
+.btn.fix:hover { background: color-mix(in oklch, var(--error) 22%, transparent); }
+.btn.fix:active { background: color-mix(in oklch, var(--error) 22%, transparent); box-shadow: inset 0 0 0 2px var(--error); }
+.btn.fix[disabled] { cursor: default; background: color-mix(in oklch, var(--error) 8%, transparent); color: color-mix(in oklch, var(--error) 70%, transparent); }
+.btn.icon { width: 28px; height: 28px; padding: 0; border-radius: var(--radius-control); color: var(--muted); }
+.btn.icon:hover { background: var(--hover); color: var(--ink); }
+.btn.icon:active { background: var(--selected); }
+.btn.icon32 { width: 32px; height: 32px; padding: 0; color: var(--muted); }
+.btn.icon32:hover { background: var(--hover); color: var(--ink); }
+.btn.round { border-radius: 999px; }
+/* An icon-only button is 32px like the quiet actions beside it, and names itself on hover and keyboard focus
+   (the Mcode tooltip: popover look, 400ms in, none on leave). The last button in the output header right-aligns
+   so the card's overflow clip does not cut it. */
+.acts .btn.icon { width: 32px; height: 32px; }
+.acts .btn.icon[aria-label]::after, .outbox-h .btn.icon[aria-label]::after { content: attr(aria-label); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--panel); box-shadow: var(--elevation-popover); color: var(--ink); font: 400 12px/16px var(--font-sans); white-space: nowrap; pointer-events: none; opacity: 0; z-index: var(--layer-tooltip); }
+.outbox-h .btn.icon:last-child[aria-label]::after { left: auto; right: 0; transform: none; }
+.acts .btn.icon[aria-label]:is(:hover, :focus-visible)::after, .outbox-h .btn.icon[aria-label]:is(:hover, :focus-visible)::after { opacity: 1; transition: opacity 80ms linear 400ms; }
+
+/* ------------ App shell ------------ */
+.app { display: grid; grid-template-columns: 304px minmax(0, 1fr); flex: 1; min-height: 0; }
+.side { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.side-top { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 12px; flex: none; }
+.logo { display: flex; align-items: center; gap: 8px; font: 600 14px/20px var(--font-mono); font-variant-ligatures: none; margin-right: auto; }
+.search { margin: 4px 12px 0; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-radius: var(--radius-control); background: var(--hover-solid); color: var(--muted); }
+.search span { flex: 1; }
+.sec { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 4px 20px; color: var(--muted); font-weight: 500; }
+.proj { display: flex; align-items: center; gap: 8px; height: 36px; margin: 0 8px; padding: 0 8px; border-radius: var(--radius-md); font-weight: 500; }
+.proj .n { flex: 1; }
+.proj .c { color: var(--muted); font-size: 12px; font-weight: 400; }
+.badge { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font: 600 10px/1 var(--font-sans); --project-hue: 55; background: oklch(62% 0.13 var(--project-hue) / 0.28); color: oklch(84% 0.07 var(--project-hue)); flex: none; }
+.threads { margin: 0 8px 0 26px; display: flex; flex-direction: column; }
+.trow { position: relative; display: flex; flex-direction: column; justify-content: center; height: 54px; padding: 8px 8px 8px 8px; border-radius: var(--radius-md); text-decoration: none; color: inherit; transition: background-color var(--duration-fast) var(--ease-standard); }
+.trow:hover { background: var(--hover); }
+.trow.sel { background: var(--selected); }
+.trow::before { content: ""; position: absolute; top: 0; bottom: 0; left: -8px; width: 1px; background: var(--tree); }
+.trow::after { content: ""; position: absolute; top: 0; left: -8px; width: 8px; height: 18px; border-left: 1px solid var(--tree); border-bottom: 1px solid var(--tree); border-bottom-left-radius: 8px; }
+.trow.last::before { display: none; }
+.tt { height: 20px; font-size: 14px; line-height: 20px; font-weight: 500; color: color-mix(in oklch, var(--ink) 70%, transparent); }
+.trow:hover .tt, .trow.sel .tt { color: var(--ink); }
+.tm { margin-top: 2px; height: 16px; display: flex; align-items: center; gap: 4px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.tm .mi { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+.tm .br { flex: 1; font-family: var(--font-mono); font-variant-ligatures: none; }
+.tm .age { font-variant-numeric: tabular-nums; }
+.stat { display: inline-flex; align-items: center; gap: 4px; flex: none; font-weight: 500; }
+.stat.err { color: var(--status-label-error); }
+.stat.ok { color: var(--status-label-success); }
+.stat.run { color: var(--muted); }
+.pv { width: 16px; height: 16px; display: grid; place-items: center; flex: none; opacity: var(--provider-mark-opacity); color: var(--ink); }
+.side-bot { margin-top: auto; display: flex; justify-content: space-between; padding: 8px 12px 12px; }
+
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--background); }
+.top { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+.menu-btn { display: none; }
+.pillbar { display: inline-flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 14px 0 8px; border-radius: 999px; background: var(--selected-solid); font-size: 14px; }
+.pillbar .p { color: var(--muted); }
+.pillbar .sl { color: var(--muted); }
+.pillbar .ttl { min-width: 0; flex: 1; }
+.pillbar { white-space: nowrap; }
+.pillbar .badge, .pillbar .p, .pillbar .sl { flex: none; }
+.top .sp { flex: 1; }
+.scroll { flex: 1; min-height: 0; overflow: auto; }
+.col { width: min(760px, calc(100% - 48px)); margin: 0 auto; padding: 24px 0 32px; }
+.bubble-row { display: flex; justify-content: flex-end; }
+.bubble .ln { display: block; }
+.bubble .ln + .ln { margin-top: 6px; }
+.bubble code { font: 400 14px/20px var(--font-mono); font-variant-ligatures: none; overflow-wrap: break-word; }
+.bubble { max-width: min(82%, 56rem); background: var(--selected-solid); border-radius: var(--radius-xl); padding: 10px 16px; font-size: 16px; line-height: 24px; }
+
+/* ------------ Startup trail (StartupStepsTrail.tsx) ------------ */
+.trail { margin-top: 24px; padding-left: 8px; display: flex; flex-direction: column; gap: 2px; }
+.step { display: flex; flex-direction: column; gap: 2px; }
+.row { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 12px; line-height: 16px; min-width: 0; }
+/* 0.86 keeps pending text above 4.5:1 on black; the hollow circle, not the fade, says not started. */
+.row.pending { opacity: 0.86; }
+.mark { width: 16px; height: 16px; flex: none; display: flex; align-items: center; justify-content: center; }
+.lbl { flex: none; white-space: nowrap; color: var(--muted); }
+.lbl.live { color: var(--ink); font-weight: 500; }
+.lbl.failed { color: var(--error); font-weight: 500; }
+/* A failed fix thread keeps the error mark, but its label is ink: only the Setup row below it asks for a decision. */
+.lbl.strong { color: var(--ink); font-weight: 500; }
+.meta { font-family: var(--font-mono); font-variant-ligatures: none; color: var(--muted); }
+.meta.n { font-variant-numeric: tabular-nums; flex: none; }
+.chev { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--muted); }
+.chev:hover { color: var(--ink); }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid color-mix(in oklch, currentColor 25%, transparent); border-top-color: currentColor; border-right-color: currentColor; animation: spin 0.9s linear infinite; }
+.spin.amber { color: var(--primary); }
+.spin.neutral { color: var(--ink); width: 12px; height: 12px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+
+/* The cause is the line a user must read, so it steps up one role from the caption rows around it: code-small (13px/20px, mono, regular), in ink. Everything else in the trail stays caption. */
+.detail { margin: 0; text-wrap: pretty; padding: 2px 0 6px 24px; font: 400 13px/20px var(--font-mono); font-variant-ligatures: none; color: var(--ink); white-space: pre-wrap; overflow-wrap: break-word; }
+/* Flags and paths never break at a hyphen or slash; text wraps only between words. */
+.nb { white-space: nowrap; }
+.acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 13px; padding-left: 24px; }
+/* The quiet actions hang 9px (1px border + 8px padding) into the gutter, so the text of a wrapped line
+   starts on the Fix edge at the 24px column. Beside Fix, 13px gap - 9px hang + 9px keeps 13px to the text. */
+.acts .quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: -9px; }
+.step.after-acts { margin-top: 4px; }
+/* The chevron sits in the 16px mark column, like the Started-in row's, so the text starts on the 24px label column shared with the error line and the actions. */
+.more { display: inline-flex; align-items: center; gap: 10px; height: 24px; margin: -4px 0 4px -7px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: none; font-size: 12px; line-height: 16px; color: var(--muted); cursor: pointer; width: fit-content; }
+.more:hover { background: var(--hover); color: var(--ink); }
+.more + .outbox { margin-top: 0; }
+
+.outbox { width: fit-content; max-width: 100%; margin: 4px 0 8px 24px; background: var(--panel); border-radius: var(--radius-md); overflow: hidden; }
+.outbox-h { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); font: 400 12px/20px var(--font-mono); font-variant-ligatures: none; }
+.outbox-h .cmd { flex: 1; min-width: 0; }
+.outbox-h .btn.icon { width: 24px; height: 24px; }
+.outbox-b { padding: 10px 12px; font: 400 12px/20px var(--font-mono); font-variant-ligatures: none; color: var(--muted); white-space: pre-wrap; overflow-wrap: break-word; }
+.outbox-b .l { display: block; }
+
+.tool { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 14px; line-height: 20px; width: fit-content; max-width: 100%; min-width: 0; overflow: hidden; }
+.tool .ic { width: 14px; height: 14px; display: grid; place-items: center; color: var(--muted); flex: none; }
+.tool .tl { font-weight: 500; color: var(--muted); flex: none; }
+.tool .td { font: 400 12px/16px var(--font-mono); font-variant-ligatures: none; color: var(--muted); min-width: 0; }
+.tool .td.cmd { font-size: 14px; line-height: 20px; color: var(--ink); }
+.tool .tmeta { font: 400 12px/16px var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; color: var(--muted); flex: none; }
+.tool .add { color: var(--success); }
+.tool .del { color: var(--error); margin-left: 4px; }
+button.tool { text-align: left; transition: background-color 100ms; }
+button.tool:hover { background: var(--hover); }
+
+.prose { margin: 0; padding: 0; font-size: 16px; line-height: 28px; }
+.stream { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.stream .tools { display: flex; flex-direction: column; }
+
+/* Run-together note: the trail's failed-row grammar, set in the narrative where it happened. */
+.note { padding: 8px 0 8px 6px; display: flex; flex-direction: column; gap: 2px; }
+/* The tool rows around the note put their icon at +7px and label at +30px from the column edge; match them. */
+.note .row { gap: 7px; }
+.note .mark { margin-left: 1px; }
+.note .detail { padding-bottom: 2px; }
+.note .acts { padding-top: 2px; }
+
+/* ------------ Fix thread ------------ */
+/* A thread link uses the link role (DESIGN.md: navigation) at the caption weight of the row around it. */
+.tlink { color: var(--link); font-weight: 400; text-decoration: none; white-space: nowrap; border-radius: 2px; }
+.tlink:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* Provenance above a thread's first message: the shipped "Parent agent" line (mono, text-xs); full muted, because 70% measured 3.5:1. */
+.first { display: flex; flex-direction: column; gap: 6px; }
+.prov { margin: 0; text-align: right; font: 400 12px/16px var(--font-mono); font-variant-ligatures: none; color: var(--muted); }
+.tools { display: flex; flex-direction: column; }
+
+/* ------------ Composer ------------ */
+.dock { flex: none; padding: 0 0 20px; }
+.capsule { width: min(760px, calc(100% - 48px)); margin: 0 auto; border-radius: var(--radius-composer); background: var(--panel); padding: 14px 16px 10px; min-height: 108px; display: flex; flex-direction: column; }
+.capsule .ph { flex: 1; font-size: 16px; line-height: 24px; color: var(--muted); }
+.cr { display: flex; align-items: center; gap: 4px; margin: 6px -8px 0 -8px; }
+.cr .sp { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: var(--radius-control); font-size: 13px; line-height: 20px; color: var(--muted); transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.chip:hover { background: var(--hover); color: var(--ink); }
+.send { width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center; margin-left: 4px; transition: background-color var(--duration-fast) var(--ease-standard); }
+.send.off { background: var(--button-secondary); color: var(--muted); cursor: default; opacity: 0.6; }
+.send.stop { background: var(--ink); color: var(--background); }
+.send.stop:hover { background: color-mix(in oklch, var(--ink) 90%, transparent); }
+.send .sq { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+
+/* ------------ Prototype state switcher (not app chrome) ------------ */
+/* A strip above the app, not a float, so it never covers the canvas header or Send. */
+.sw { flex: none; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; padding: 3px 8px; background: oklch(22% 0.005 260); border-bottom: 1px dashed var(--control-border); font: 500 11px/14px var(--font-mono); font-variant-ligatures: none; color: var(--muted); }
+.sw .k { padding: 0 6px 0 0; opacity: 0.7; }
+.sw a { padding: 4px 8px; border-radius: 10px; color: var(--ink); text-decoration: none; }
+.sw-toggle:hover { background: color-mix(in oklch, var(--ink) 14%, transparent); }
+.sw a:hover { background: color-mix(in oklch, var(--ink) 14%, transparent); }
+.sw a[aria-current="page"] { background: var(--ink); color: var(--background); }
+.sw-toggle { display: none; padding: 4px 8px; color: var(--ink); font: inherit; border-radius: 10px; }
+
+@media (max-width: 860px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { display: none; }
+  .menu-btn { display: grid; }
+  .col, .capsule { width: calc(100% - 32px); }
+  .col { padding-top: 16px; }
+  .bubble { max-width: 86%; }
+  .sw { justify-content: flex-end; }
+  .sw .k, .sw a { display: none; }
+  .sw.open .k, .sw.open a { display: inline-block; }
+  .sw-toggle { display: inline-block; }
+  .pillbar { flex: 1; }
+  .top .sp { display: none; }
+  .pillbar .p, .pillbar .sl { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+var P = {
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  chevR: '<path d="m9 18 6-6-6-6"/>',
+  chevD: '<path d="m6 9 6 6 6-6"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  circleCheck: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  minus: '<path d="M5 12h14"/>',
+  circle: '<circle cx="12" cy="12" r="10"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  filePlus: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  term: '<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>',
+  panelL: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+  arrL: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  arrR: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  newThread: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  arrUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  laptop: '<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>',
+  cube: '<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M12 12 3 7"/><path d="m12 12 9-5"/><path d="M12 12v10"/>',
+  pause: '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+  spark: '<path d="M12 3v18"/><path d="M3 12h18"/><path d="m5.6 5.6 12.8 12.8"/><path d="M18.4 5.6 5.6 18.4"/>'
+};
+function ico(n, s) { s = s || 14; return '<svg class="i" aria-hidden="true" width="' + s + '" height="' + s + '" viewBox="0 0 24 24">' + P[n] + '</svg>'; }
+
+var Q = new URLSearchParams(location.search);
+var STATE = Q.get('state') || 'failed';
+var OUTPUT = Q.get('output') === '1' || STATE === 'output';
+if (STATE === 'output') STATE = 'failed';
+var QUEUED = Q.get('queued') === '1';
+var STATES = ['failed', 'output', 'fixing', 'rerunning', 'refailed', 'fix-failed', 'fix-thread', 'continued-while-fixing', 'together', 'together-idle'];
+/* live=1 opens the fix thread while it still runs; stopped=1 makes fix-failed the stopped variant;
+   from=<state> says which parent state the fix thread was opened from (default: fixing when live, else rerunning). */
+var LIVE = Q.get('live') === '1';
+var STOPPED = Q.get('stopped') === '1';
+/* Aliases so a variant can be opened by name alone: fix-stopped, fix-thread-live, together-idle-queued. */
+var ALIAS = { 'fix-stopped': ['fix-failed', 'STOPPED'], 'fix-thread-live': ['fix-thread', 'LIVE'], 'together-idle-queued': ['together-idle', 'QUEUED'] }[STATE];
+if (ALIAS) { STATE = ALIAS[0]; if (ALIAS[1] === 'STOPPED') STOPPED = true; if (ALIAS[1] === 'LIVE') LIVE = true; if (ALIAS[1] === 'QUEUED') QUEUED = true; }
+var FIXVIEW = STATE === 'fix-thread';
+/* The parent thread's trail state. In the fix thread's own view it is the state of the thread that spawned it. */
+var TS = FIXVIEW ? (Q.get('from') || (LIVE ? 'fixing' : 'rerunning')) : (STATE === 'continued-while-fixing' ? 'continued' : STATE);
+var PARENT_TITLE = 'Add a /health route and a test for it';
+var FIX_TITLE = STATE.indexOf('together') === 0 ? 'Fix run: web' : 'Fix setup: install';
+function href(state, extra) { return '?state=' + state + (extra || ''); }
+function go(state, extra) { location.search = href(state, extra); }
+
+/* ---------- trail pieces ---------- */
+function markOf(tone) {
+  if (tone === 'done') return '<span style="color:var(--muted)">' + ico('check', 12) + '</span>';
+  if (tone === 'live') return '<span class="spin amber" style="width:16px;height:16px"></span>';
+  if (tone === 'failed') return '<span style="color:var(--error)">' + ico('alert', 14) + '</span>';
+  if (tone === 'skipped') return '<span style="color:var(--muted)">' + ico('minus', 12) + '</span>';
+  if (tone === 'stopped') return '<span style="color:var(--muted)">' + ico('pause', 14) + '</span>';
+  // Not started: an empty circle that the check replaces when the step finishes, like a to-do item. The row's 86% fade (4.5:1 floor) plus the empty circle say pending, so it needs no colour.
+  return '<span style="color:var(--muted)">' + ico('circle', 12) + '</span>';
+}
+function row(tone, label, metaHtml, extra) {
+  var cls = tone === 'pending' ? ' pending' : '';
+  var lc = tone === 'live' || tone === 'failed' ? ' ' + tone : '';
+  return '<div class="row' + cls + '"><span class="mark" aria-hidden="true">' + markOf(tone) + '</span><span class="lbl' + lc + '">' + label + '</span>' + (metaHtml || '') + (extra || '') + '</div>';
+}
+function nb(s) { return s.replace(/\S*[-\/]\S*/g, function (m) { return '<span class="nb">' + m + '</span>'; }); }
+function meta(t, n) { return '<span class="meta' + (n ? ' n' : ' fade') + '">' + t + '</span>'; }
+var CMD = 'bun install --frozen-lockfile';
+var ACTION = 'install';
+var WHY = 'error: lockfile had changes, but lockfile is frozen';
+var created = '<div class="step">' + row('done', 'Created worktree', meta('main-1eb0dec9', 1) + meta('1s', 1)) + '</div>';
+function pending(label) { return '<div class="step">' + row('pending', label) + '</div>'; }
+
+/* The full output lives in the card; the row shows only the line that says why. */
+function outputLines() {
+  return '<span class="l">bun install v1.3.4</span><span class="l">' + WHY + '</span>' +
+    '<span class="l">' + nb('note: try re-running without --frozen-lockfile and commit the updated lockfile') + '</span>';
+}
+function outputBox() {
+  return '<div class="outbox"><div class="outbox-h"><span class="cmd fade">$ ' + CMD + '</span>' +
+    '<button class="btn icon" type="button" aria-label="Open terminal">' + ico('term', 16) + '</button>' +
+    '<button class="btn icon" type="button" aria-label="Edit script">' + ico('pencil', 16) + '</button></div>' +
+    '<div class="outbox-b">' + outputLines() + '</div></div>';
+}
+/* The output toggle sits with the error it expands, above the box, so it stays put when the box opens. */
+function setupFailedStep(secs) {
+  var body = '<p class="detail" role="alert">' + WHY + '</p>' +
+    '<button class="more" type="button" data-output aria-expanded="' + OUTPUT + '">' + ico(OUTPUT ? 'chevD' : 'chevR', 12) + (OUTPUT ? 'Hide output' : 'Show output') + '</button>' +
+    (OUTPUT ? outputBox() : '');
+  var acts = '<div class="acts">' +
+    '<button class="btn fix" type="button" data-go="fixing">' + ico('wrench', 14) + 'Fix with agent</button>' +
+    '<div class="quiet">' +
+    '<button class="btn ghost cap" type="button" data-go="skipped">Continue without setup</button>' +
+    '<button class="btn ghost cap" type="button" data-go="retrying">Retry setup</button></div></div>';
+  return '<div class="step">' + row('failed', 'Setup failed', meta(ACTION + ' · exit 1 · ' + secs, 1)) + body + acts + '</div>';
+}
+function tool(icon, label, detail, kind, metaHtml, live) {
+  var ic = live ? '<span class="spin neutral"></span>' : ico(icon, 14);
+  return '<div class="tool"><span class="ic">' + ic + '</span><span class="tl">' + label + '</span>' +
+    (detail ? '<span class="td ' + (kind || '') + ' fade">' + detail + '</span>' : '') +
+    (metaHtml ? '<span class="tmeta">' + metaHtml + '</span>' : '') + '</div>';
+}
+function diff(a, d) { return '<span class="add">+' + a + '</span><span class="del">-' + d + '</span>'; }
+var SUMMARY = 'bun.lock was out of date after the zod bump.';
+/* The skipped row's reason, in the shipped grammar (SKIP_REASON_COPY: "delegated task", "implementing a plan", ...). */
+var SKIP_FIX = 'fixing setup';
+function tlink(text, to) { return '<a class="tlink" href="' + (to || '#') + '">' + text + '</a>'; }
+
+/* The Setup row while a fix thread works on it, and after: the fix thread's title is the link, so there is no chip and no Open button. */
+function fixRow(kind, secs, to) {
+  var spec = { live: ['live', 'Fixing setup in'], done: ['done', 'Fixed setup in'], failed: ['failed', 'Fix failed in'], stopped: ['stopped', 'Fix stopped in'] }[kind];
+  var out = row(spec[0], spec[1] + ' ' + tlink(FIX_TITLE, to), meta(secs, 1));
+  return kind === 'failed' ? out.replace('class="lbl failed"', 'class="lbl strong"') : out;
+}
+/* Waiting is the default and needs no button; the two actions are the ways out. */
+function fixActs() {
+  return '<div class="acts"><div class="quiet">' +
+    '<button class="btn ghost cap" type="button" data-go="continued-while-fixing">Continue without setup</button>' +
+    '<button class="btn ghost cap" type="button" data-href="' + href('fix-failed', '&stopped=1') + '">Stop fix</button></div></div>';
+}
+function stopFixAct(to) {
+  return '<div class="acts"><div class="quiet"><button class="btn ghost cap" type="button" data-href="' + to + '">Stop fix</button></div></div>';
+}
+function setupLive(label, secs) {
+  return '<div class="step">' + row('live', label, meta('install') + meta(secs, 1)) + '</div>';
+}
+
+function trailHTML() {
+  var rows;
+  var start = '<div class="step after-acts">' + row('pending', 'Start thread') + '</div>';
+  var openLive = href('fix-thread', '&live=1');
+  var openDone = href('fix-thread');
+  if (TS === 'fixing') rows = created + '<div class="step">' + fixRow('live', '23s', openLive) + fixActs() + '</div>' + start;
+  else if (TS === 'rerunning') rows = created + '<div class="step">' + fixRow('done', '41s', openDone) + '</div>' + setupLive('Rerunning setup', '4s') + pending('Start thread');
+  else if (TS === 'retrying') rows = created + setupLive('Running setup', '3s') + pending('Start thread');
+  else if (TS === 'refailed') rows = created + '<div class="step">' + fixRow('done', '41s', href('fix-thread', '&from=refailed')) + '</div>' + setupFailedStep('7s') + start;
+  else if (TS === 'fix-failed') rows = created + '<div class="step">' + fixRow(STOPPED ? 'stopped' : 'failed', STOPPED ? '19s' : '52s') + '</div>' + setupFailedStep('6s') + start;
+  else if (TS === 'skipped') rows = created + '<div class="step">' + row('skipped', 'Skipped setup') + '</div>' + '<div class="step">' + row('live', 'Starting thread') + '</div>';
+  else if (TS === 'continued') rows = created + '<div class="step">' + row('skipped', 'Skipped setup') + '</div>' + '<div class="step">' + row('done', 'Started thread', meta('1s', 1)) + '</div>';
+  else rows = created + setupFailedStep('6s') + start;
+  var say = { failed: 'Setup failed', fixing: 'Fixing setup', rerunning: 'Rerunning setup', retrying: 'Running setup', refailed: 'Setup failed', 'fix-failed': STOPPED ? 'Fix stopped' : 'Fix failed', skipped: 'Skipped setup', continued: 'Skipped setup' }[TS];
+  return '<section class="trail" aria-label="Thread startup"><p class="sr" role="status">' + say + '</p>' + rows + '</section>';
+}
+/* After Continue without setup the first message runs while the fix thread keeps working in the same worktree. */
+function continuedStream() {
+  return '<div class="stream"><p class="prose">I will add the route and wire it into the server first, then write the test.</p>' +
+    '<div class="tools">' + tool('file', 'Reading', 'src/server.ts', '', '', true) + '</div></div>';
+}
+
+/* ---------- run-together note ---------- */
+function togetherNote() {
+  var idle = STATE === 'together-idle';
+  // Clicked while idle: the note becomes the live fixing row, like the trail's. The fix thread's own view is not drawn for the run action.
+  if (idle && QUEUED) {
+    return '<div class="note" role="note">' + row('live', 'Fixing <span class="mono">web</span> in ' + tlink(FIX_TITLE, '#'), meta('8s', 1)) + stopFixAct(href('together-idle')) + '</div>';
+  }
+  // While a turn runs, that agent is mid-edit (here it is still writing the route the server imports), so a second agent would collide with it. Fix with agent appears once the turn ends.
+  var fixBtn = idle ? '<button class="btn fix" type="button" data-queue>' + ico('wrench', 14) + 'Fix with agent</button>' : '';
+  return '<div class="note" role="note">' +
+    row('failed', '<span class="mono">web</span> stopped', meta('exit 1 · at 4m 12s', 1)) +
+    '<p class="detail">' + nb('error: Cannot find module \'./routes/health\' from \'src/server.ts\'') + '</p>' +
+    '<div class="acts">' + fixBtn + '<div class="quiet">' +
+      '<button class="btn ghost cap" type="button">Restart</button>' +
+      '<button class="btn ghost cap" type="button">Open terminal</button>' +
+      '<button class="btn icon" type="button" aria-label="Dismiss">' + ico('x', 16) + '</button></div></div></div>';
+}
+function togetherHTML() {
+  var idle = STATE === 'together-idle';
+  var start = '<button class="tool" type="button" aria-expanded="false" style="margin-top:20px">' + '<span class="ic">' + ico('chevR', 14) + '</span><span style="font-size:12px;line-height:16px;color:var(--muted)">Started in</span><span class="td">12s · main-1eb0dec9</span></button>';
+  var pre = '<p class="prose">I will add the route and wire it into the server first, then write the test.</p>' +
+    '<div class="tools">' + tool('file', 'Read', 'src/server.ts') + tool('pencil', 'Edited', 'src/server.ts', '', diff(2, 0)) + '</div>';
+  var post;
+  if (idle) {
+    post = '<div class="tools">' + tool('pencil', 'Edited', 'src/routes/health.ts', '', diff(14, 0)) + tool('filePlus', 'Created', 'src/routes/health.test.ts', '', diff(22, 0)) + '</div>' +
+      '<p class="prose">Added /health, which returns the build sha, and a test for it.</p>';
+  } else {
+    post = '<div class="tools">' + tool('pencil', 'Editing', 'src/routes/health.ts', '', diff(9, 0), true) + '</div>';
+  }
+  return '<div class="stream" style="margin-top:0">' + start + pre + togetherNote() + post + '</div>';
+}
+
+/* ---------- the fix thread, opened from its link ---------- */
+/* Its trail is the shipped one for a thread that skips Setup: Opened worktree, Skipped setup with its reason, Started thread. */
+function fixTrail() {
+  return '<section class="trail" aria-label="Thread startup">' +
+    '<div class="step">' + row('done', 'Opened worktree', meta('main-1eb0dec9', 1)) + '</div>' +
+    '<div class="step">' + row('skipped', 'Skipped setup', meta(SKIP_FIX, 1)) + '</div>' +
+    '<div class="step">' + row('done', 'Started thread', meta('1s', 1)) + '</div></section>';
+}
+function fixThreadHTML() {
+  var prompt = '<span class="ln">' + nb('Setup failed in this worktree. The install step exited 1:') + '</span>' +
+    '<span class="ln"><code>$ ' + nb(CMD) + '</code><br><code>' + nb(WHY) + '</code></span>' +
+    '<span class="ln">' + nb('Fix it so setup passes. Do not start the original task.') + '</span>';
+  var steps = '<div class="tools">' + tool('file', 'Read', 'package.json') + tool('term', 'Ran', 'bun install', 'cmd', '3s') +
+    (LIVE ? tool('pencil', 'Editing', 'bun.lock', '', diff(9, 1), true) : tool('pencil', 'Edited', 'bun.lock', '', diff(14, 3))) + '</div>';
+  return '<section class="first" aria-label="First message"><p class="prov">From ' + tlink(PARENT_TITLE, href(TS)) + '</p>' +
+    '<div class="bubble-row"><div class="bubble">' + prompt + '</div></div></section>' +
+    fixTrail() + '<div class="stream">' + steps + (LIVE ? '' : '<p class="prose">' + SUMMARY + '</p>') + '</div>';
+}
+
+/* ---------- sidebar ---------- */
+function trow(title, status, sel, last, branchHtml) {
+  return '<a class="trow' + (sel ? ' sel' : '') + (last ? ' last' : '') + '" href="#"><div class="tt fade">' + title + '</div><div class="tm"><span class="mi">' + ico(branchHtml.icon, 12) + '</span><span class="br fade">' + branchHtml.name + '</span>' + status + '<span class="pv">' + ico('spark', 14) + '</span></div></a>';
+}
+function statusOf(label, cls, glyph) {
+  return '<span class="stat ' + cls + '"><span role="img" aria-label="' + label + '" style="display:grid;place-items:center;width:16px;height:16px">' + glyph + '</span><span aria-hidden="true">' + label + '</span></span>';
+}
+var ST = {
+  setupFailed: statusOf('Setup failed', 'err', ico('alert', 14)),
+  failed: statusOf('Failed', 'err', ico('alert', 14)),
+  settingUp: statusOf('Setting up', 'run', '<span class="spin neutral"></span>'),
+  running: statusOf('Running', 'run', '<span class="spin neutral"></span>'),
+  finished: statusOf('Finished', 'ok', ico('circleCheck', 14)),
+  age: '<span class="age">2h</span>',
+  now: '<span class="age">now</span>'
+};
+function sidebarHTML() {
+  // The fix thread is a normal thread in the same project and worktree. fixStat is its row's status; null while it does not exist.
+  var fixStat = null;
+  if (FIXVIEW) fixStat = LIVE ? ST.running : ST.finished;
+  else if (TS === 'fixing') fixStat = ST.running;
+  // Continue without setup stops the fix thread, so two agents never edit one worktree (user, 2026-12-08).
+  else if (TS === 'continued') fixStat = ST.now;
+  else if (TS === 'rerunning' || TS === 'refailed') fixStat = ST.finished;
+  else if (TS === 'fix-failed') fixStat = STOPPED ? ST.now : ST.failed;
+  else if (STATE === 'together-idle' && QUEUED) fixStat = ST.running;
+  // A stopped thread is quiet: the user stopped it themselves, so there is nothing to report back (thread-row-state.ts).
+  var cur;
+  if (TS === 'failed' || TS === 'refailed' || TS === 'fix-failed') cur = ST.setupFailed;
+  else if (TS === 'continued' || STATE === 'together') cur = ST.running;
+  else if (STATE === 'together-idle') cur = ST.now;
+  else cur = ST.settingUp;
+  var wt = { icon: 'branch', name: 'main-1eb0dec9' };
+  var local = { icon: 'laptop', name: 'HEAD' };
+  var items = [];
+  if (fixStat) items.push({ t: FIX_TITLE, s: fixStat, sel: FIXVIEW, b: wt });
+  items.push({ t: PARENT_TITLE, s: cur, sel: !FIXVIEW, b: wt });
+  items.push({ t: 'Refactor the auth middleware', s: ST.running, sel: false, b: local });
+  items.push({ t: 'Bump zod to v4', s: ST.finished, sel: false, b: local });
+  items.push({ t: 'Fix flaky worktree test', s: ST.age, sel: false, b: local });
+  var rows = items.map(function (it, i) { return trow(it.t, it.s, it.sel, i === items.length - 1, it.b); }).join('');
+  return '<aside class="side" aria-label="Threads">' +
+    '<div class="side-top"><button class="btn icon32" type="button" aria-label="Toggle sidebar">' + ico('panelL', 16) + '</button>' +
+    '<div class="logo">' + ico('cube', 18) + 'Mcode</div>' +
+    '<button class="btn icon32" type="button" aria-label="Back">' + ico('arrL', 16) + '</button><button class="btn icon32" type="button" aria-label="Forward" style="opacity:.5">' + ico('arrR', 16) + '</button></div>' +
+    '<div class="search">' + ico('search', 16) + '<span>Search</span>' + ico('newThread', 16) + '</div>' +
+    '<div class="sec"><span>Projects</span>' + ico('plus', 16) + '</div>' +
+    '<div class="proj"><span class="badge">F</span><span class="n">fixture-repo</span><span class="c">' + items.length + '</span></div>' +
+    '<div class="threads">' + rows + '</div>' +
+    '<div class="side-bot"><button class="btn icon32" type="button" aria-label="Settings">' + ico('sliders', 16) + '</button><button class="btn icon32" type="button" aria-label="Pull requests">' + ico('pr', 16) + '</button><button class="btn icon32" type="button" aria-label="Notifications">' + ico('bell', 16) + '</button><button class="btn icon32" type="button" aria-label="Check for updates">' + ico('refresh', 16) + '</button></div></aside>';
+}
+
+/* ---------- composer ---------- */
+function composerHTML() {
+  // Stop shows while the thread in view is doing work, as in the other startup states; a held or failed startup shows a disabled Send.
+  var running = FIXVIEW ? LIVE : (TS === 'fixing' || TS === 'rerunning' || TS === 'retrying' || TS === 'skipped' || TS === 'continued' || STATE === 'together');
+  // "Queue a follow-up" is the shipped placeholder while the thread's own turn runs; in together-idle the turn has ended and the fix runs in another thread.
+  var ph = STATE === 'together' ? 'Queue a follow-up' : 'Do anything';
+  var btn = running
+    ? '<button class="send stop" type="button" aria-label="Stop"><span class="sq"></span></button>'
+    : '<button class="send off" type="button" aria-label="Send" aria-disabled="true">' + ico('arrUp', 16) + '</button>';
+  return '<div class="dock"><div class="capsule"><div class="ph">' + ph + '</div><div class="cr">' +
+    '<button class="btn icon32" type="button" aria-label="Add">' + ico('plus', 16) + '</button>' +
+    '<button class="chip" type="button">' + ico('key', 14) + 'Don\'t ask</button><span class="sp"></span>' +
+    '<button class="chip" type="button"><span class="pv" style="opacity:.85">' + ico('spark', 14) + '</span>Opus 5.5</button>' +
+    '<button class="chip" type="button">High ' + ico('chevD', 12) + '</button>' + btn + '</div></div></div>';
+}
+
+function render() {
+  var together = STATE === 'together' || STATE === 'together-idle';
+  var bubble = '<div class="bubble-row"><div class="bubble">Add a /health route that returns the build sha, and a test for it.</div></div>';
+  var conv = FIXVIEW ? fixThreadHTML()
+    : bubble + (together ? '<div style="height:16px"></div>' + togetherHTML() : trailHTML() + (TS === 'continued' ? continuedStream() : ''));
+  var sw = '<nav class="sw" id="sw" aria-label="Prototype states"><button class="sw-toggle" type="button" aria-expanded="false" id="swt">states</button><span class="k">state</span>' + STATES.map(function (s) {
+    var cur = (s === 'output' ? (STATE === 'failed' && OUTPUT) : (s === 'failed' ? (STATE === 'failed' && !OUTPUT) : s === STATE));
+    return '<a href="' + href(s) + '"' + (cur ? ' aria-current="page"' : '') + '>' + s + '</a>';
+  }).join('') + '</nav>';
+  document.getElementById('root').innerHTML = sw +
+    '<div class="app">' + sidebarHTML() +
+    '<main class="main"><header class="top"><button class="btn icon32 menu-btn" type="button" aria-label="Open sidebar">' + ico('panelL', 16) + '</button>' +
+    '<div class="pillbar"><span class="badge">F</span><span class="p">fixture-repo</span><span class="sl">/</span><span class="ttl fade">' + (FIXVIEW ? FIX_TITLE : PARENT_TITLE) + '</span></div>' +
+    '<span class="sp"></span></header>' +
+    '<div class="scroll"><div class="col">' + conv + '</div></div>' + composerHTML() + '</main></div>';
+  document.title = 'a-on-the-step: ' + (OUTPUT && STATE === 'failed' ? 'output' : STATE);
+}
+render();
+
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('button');
+  if (!t) return;
+  if (t.id === 'swt') { var sw = document.getElementById('sw'); var o = sw.classList.toggle('open'); t.setAttribute('aria-expanded', o); return; }
+  if (t.dataset.href) location.search = t.dataset.href;
+  else if (t.dataset.go) go(t.dataset.go);
+  else if (t.hasAttribute('data-output')) go(STATE, OUTPUT ? '' : '&output=1');
+  else if (t.hasAttribute('data-queue')) go(STATE, '&queued=1');
+});
+</script>
+</body>
+</html>
