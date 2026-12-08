@@ -24,6 +24,7 @@ import { clearRecordCache } from "@/features/conversation/hydration/record-cache
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import { mockTransport } from "./mocks/transport";
+import { hydrateRunningThreadsFromServer } from "@/transport/ws-transport";
 
 vi.mock("@/transport", async () => ({
   ...(await vi.importActual("@/transport")),
@@ -165,6 +166,35 @@ describe("canonical runtime reconciliation", () => {
     vi.mocked(mockTransport.sendMessage).mockReset();
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it("restores a background run whose start was missed during a socket drop", async () => {
+    seedRuntime("idle", null, false);
+    useThreadStore.setState({ currentThreadId: "other-thread" });
+    useThreadStore.getState().handleCanonicalAgentEvents(THREAD_ID, turnEvents(EXECUTION_ID, "completed"));
+    await hydrateRunningThreadsFromServer(async () => [
+      { threadId: THREAD_ID, turnExecutionId: OTHER_EXECUTION_ID, phase: "running" },
+    ]);
+    expect(isThreadExecuting(THREAD_ID)).toBe(true);
+  });
+
+  it.each(["running", "completed"] as const)(
+    "preserves a background start that overtakes a reconnect snapshot of the %s previous turn",
+    async (phase) => {
+      seedRuntime("idle", null, false);
+      useThreadStore.setState({ currentThreadId: "other-thread" });
+      useThreadStore.getState().handleCanonicalAgentEvents(THREAD_ID, turnEvents(EXECUTION_ID, "completed"));
+      expect(readThreadField(THREAD_ID, (record) => record.canonicalAgent.state.turns[TURN_ID]?.status)).toBe("Completed");
+      let resolveSnapshot: (value: unknown) => void = () => { throw new Error("RPC not started"); };
+      const hydration = hydrateRunningThreadsFromServer(() => new Promise((resolve) => { resolveSnapshot = resolve; }));
+      useThreadStore.getState().handleAgentEvent({ type: "turnStarted", threadId: THREAD_ID,
+        turnExecutionId: OTHER_EXECUTION_ID });
+      expect(isThreadExecuting(THREAD_ID)).toBe(true);
+      resolveSnapshot([{ threadId: THREAD_ID, turnExecutionId: EXECUTION_ID, phase }]);
+      await hydration;
+      expect(isThreadExecuting(THREAD_ID)).toBe(true);
+      expect(readThreadField(THREAD_ID, (record) => record.turnExecutionId)).toBe(OTHER_EXECUTION_ID);
+    },
+  );
 
   it("holds Stopping when its Stop snapshot overtakes canonical progress", async () => {
     seedRuntime("running", EXECUTION_ID, true);
