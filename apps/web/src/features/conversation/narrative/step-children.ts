@@ -1,6 +1,7 @@
 import { resolveToolName } from "@/components/chat/tool-renderers/constants";
 import type { ToolCall } from "@/transport/types";
 import { isCancelledCall } from "./narrative-builder-helpers";
+import { parallelCallIds } from "./parallel-calls";
 import { extractToolInputDetail, extractToolInputPath } from "./tool-detail";
 import type { ThoughtSegment, ToolGroup } from "./types";
 
@@ -12,11 +13,14 @@ export type MergedKind = (typeof MERGED_KINDS)[number];
 
 /** One row under an opened step. */
 export type StepChild =
-  | { kind: "call"; call: ToolCall }
+  /** `parallel` marks a call that ran beside another of its step; it keeps its own row after it settles. */
+  | { kind: "call"; call: ToolCall; parallel?: true }
   | { kind: "merged"; callKind: MergedKind; calls: readonly ToolCall[] }
   | { kind: "thought"; segment: ThoughtSegment; isActive: boolean };
 
-function mergedKindOf(call: ToolCall): MergedKind | undefined {
+function mergedKindOf(call: ToolCall, parallel: ReadonlySet<string>): MergedKind | undefined {
+  // Concurrency is the record of the step: a settled group is never coalesced into a name list.
+  if (parallel.has(call.id)) return undefined;
   const name = resolveToolName(call.toolName);
   const kind = MERGED_KINDS.find((candidate) => candidate === name);
   // A failure, a cancellation or a call still running keeps its own row, where its outcome is readable.
@@ -32,14 +36,16 @@ function thoughtsBefore(group: ToolGroup, callIndex: number): StepChild[] {
 
 /**
  * The rows under an opened step, in the order things happened. Reasoning sits where it occurred.
- * Settled reads, searches and listings of one kind merge into one row at the place of their first call.
+ * Settled reads, searches and listings of one kind merge into one row at the place of their first call,
+ * except calls that ran in parallel, which keep a row each.
  */
 export function stepChildren(group: ToolGroup): StepChild[] {
   const children: StepChild[] = [];
   const merged = new Map<MergedKind, Extract<StepChild, { kind: "merged" }>>();
+  const parallel = parallelCallIds(group.calls);
   group.calls.forEach((call, index) => {
     children.push(...thoughtsBefore(group, index));
-    const kind = mergedKindOf(call);
+    const kind = mergedKindOf(call, parallel);
     const slot = kind && merged.get(kind);
     if (slot) {
       slot.calls = [...slot.calls, call];
@@ -48,7 +54,7 @@ export function stepChildren(group: ToolGroup): StepChild[] {
       merged.set(kind, row);
       children.push(row);
     } else {
-      children.push({ kind: "call", call });
+      children.push(parallel.has(call.id) ? { kind: "call", call, parallel: true } : { kind: "call", call });
     }
   });
   children.push(...thoughtsBefore(group, group.calls.length));
