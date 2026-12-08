@@ -1493,6 +1493,8 @@ describe("MessageList thread switch", () => {
     expect(screen.getByText("History thought 199")).toBeInTheDocument();
   });
 
+  const foldRemembered = () => recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer") === true;
+
   it("opens a settling turn's fold for this visit when the reader is inside its rows", async () => {
     fakeAnimationFrames();
     const thoughts = Array.from({ length: 40 }, (_, index) => ({
@@ -1523,14 +1525,14 @@ describe("MessageList thread switch", () => {
     expect(recallScrollPosition("thread-A")?.rowAnchor).toEqual(before);
 
     readAt(viewport, viewport.scrollTop + 10);
-    expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(false);
+    expect(foldRemembered()).toBe(false);
     fireEvent.click(screen.getByTestId("work-fold"));
     expect(screen.getByTestId("work-fold")).toHaveAttribute("aria-expanded", "false");
     readAt(viewport, viewport.scrollTop + 10);
-    expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(false);
+    expect(foldRemembered()).toBe(false);
     fireEvent.click(screen.getByTestId("work-fold"));
     readAt(viewport, viewport.scrollTop + 10);
-    expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(true);
+    expect(foldRemembered()).toBe(true);
   });
 
   it("holds reading posture on append until the user returns to the tail", async () => {
