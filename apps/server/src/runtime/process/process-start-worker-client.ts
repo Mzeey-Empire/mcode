@@ -30,11 +30,12 @@ export interface ProcessStartObservedStreams {
 export type ProcessStartWorkerInbound = {
   readonly kind: "run" | "open";
   readonly id: number;
-  readonly request: ProcessStartRequest;
+  readonly request: Omit<ProcessStartRequest, "signal">;
   /** Present when the run streams output back as `output` messages before its result. */
   readonly observe?: ProcessStartObservedStreams;
 } | { readonly kind: "write"; readonly id: number; readonly text: string }
-  | { readonly kind: "stop"; readonly id: number; readonly graceful?: boolean };
+  | { readonly kind: "stop"; readonly id: number; readonly graceful?: boolean }
+  | { readonly kind: "cancel"; readonly id: number };
 
 /** Process worker to main thread. */
 export type ProcessStartWorkerOutbound =
@@ -51,6 +52,7 @@ interface PendingRun {
   readonly observer: ProcessOutputObserver | undefined;
   readonly resolve: (result: ProcessStartResult) => void;
   readonly reject: (error: Error) => void;
+  readonly cleanup: () => void;
 }
 
 function deliverOutput(observer: ProcessOutputObserver | undefined, stream: "stdout" | "stderr", chunk: string): void {
@@ -100,6 +102,11 @@ export class ProcessStartWorkerClient {
 
   /** Runs one process on the worker thread. */
   readonly run: ProcessStartRunner = (request, observer) => {
+    const { signal, ...workerRequest } = request;
+    const cancelled = () => restoreProcessStartFailure({
+      message: "Process was cancelled", code: null, signal: "SIGTERM", killed: true, stdout: "", stderr: "",
+    });
+    if (signal?.aborted) return Promise.reject(cancelled());
     const worker = this.worker ?? this.start();
     const id = this.nextId++;
     // The worker's process.env is a copy taken when it started; send the
@@ -107,11 +114,21 @@ export class ProcessStartWorkerClient {
     const message: ProcessStartWorkerInbound = {
       kind: "run",
       id,
-      request: { ...request, env: request.env ?? { ...process.env } },
+      request: { ...workerRequest, env: request.env ?? { ...process.env } },
       ...(observer ? { observe: { stdout: Boolean(observer.onStdout), stderr: Boolean(observer.onStderr) } } : {}),
     };
     return new Promise<ProcessStartResult>((resolve, reject) => {
-      this.pending.set(id, { observer, resolve, reject });
+      const abort = () => {
+        const run = this.pending.get(id);
+        if (!run) return;
+        this.pending.delete(id);
+        run.cleanup();
+        worker.postMessage({ kind: "cancel", id } satisfies ProcessStartWorkerInbound);
+        reject(cancelled());
+      };
+      const cleanup = () => signal?.removeEventListener("abort", abort);
+      this.pending.set(id, { observer, resolve, reject, cleanup });
+      signal?.addEventListener("abort", abort, { once: true });
       worker.postMessage(message);
     });
   };
@@ -177,6 +194,7 @@ export class ProcessStartWorkerClient {
       return;
     }
     this.pending.delete(reply.id);
+    run.cleanup();
     if (reply.ok) run.resolve(reply.result);
     else run.reject(restoreProcessStartFailure(reply.failure));
   }
@@ -187,7 +205,10 @@ export class ProcessStartWorkerClient {
     worker.terminate();
     const runs = [...this.pending.values()];
     this.pending.clear();
-    for (const run of runs) run.reject(error);
+    for (const run of runs) {
+      run.cleanup();
+      run.reject(error);
+    }
     // A start error after a process is running would reach listeners that only
     // expect one before it starts; a running process instead reads as exited.
     for (const session of this.sessions.values()) {

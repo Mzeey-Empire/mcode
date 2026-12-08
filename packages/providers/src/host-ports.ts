@@ -41,6 +41,7 @@ export type ProviderProcessRunner = (request: {
   readonly env?: NodeJS.ProcessEnv;
   readonly timeout: number;
   readonly maxBuffer?: number;
+  readonly signal?: AbortSignal;
 }) => Promise<{ stdout: string; stderr: string }>;
 
 /** Opens an interactive process off the request thread because Windows process creation blocks that thread. */
