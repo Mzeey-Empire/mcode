@@ -16,8 +16,10 @@ import type { PtyHostCreate } from "../pty-host-adapter.js";
 import type { PtyHostEvent } from "../pty-host-protocol.js";
 import { PtyHostSupervisor, type PtyHostChild } from "../pty-host-supervisor.js";
 import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
+import { connectDataSocket, type DataSocketReader } from "../../io/__tests__/data-socket-reader.js";
 
 const SECOND_SESSION_ID = "12345678-abcd-4abc-8abc-abcdefabcdef";
+const DATA_TOKEN = "data-socket-token";
 const nativeRequire = NodeModule.createRequire(import.meta.url);
 const desktopRequire = NodeModule.createRequire(
   NodePath.resolve(process.cwd(), "../desktop/package.json"),
@@ -200,6 +202,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
       const tempDir = NodeFS.mkdtempSync(NodePath.join(devDir, "pty-host-test-"));
       const entryPath = NodePath.join(tempDir, "pty-host.cjs");
       let supervisor: PtyHostSupervisor | null = null;
+      let reader: DataSocketReader | undefined;
       try {
         await build({
           entryPoints: [
@@ -220,6 +223,10 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         const diagnostics: string[] = [];
         const children: PtyHostChild[] = [];
         const terminalIo = new TerminalIoWorker();
+        terminalIo.listen({
+          authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+          hostname: "127.0.0.1", port: 0,
+        });
         supervisor = new PtyHostSupervisor({
           platform: TEST_PLATFORM,
           cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -254,22 +261,23 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           },
         });
         supervisor.subscribe((event) => events.push(event));
-        // Output stays in the IO worker; its relayed frames stand in for the host's output events.
-        terminalIo.subscribeTerminalData((event) => {
-          if (event.kind !== "legacyData") return;
+        // Output stays in the IO worker; the frames it sends on the data socket stand in for the host's output events.
+        const { port } = await terminalIo.dataChannelReady();
+        const socketReader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (ptyId, seq, bytes) => {
           events.push({
             contractVersion: 1,
             kind: "output",
-            sessionId: event.ptyId,
+            sessionId: ptyId,
             hostGeneration: supervisor.health().hostGeneration,
-            outputSeq: String(event.seq),
-            dataBase64: Buffer.from(event.bytes).toString("base64"),
+            outputSeq: String(seq),
+            dataBase64: Buffer.from(bytes).toString("base64"),
           });
         });
+        reader = socketReader;
         // The corpus uses the host session id as the terminal id; the worker stamps commandSeq from 1.
         function routeShell(sessionId: string): void {
           supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
-          terminalIo.legacyResume(sessionId);
+          socketReader.resume(sessionId);
         }
         await expect(supervisor.start()).resolves.toMatchObject({
           state: "healthy",
@@ -565,6 +573,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
 
         await runAllWorkloads();
       } finally {
+        reader?.close();
         await supervisor?.shutdown();
         NodeFS.rmSync(tempDir, { recursive: true, force: true });
       }

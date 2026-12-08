@@ -9,7 +9,6 @@ import { WebSocket } from "ws";
 import {
   addClient,
   broadcast,
-  broadcastTerminalData,
   clientCount,
   removeClient,
   sendToClient,
@@ -18,7 +17,6 @@ import {
   unsubscribeClientFromThread,
   _resetForTest,
 } from "../push.js";
-import { decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import {
   createPassThroughTransportPayloadValidator,
   createValidatingTransportPayloadValidator,
@@ -72,7 +70,14 @@ function fakeOpenSocket(received: Array<{ buf: Buffer; binary: boolean }>, compl
   return ws as WebSocket;
 }
 
-describe("broadcastTerminalData", () => {
+/** A push of about 1 MiB, to fill a client's push budget in a few sends. */
+function broadcastLargePush(): void {
+  // The real schema caps provider ids, and the budget is what these tests exercise.
+  setTransportPayloadValidatorForTest(createPassThroughTransportPayloadValidator());
+  broadcast("skills.changed", { providerIds: ["x".repeat(1_024 * 1_024)] });
+}
+
+describe("push delivery", () => {
   it("records approval writes with the receiving connection identity", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "approval-push-"));
     diag.configure({ dir, enabled: true });
@@ -125,33 +130,7 @@ describe("broadcastTerminalData", () => {
     resetTransportPayloadValidatorForTest();
   });
 
-  it("sends a binary frame to every connected client", () => {
-    const a: Array<{ buf: Buffer; binary: boolean }> = [];
-    const b: Array<{ buf: Buffer; binary: boolean }> = [];
-    addClient(fakeOpenSocket(a));
-    addClient(fakeOpenSocket(b));
-
-    const payload = new Uint8Array([0x41, 0x42, 0x43]); // ABC
-    broadcastTerminalData("pty-1", 42, payload);
-
-    expect(a).toHaveLength(1);
-    expect(a[0].binary).toBe(true);
-    const decoded = decodeTerminalDataFrame(new Uint8Array(a[0].buf));
-    expect(decoded).toEqual({ ptyId: "pty-1", seq: 42, payload });
-    expect(b).toHaveLength(1);
-    expect(b[0].binary).toBe(true);
-  });
-
-  it("preserves byte boundaries for multi-byte UTF-8", () => {
-    const received: Array<{ buf: Buffer; binary: boolean }> = [];
-    addClient(fakeOpenSocket(received));
-    const payload = new Uint8Array([0xe4, 0xbd, 0xa0]); // "你" in UTF-8
-    broadcastTerminalData("pty-1", 0, payload);
-    const decoded = decodeTerminalDataFrame(new Uint8Array(received[0].buf));
-    expect(decoded.payload).toEqual(payload);
-  });
-
-  it("keeps terminal delivery alive while an RPC response is buffered", () => {
+  it("keeps push delivery alive while an RPC response is buffered", () => {
     const slowReceived: Array<{ buf: Buffer; binary: boolean }> = [];
     const healthyReceived: Array<{ buf: Buffer; binary: boolean }> = [];
     const slow = fakeOpenSocket(slowReceived);
@@ -163,7 +142,7 @@ describe("broadcastTerminalData", () => {
     addClient(slow);
     addClient(fakeOpenSocket(healthyReceived));
 
-    broadcastTerminalData("pty-1", 1, new Uint8Array([0x41]));
+    broadcast("skills.changed", { providerIds: ["claude"] });
 
     expect(terminate).not.toHaveBeenCalled();
     expect(slowReceived).toHaveLength(1);
@@ -173,18 +152,18 @@ describe("broadcastTerminalData", () => {
   it("releases the push budget when queued frames finish sending", () => {
     const completions: Array<() => void> = [];
     const terminate = vi.fn();
-    const send = vi.fn((_data: unknown, _options: unknown, complete: () => void) => {
-      completions.push(complete);
+    const send = vi.fn((_data: unknown, optionsOrComplete: unknown, complete?: () => void) => {
+      completions.push(typeof optionsOrComplete === "function" ? optionsOrComplete as () => void : complete!);
     });
     const ws = { readyState: 1, OPEN: 1, bufferedAmount: 0, send, terminate } as unknown as WebSocket;
     addClient(ws);
 
     for (let index = 0; index < 15; index++) {
-      broadcastTerminalData("pty-1", index, new Uint8Array(1_024 * 1_024));
+      broadcastLargePush();
     }
     for (const complete of completions.splice(0)) complete();
     for (let index = 15; index < 30; index++) {
-      broadcastTerminalData("pty-1", index, new Uint8Array(1_024 * 1_024));
+      broadcastLargePush();
     }
 
     expect(send).toHaveBeenCalledTimes(30);
@@ -362,7 +341,7 @@ describe("broadcast", () => {
     subscribeClientToThread(healthy, "thread-recovery");
 
     for (let index = 0; index < 16; index++) {
-      broadcastTerminalData("pty-1", index, new Uint8Array(1_024 * 1_024));
+      broadcastLargePush();
     }
 
     broadcast("agent.canonical", canonicalBatch("thread-recovery"));

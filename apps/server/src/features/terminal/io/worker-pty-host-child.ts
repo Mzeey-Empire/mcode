@@ -8,7 +8,6 @@ import * as NodeEvents from "node:events";
 import { serverModuleUrl } from "../../../runtime/environment/server-module-url.js";
 import { createHostContainment, type SpawnPtyHostChildOptions } from "../host/pty-host-child.js";
 import type { PtyHostClose, PtyHostRoute, TerminalDataEvent } from "../host/pty-host-adapter.js";
-import type { TerminalReattachResult } from "../backends/terminal-backend.js";
 import type { TerminalDataSettings } from "./terminal-data-plane.js";
 import type { PtyHostServerMessage } from "../host/pty-host-protocol.js";
 import type { PtyHostChild, PtyHostCommandChannel } from "../host/pty-host-supervisor.js";
@@ -183,7 +182,6 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
   private readonly listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
-  private lastLegacyBufferedAmount = 0;
   private nextHostId = 1;
   private nextRequestId = 1;
   private readonly hosts = new Map<number, WorkerPtyHostChild>();
@@ -262,37 +260,10 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     this.postData({ kind: "settings", ...settings });
   }
 
-  /** Observes action output and, until unit 4b, the output relayed to the legacy pushes. */
+  /** Observes the command-phase output action terminals follow. */
   subscribeTerminalData(listener: (event: TerminalDataEvent) => void): () => void {
     this.dataListeners.add(listener);
     return () => this.dataListeners.delete(listener);
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): terminal.pause. */
-  legacyPause(ptyId: string): void {
-    this.postData({ kind: "legacyPause", ptyId });
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): terminal.resume. */
-  legacyResume(ptyId: string): void {
-    this.postData({ kind: "legacyResume", ptyId });
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): the main socket's backpressure, posted when it changes. */
-  legacyBufferedAmount(bytes: number): void {
-    if (bytes === this.lastLegacyBufferedAmount) return;
-    this.lastLegacyBufferedAmount = bytes;
-    this.postData({ kind: "legacyBufferedAmount", bytes });
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): terminal.reattach, replayed through terminal.data. */
-  legacyReattach(ptyId: string, lastSeq: number, cold: boolean): Promise<TerminalReattachResult> {
-    return this.request<TerminalReattachResult>((id) => ({ kind: "legacyReattach", id, ptyId, lastSeq, cold }));
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): terminal.checkpoint. */
-  legacyCheckpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
-    return this.request<{ accepted: boolean }>((id) => ({ kind: "legacyCheckpoint", id, ptyId, seq, data }));
   }
 
   /** Spawns one PTY host on the worker, starting the worker on first use. */
@@ -361,19 +332,11 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
         if (message.error === undefined) this.settle(message.id, undefined);
         else this.settle(message.id, undefined, new Error(message.error));
         return;
-      case "legacyReattached":
-        this.settle(message.id, message.result);
-        return;
-      case "legacyCheckpointed":
-        this.settle(message.id, { accepted: message.accepted });
-        return;
       case "listening":
         this.port = message.port;
         this.resolveListening(message.port);
         return;
       case "actionOutput":
-      case "legacyData":
-      case "legacyExit":
         for (const listener of this.dataListeners) listener(message);
         return;
     }

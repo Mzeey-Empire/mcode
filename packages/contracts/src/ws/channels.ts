@@ -31,7 +31,6 @@ import { ProviderCatalogChangeSchema } from "../providers/capability-catalog.js"
 import { ProviderModelInfoSchema } from "../providers/models.js";
 import { WorkspaceEnvironmentActionRunSchema, WorkspaceEnvironmentLoopbackUrlSchema } from "../models/workspace-environment.js";
 import { ThreadStartupSchema } from "../thread-startup.js";
-import { LegacyTerminalChannels } from "./terminal-legacy.js";
 import { VisualPreviewRequestSchema } from "./visual-preview.js";
 
 /** Maximum canonical semantic events published in one durable batch. */
@@ -89,7 +88,6 @@ export const WS_CHANNELS = {
     .strict(),
   /** Accepted progress and acknowledged saved state share one ordered identity stream. */
   "agent.canonical": CanonicalAgentProgressFrameSchema(),
-  ...LegacyTerminalChannels(),
   "thread.status": z.object({
     threadId: z.string(),
     status: ThreadStatusSchema,

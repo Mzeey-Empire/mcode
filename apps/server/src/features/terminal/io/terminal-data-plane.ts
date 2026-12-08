@@ -9,7 +9,7 @@
 import * as NodeBuffer from "node:buffer";
 import type { PtyHostEvent } from "../host/pty-host-protocol.js";
 import type { PtyHostRoute } from "../host/pty-host-adapter.js";
-import type { TerminalReattachResult } from "../backends/terminal-backend.js";
+import type { TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 import { TerminalReplayBuffer, replayCapBytesForScrollback } from "../backends/legacy/terminal-replay-buffer.js";
 import { TerminalFlowControl } from "./terminal-flow-control.js";
 import { getDefaultTerminalSettingsDocument } from "@mcode/contracts/models/terminal-settings";

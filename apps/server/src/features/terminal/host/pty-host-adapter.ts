@@ -1,6 +1,5 @@
 import type { TerminalLaunchSnapshot } from "@mcode/contracts/models/terminal";
 import type { PtyHostEvent } from "./pty-host-protocol.js";
-import type { TerminalReattachResult } from "../backends/terminal-backend.js";
 import type { TerminalDataSettings } from "../io/terminal-data-plane.js";
 
 /** Host health returned when a PTY host starts. */
@@ -56,11 +55,7 @@ export interface PtyHostClose {
 }
 
 /** What the terminal I/O worker reports to main about terminal output. */
-export type TerminalDataEvent =
-  | { readonly kind: "actionOutput"; readonly ptyId: string; readonly bytes: Uint8Array }
-  // LEGACY PUSH BRIDGE (unit 4b deletes): output and exits for the old pushes.
-  | { readonly kind: "legacyData"; readonly ptyId: string; readonly seq: number; readonly bytes: Uint8Array }
-  | { readonly kind: "legacyExit"; readonly ptyId: string; readonly code: number; readonly exitCode?: null };
+export type TerminalDataEvent = { readonly kind: "actionOutput"; readonly ptyId: string; readonly bytes: Uint8Array };
 
 /**
  * Main's side of the terminal data plane, which owns every terminal's
@@ -80,13 +75,6 @@ export interface TerminalDataChannel {
   subscribeTerminalData(listener: (event: TerminalDataEvent) => void): () => void;
   /** The data socket clients read output from, once it listens. */
   dataChannel(): { readonly port: number } | null;
-  // LEGACY PUSH BRIDGE (unit 4b deletes): the old RPCs and the main socket's backpressure.
-  legacyPause(ptyId: string): void;
-  legacyResume(ptyId: string): void;
-  legacyBufferedAmount(bytes: number): void;
-  /** Replays through the legacy push, then resolves with the reattach reply. */
-  legacyReattach(ptyId: string, lastSeq: number, cold: boolean): Promise<TerminalReattachResult>;
-  legacyCheckpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }>;
 }
 
 /** Private process seam used by the Terminal session runtime. */

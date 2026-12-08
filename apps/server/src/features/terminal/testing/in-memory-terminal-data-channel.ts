@@ -1,22 +1,24 @@
 import type { PtyHostRoute, TerminalDataChannel, TerminalDataEvent } from "../host/pty-host-adapter.js";
 import type { PtyHostEvent } from "../host/pty-host-protocol.js";
-import type { TerminalReattachResult } from "../backends/terminal-backend.js";
-import { TerminalDataPlane, defaultTerminalDataSettings, type TerminalDataSettings } from "../io/terminal-data-plane.js";
+import { TerminalDataPlane, defaultTerminalDataSettings, type TerminalDataSettings, type TerminalExitFrame, type TerminalReattach } from "../io/terminal-data-plane.js";
 
 /**
  * The terminal data plane on the calling thread, where the IO worker would run
- * it, for host test doubles. It serves no data socket, so every frame reaches
- * subscribers as a relayed legacy event.
+ * it, for host test doubles. It serves no data socket: tests read what the
+ * socket would send through onOutput and onExit, and drive what a client
+ * sends through pause, resume, reattach and checkpoint.
  */
 export class InMemoryTerminalDataChannel implements TerminalDataChannel {
   private readonly listeners = new Set<(event: TerminalDataEvent) => void>();
+  private readonly outputListeners = new Set<(ptyId: string, seq: number, bytes: Uint8Array) => void>();
+  private readonly exitListeners = new Set<(frame: TerminalExitFrame) => void>();
   private readonly plane: TerminalDataPlane;
 
   /** `releaseExit` receives a held exit once its session's output is recorded or dropped. */
   constructor(releaseExit: (event: PtyHostEvent) => void) {
     this.plane = new TerminalDataPlane({
-      output: (ptyId, seq, bytes) => this.publish({ kind: "legacyData", ptyId, seq, bytes }),
-      exit: (frame) => this.publish({ kind: "legacyExit", ...frame }),
+      output: (ptyId, seq, bytes) => { for (const listener of this.outputListeners) listener(ptyId, seq, bytes); },
+      exit: (frame) => { for (const listener of this.exitListeners) listener(frame); },
       actionOutput: (ptyId, bytes) => this.publish({ kind: "actionOutput", ptyId, bytes }),
       releaseExit,
       overflow: () => {
@@ -73,7 +75,7 @@ export class InMemoryTerminalDataChannel implements TerminalDataChannel {
     this.plane.updateSettings(settings);
   }
 
-  /** Observes action output and relayed legacy output. */
+  /** Observes action output. */
   subscribeTerminalData(listener: (event: TerminalDataEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -84,30 +86,40 @@ export class InMemoryTerminalDataChannel implements TerminalDataChannel {
     return null;
   }
 
-  /** Holds a terminal's output for its client. */
-  legacyPause(ptyId: string): void {
+  /** Observes the output frames the data socket would send, in release order. */
+  onOutput(listener: (ptyId: string, seq: number, bytes: Uint8Array) => void): () => void {
+    this.outputListeners.add(listener);
+    return () => this.outputListeners.delete(listener);
+  }
+
+  /** Observes the exit frames the data socket would send, each after its terminal's output. */
+  onExit(listener: (frame: TerminalExitFrame) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => this.exitListeners.delete(listener);
+  }
+
+  /** What a client's pause frame does. */
+  pause(ptyId: string): void {
     this.plane.pause(ptyId);
   }
 
-  /** Releases the client's hold on a terminal's output. */
-  legacyResume(ptyId: string): void {
+  /** What a client's resume frame does. */
+  resume(ptyId: string): void {
     this.plane.resume(ptyId);
   }
 
-  /** Applies main socket backpressure. */
-  legacyBufferedAmount(bytes: number): void {
+  /** Applies the worst data socket's unsent bytes. */
+  applyBufferedAmount(bytes: number): void {
     this.plane.applyBufferedAmount(bytes);
   }
 
-  /** Replays through the relayed legacy output, then resolves with the reply. */
-  async legacyReattach(ptyId: string, lastSeq: number, cold: boolean): Promise<TerminalReattachResult> {
-    const { chunks, result } = this.plane.reattach(ptyId, lastSeq, cold);
-    for (const { seq, bytes } of chunks) this.publish({ kind: "legacyData", ptyId, seq, bytes });
-    return result;
+  /** What a client's reattach frame does: the chunks sent before the reply, then the reply. */
+  reattach(ptyId: string, lastSeq: number, cold = false): TerminalReattach {
+    return this.plane.reattach(ptyId, lastSeq, cold);
   }
 
-  /** Saves a renderer checkpoint. */
-  async legacyCheckpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
+  /** What a client's checkpoint frame does. */
+  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
     return this.plane.checkpoint(ptyId, seq, data);
   }
 

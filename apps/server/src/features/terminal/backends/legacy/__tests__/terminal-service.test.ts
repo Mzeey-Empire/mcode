@@ -16,6 +16,7 @@ import {
 } from "../../../host/pty-host-protocol.js";
 import { InMemoryPtyHostAdapter } from "../../../testing/in-memory-pty-host-adapter.js";
 import { InMemoryTerminalDataChannel } from "../../../testing/in-memory-terminal-data-channel.js";
+import type { TerminalExitFrame } from "../../../io/terminal-data-plane.js";
 import { TerminalService } from "../terminal-service.js";
 
 class FakeHost implements PtyHostAdapter {
@@ -180,6 +181,28 @@ function exit(sessionId: string, code = 0) {
   };
 }
 
+/**
+ * What a data socket client of the host's data plane sees: the frames the
+ * socket would send, and a reattach that replays the way the socket does.
+ */
+function socketClient(host: { readonly terminalData: InMemoryTerminalDataChannel }) {
+  const data: Array<[ptyId: string, seq: number, bytes: Uint8Array]> = [];
+  const exits: TerminalExitFrame[] = [];
+  host.terminalData.onOutput((ptyId, seq, bytes) => data.push([ptyId, seq, bytes]));
+  host.terminalData.onExit((frame) => exits.push(frame));
+  return {
+    data,
+    exits,
+    resume: (ptyId: string) => host.terminalData.resume(ptyId),
+    checkpoint: (ptyId: string, seq: number, text: string) => host.terminalData.checkpoint(ptyId, seq, text),
+    reattach(ptyId: string, lastSeq: number, cold = false) {
+      const { chunks, result } = host.terminalData.reattach(ptyId, lastSeq, cold);
+      for (const { seq, bytes } of chunks) data.push([ptyId, seq, bytes]);
+      return result;
+    },
+  };
+}
+
 describe("TerminalService home scope", () => {
   it("starts a home-scope shell in the home directory with the home launch scope", async () => {
     const { service, launch, host } = createService({ knownWorkspaces: false });
@@ -226,8 +249,7 @@ describe("TerminalService host ownership", () => {
   it("lists literal metadata and replays a naturally exited shell until close", async () => {
     const host = new InMemoryPtyHostAdapter("1");
     const { service, launch } = createService({ host });
-    const data = vi.fn();
-    service.setSender({ data, json: vi.fn() });
+    const client = socketClient(host);
     const scope = "00000000-0000-4000-8000-000000000001";
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-08T12:00:00.000Z"));
@@ -246,12 +268,12 @@ describe("TerminalService host ownership", () => {
       expect(() => service.write(created.ptyId, "echo bad")).toThrow(/PTY not found/);
       expect(() => service.resize(created.ptyId, 100, 30)).toThrow(/PTY not found/);
       await expect(service.hasChildren(created.ptyId)).resolves.toEqual({ hasChildren: false });
-      data.mockClear();
-      expect(await service.reattach(created.ptyId, -1, true)).toEqual({ mode: "delta", replayThrough: 1 });
-      expect(data.mock.calls).toEqual([[created.ptyId, 1, Buffer.from("retained output\r\n")]]);
+      client.data.length = 0;
+      expect(client.reattach(created.ptyId, -1, true)).toEqual({ mode: "delta", replayThrough: 1 });
+      expect(client.data).toEqual([[created.ptyId, 1, Buffer.from("retained output\r\n")]]);
       await service.kill(created.ptyId);
       expect(service.listActiveSessions()).toEqual([]);
-      await expect(service.reattach(created.ptyId, -1, true)).rejects.toThrow(/PTY not found/);
+      expect(() => client.reattach(created.ptyId, -1, true)).toThrow(/PTY not found/);
     } finally {
       vi.useRealTimers();
       await service.shutdown();
@@ -282,7 +304,7 @@ describe("TerminalService host ownership", () => {
           kind: "shell", state: "running", exitCode: null, createdAt: "2026-10-08T12:01:00.000Z",
         },
       ]);
-      await expect(service.reattach(first.ptyId, -1)).rejects.toThrow(/PTY not found/);
+      expect(() => socketClient(host).reattach(first.ptyId, -1)).toThrow(/PTY not found/);
       await service.kill(first.ptyId);
       expect(service.listActiveSessions().map(({ ptyId }) => ptyId)).toEqual([replacement.ptyId, second.ptyId]);
     } finally {
@@ -304,7 +326,7 @@ describe("TerminalService host ownership", () => {
         "running", "running", "running", "running", "running", "running", "running", "running",
       ]);
       expect(service.listActiveSessions().map(({ ptyId }) => ptyId)).toContain(replacement.ptyId);
-      await expect(service.reattach(first.ptyId, -1)).rejects.toThrow(/PTY not found/);
+      expect(() => socketClient(host).reattach(first.ptyId, -1)).toThrow(/PTY not found/);
       await expect(service.create(scope, launch)).rejects.toThrow(/Maximum PTY limit/);
     } finally {
       await service.shutdown();
@@ -370,43 +392,41 @@ describe("TerminalService host ownership", () => {
       expect(service.listActiveSessions().at(-1)?.ptyId).toBe(replacement.ptyId);
       await service.killByThread(scope);
       expect(service.listActiveSessions()).toEqual([]);
-      await expect(service.reattach(replacement.ptyId, -1)).rejects.toThrow(/PTY not found/);
+      expect(() => socketClient(host).reattach(replacement.ptyId, -1)).toThrow(/PTY not found/);
     } finally {
       await service.shutdown();
     }
   });
 
-  it("retains and replays output through the legacy sender", async () => {
+  it("retains output and replays it to a reattaching client", async () => {
     const { service, host, launch } = createService();
-    const data = vi.fn();
-    service.setSender({ data, json: vi.fn() });
+    const client = socketClient(host);
 
     const created = await service.create("thread", launch);
-    service.resume(created.ptyId);
+    client.resume(created.ptyId);
     host.emit(output(created.ptyId, "one"));
 
-    expect(await service.reattach(created.ptyId, 0)).toEqual({ mode: "delta", replayThrough: 1 });
-    expect(data).toHaveBeenCalledWith(created.ptyId, 1, expect.any(Uint8Array));
+    expect(client.reattach(created.ptyId, 0)).toEqual({ mode: "delta", replayThrough: 1 });
+    expect(client.data).toContainEqual([created.ptyId, 1, expect.any(Uint8Array)]);
   });
 
   it("returns a checkpoint before replaying the retained delta", async () => {
     const { service, host, launch } = createService();
-    const data = vi.fn();
-    service.setSender({ data, json: vi.fn() });
+    const client = socketClient(host);
 
     const created = await service.create("thread", launch);
-    service.resume(created.ptyId);
+    client.resume(created.ptyId);
     host.emit(output(created.ptyId, "one", "1"));
-    expect((await service.checkpoint(created.ptyId, 1, "screen")).accepted).toBe(true);
+    expect(client.checkpoint(created.ptyId, 1, "screen").accepted).toBe(true);
     host.emit(output(created.ptyId, "two", "2"));
 
-    expect(await service.reattach(created.ptyId, -1, true)).toEqual({
+    expect(client.reattach(created.ptyId, -1, true)).toEqual({
       mode: "checkpoint",
       checkpoint: "screen",
       checkpointThrough: 1,
       replayThrough: 2,
     });
-    expect(data).toHaveBeenCalledWith(created.ptyId, 2, expect.any(Uint8Array));
+    expect(client.data).toContainEqual([created.ptyId, 2, expect.any(Uint8Array)]);
   });
 
   it("enforces the per-scope session limit while creates are active", async () => {
@@ -546,8 +566,7 @@ describe("TerminalService host ownership", () => {
 
   it("publishes one natural exit when a close rejection races it", async () => {
     const { service, host, launch } = createService();
-    const json = vi.fn();
-    service.setSender({ data: vi.fn(), json });
+    const client = socketClient(host);
     const created = await service.create("thread", launch);
     host.closeError = new Error("close failed");
 
@@ -555,18 +574,13 @@ describe("TerminalService host ownership", () => {
     host.emit(exit(created.ptyId, 11));
     host.emit(exit(created.ptyId, 11));
 
-    expect(json).toHaveBeenCalledTimes(1);
-    expect(json).toHaveBeenCalledWith("terminal.exit", {
-      ptyId: created.ptyId,
-      code: 11,
-    });
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 11 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 11 }]);
   });
 
   it("publishes a nonzero exit when the host generation fails", async () => {
     const { service, host, launch } = createService();
-    const json = vi.fn();
-    service.setSender({ data: vi.fn(), json });
+    const client = socketClient(host);
     const created = await service.create("thread", launch);
 
     host.emit({
@@ -578,20 +592,16 @@ describe("TerminalService host ownership", () => {
       code: "HOST_UNHEALTHY",
     });
 
-    expect(json).toHaveBeenCalledWith("terminal.exit", {
-      ptyId: created.ptyId,
-      code: 1,
-    });
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 1 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 1 }]);
   });
 
   it("notifies connected clients when a terminal is killed", async () => {
-    const { service, launch } = createService();
-    const json = vi.fn();
-    service.setSender({ data: vi.fn(), json });
+    const { service, host, launch } = createService();
+    const client = socketClient(host);
     const created = await service.create("thread", launch);
     await service.kill(created.ptyId);
-    expect(json.mock.calls).toEqual([["terminal.exit", { ptyId: created.ptyId, code: 0, exitCode: null }]]);
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 0, exitCode: null }]);
     expect(service.listActiveSessions()).toEqual([]);
     await service.shutdown();
   });
@@ -600,17 +610,15 @@ describe("TerminalService host ownership", () => {
     const host = new InMemoryPtyHostAdapter("1");
     const create = vi.spyOn(host, "create");
     const { service, launch } = createService({ host });
-    const json = vi.fn();
-    const data = vi.fn();
-    service.setSender({ data, json });
+    const client = socketClient(host);
     const action = await openAction(service, launch, "00000000-0000-4000-8000-000000000001");
     host.emitExit(create.mock.calls[0][0].sessionId, 0);
     await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     if (method === "start") vi.spyOn(host, "start").mockRejectedValueOnce(new Error("host unavailable"));
     else create.mockRejectedValueOnce(new Error("host unavailable"));
     await expect(action.run({ script: "echo rerun" })).rejects.toThrow("host unavailable");
-    expect(json.mock.calls).toEqual([["terminal.exit", { ptyId: action.terminalSessionId, code: 0, exitCode: null }]]);
-    expect(Buffer.concat(data.mock.calls.map(([, , bytes]) => bytes)).toString()).toContain("echo rerun");
+    expect(client.exits).toEqual([{ ptyId: action.terminalSessionId, code: 0, exitCode: null }]);
+    expect(Buffer.concat(client.data.map(([, , bytes]) => bytes)).toString()).toContain("echo rerun");
     expect(service.listActiveSessions()).toEqual([expect.objectContaining({
       ptyId: action.terminalSessionId, state: "exited", exitCode: null,
     })]);
@@ -621,15 +629,14 @@ describe("TerminalService host ownership", () => {
     const host = new InMemoryPtyHostAdapter("1");
     const create = vi.spyOn(host, "create");
     const { service, launch } = createService({ host });
-    const data = vi.fn();
-    service.setSender({ data, json: vi.fn() });
+    const client = socketClient(host);
     const action = await openAction(service, launch, "00000000-0000-4000-8000-000000000001", "first");
     host.emitExit(create.mock.calls[0][0].sessionId, 0);
     await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     await action.run({ script: "second" });
 
-    await service.reattach(action.terminalSessionId, -1);
-    const frames = data.mock.calls.map(([, , bytes]) => Buffer.from(bytes).toString());
+    client.reattach(action.terminalSessionId, -1);
+    const frames = client.data.map(([, , bytes]) => Buffer.from(bytes).toString());
     const clear = "\u001b[2J\u001b[3J\u001b[H";
     expect(frames.filter((frame) => frame.includes(clear))).toHaveLength(1);
     expect(frames[0]).not.toContain(clear);
@@ -664,9 +671,7 @@ describe("TerminalService host ownership", () => {
     const host = new InMemoryPtyHostAdapter("1");
     const create = vi.spyOn(host, "create");
     const { service, launch } = createService({ host });
-    const data = vi.fn();
-    const json = vi.fn();
-    service.setSender({ data, json });
+    const client = socketClient(host);
     const scope = "00000000-0000-4000-8000-000000000001";
     const action = await openAction(service, launch, scope, "vite --open http://localhost:5173/\nnext");
     const commandId = create.mock.calls[0][0].sessionId;
@@ -690,13 +695,13 @@ describe("TerminalService host ownership", () => {
     action.onCommandExit(({ exitCode }) => exits.push(exitCode));
     expect(Buffer.concat(output).toString()).toBe("command output\r\n");
     expect(exits).toEqual([2]);
-    expect(data.mock.calls).toEqual([]);
-    expect(await service.reattach(action.terminalSessionId, -1)).toEqual({ mode: "delta", replayThrough: 3 });
-    expect(data.mock.calls.map((call) => call[1])).toEqual([1, 2, 3]);
-    expect(Buffer.concat(data.mock.calls.map((call) => call[2])).toString()).toBe(
+    expect(client.data).toEqual([]);
+    expect(client.reattach(action.terminalSessionId, -1)).toEqual({ mode: "delta", replayThrough: 3 });
+    expect(client.data.map((call) => call[1])).toEqual([1, 2, 3]);
+    expect(Buffer.concat(client.data.map((call) => call[2])).toString()).toBe(
       `\u001b[90mPS ${process.cwd()}> \u001b[39mvite --open http://localhost:5173/\r\n  next\u001b[0m\r\ncommand output\r\nPS> `,
     );
-    expect(json.mock.calls).toEqual([]);
+    expect(client.exits).toEqual([]);
     host.emitExit(shellId, 0);
     expect(service.listActiveSessions()[0]).toMatchObject({ state: "exited", exitCode: 0, kind: "action", actionId: "build" });
     await service.shutdown();
@@ -781,14 +786,13 @@ it("delivers a fast rerun's output before its exit when both arrive before the r
     { shell: "cmd.exe", prompt: `${process.cwd()}> ` },
     { shell: "/bin/bash", prompt: "$ " },
   ])("echoes a multiline command with the $shell prompt", async ({ shell, prompt }) => {
-    const { service, launch } = createService();
-    const chunks: Uint8Array[] = [];
-    service.setSender({ data: (_id, _seq, bytes) => chunks.push(bytes), json: () => undefined });
+    const { service, host, launch } = createService();
+    const client = socketClient(host);
     const action = await openAction(service, {
       ...launch, executable: shell, resolvedProfile: { ...launch.resolvedProfile, executable: shell },
     }, "thread", "first\nsecond");
-    await service.reattach(action.terminalSessionId, -1);
-    expect(Buffer.concat(chunks).toString()).toBe(`\u001b[90m${prompt}\u001b[39mfirst\r\n  second\u001b[0m\r\n`);
+    client.reattach(action.terminalSessionId, -1);
+    expect(Buffer.concat(client.data.map(([, , bytes]) => bytes)).toString()).toBe(`\u001b[90m${prompt}\u001b[39mfirst\r\n  second\u001b[0m\r\n`);
     await service.shutdown();
   });
 

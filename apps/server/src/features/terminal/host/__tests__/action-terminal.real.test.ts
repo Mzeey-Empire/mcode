@@ -7,9 +7,12 @@ import { build } from "esbuild";
 import { PtyHostSupervisor } from "../pty-host-supervisor.js";
 import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
+import { connectDataSocket } from "../../io/__tests__/data-socket-reader.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD } from "../../testing/action-terminal-test-fixture.js";
 
-async function createRealHost(root: string): Promise<PtyHostSupervisor> {
+const DATA_TOKEN = "data-socket-token";
+
+async function createRealHost(root: string): Promise<{ host: PtyHostSupervisor; dataSocketUrl: Promise<string> }> {
   const nativeRequire = NodeModule.createRequire(import.meta.url);
   const desktopRequire = NodeModule.createRequire(NodePath.resolve("../desktop/package.json"));
   const executablePath: unknown = desktopRequire("electron");
@@ -23,7 +26,11 @@ async function createRealHost(root: string): Promise<PtyHostSupervisor> {
     define: { "import.meta.url": "__importMetaUrl" },
   });
   const terminalIo = new TerminalIoWorker();
-  return new PtyHostSupervisor({
+  terminalIo.listen({
+    authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  });
+  const host = new PtyHostSupervisor({
     platform: "windows", cleanupLedger: new InMemoryPtyHostCleanupLedger(),
     startupTimeoutMs: 20000, heartbeatDegradedMs: 5000, heartbeatUnhealthyMs: 10000, operationTimeoutMs: 20000,
     commands: terminalIo,
@@ -37,6 +44,7 @@ async function createRealHost(root: string): Promise<PtyHostSupervisor> {
       },
     }, hostGeneration),
   });
+  return { host, dataSocketUrl: terminalIo.dataChannelReady().then(({ port }) => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) };
 }
 
 describe.runIf(process.platform === "win32")("action terminal with a real Windows PTY", () => {
@@ -44,7 +52,7 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
     const fixtureRoot = NodePath.resolve("../..", ".dev/fixture-repo");
     await NodeFSPromises.mkdir(fixtureRoot, { recursive: true });
     const root = await NodeFSPromises.mkdtemp(NodePath.join(fixtureRoot, "action-real-"));
-    const host = await createRealHost(root);
+    const { host, dataSocketUrl } = await createRealHost(root);
     const creates = vi.spyOn(host, "create");
     const fixture = actionTerminalTestFixture(host, root, {
       id: "certified:windows-cmd", name: "Command Prompt", executable: process.env.ComSpec ?? "cmd.exe",
@@ -52,15 +60,13 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
     });
     const output: Uint8Array[] = [];
     const sequences: number[] = [];
-    fixture.backend.setSender({
-      data: (_id, seq, bytes) => { sequences.push(seq); output.push(bytes); }, json: () => undefined,
-    });
+    const reader = await connectDataSocket(await dataSocketUrl, (_ptyId, seq, bytes) => { sequences.push(seq); output.push(bytes); });
     try {
       const script = "echo __ACTION_COMMAND__ & exit /b 2";
       const terminal = await fixture.backend.openActionTerminal({
         threadId: ACTION_TEST_THREAD, actionId: "build", launch: { script },
       });
-      fixture.backend.resume(terminal.terminalSessionId);
+      reader.resume(terminal.terminalSessionId);
       const commandOutput: Uint8Array[] = [];
       const exits: Array<number | null> = [];
       terminal.onCommandOutput((bytes) => commandOutput.push(bytes));
@@ -73,7 +79,7 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
       expect(shell.launch.arguments).toEqual(["/Q"]);
       expect(shell.cwd).toBe(root);
       await vi.waitFor(() => expect(fixture.backend.listActiveSessions()[0].state).toBe("running"), { timeout: 10000 });
-      await fixture.backend.write(terminal.terminalSessionId, "set /a 731+19\r");
+      reader.write(terminal.terminalSessionId, "set /a 731+19\r");
       await vi.waitFor(() => expect(Buffer.concat(output).toString()).toContain("750"), { timeout: 10000 });
       expect(Buffer.concat(commandOutput).toString()).toContain("__ACTION_COMMAND__");
       expect(Buffer.concat(commandOutput).toString()).not.toContain("exit /b 2");
@@ -83,6 +89,7 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
         ptyId: terminal.terminalSessionId, kind: "action", actionId: "build", state: "running",
       })]);
     } finally {
+      reader.close();
       await fixture.terminals.shutdown();
       await NodeFSPromises.rm(root, { recursive: true, force: true });
     }

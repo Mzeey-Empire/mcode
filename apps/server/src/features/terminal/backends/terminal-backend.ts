@@ -3,17 +3,9 @@ import type { TerminalBackendCapabilities } from "@mcode/contracts/models/termin
 import type { TerminalErrorCode, TerminalProfileInUseData, TerminalRetryClass } from "@mcode/contracts/models/terminal";
 import type { WorkspaceEnvironmentActionLaunchSnapshot } from "@mcode/contracts/models/workspace-environment";
 import type { WebSocket } from "ws";
-import type { TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 
 /** Dependency-injection token for the server Terminal backend. */
 export const TERMINAL_BACKEND_TOKEN = "TerminalBackend";
-
-/** Streams legacy Terminal output and exit events to connected clients. */
-export interface TerminalBackendSender {
-  json(channel: string, data: Record<string, unknown>): void;
-  data(ptyId: string, seq: number, bytes: Uint8Array): void;
-  frame?(client: WebSocket, bytes: Uint8Array): void;
-}
 
 /** Typed failure returned by the Terminal management boundary. */
 export class TerminalBackendError extends Error {
@@ -37,9 +29,6 @@ export class TerminalCapacityError extends Error {}
 
 /** A launch cancelled by closing its owning terminal. */
 export class ActionTerminalClosedError extends Error {}
-
-/** Result of a Terminal reattachment. */
-export type { TerminalReattachResult };
 
 /** A Terminal create that completed after its owning WebSocket disconnected. */
 export type DisconnectedTerminalCreate = { readonly method: "terminal.create"; readonly ptyId: string };
@@ -101,12 +90,7 @@ export interface ActionTerminalRequest {
 /** Server Terminal backend used by server orchestration and transport. */
 export abstract class TerminalBackend {
   abstract capabilities(): TerminalBackendCapabilities;
-  abstract setSender(sender: TerminalBackendSender): void;
   abstract create(scopeId: string, replacesPtyId?: string): Promise<LegacyTerminalCreateResult>;
-  abstract pause(ptyId: string): void;
-  abstract resume(ptyId: string): void;
-  abstract onBufferedAmountTick(bufferedAmount: number): void;
-  abstract write(ptyId: string, data: string): Promise<void>;
   abstract resize(ptyId: string, cols: number, rows: number): Promise<void>;
   abstract kill(
     ptyId: string,
@@ -115,8 +99,6 @@ export abstract class TerminalBackend {
   abstract killByThread(threadId: string, includeActions?: boolean): Promise<void>;
   abstract shutdown(): Promise<void>;
   abstract setGracefulKill(enabled: boolean): void;
-  abstract reattach(ptyId: string, lastSeq: number, cold?: boolean): Promise<TerminalReattachResult>;
-  abstract checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }>;
   abstract listActiveSessions(): LegacyTerminalRecord[];
   abstract hasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;
 

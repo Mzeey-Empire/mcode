@@ -24,7 +24,7 @@ import { assertTerminalOutsideMove } from "../../../projects/lifecycle/workspace
 import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
 import type { SettingsService } from "../../../settings/settings-service.js";
 import { EnvService } from "../../../../runtime/environment/env-service.js";
-import { ActionTerminalClosedError, TerminalCapacityError, type ActionTerminal, type ActionTerminalRequest, type PreparedActionLaunch, type TerminalReattachResult } from "../terminal-backend.js";
+import { ActionTerminalClosedError, TerminalCapacityError, type ActionTerminal, type ActionTerminalRequest, type PreparedActionLaunch } from "../terminal-backend.js";
 import { ActionTerminalEvents, actionCommandEcho } from "./action-terminal-events.js";
 
 /** Resolved host launch shared by command and interactive shell phases. */
@@ -74,12 +74,6 @@ interface PtySession {
   closePromise: Promise<void> | null;
 }
 
-/** Callbacks for streaming PTY output and exit events to connected clients. */
-export interface PtySender {
-  json: (channel: string, data: Record<string, unknown>) => void;
-  data: (ptyId: string, seq: number, bytes: Uint8Array) => void;
-}
-
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_HOST_ENVIRONMENT_NAMES = 256;
@@ -113,7 +107,6 @@ export class TerminalService {
   private readonly sessions = new Map<string, PtySession>();
   private readonly hostSessions = new Map<string, PtySession>();
   private readonly threadIndex = new Map<string, Set<string>>();
-  private sender: PtySender | null = null;
   private lastScrollback: number;
   private readonly unsubscribeSettings: () => void;
   private readonly unsubscribeHost: () => void;
@@ -141,11 +134,6 @@ export class TerminalService {
     });
     this.unsubscribeHost = this.host.subscribe((event) => this.handleHostEvent(event));
     this.unsubscribeTerminalData = this.host.terminalData.subscribeTerminalData((event) => this.handleTerminalData(event));
-  }
-
-  /** Set the sender used to stream PTY data to connected clients. */
-  setSender(sender: PtySender): void {
-    this.sender = sender;
   }
 
   /** Creates an ordinary shell terminal, retaining its record after exit. */
@@ -408,34 +396,6 @@ export class TerminalService {
     if (currentProcess(session) === process) this.processExited(session, process, null);
   }
 
-  /**
-   * Hold a PTY under the client-request pause source. Idempotent.
-   * Throws if the PTY ID is not found.
-   */
-  pause(ptyId: string): void {
-    const session = this.sessions.get(ptyId);
-    if (session?.phase.kind === "exited") return;
-    if (!session) throw new Error(`PTY not found: ${ptyId}`);
-    this.host.terminalData.legacyPause(ptyId);
-  }
-
-  /**
-   * Release the client-request pause source for a PTY. Idempotent.
-   * Throws if the PTY ID is not found.
-   */
-  resume(ptyId: string): void {
-    if (!this.sessions.has(ptyId)) throw new Error(`PTY not found: ${ptyId}`);
-    this.host.terminalData.legacyResume(ptyId);
-  }
-
-  /**
-   * Invoked by the socket coordinator with the current worst-case
-   * ws.bufferedAmount across all connected clients.
-   */
-  onBufferedAmountTick(bufferedAmount: number): void {
-    this.host.terminalData.legacyBufferedAmount(bufferedAmount);
-  }
-
   /** Writes to the currently routed process, never an earlier phase. */
   write(ptyId: string, data: string): Promise<void> {
     this.requireRunningProcess(ptyId);
@@ -516,28 +476,9 @@ export class TerminalService {
     this.useGracefulKill = enabled;
   }
 
-  /**
-   * Replay buffered PTY output to a reconnecting client.
-   * The worker sends chunks with seq > lastSeq through the terminal.data push,
-   * then this resolves with whether the replay window was exceeded.
-   *
-   * @param ptyId - The PTY session to replay.
-   * @param lastSeq - Last seq number the client received before the disconnect.
-   */
-  async reattach(ptyId: string, lastSeq: number, cold = false): Promise<TerminalReattachResult> {
-    if (!this.sessions.has(ptyId)) throw new Error(`PTY not found: ${ptyId}`);
-    return this.host.terminalData.legacyReattach(ptyId, lastSeq, cold);
-  }
-
   /** The terminal I/O worker's data socket, once it listens. */
   dataChannel(): { readonly port: number } | null {
     return this.host.terminalData.dataChannel();
-  }
-
-  /** Saves a bounded serialized renderer state for a later cold mount. */
-  async checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
-    if (!this.sessions.has(ptyId)) throw new Error(`PTY not found: ${ptyId}`);
-    return this.host.terminalData.legacyCheckpoint(ptyId, seq, data);
   }
 
   /** Lists all retained records, including pending approval and exited terminals. */
@@ -580,19 +521,7 @@ export class TerminalService {
   private handleTerminalData(event: TerminalDataEvent): void {
     // The worker sends a command's output before releasing its exit, so it
     // reaches the action owner while the command phase is still current.
-    if (event.kind === "actionOutput") this.sessions.get(event.ptyId)?.action?.events.emitOutput(event.bytes);
-    else this.relayToLegacyPush(event);
-  }
-
-  /** LEGACY PUSH BRIDGE (unit 4b deletes): relays the worker's output and exits to terminal.data and terminal.exit. */
-  private relayToLegacyPush(event: Exclude<TerminalDataEvent, { kind: "actionOutput" }>): void {
-    if (event.kind === "legacyData") {
-      this.sender?.data(event.ptyId, event.seq, event.bytes);
-      return;
-    }
-    this.sender?.json("terminal.exit", {
-      ptyId: event.ptyId, code: event.code, ...(event.exitCode === null ? { exitCode: null } : {}),
-    });
+    this.sessions.get(event.ptyId)?.action?.events.emitOutput(event.bytes);
   }
 
   private handleHostExit(event: Extract<PtyHostEvent, { kind: "exit" }>): void {

@@ -13,7 +13,7 @@ import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
 import { AttachmentService } from "../../features/attachments/storage/attachment-service.js";
 import { createWsServer } from "../transport/ws-server.js";
-import { broadcast, broadcastTerminalData, maxBufferedAmount, onSessionChange, sendToClient, sessionCount } from "../transport/push.js";
+import { broadcast, onSessionChange, sendToClient, sessionCount } from "../transport/push.js";
 import { PortPush } from "../transport/port-push.js";
 import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
@@ -823,36 +823,6 @@ threadAutoCompleteService.start();
 gitWatcherService.setThreadCheckoutChangedListener((threadId) => {
   ciWatcherService.unwatch(threadId);
 });
-
-// Wire up PTY sender to broadcast push events
-terminalService.setSender({
-  json: (channel, data) => {
-    broadcast(channel as Parameters<typeof broadcast>[0], data as Parameters<typeof broadcast>[1]);
-    portPush.send(channel, data);
-  },
-  data: (ptyId, seq, bytes) => {
-    broadcastTerminalData(ptyId, seq, bytes);
-    // The IPC socket adapter serializes via JSON.stringify. Base64 encoding
-    // produces ~33% overhead vs the raw bytes, much smaller than the
-    // number[] approach which creates one JSON number per byte (~3-4x).
-    portPush.send("terminal.data", {
-      ptyId,
-      payload: Buffer.from(bytes).toString("base64"),
-      encoding: "base64",
-      seq,
-    });
-  },
-  frame: (client, bytes) => {
-    if (client.readyState === 1) client.send(bytes);
-  },
-});
-
-// Poll ws.bufferedAmount every 50ms and drive server-side flow control.
-// unref() prevents this timer from keeping the process alive if everything
-// else has shut down.
-setInterval(() => {
-  terminalService.onBufferedAmountTick(maxBufferedAmount());
-}, 50).unref();
 
 /** Reconciles incomplete turns and reports any execution interrupted at boot. */
 async function recoverTurnsAtStartup(): Promise<void> {

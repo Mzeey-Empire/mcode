@@ -240,11 +240,11 @@ describe("ProjectActionService port reachability", () => {
     const url = `http://127.0.0.1:${live.port}/`;
     const f = await actionFixture(false, `echo ${url}`);
     const replay: Uint8Array[] = [];
-    f.backend.setSender({ data: (_id, _seq, data) => replay.push(data), json: () => undefined });
+    f.host.terminalData.onOutput((_id, _seq, data) => replay.push(data));
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const run = await f.actions.start(actionSlot);
     if (!run.terminalSessionId) throw new Error("Missing action terminal");
-    await f.backend.reattach(run.terminalSessionId, -1);
+    replay.push(...f.host.terminalData.reattach(run.terminalSessionId, -1).chunks.map(({ bytes }) => bytes));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(Buffer.concat(replay).toString()).toContain(url);
     expect(f.actions.get(actionSlot)?.port).toBeNull();
@@ -332,14 +332,19 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     const updates: WorkspaceEnvironmentActionRun[] = [];
     f.actions.onUpdate((update) => updates.push(update.run));
     const bytes: Uint8Array[] = [];
-    f.backend.setSender({ data: (_id, _seq, data) => bytes.push(data), json: () => undefined });
+    /** Reattaches the way the data socket does: the replayed chunks, then the reply. */
+    const reattach = (ptyId: string) => {
+      const { chunks, result } = f.host.terminalData.reattach(ptyId, -1);
+      bytes.push(...chunks.map((chunk) => chunk.bytes));
+      return result;
+    };
     const run = await f.actions.start(actionSlot);
     expect(run).toMatchObject({ trigger: "manual", status: "running", runId: "run-1" });
     expect(f.backend.listActiveSessions()).toEqual([expect.objectContaining({
       ptyId: run.terminalSessionId, kind: "action", actionId: "build", state: "running",
     })]);
     if (!run.terminalSessionId) throw new Error("Action did not create a terminal");
-    expect(await f.backend.reattach(run.terminalSessionId, -1)).toEqual({ mode: "delta", replayThrough: 1 });
+    expect(reattach(run.terminalSessionId)).toEqual({ mode: "delta", replayThrough: 1 });
     const commandId = f.creates.mock.calls[0][0].sessionId;
     expect(updates.map(({ status, revision }) => ({ status, revision }))).toEqual([{ status: "running", revision: 0 }]);
     f.host.emitOutput(commandId, Buffer.from("ready\r\n"));
@@ -353,9 +358,9 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     await vi.waitFor(() => expect(f.creates).toHaveBeenCalledTimes(2));
     f.host.emitOutput(f.creates.mock.calls[1][0].sessionId, Buffer.from("PS> "));
     // The shell's first output waits in the data plane until its route lands.
-    await vi.waitFor(async () => {
+    await vi.waitFor(() => {
       bytes.length = 0;
-      expect(await f.backend.reattach(run.terminalSessionId!, -1)).toEqual({ mode: "delta", replayThrough: 5 });
+      expect(reattach(run.terminalSessionId!)).toEqual({ mode: "delta", replayThrough: 5 });
     });
     expect(Buffer.concat(bytes).toString()).toBe(
       `\u001b[90mPS ${f.creates.mock.calls[0][0].cwd}> \u001b[39mvite --open http://localhost:5173/\u001b[0m\r\nready\r\nlistening\r\nserving\r\nPS> `,
@@ -383,7 +388,7 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     await vi.waitFor(() => expect(f.backend.listActiveSessions()).toEqual([
       expect.objectContaining({ ptyId: run.terminalSessionId, state: "running" }),
     ]));
-    await f.backend.write(run.terminalSessionId, "echo alive\r");
+    await f.terminals.write(run.terminalSessionId, "echo alive\r");
   });
 
   it("stops with Ctrl C then kills at five seconds and keeps the shell", async () => {

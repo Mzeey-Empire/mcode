@@ -75,18 +75,12 @@ const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
 const sockets = new Set<Bun.ServerWebSocket<unknown>>();
-/** The main WebSocket's worst unsent bytes, while clients still read the legacy push. */
-let legacyBufferedAmount = 0;
 
 const dataPlane = new TerminalDataPlane({
   output: (ptyId, seq, bytes) => {
     broadcast(encodeTerminalDataFrame(ptyId, seq, bytes));
-    bridgeToLegacyPush({ kind: "legacyData", ptyId, seq, bytes: copyBytes(bytes) });
   },
-  exit: (frame) => {
-    broadcast(JSON.stringify({ t: "exit", ...frame } satisfies TerminalDataServerFrame));
-    bridgeToLegacyPush({ kind: "legacyExit", ...frame });
-  },
+  exit: (frame) => broadcast(JSON.stringify({ t: "exit", ...frame } satisfies TerminalDataServerFrame)),
   actionOutput: (ptyId, bytes) => post({ kind: "actionOutput", ptyId, bytes: copyBytes(bytes) }),
   releaseExit: (event) => {
     const hostId = hostIdsByGeneration.get(event.hostGeneration);
@@ -102,15 +96,6 @@ const dataPlane = new TerminalDataPlane({
 
 function post(message: IoToMainMessage): void {
   globalThis.postMessage(message);
-}
-
-/**
- * LEGACY PUSH BRIDGE (unit 4b deletes): clients still read output and exits
- * from the main WebSocket's terminal.data and terminal.exit pushes, so main
- * relays what the data socket sends. Each chunk crosses to main once, here.
- */
-function bridgeToLegacyPush(message: Extract<IoToMainMessage, { kind: "legacyData" | "legacyExit" }>): void {
-  post(message);
 }
 
 /** A pooled Buffer views a shared 8 KiB slab; posting it would clone the whole slab. */
@@ -276,7 +261,7 @@ function sendFrame(socket: Bun.ServerWebSocket<unknown>, frame: string | Uint8Ar
 }
 
 function applyBufferedAmount(): void {
-  let worst = legacyBufferedAmount;
+  let worst = 0;
   for (const socket of sockets) worst = Math.max(worst, socket.getBufferedAmount());
   dataPlane.applyBufferedAmount(worst);
 }
@@ -359,36 +344,6 @@ function listen(config: TerminalDataChannelConfig): void {
   setInterval(applyBufferedAmount, BUFFERED_AMOUNT_POLL_MS);
 }
 
-/** Applies a request main forwarded for a client of the legacy RPCs. */
-function receiveLegacyRequest(message: Extract<MainToIoMessage, { kind: `legacy${string}` }>): void {
-  // LEGACY PUSH BRIDGE (unit 4b deletes): main checked that the terminal exists.
-  try {
-    switch (message.kind) {
-      case "legacyPause":
-        dataPlane.pause(message.ptyId);
-        return;
-      case "legacyResume":
-        dataPlane.resume(message.ptyId);
-        return;
-      case "legacyBufferedAmount":
-        legacyBufferedAmount = message.bytes;
-        applyBufferedAmount();
-        return;
-      case "legacyCheckpoint":
-        post({ kind: "legacyCheckpointed", id: message.id, ...dataPlane.checkpoint(message.ptyId, message.seq, message.data) });
-        return;
-      case "legacyReattach": {
-        const { chunks, result } = dataPlane.reattach(message.ptyId, message.lastSeq, message.cold);
-        for (const { seq, bytes } of chunks) bridgeToLegacyPush({ kind: "legacyData", ptyId: message.ptyId, seq, bytes: copyBytes(bytes) });
-        post({ kind: "legacyReattached", id: message.id, result });
-        return;
-      }
-    }
-  } catch (error) {
-    if ("id" in message) replyToMain(message.id)(errorMessage(error));
-  }
-}
-
 globalThis.onmessage = (event: MessageEvent<unknown>): void => {
   const message = parseMainToIoMessage(event.data);
   switch (message.kind) {
@@ -433,8 +388,6 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
     case "settings":
       dataPlane.updateSettings(message);
       return;
-    default:
-      receiveLegacyRequest(message);
   }
 };
 

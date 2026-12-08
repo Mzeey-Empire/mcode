@@ -10,6 +10,7 @@ import type { PtyHostEvent } from "../../host/pty-host-protocol.js";
 import { PtyHostSupervisor } from "../../host/pty-host-supervisor.js";
 import type { SpawnPtyHostChildOptions } from "../../host/pty-host-child.js";
 import { TerminalIoWorker } from "../worker-pty-host-child.js";
+import { connectDataSocket, type DataSocketReader } from "./data-socket-reader.js";
 
 const DATA_TOKEN = "data-socket-token";
 
@@ -205,6 +206,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     });
     const client = new Worker(new URL("./terminal-data-client.worker.ts", import.meta.url), { type: "module" });
     const reports: ClientReport[] = [];
+    let reader: DataSocketReader | undefined;
     client.addEventListener("message", (event: MessageEvent<ClientReport>) => reports.push(event.data));
     try {
       await supervisor.start();
@@ -217,10 +219,8 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       // Wait for the prompt, so the shell is reading input before the clock starts.
       const shellOutput: string[] = [];
       const decoder = new TextDecoder();
-      terminalIo.subscribeTerminalData((event) => {
-        if (event.kind === "legacyData") shellOutput.push(decoder.decode(event.bytes));
-      });
-      terminalIo.legacyResume("terminal");
+      reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => shellOutput.push(decoder.decode(bytes)));
+      reader.resume("terminal");
       await vi.waitFor(() => expect(shellOutput.join("")).toMatch(/[>$]\s*$/), { timeout: 20_000 });
 
       client.postMessage({ kind: "connect", url: `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, ptyId: "terminal", marker: "mcode4a" });
@@ -235,6 +235,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       expect(echo?.kind === "echo" && echo.echoedAt).toBeLessThan(unblockedAt);
       expect(echo?.kind === "echo" && echo.echoedAt - echo.typedAt).toBeLessThan(50);
     } finally {
+      reader?.close();
       client.terminate();
       await supervisor.shutdown();
     }
