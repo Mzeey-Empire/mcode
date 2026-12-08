@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { delegatedTaskRosterEntryId } from "@mcode/contracts/models/subagent-roster";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import {
@@ -33,6 +33,8 @@ import { ToolObject } from "./ToolObject";
 import { ThoughtRow } from "./ThoughtRow";
 import { mergedNames, stepChildren, type MergedKind, type StepChild } from "./step-children";
 import { BrowserActivityCall, BrowserActivitySummary, isBrowserNarrativeCall } from "./BrowserActivityRow";
+import { isCallRunning, parallelPhase, runningParallelCount, type ParallelPhase } from "./parallel-calls";
+import { useParallelFold } from "./useParallelFold";
 
 interface ToolSummaryLineProps {
   /** Keeps expansion in the owning viewport when children are separate virtual rows. */
@@ -59,6 +61,12 @@ function settledMeta(toolCall: ToolCall) {
   const { durationMs } = toolCall;
   if (durationMs == null || !Number.isFinite(durationMs) || durationMs < 1000) return null;
   return <NarrativeToolRowMeta>{formatDuration(Math.round(durationMs / 1000))}</NarrativeToolRowMeta>;
+}
+
+/** A call that runs beside others keeps its own spinner and clock until it settles in place. */
+function callRowStatus(toolCall: ToolCall, concurrent: boolean) {
+  const running = concurrent && isCallRunning(toolCall);
+  return { running, meta: running ? <ToolClock startedAt={toolCall.startedAt} /> : settledMeta(toolCall) };
 }
 
 function ApprovalReviewRow({ toolCall, child }: { toolCall: ToolCall; child: boolean }) {
@@ -111,7 +119,7 @@ function toolCallObject(toolCall: ToolCall, detail: string | undefined, child: b
   return detail ? <NarrativeToolRowDetail kind="file">{detail}</NarrativeToolRowDetail> : null;
 }
 
-function GenericToolCallRow({ toolCall, expansion, child }: { toolCall: ToolCall; expansion?: RowExpansion; child: boolean }) {
+function GenericToolCallRow({ toolCall, expansion, child, concurrent }: { toolCall: ToolCall; expansion?: RowExpansion; child: boolean; concurrent: boolean }) {
   const { open, onToggle } = useRowExpansion(expansion);
   const panelId = useId();
   const canonicalName = resolveToolName(toolCall.toolName);
@@ -119,13 +127,14 @@ function GenericToolCallRow({ toolCall, expansion, child }: { toolCall: ToolCall
   const hasOutput = Boolean(toolCall.output);
   const isTaskCall = TASK_ID_TOOLS.has(canonicalName);
   const detail = genericToolDetail(toolCall, isTaskCall, useDelegatedTaskTitle(toolCall, isTaskCall));
-  const meta = settledMeta(toolCall);
+  const { running, meta } = callRowStatus(toolCall, concurrent);
 
   return (
     <div className="min-w-0 max-w-full">
       <NarrativeToolRow
         icon={Icon}
         label={toolCallVerb(toolCall)}
+        running={running}
         child={child}
         trailing={child ? meta : undefined}
         disclosure={hasOutput
@@ -140,11 +149,19 @@ function GenericToolCallRow({ toolCall, expansion, child }: { toolCall: ToolCall
   );
 }
 
-/** Renders one tool call as its own collapsed row; a child row fills the step's rail. */
-export function ToolCallRow({ toolCall, expansion, child = false }: { toolCall: ToolCall; expansion?: RowExpansion; child?: boolean }) {
+/**
+ * Renders one tool call as its own collapsed row; a child row fills the step's rail. `concurrent` marks a
+ * call that ran beside others, which shows a spinner and clock while it runs.
+ */
+export function ToolCallRow({ toolCall, expansion, child = false, concurrent = false }: {
+  toolCall: ToolCall;
+  expansion?: RowExpansion;
+  child?: boolean;
+  concurrent?: boolean;
+}) {
   if (toolCall.toolName === "Approval review") return <ApprovalReviewRow toolCall={toolCall} child={child} />;
   if (isShellTool(toolCall.toolName)) return <ShellToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
-  return <GenericToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
+  return <GenericToolCallRow toolCall={toolCall} expansion={expansion} child={child} concurrent={concurrent} />;
 }
 
 /**
@@ -225,7 +242,7 @@ export function StepChildRow({ child, expansion }: { child: StepChild; expansion
   }
   if (child.kind === "merged") return <MergedCallsRow callKind={child.callKind} calls={child.calls} expansion={expansion} />;
   if (isBrowserNarrativeCall(child.call)) return <BrowserActivityCall toolCall={child.call} />;
-  return <ToolCallRow toolCall={child.call} expansion={expansion} child />;
+  return <ToolCallRow toolCall={child.call} expansion={expansion} child concurrent={child.parallel === true} />;
 }
 
 function stepChildKey(child: StepChild, index: number): string {
@@ -251,6 +268,8 @@ function stepRowContent(group: ToolGroup, live: ToolCall | undefined) {
   const lead = live ?? firstCall;
   const canonicalName = lead ? resolveToolName(lead.toolName) : "";
   const Icon = TOOL_ICONS[canonicalName] ?? DEFAULT_ICON;
+  const together = live ? runningParallelCount(group.calls) : 0;
+  if (together > 0) return { icon: Icon, label: `Running ${together} at once`, running: true as const, meta: null };
   if (live) {
     const label = TOOL_PHASE_LABELS[canonicalName] ?? toolDisplayLabel(live.toolName);
     const detail = extractToolInputDetail(live);
@@ -299,18 +318,31 @@ function SingleCallStep({ call, live, expansion }: { call: ToolCall; live: ToolC
   return live ? <ActiveToolRow toolCall={live} expansion={expansion} /> : <ToolCallRow toolCall={call} expansion={expansion} />;
 }
 
+const PARALLEL_STEP_KEY = "step";
+
+/** A step whose owner holds the open state, and with it the parallel fold's timer. */
+function OwnedGroupStep({ group, live, expansion }: { group: ToolGroup; live: ToolCall | undefined; expansion: RowExpansion }) {
+  return <ToolGroupRow group={group} live={live} open={expansion.open} onToggle={expansion.onToggle} listsChildren={false} />;
+}
+
+/** A step that keeps its own open state, so it owns the parallel fold's timer too. */
+function LocalGroupStep({ group, live }: { group: ToolGroup; live: ToolCall | undefined }) {
+  const phase = parallelPhase(group.calls);
+  const [open, setOpen] = useState(phase === "running");
+  const phases = useMemo(() => new Map<string, ParallelPhase>(phase ? [[PARALLEL_STEP_KEY, phase]] : []), [phase]);
+  const touch = useParallelFold(phases, { isOpen: () => open, setOpen: (_key, next) => setOpen(next) });
+  const toggle = () => {
+    touch(PARALLEL_STEP_KEY);
+    setOpen((previous) => !previous);
+  };
+  return <ToolGroupRow group={group} live={live} open={open} onToggle={toggle} listsChildren />;
+}
+
 /** A step of several calls, or of one call and a thought, keeps its own open state unless the owner holds it. */
 function GroupStep({ group, live, expansion }: { group: ToolGroup; live: ToolCall | undefined; expansion?: RowExpansion }) {
-  const [localOpen, setOpen] = useState(false);
-  return (
-    <ToolGroupRow
-      group={group}
-      live={live}
-      open={expansion?.open ?? localOpen}
-      onToggle={expansion?.onToggle ?? (() => setOpen((previous) => !previous))}
-      listsChildren={!expansion}
-    />
-  );
+  return expansion
+    ? <OwnedGroupStep group={group} live={live} expansion={expansion} />
+    : <LocalGroupStep group={group} live={live} />;
 }
 
 /**
