@@ -21,12 +21,7 @@ interface NarrationLineProps {
   isStreaming: boolean;
 }
 
-/**
- * One line of the agent's narration. It fades at the right edge instead of wrapping. Once it settles, a
- * line that is clipped shows a chevron on hover or focus, and a click wraps the full text. A line that
- * fits is plain text with nothing to click.
- */
-export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
+function useRevealedNarration(text: string, isStreaming: boolean) {
   const line = narrationLineText(isStreaming ? committedStreamingText(text).committed : text);
   const fades = useSentenceFades(line ? `${line} ` : "", isStreaming);
   const revealed: ReactNode[] = [];
@@ -37,6 +32,16 @@ export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
     cursor = range.end;
   }
   revealed.push(line.slice(cursor));
+  return { line, revealed };
+}
+
+/**
+ * One line of the agent's narration. It fades at the right edge instead of wrapping. Once it settles, a
+ * line that is clipped shows a chevron on hover or focus, and a click wraps the full text. A line that
+ * fits is plain text with nothing to click.
+ */
+export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
+  const { line, revealed } = useRevealedNarration(text, isStreaming);
   const { ref, clipped } = useIsClipped<HTMLDivElement>(line);
   const [wrapped, setWrapped] = useState(false);
   // Wrapping removes the clip, so an opened line stays toggleable by its own state.
