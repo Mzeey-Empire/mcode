@@ -50,12 +50,19 @@ function foldHeaderOf(turnId: string): HTMLElement | undefined {
   return [...document.querySelectorAll<HTMLElement>("[data-turn-id]")].find((header) => header.dataset.turnId === turnId);
 }
 
-/** Moves focus off a leaving tile: to the next tile, else the previous one, else the turn's fold header. */
+function transcriptViewportOf(tile: HTMLElement): HTMLElement | undefined {
+  const viewport = tile.closest<HTMLElement>('[data-testid="transcript-viewport"]');
+  if (!viewport) return undefined;
+  if (!viewport.hasAttribute("tabindex")) viewport.tabIndex = -1;
+  return viewport;
+}
+
+/** Keeps focus in the transcript even when virtualization has removed the turn's fold header. */
 function moveFocusOff(tiles: readonly HTMLElement[], leaving: HTMLElement, turnId: string): void {
   const at = tiles.indexOf(leaving);
   const stays = (tile: HTMLElement) => tile.dataset.exit === undefined;
   const focusable = (candidates: readonly HTMLElement[]) => candidates.filter(stays).map(firstButton).find((button) => button !== undefined);
-  const target = focusable(tiles.slice(at + 1)) ?? focusable(tiles.slice(0, at).reverse()) ?? foldHeaderOf(turnId);
+  const target = focusable(tiles.slice(at + 1)) ?? focusable(tiles.slice(0, at).reverse()) ?? foldHeaderOf(turnId) ?? transcriptViewportOf(leaving);
   target?.focus();
 }
 

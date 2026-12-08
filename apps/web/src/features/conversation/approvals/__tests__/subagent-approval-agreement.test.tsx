@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { mockTransport } from "@/__tests__/mocks/transport";
+import { useBackgroundCommandStore } from "@/features/background-commands/backgroundCommandStore";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { useApprovalStore } from "@/stores/approvalStore";
@@ -64,9 +65,12 @@ afterEach(() => {
 });
 
 describe("a parent whose subagent waits on approval", () => {
-  it("shows the child's approval in its dock and says so in its timeline", () => {
+  it("shows the child's approval in its dock and says so in its timeline", async () => {
     act(() => useApprovalStore.getState().add(createMockApproval({ requestId: "child-req", threadId: CHILD })));
-    render(<ParentView />);
+    await act(async () => {
+      render(<ParentView />);
+      await useBackgroundCommandStore.getState().ensure(PARENT);
+    });
 
     expect(screen.getByText("From Fix login")).toBeInTheDocument();
     expect(screen.getByTestId("indicator")).toHaveTextContent("Subagent needs you|layers");

@@ -22,10 +22,12 @@ const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
 function mountStill(members: readonly StillRunningMember[], extra: { header?: boolean } = {}) {
   const ui = (list: readonly StillRunningMember[]) => (
-    <SubagentProviderScope threadId="parent">
-      {extra.header && <button data-turn-id="answer">Worked</button>}
-      <StillRunning members={list} turnId="answer" />
-    </SubagentProviderScope>
+    <div data-testid="transcript-viewport">
+      <SubagentProviderScope threadId="parent">
+        {extra.header && <button data-turn-id="answer">Worked</button>}
+        <StillRunning members={list} turnId="answer" />
+      </SubagentProviderScope>
+    </div>
   );
   const view = render(ui(members));
   return { rerender: (list: readonly StillRunningMember[]) => view.rerender(ui(list)) };
@@ -125,6 +127,15 @@ describe("StillRunning", () => {
       focusButton("Alpha");
       rerender([member("a", { exit: "fade" })]);
       expect(screen.getByRole("button", { name: "Worked" })).toHaveFocus();
+    });
+
+    it("moves to the transcript viewport when the fold header is virtualized out", () => {
+      three();
+      const { rerender } = mountStill([member("a")]);
+      focusButton("Alpha");
+      rerender([member("a", { exit: "fade" })]);
+      expect(screen.getByTestId("transcript-viewport")).toHaveFocus();
+      expect(tileOf("Alpha")?.inert).toBe(true);
     });
 
     it("leaves focus alone when it was elsewhere", () => {

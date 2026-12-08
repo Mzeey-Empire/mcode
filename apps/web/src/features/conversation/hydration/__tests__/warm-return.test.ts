@@ -16,7 +16,10 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { createThreadHydrator } from "../thread-hydrator";
 import { cacheRecord, clearRecordCache, projectConversationCacheState } from "../record-cache";
 
-vi.mock("@/transport", () => ({ getTransport: () => mockTransport }));
+vi.mock("@/transport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/transport")>(),
+  getTransport: () => mockTransport,
+}));
 
 it.each([false, true])("returns to a retained viewport without shrinking, remounting or rewriting its saved offset (pressure: %s)", async (pressure) => {
   vi.useFakeTimers();
