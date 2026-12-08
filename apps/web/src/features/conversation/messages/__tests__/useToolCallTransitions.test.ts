@@ -13,7 +13,7 @@ describe("live tool presentation transitions", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  it("animates a new call, swaps a lone call in place, and retains a regrouping call's row", () => {
+  it("animates a new call and keeps one step row as its calls run and settle", () => {
     const initialCalls: ToolCall[] = [];
     const { result, rerender } = renderHook(({ calls }: { calls: ToolCall[] }) => ({
       transitions: useToolCallTransitions(calls),
@@ -33,29 +33,10 @@ describe("live tool presentation transitions", () => {
 
     rerender({ calls: [call("one", true), call("two")] });
     act(() => vi.advanceTimersByTime(250));
-    rerender({ calls: [call("one", true), call("two", true)] });
-    const closing = rows()[1];
-    expect(closing).toMatchObject({ transition: "exiting", item: { type: "active-tool", toolCall: { isComplete: true } } });
-    act(() => vi.advanceTimersByTime(249));
-    expect(rows()[1].key).toBe(closing.key);
-    act(() => vi.advanceTimersByTime(1));
     expect(rows()).toHaveLength(1);
-    expect(rows()[0]).toMatchObject({ item: { type: "tool-group", group: { calls: [{ id: "one" }, { id: "two" }] } } });
-  });
-
-  it("does not postpone an earlier exit when overlapping calls complete", () => {
-    const { result, rerender } = renderHook(({ calls }) => useToolCallTransitions(calls), {
-      initialProps: { calls: [call("one"), call("two")] },
-    });
-    expect(result.current.size).toBe(0);
-    rerender({ calls: [call("one", true), call("two")] });
-    act(() => vi.advanceTimersByTime(100));
     rerender({ calls: [call("one", true), call("two", true)] });
-    act(() => vi.advanceTimersByTime(150));
-    expect(result.current.has("one")).toBe(false);
-    expect(result.current.get("two")?.phase).toBe("exiting");
-    act(() => vi.advanceTimersByTime(100));
-    expect(result.current.size).toBe(0);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ key: running.key, item: { type: "tool-group", group: { calls: [{ id: "one" }, { id: "two" }] } } });
   });
 
   it("removes transitions when calls disappear or reduced motion is enabled", () => {

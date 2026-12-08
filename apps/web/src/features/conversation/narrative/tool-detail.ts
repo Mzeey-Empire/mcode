@@ -23,6 +23,15 @@ export function extractToolInputDetail(tc: ToolCall): string | undefined {
 }
 
 /**
+ * The full path a file tool touched, when the call carries one, so a row can show the directory
+ * apart from the file name. Undefined for calls that name no file, such as a search.
+ */
+export function extractToolInputPath(tc: ToolCall): string | undefined {
+  const input = tc.toolInput;
+  return stringDetail(input.file_path) ?? stringDetail(input.path) ?? singleFile(input.files) ?? fileSummaryPath(tc);
+}
+
+/**
  * Receipt subject for a decided approval. A tool approval names the tool the
  * way its tool row does; other subjects are already plain, such as a command.
  */
@@ -62,10 +71,15 @@ function singleFile(value: unknown): string | undefined {
  * for file tools. Older Codex rows stored truncated JSON instead, so skip it.
  */
 function fileSummaryTail(tc: ToolCall): string | undefined {
+  const path = fileSummaryPath(tc);
+  return path === undefined ? undefined : pathTail(path) || undefined;
+}
+
+function fileSummaryPath(tc: ToolCall): string | undefined {
   if (!FILE_SUMMARY_TOOLS.has(resolveToolName(tc.toolName))) return undefined;
   const summary = tc.toolInput._summary ?? tc.toolInput.summary;
   if (typeof summary !== "string" || summary.startsWith("{")) return undefined;
-  return pathTail(singleFile(summary)) || undefined;
+  return singleFile(summary) || undefined;
 }
 
 function quotedDetail(value: unknown): string | undefined {

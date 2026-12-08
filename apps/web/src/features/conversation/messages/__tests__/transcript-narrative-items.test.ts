@@ -3,8 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CONTEXT_COMPACTED_NOTICE, type Message } from "@mcode/contracts/models/message";
 import { PLAN_ANSWER_MESSAGE_PREFIX } from "@mcode/contracts/models/plan-questions";
 import type { ToolCall } from "@/transport/types";
-import type { ToolCallTransition } from "../useToolCallTransitions";
-import { expandTranscriptNarrative, expandTranscriptToolGroups, isWorkFoldOpen } from "../transcript-narrative-items";
+import { expandTranscriptNarrative, expandTranscriptToolGroups, isWorkFoldOpen, toolCallDisclosureKey } from "../transcript-narrative-items";
 import { createTranscriptItemProjector, type ChatVirtualItem, type PersistedNarrativeRecords, type TranscriptProjectionInput } from "../virtual-items";
 
 describe("transcript narrative rows", () => {
@@ -49,25 +48,41 @@ describe("transcript narrative rows", () => {
     return { type: "narrative-flow", key: "live", startTime: 1000, approvals: [], hooks: [], thoughtSegments: [], toolCalls, streamingText: "", isAgentRunning: true };
   }
 
-  function exiting(call: ToolCall): ReadonlyMap<string, ToolCallTransition> {
-    return new Map([[call.id, { phase: "exiting", call: { ...call, isComplete: false }, expiresAt: Date.now() + 250 }]]);
-  }
-
-  it("swaps a finished call's running row for its completed row in place, without an exit collapse", () => {
+  it("settles a running call into its completed row in place", () => {
     const done = readCall("read-1", true);
-    const rows = expandTranscriptNarrative([liveFlow([done])], {}, new Set(), undefined, exiting(done));
+    const rows = expandTranscriptNarrative([liveFlow([done])], {}, new Set());
     const running = expandTranscriptNarrative([liveFlow([{ ...done, isComplete: false }])], {}, new Set());
 
     expect(rows.map(rowLabel)).toEqual(["tool-group"]);
     expect(rows.map((row) => row.type === "narrative-row" && row.key)).toEqual(running.map((row) => row.type === "narrative-row" && row.key));
   });
 
-  it("keeps the exit collapse for a call that joins an earlier group", () => {
-    const done = readCall("read-2", true);
-    const rows = expandTranscriptNarrative([liveFlow([readCall("read-1", true), done])], {}, new Set(), undefined, exiting(done));
+  it("keeps one row for a step, with the same key, while its calls run and settle", () => {
+    const first = readCall("read-1", true);
+    const running = expandTranscriptNarrative([liveFlow([first, readCall("read-2", false)])], {}, new Set());
+    const settled = expandTranscriptNarrative([liveFlow([first, readCall("read-2", true)])], {}, new Set());
 
-    expect(rows.map(rowLabel)).toEqual(["tool-group", "active-tool"]);
-    expect(rows.at(-1)).toMatchObject({ transition: "exiting" });
+    expect(running.map(rowLabel)).toEqual(["tool-group"]);
+    expect(settled.map(rowLabel)).toEqual(["tool-group"]);
+    expect(settled[0]?.key).toBe(running[0]?.key);
+  });
+
+  it("keys a call's output disclosure by the call, live and reloaded", () => {
+    const bash = { id: "tool-0", toolName: "Bash", toolInput: { command: "pwd" }, output: "done", isError: false, isComplete: true, startedAt: 1200 };
+    const live = expandTranscriptNarrative([{
+      type: "narrative-flow", key: "live", startTime: 1000, approvals: [], hooks: [], thoughtSegments: [],
+      toolCalls: [{ ...bash, isComplete: false }], streamingText: "", isAgentRunning: true,
+    }], {}, new Set());
+    const records = { answer: { approvals: [], hooks: [], thoughts: [], tools: [{
+      id: "tool-0", message_id: "answer", parent_tool_call_id: null, tool_name: "Bash", input_summary: "pwd",
+      output_summary: "done", status: "completed" as const, started_at: new Date(1200).toISOString(),
+      completed_at: new Date(1300).toISOString(), sort_order: 0,
+    }] } };
+    const saved = expandTranscriptNarrative([fold("saved", "answer", "Done")], records, new Set(["saved"]));
+
+    const keysOf = (rows: typeof live) => rows.flatMap((row) => (row.type === "narrative-row" ? [toolCallDisclosureKey(row)] : []));
+    expect(keysOf(live)).toEqual(["tool-call:tool-0"]);
+    expect(keysOf(saved)).toEqual(["tool-call:tool-0"]);
   });
 
   it("keeps an open lone call in its own row instead of listing it as a child", () => {
@@ -205,7 +220,9 @@ describe("transcript narrative rows", () => {
     });
     const open = expandTranscriptNarrative(projected, records, new Set(["work-fold:answer"]), turn);
     const groups = expandTranscriptToolGroups(open, new Set(open.map((row) => row.key)));
-    expect(groups.filter((row) => row.type === "tool-row")).toHaveLength(2);
+    const toolRows = groups.filter((row) => row.type === "tool-row");
+    expect(toolRows).toHaveLength(1);
+    expect(toolRows[0]).toMatchObject({ child: { kind: "merged", calls: [{ id: "tool-0" }, { id: "tool-1" }] } });
   });
 
   it("keeps a settled turn's live thoughts when its records hold only the answer", () => {
@@ -260,8 +277,8 @@ describe("transcript narrative rows", () => {
     const expanded = expandTranscriptToolGroups(rows, new Set(rows.map((row) => row.key)));
     const toolRows = expanded.filter((row) => row.type === "tool-row");
     expect(toolRows).toHaveLength(32);
-    expect(toolRows[0]).toMatchObject({ toolCall: { id: "tool-138" } });
-    expect(toolRows.at(-1)).toMatchObject({ toolCall: { id: "tool-169" } });
+    expect(toolRows[0]).toMatchObject({ child: { kind: "call", call: { id: "tool-138" } } });
+    expect(toolRows.at(-1)).toMatchObject({ child: { kind: "call", call: { id: "tool-169" } } });
   });
 });
 
