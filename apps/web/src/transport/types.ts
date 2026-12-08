@@ -23,8 +23,9 @@ import type { Thread, RecentThread } from "@mcode/contracts/models/thread";
 import type { PaginatedMessages } from "@mcode/contracts/models/message";
 import type { AttachmentMeta } from "@mcode/contracts/models/attachment";
 import type { GitRefsListParams, GitRefsListResult, BranchComparison, WorktreeInfo, GitRemoteUrl } from "@mcode/contracts/git";
-import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ChecksStatus } from "@mcode/contracts/github";
-import type { ProviderCatalogRequest, ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
+import type { PullRequestTargetsListParams, PullRequestTargetsListResult, PrInfo, PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
+import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
+import type { ProviderCatalogRequest,ProviderCatalogSnapshot } from "@mcode/contracts/providers/capability-catalog";
 import type { PermissionMode, InteractionMode, OrchestrationMode, DevinMode } from "@mcode/contracts/models/enums";
 import type { ReasoningLevel, Settings, PartialSettings } from "@mcode/contracts/models/settings";
 import type { BackgroundCommand, ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
@@ -50,7 +51,8 @@ import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canoni
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
 import type { VisualPreviewResponse } from "@mcode/contracts/ws/visual-preview";
-import type { PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestMergeRequest, PullRequestMergeResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestCandidatesRequest, PullRequestReviewerCandidatesResult, PullRequestLabelCandidatesResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestMergeStackRequest, PullRequestMergeStackResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
+import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import type { AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { TerminalBackendCapabilities } from "@mcode/contracts/models/terminal-backend";
 import type { TerminalCustomProfile, TerminalProfileReference, TerminalResolvedProfile } from "@mcode/contracts/models/terminal";
@@ -336,6 +338,14 @@ export interface McodeTransport {
   listRefs(params: GitRefsListParams): Promise<GitRefsListResult>;
   /** List repository pull request targets with a GitHub total. */
   listPullRequestTargets(params: PullRequestTargetsListParams): Promise<PullRequestTargetsListResult>;
+  /** Link one pull request URL to a thread as a manual link; the outcome says why a refused one was refused. */
+  linkThreadPullRequest(threadId: string, url: string): Promise<ThreadPullRequestLinkResult>;
+  /** Remove a thread's link by number. */
+  unlinkThreadPullRequest(threadId: string, number: number): Promise<{ outcome: "wasLinked" | "notLinked" }>;
+  /** Start a watch of one of the thread's linked pull requests; a merged, closed or finished one starts none and says so. */
+  watchThreadPullRequest(threadId: string, number: number): Promise<ThreadPullRequestWatchResult>;
+  /** Cancel a pull request's watch and every notice still pending for it; the link stays. */
+  unwatchThreadPullRequest(threadId: string, number: number): Promise<ThreadPullRequestWatchResult>;
   getCurrentBranch(workspaceId: string): Promise<string | null>;
   checkoutBranch(workspaceId: string, branch: string): Promise<void>;
   createBranch(workspaceId: string, name: string, threadId?: string): Promise<{ branch: string }>;
@@ -546,6 +556,14 @@ export interface McodeTransport {
   getPullRequestPatch(
     request: PullRequestPatchRequest,
   ): Promise<PullRequestPatchResult>;
+  /** Load one page of the pull request's commits, newest first. */
+  getPullRequestCommits(request: PullRequestCommitsRequest): Promise<PullRequestCommitsResult>;
+  /** Load one page of the paths the viewer has marked Viewed on GitHub. */
+  getPullRequestViewedFiles(request: PullRequestViewedFilesRequest): Promise<PullRequestViewedFilesResult>;
+  /** Read the commit of the viewer's last submitted review and what was pushed after it. */
+  getPullRequestSinceReview(request: PullRequestSinceReviewRequest): Promise<PullRequestSinceReviewResult>;
+  /** Mark one changed file Viewed or not Viewed on GitHub. */
+  setPullRequestFileViewed(request: PullRequestSetFileViewedRequest): Promise<PullRequestSetFileViewedResult>;
   /** Prepare or create a local Review task for one pull request. */
   createPullRequestReviewTask(
     request: PullRequestCreateReviewTaskRequest,
@@ -558,6 +576,11 @@ export interface McodeTransport {
   postPullRequestComment(
     request: PullRequestPostCommentRequest,
   ): Promise<PullRequestPostCommentResult>;
+  /** Send one binary frame of a file staged for the next pull request comment. */
+  stagePullRequestAttachment(
+    request: PullRequestStageAttachmentRequest,
+    bytes: ArrayBuffer,
+  ): Promise<PullRequestStageAttachmentResult>;
   /** Submit one explicit pull request review and its bounded drafts. */
   submitPullRequestReview(
     request: PullRequestSubmitReviewRequest,
@@ -568,16 +591,50 @@ export interface McodeTransport {
   ): Promise<PullRequestSetReadinessResult>;
   /** Explicitly close one pull request. */
   closePullRequest(request: PullRequestCloseRequest): Promise<PullRequestCloseResult>;
+  /** Reopen one closed pull request; a `threadId` also refreshes that thread's stored link at once. */
+  reopenPullRequest(request: PullRequestReopenRequest): Promise<PullRequestReopenResult>;
+  /** Resolve or unresolve one review thread on GitHub. */
+  setPullRequestThreadResolved(
+    request: PullRequestSetThreadResolvedRequest,
+  ): Promise<PullRequestSetThreadResolvedResult>;
+  /** Post one reply inside a review thread at once, outside any pending review. */
+  replyToPullRequestThread(request: PullRequestReplyToThreadRequest): Promise<PullRequestReplyToThreadResult>;
+  /** Turn an owner, repository, and number into the full identity detail reads need. */
+  resolvePullRequest(request: PullRequestResolveRequest): Promise<PullRequestResolveResult>;
   /** Explicitly merge one pull request. */
   mergePullRequest(request: PullRequestMergeRequest): Promise<PullRequestMergeResult>;
+  /** Merge a stack of pull requests all or nothing, or queue the whole group. */
+  mergePullRequestStack(request: PullRequestMergeStackRequest): Promise<PullRequestMergeStackResult>;
+  /** Read the GitHub stack of each requested pull request that belongs to one. */
+  readPullRequestStacks(request: PullRequestStacksRequest): Promise<PullRequestStacksResult>;
+  /** Schedule one pull request to merge once GitHub's required checks and reviews pass. */
+  enableAutoMergePullRequest(
+    request: PullRequestEnableAutoMergeRequest,
+  ): Promise<PullRequestEnableAutoMergeResult>;
+  /** Cancel a scheduled auto-merge. */
+  disableAutoMergePullRequest(
+    request: PullRequestDisableAutoMergeRequest,
+  ): Promise<PullRequestDisableAutoMergeResult>;
+  /** Ask one user or team to review, keeping the reviewers already requested. */
+  requestPullRequestReview(request: PullRequestRequestReviewRequest): Promise<PullRequestRequestReviewResult>;
+  /** Withdraw one pending review request, keeping the others. */
+  removePullRequestReviewRequest(request: PullRequestRemoveReviewRequestRequest): Promise<PullRequestRemoveReviewRequestResult>;
+  /** Put one label on a pull request. */
+  addPullRequestLabel(request: PullRequestAddLabelRequest): Promise<PullRequestAddLabelResult>;
+  /** Take one label off a pull request. */
+  removePullRequestLabel(request: PullRequestRemoveLabelRequest): Promise<PullRequestRemoveLabelResult>;
+  /** The first users and teams of a repository that can be asked to review. */
+  getPullRequestReviewerCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestReviewerCandidatesResult>;
+  /** The first labels of a repository. */
+  getPullRequestLabelCandidates(request: PullRequestCandidatesRequest): Promise<PullRequestLabelCandidatesResult>;
   /** Cancel a connection-owned pull request read operation. */
   cancelPullRequestOperation(
     request: PullRequestCancelRequest,
   ): Promise<PullRequestCancelResult>;
 
   // PR review
-  /** Fetch fresh CI check status for a thread (manual refresh). */
-  checkStatus(threadId: string, force?: boolean): Promise<ChecksStatus>;
+  /** Fetch CI checks for every link of a thread in one payload, each entry keyed by PR number. */
+  checkStatus(threadId: string, force?: boolean): Promise<ThreadChecks>;
 
   // Skills
   /** Return a provider capability catalog for one validated discovery context. */

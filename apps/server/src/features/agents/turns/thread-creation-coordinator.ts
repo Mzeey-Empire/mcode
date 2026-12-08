@@ -7,6 +7,7 @@ import type { CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ApprovalReviewMode, DevinMode, InteractionMode, OrchestrationMode, PermissionMode } from "@mcode/contracts/models/enums";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { Thread } from "@mcode/contracts/models/thread";
+import type { PullRequestPick } from "@mcode/contracts/models/thread-pull-request";
 import type { ThreadStartup, ThreadStartupStepDetail } from "@mcode/contracts/thread-startup";
 
 import { ThreadService } from "../../thread-control/index.js";
@@ -18,6 +19,7 @@ import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
 import { ThreadBranchingService, type BranchedThreadLifecycle } from "../../projects/worktrees/thread-branching-service.js";
 import { PlanTurnService } from "../planning/plan-turn-service.js";
+import { verifyPullRequestPick, type PullRequestPickPorts, type VerifiedPullRequestPick } from "./pull-request-pick.js";
 import { ThreadStartupConflictError, ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import {
@@ -65,7 +67,6 @@ export interface CreateThreadForTurnInput {
   branch: string;
   /** Commit-ish used for a detached checkout while preserving branch as its review base. */
   startPoint?: string;
-  pullRequestNumber?: number;
   worktreeBranchMode?: "branchless" | "named";
   provider: ProviderId;
   model: string;
@@ -89,7 +90,8 @@ interface BranchedInitialTurnParams {
   mode: "direct" | "worktree";
   branch: string;
   startFromOrigin?: boolean;
-  pullRequestNumber?: number;
+  /** The pick this start fetches and links; the repository is lowercased so the fingerprint ignores case. */
+  pullRequest?: PullRequestPick;
   worktreeBranchMode?: "branchless" | "named";
   existingWorktreePath?: string;
   existingWorktreeBaseBranch?: string;
@@ -118,6 +120,11 @@ class StartupCancelledError extends Error {
   }
 }
 
+/** GitHub names are case-insensitive, so the pick's repository is compared and recorded in lowercase. */
+function normalizedPick(pick: CreateAndSendCommand["pullRequest"]): CreateAndSendCommand["pullRequest"] {
+  return pick && { ...pick, repository: pick.repository.toLowerCase() };
+}
+
 function initialBranch(command: CreateAndSendCommand): string {
   if (command.mode === "worktree" && !command.existingWorktreePath && !command.branch?.trim()) {
     throw new Error("Worktree mode requires a non-empty branch");
@@ -134,12 +141,13 @@ export class ThreadCreationCoordinator {
     @inject(ThreadRepo) private readonly threads: ThreadRepo,
     private readonly threadService: () => ThreadService,
     @inject(TURN_ADMISSION_DISPATCH_COORDINATOR) private readonly admissions: Pick<TurnAdmissionDispatchCoordinator, "admitInitialAutomaticTurn" | "createAttachedExistingWorktreeThread">,
-    private readonly gitRepository: Pick<GitRepositoryService, "fetchBranch" | "fetchOriginTrackingBranch">,
+    private readonly gitRepository: Pick<GitRepositoryService, "fetchPullRequestHead" | "fetchOriginTrackingBranch" | "resolveOriginRepository">,
     @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
     @inject(ThreadStartupFetchDecisions) private readonly fetchDecisions: ThreadStartupFetchDecisions,
     private readonly branching?: () => ThreadBranchingService | undefined,
     private readonly plans: () => PlanTurnService | undefined = () => undefined,
     private readonly startups: () => ThreadStartupService | undefined = () => undefined,
+    private readonly pullRequestPicks: () => PullRequestPickPorts | undefined = () => undefined,
   ) {}
 
   /** Provision a thread and prepare its first command without acquiring runtime authority. */
@@ -148,7 +156,7 @@ export class ThreadCreationCoordinator {
     params.options = options;
     this.validateSetupSkip(params);
     this.validateWorktreeStart(params);
-    if (!command.startupId) return this.provisionInitialTurn(command, params);
+    if (!command.startupId) return this.provisionInitialTurn(command, params, undefined, await this.verifyPick(params));
 
     const fingerprint = NodeCrypto.createHash("sha256").update(JSON.stringify(params)).digest("hex");
     const inFlight = this.inFlightStartups.get(command.startupId);
@@ -189,8 +197,24 @@ export class ThreadCreationCoordinator {
   }
 
   private async startAndProvisionInitialTurn(command: CreateAndSendCommand, params: BranchedInitialTurnParams, fingerprint: string): Promise<CreatedInitialTurn> {
+    // A startup that already exists is a replay: it keeps the pick it started with and must not re-ask the repository.
+    const replaying = command.startupId !== undefined && this.startups()?.get(command.startupId) != null;
+    const pick = replaying ? undefined : await this.verifyPick(params);
     const started = await this.startStartup(command, params, fingerprint);
-    return started?.existing ? this.replayStartup(started.startup) : this.provisionInitialTurn(command, params, started?.startup);
+    return started?.existing ? this.replayStartup(started.startup) : this.provisionInitialTurn(command, params, started?.startup, pick);
+  }
+
+  /**
+   * Rejects a picked pull request the workspace repository no longer matches, before any startup record, fetch,
+   * thread, or turn exists. A pick the new checkout cannot carry is ignored, as its fetch step always was.
+   */
+  private async verifyPick(params: BranchedInitialTurnParams): Promise<VerifiedPullRequestPick | undefined> {
+    if (!params.pullRequest || params.existingWorktreePath || params.parentThreadId) return undefined;
+    const workspace = this.workspaces.findById(params.workspaceId);
+    if (!workspace) throw new Error(`Workspace not found: ${params.workspaceId}`);
+    const ports = this.pullRequestPicks();
+    if (!ports) throw new Error("Pull request picks are not configured");
+    return verifyPullRequestPick(params.pullRequest, workspace.path, this.gitRepository, ports.targets);
   }
 
   /** Enter the first runtime phase after direct thread provisioning. */
@@ -266,7 +290,7 @@ export class ThreadCreationCoordinator {
       approvalReviewMode,
       mode = "direct",
       startFromOrigin,
-      pullRequestNumber,
+      pullRequest,
       worktreeBranchMode = "branchless",
       existingWorktreePath,
       existingWorktreeBaseBranch,
@@ -288,7 +312,8 @@ export class ThreadCreationCoordinator {
       orchestrationMode,
     } = command;
     const params: BranchedInitialTurnParams = {
-      workspaceId, content, model, permissionMode, approvalReviewMode, mode, branch: initialBranch(command), startFromOrigin, pullRequestNumber, worktreeBranchMode,
+      workspaceId, content, model, permissionMode, approvalReviewMode, mode, branch: initialBranch(command), startFromOrigin,
+      pullRequest: normalizedPick(pullRequest), worktreeBranchMode,
       existingWorktreePath, existingWorktreeBaseBranch, attachments, reasoningLevel,
       provider, interactionMode, parentThreadId, forkedFromMessageId,
       title: command.title ?? titleFrom(displayContent ?? content),
@@ -302,6 +327,7 @@ export class ThreadCreationCoordinator {
     command: CreateAndSendCommand,
     params: BranchedInitialTurnParams,
     startup?: ThreadStartup,
+    pick?: VerifiedPullRequestPick,
   ): Promise<CreatedInitialTurn> {
     const startupId = startup?.startupId;
     const creation: CreateThreadForTurnInput = {
@@ -310,7 +336,6 @@ export class ThreadCreationCoordinator {
       title: params.title,
       mode: params.mode,
       branch: params.branch,
-      pullRequestNumber: params.pullRequestNumber,
       worktreeBranchMode: params.startFromOrigin ? "branchless" : params.worktreeBranchMode,
       provider: params.provider,
       model: params.model,
@@ -323,9 +348,10 @@ export class ThreadCreationCoordinator {
       devinMode: params.devinMode,
     };
     try {
-      await this.fetchInitialBranch(params, startupId);
+      await this.fetchInitialBranch(params, startupId, pick);
       const startPoint = await this.resolveStartPoint(params, startupId);
-      const thread = await this.createStandaloneThread(params, { ...creation, startPoint }, startupId);
+      const thread = await this.linkPickedPullRequest(
+        await this.createStandaloneThread(params, { ...creation, startPoint }, startupId), pick);
       await this.startManagedSetup(startupId, startup?.kind);
       if (params.options?.setupSkip) {
         await this.skipImplementSetup(params, startupId);
@@ -395,11 +421,29 @@ export class ThreadCreationCoordinator {
     await this.startups()?.advance(startupId, "setup");
   }
 
-  private async fetchInitialBranch(params: BranchedInitialTurnParams, startupId?: string): Promise<void> {
-    if (params.pullRequestNumber === undefined || params.existingWorktreePath) return;
+  /** Commit the picked pull request's link before the first turn is admitted, so the thread never runs without it. */
+  private async linkPickedPullRequest<T extends Thread>(thread: T, pick: VerifiedPullRequestPick | undefined): Promise<T> {
+    if (!pick) return thread;
+    const links = this.pullRequestPicks()?.links;
+    if (!links) throw new Error("Pull request picks are not configured");
+    const result = await links.link(thread.id, pick.link, "manual");
+    if (result.outcome !== "linked" && result.outcome !== "alreadyLinked") {
+      throw new Error(`Could not link #${pick.pick.number} to the new thread: ${result.outcome}`);
+    }
+    return { ...thread, pull_requests: result.links };
+  }
+
+  private async fetchInitialBranch(
+    params: BranchedInitialTurnParams,
+    startupId: string | undefined,
+    pick: VerifiedPullRequestPick | undefined,
+  ): Promise<void> {
+    if (!pick) return;
     if (startupId) await this.startups()?.advance(startupId, "fetch");
     try {
-      await this.gitRepository.fetchBranch(params.workspaceId, params.branch, params.pullRequestNumber);
+      await this.gitRepository.fetchPullRequestHead(params.workspaceId, {
+        remoteUrl: pick.remoteUrl, number: pick.pick.number, branch: params.branch,
+      });
     } catch (cause) {
       if (startupId) {
         await this.startups()?.fail(startupId, {
@@ -571,9 +615,10 @@ export class ThreadCreationCoordinator {
         ? "attached-worktree"
         : params.mode === "worktree" ? "managed-worktree" : "direct",
       fetch: params.startFromOrigin ? { ref: `origin/${params.branch}`, branch: params.branch }
-        : params.pullRequestNumber !== undefined && !params.existingWorktreePath && !params.parentThreadId ? {
-        ref: `pull/${params.pullRequestNumber}/head`,
-        pullRequestNumber: params.pullRequestNumber,
+        : params.pullRequest !== undefined && !params.existingWorktreePath && !params.parentThreadId ? {
+        ref: `pull/${params.pullRequest.number}/head`,
+        pullRequestNumber: params.pullRequest.number,
+        pullRequestRepository: params.pullRequest.repository,
         branch: params.branch,
       } : undefined,
     }, fingerprint);
@@ -588,11 +633,12 @@ export class ThreadCreationCoordinator {
     command: CreateAndSendCommand,
     params: BranchedInitialTurnParams,
     startup?: ThreadStartup,
+    pick?: VerifiedPullRequestPick,
   ): Promise<CreatedInitialTurn> {
     if (params.parentThreadId) {
       return this.createBranchedInitialTurn(params as BranchedInitialTurnParams & { parentThreadId: string }, startup);
     }
-    return this.createStandaloneInitialTurn(command, params, startup);
+    return this.createStandaloneInitialTurn(command, params, startup, pick);
   }
 
   private replayStartup(startup: ThreadStartup): CreatedInitialTurn {

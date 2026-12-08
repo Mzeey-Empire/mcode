@@ -19,10 +19,12 @@ export function createLaunchWindow(options: { themeHintPath: string; quit(): voi
   return window;
 }
 
-/** Reveal the card only once its renderer has supplied a valid content size. */
-export function resizeLaunchWindow(window: BrowserWindow, height: number, platform: NodeJS.Platform): void {
+/** Reveal the card only once its renderer has supplied a valid content size. Returns true when this call showed it. */
+export function resizeLaunchWindow(window: BrowserWindow, height: number, platform: NodeJS.Platform): boolean {
   const area = screen.getPrimaryDisplay().workArea;
   const windowHeight = Math.min(height, area.height);
   window.setBounds({ width: 480, height: windowHeight, x: Math.round(area.x + (area.width - 480) / 2), y: Math.round(area.y + (area.height - windowHeight) / 2) }, platform === "darwin");
-  if (!window.isVisible()) window.show();
+  if (window.isVisible()) return false;
+  window.show();
+  return true;
 }

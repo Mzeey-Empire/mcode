@@ -23,7 +23,7 @@ const projectWorkspace = createMockWorkspace({ id: "ws-project", name: "mcode", 
 
 function seed(workspace: typeof noProjectWorkspace) {
   const thread = createMockThread({ id: `thread-${workspace.id}`, workspace_id: workspace.id, mode: "direct", worktree_path: null, provider: "cursor" });
-  useWorkspaceStore.setState({ workspaces: [workspace], threads: [thread], prUrlsByThreadId: {}, checksById: {} });
+  useWorkspaceStore.setState({ workspaces: [workspace], threads: [thread], prUrlsByThreadId: {}, linkChecks: {} });
   useThreadStore.setState({ records: new Map([[thread.id, createEmptyThreadRecord()]]), recapByThread: {} });
   return thread;
 }

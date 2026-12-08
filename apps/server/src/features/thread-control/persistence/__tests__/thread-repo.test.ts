@@ -1,6 +1,6 @@
 import { createMockThreadPullRequest } from "@mcode/contracts/testing";
 import "reflect-metadata";
-import { observeThreadPullRequests } from "../../../pull-requests/links/pull-request-link-funnel.js";
+import { linkThreadPullRequest } from "../../../pull-requests/links/pull-request-link-funnel.js";
 import { describe, it, expect, beforeEach } from "vitest";
 
 import type { Database } from "bun:sqlite";
@@ -161,9 +161,9 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
     workspaceId = ws.id;
   });
 
-  it("promotes a branchless checkout to a named branch, preserves base_branch, and clears stale PR metadata", () => {
+  it("promotes a branchless checkout to a named branch, preserves base_branch, and preserves linked PRs", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "release", true, "claude", undefined, "branchless", "release");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 12 })]);
+    linkThreadPullRequest(db, thread.id, createMockThreadPullRequest({ number: 12, url: "https://github.com/o/r/pull/12" }), "manual");
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "feat/new", "named", null, null);
 
@@ -172,7 +172,7 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
       branch: "feat/new",
       checkout_state: "named",
       base_branch: "release",
-      pull_requests: [],
+      pull_requests: [expect.objectContaining({ number: 12 })],
     });
   });
 
@@ -201,7 +201,7 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
 
   it("does not clear PR metadata when checkout branch and state are unchanged", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "feat/same");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 34 })]);
+    linkThreadPullRequest(db, thread.id, createMockThreadPullRequest({ number: 34, url: "https://github.com/o/r/pull/34" }), "manual");
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "feat/same", "named", null, null);
 
@@ -213,12 +213,12 @@ describe("ThreadRepo.updateCheckoutFromHead", () => {
   it("reports a detached HEAD that moved to another commit and keeps the PR metadata", () => {
     const thread = threadRepo.create(workspaceId, "t", "worktree", "release", true, "claude", undefined, "branchless", "release");
     threadRepo.updateCheckoutFromHead(thread.id, "HEAD", "branchless", "release", "aaaaaaa");
-    observeThreadPullRequests(db, thread.id, [createMockThreadPullRequest({ number: 56 })]);
+    linkThreadPullRequest(db, thread.id, createMockThreadPullRequest({ number: 56, url: "https://github.com/o/r/pull/56" }), "manual");
 
     const result = threadRepo.updateCheckoutFromHead(thread.id, "HEAD", "branchless", "release", "bbbbbbb");
 
     expect(result?.changed).toBe(true);
-    expect(result?.thread).toMatchObject({ head_sha: "bbbbbbb", pull_requests: [createMockThreadPullRequest({ number: 56, state: "open" })] });
+    expect(result?.thread).toMatchObject({ head_sha: "bbbbbbb", pull_requests: [createMockThreadPullRequest({ number: 56, state: "open", url: "https://github.com/o/r/pull/56" })] });
   });
 
   it("does not report a detached HEAD that stayed on the same commit", () => {

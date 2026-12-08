@@ -36,6 +36,8 @@ const releaseDir = process.env.MCODE_PACKAGE_RELEASE_DIR
 
 const SMOKE_PORT = 19899;
 const POLL_INTERVAL_MS = 300;
+const RELEASE_DIR_RESTORE_TIMEOUT_MS = 10_000;
+const RELEASE_DIR_BUSY_CODES = new Set(["EBUSY", "EPERM"]);
 
 // ---------------------------------------------------------------------------
 // Locate the unpacked server bundle and Electron binary
@@ -163,9 +165,42 @@ function findBundleServer() {
 function relocateReleaseDir(directory) {
   const relocated = `${directory}-smoke-relocated`;
   NodeFS.renameSync(directory, relocated);
-  process.on("exit", () => NodeFS.renameSync(relocated, directory));
+  process.on("exit", () => restoreReleaseDir(relocated, directory));
   console.log(`[smoke-test] Relocated release directory: ${relocated}`);
   return relocated;
+}
+
+/**
+ * Move the release directory back once nothing holds it open.
+ *
+ * Windows refuses the rename while any process still runs from inside the
+ * directory or has it as its working directory. The processes the server
+ * started end with it through its Job Object, but Windows tears them down a
+ * moment after the server exits.
+ *
+ * @param {string} relocated Directory the package ran from.
+ * @param {string} directory Original release directory.
+ */
+function restoreReleaseDir(relocated, directory) {
+  const startedAt = Date.now();
+  const deadline = startedAt + RELEASE_DIR_RESTORE_TIMEOUT_MS;
+  for (;;) {
+    try {
+      NodeFS.renameSync(relocated, directory);
+      console.log(`[smoke-test] Release directory restored ${Date.now() - startedAt}ms after the server exited.`);
+      return;
+    } catch (error) {
+      if (!RELEASE_DIR_BUSY_CODES.has(error.code)) throw error;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `[smoke-test] FAIL: ${relocated} was still in use ${RELEASE_DIR_RESTORE_TIMEOUT_MS / 1000}s after the server exited. Look for a process the server started that outlived it.`,
+          { cause: error },
+        );
+      }
+      // The exit handler cannot await, so it blocks between attempts.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 }
 
 const bundleOnly = process.argv.includes("--bundle");

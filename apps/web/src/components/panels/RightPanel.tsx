@@ -51,9 +51,6 @@ import {
 import { createTerminalForScope } from "@/lib/ensure-terminal";
 import { hideRightPanelAdaptive, toggleRightPanelAdaptive } from "@/lib/right-panel-layout";
 import { cn } from "@/lib/utils";
-import { rightPanelPosture } from "@/lib/composer-layout";
-import { useLayoutStore } from "@/stores/layoutStore";
-import { SHEET_SURFACE_CLASS } from "@/components/ui/overlay-surface";
 import { OverlayGateContext } from "@/components/ui/overlay-gate";
 import { ResizableRightPanel } from "./ResizableRightPanel";
 
@@ -95,6 +92,9 @@ export function reconcileWarmPreviewScopes(
     ? previous
     : result;
 }
+// Imported directly, not through the feature barrel, so node tests that use the barrel do not load the panel UI.
+import { PullRequestsPanelContent } from "@/features/pull-requests/panel/PullRequestsPanelContent";
+import { usePullRequestRailEntries } from "@/features/pull-requests/panel/usePullRequestRailEntries";
 import { SubagentDetailTab, SubagentsPanel, useSubagentRoster } from "@/features/subagents";
 import { ProjectSettingsPanel } from "@/features/projects/settings/ProjectSettingsPanel";
 import { TerminalTool } from "./TerminalTool";
@@ -533,35 +533,25 @@ function useChangesFreshness(
   return fresh;
 }
 
-/**
- * One element for every posture, so switching between docked and floating restyles the panel instead of remounting
- * its tools: terminals, Browser pages, drafts, scroll, and focus carry across.
- */
 function RightPanelFrame({
   children,
-  floating,
   handlePanelWidthChange,
   maximized,
   panelVisible,
   panelWidth,
 }: {
   readonly children: React.ReactNode;
-  readonly floating: boolean;
   readonly handlePanelWidthChange: (width: number, source: "preserve" | "user") => void;
   readonly maximized: boolean;
   readonly panelVisible: boolean;
   readonly panelWidth: number;
 }) {
-  const getMaxPanelWidth = useCallback(
-    (panel: HTMLDivElement | null) => maxPanelWidthForPosture(panel?.parentElement?.clientWidth, floating),
-    [floating],
-  );
   return (
     <ResizableRightPanel
       testId="right-panel"
       width={panelWidth}
       minWidth={PANEL_MIN_WIDTH}
-      maxWidth={floating ? "100%" : `calc(100% - ${COMPOSER_MIN_WIDTH}px - ${PANEL_SPLIT_GAP_PX}px)`}
+      maxWidth={`calc(100% - ${COMPOSER_MIN_WIDTH}px - ${PANEL_SPLIT_GAP_PX}px)`}
       getMaxWidth={getMaxPanelWidth}
       defaultWidth={getDefaultPanelWidthPx()}
       wideWidth={PANEL_WIDE_WIDTH}
@@ -569,9 +559,8 @@ function RightPanelFrame({
       resizeEnabled={panelVisible && !maximized}
       onWidthChange={handlePanelWidthChange}
       style={getRightPanelVisibilityStyle(panelVisible)}
-      className={getRightPanelClassName(panelVisible, maximized, floating)}
+      className={getRightPanelClassName(panelVisible, maximized)}
       data-right-panel-root=""
-      data-posture={floating ? "floating" : "docked"}
       data-visible={panelVisible}
       inert={!panelVisible ? true : undefined}
     >
@@ -587,22 +576,20 @@ function getRightPanelVisibilityStyle(panelVisible: boolean): React.CSSPropertie
 }
 
 /**
- * Docked, the panel leaves {@link COMPOSER_MIN_WIDTH}px for the composer. Floating, it overlays
- * the conversation and may span the content row.
+ * The panel leaves {@link COMPOSER_MIN_WIDTH}px for the composer while the row has room for both. In a narrower row
+ * it keeps {@link PANEL_MIN_WIDTH} and the conversation gives up the difference.
  */
-function maxPanelWidthForPosture(contentRowWidth: number | undefined, floating: boolean): number {
+function getMaxPanelWidth(panel: HTMLDivElement | null): number {
+  const contentRowWidth = panel?.parentElement?.clientWidth;
   if (contentRowWidth === undefined) {
     return Math.max(PANEL_MIN_WIDTH, window.innerWidth - COMPOSER_MIN_WIDTH);
   }
-  return floating ? contentRowWidth : maxPanelWidthInSplit(contentRowWidth);
+  return maxPanelWidthInSplit(contentRowWidth);
 }
 
-function getRightPanelClassName(panelVisible: boolean, maximized: boolean, floating: boolean): string {
+function getRightPanelClassName(panelVisible: boolean, maximized: boolean): string {
   return cn(
-    "flex h-full min-h-0 min-w-0 flex-col overflow-hidden focus:outline-none",
-    // Floating takes no z-index: one would make a stacking context that traps Design overlays below the hosted
-    // Browser page. App.tsx isolates the conversation instead, so this later positioned sibling paints above it.
-    floating ? cn("absolute inset-y-0 right-0", SHEET_SURFACE_CLASS) : "relative bg-background",
+    "relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background focus:outline-none",
     "transition-[width,min-width,max-width,opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
     !panelVisible && "pointer-events-none translate-x-2 opacity-0",
     // No translate when visible: even translate-x-0 creates a stacking context
@@ -610,16 +597,6 @@ function getRightPanelClassName(panelVisible: boolean, maximized: boolean, float
     panelVisible && "opacity-100",
     panelVisible && maximized && "flex-1",
   );
-}
-
-/**
- * Whether the panel floats over the conversation. The layout guard maximizes a full-surface panel a frame later, so
- * until then it floats rather than squeezing the conversation. An unmeasured row docks.
- */
-function useRightPanelFloating(maximized: boolean): boolean {
-  const contentRowWidth = useLayoutStore((state) => state.contentRowWidth);
-  if (maximized || contentRowWidth <= 0) return false;
-  return rightPanelPosture(contentRowWidth) !== "docked";
 }
 
 function RightPanelContent({
@@ -674,6 +651,12 @@ function RightPanelContent({
         />
         <PlanPanelContent activeTab={renderedActiveTab} openTabs={renderedOpenTabs} threadId={activeThreadId} />
         <SubagentsPanelContent activeTabId={renderedActiveTabId} tabInstances={renderedTabInstances} threadId={activeThreadId} />
+        <PullRequestsPanelContent
+          activeTabId={renderedActiveTabId}
+          tabInstances={renderedTabInstances}
+          workspaceId={activeWorkspaceId}
+          threadId={activeThreadId}
+        />
         <EnvironmentPanelContent
           activeTab={renderedActiveTab}
           openTabs={renderedOpenTabs}
@@ -862,12 +845,14 @@ function RightPanelActivityRail({
   // Only a rail holding subagent tabs needs their names, so other threads never fetch a roster.
   const rosterThreadId = renderedTabInstances.some(isSubagentTabInstance) ? activeThreadId ?? undefined : undefined;
   const subagentEntries = useSubagentRoster(rosterThreadId)?.entries;
+  const pullRequestEntries = usePullRequestRailEntries(activeThreadId, renderedTabInstances);
   const browserActing = useBrowserThreadActing(activeWorkspaceId, activeThreadId ?? activeWorkspaceId);
   return (
     <ActivityRail
       tabInstances={renderedTabInstances}
       activeTabId={renderedActiveTabId}
       subagentEntries={subagentEntries}
+      pullRequestEntries={pullRequestEntries}
       scope={panelScope}
       changesCount={changesCount}
       changesFresh={changesFresh}
@@ -1150,7 +1135,6 @@ export function RightPanel() {
     });
   }, [activeWorkspaceId, browserScopePresent, busyPreviewScopeIds, panelScopeId, previewActive]);
 
-  const floating = useRightPanelFloating(maximized);
   const isChangesActive = panelVisible && changesActive;
   const changesFresh = useChangesFreshness(
     activeThreadId,
@@ -1188,7 +1172,6 @@ export function RightPanel() {
 
   return (
     <RightPanelFrame
-      floating={floating}
       handlePanelWidthChange={handlePanelWidthChange}
       maximized={maximized}
       panelVisible={panelVisible}

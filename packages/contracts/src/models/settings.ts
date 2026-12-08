@@ -70,6 +70,19 @@ export const UpdateReleaseLineSchema = z.enum(["stable", "nightly"]);
 /** Desktop auto-update release line value. */
 export type UpdateReleaseLine = z.infer<typeof UpdateReleaseLineSchema>;
 
+/**
+ * Where a click on a pull request link opens: the right panel's Pull requests tool, the in-app Browser, or
+ * the system browser. The web client has no in-app Browser and opens a new tab for both of the last two.
+ */
+export const PullRequestLinkDestinationSchema = z.enum(["panel", "browser", "system"]);
+/** Where a pull request link opens. */
+export type PullRequestLinkDestination = z.infer<typeof PullRequestLinkDestinationSchema>;
+
+/** Where a click on any other web link opens. Only a pull request has a tab in the right panel. */
+export const WebLinkDestinationSchema = z.enum(["browser", "system"]);
+/** Where another web link opens. */
+export type WebLinkDestination = z.infer<typeof WebLinkDestinationSchema>;
+
 /** Days to retain completed threads, or null when automatic deletion is disabled. */
 export const CompletedThreadRetentionDaysSchema = z.number().int().min(1).max(365).nullable();
 /** Completed-thread retention value. */
@@ -223,6 +236,30 @@ export const SettingsSchema = lazySchema(() =>
       /** Save local crash dumps in installed builds. The desktop main process reads this at launch, so changes apply after a restart. */
       crashDumps: z.boolean().default(false),
     }).default({}),
+
+    /** What a click and a Ctrl or Cmd+click do on links. */
+    links: z
+      .object({
+        /** Links to GitHub pull requests. */
+        pullRequest: z
+          .object({
+            /** Plain click. */
+            click: PullRequestLinkDestinationSchema.default("panel"),
+            /** Ctrl or Cmd+click. */
+            modifiedClick: PullRequestLinkDestinationSchema.default("browser"),
+          })
+          .default({}),
+        /** Every other web link. */
+        web: z
+          .object({
+            /** Plain click. */
+            click: WebLinkDestinationSchema.default("system"),
+            /** Ctrl or Cmd+click. */
+            modifiedClick: WebLinkDestinationSchema.default("browser"),
+          })
+          .default({}),
+      })
+      .default({}),
 
     /** Notification settings. */
     notifications: z
@@ -537,6 +574,22 @@ export const PartialSettingsSchema = lazySchema(() =>
       recording: z.boolean().optional(),
       crashDumps: z.boolean().optional(),
     }).optional(),
+    links: z
+      .object({
+        pullRequest: z
+          .object({
+            click: PullRequestLinkDestinationSchema.optional(),
+            modifiedClick: PullRequestLinkDestinationSchema.optional(),
+          })
+          .optional(),
+        web: z
+          .object({
+            click: WebLinkDestinationSchema.optional(),
+            modifiedClick: WebLinkDestinationSchema.optional(),
+          })
+          .optional(),
+      })
+      .optional(),
     notifications: z
       .object({
         enabled: z.boolean().optional(),

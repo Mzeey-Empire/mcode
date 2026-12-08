@@ -13,14 +13,14 @@ import {
   ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
-import { CodeBlock } from "@/components/chat/CodeBlock";
 import { cn } from "@/lib/utils";
-import { resolveCodeBlockLanguage } from "@/lib/resolve-code-block-language";
 import {
   remarkGitHubAlerts,
   type GitHubAlertKind,
 } from "@/lib/remark-github-alerts";
 import { remarkGitHubDisclosures } from "@/lib/remark-github-disclosures";
+import { RemoteCodeBlock } from "./RemoteCodeBlock";
+import { REMOTE_PROSE_CLASS } from "./remote-prose-class";
 
 interface RemoteMarkdownRendererProps {
   content: string;
@@ -114,28 +114,7 @@ const REMOTE_MARKDOWN_COMPONENTS: Components = {
       );
     }
 
-    const { language, label } = resolveCodeBlockLanguage(rawFence, code);
-    return (
-      <div
-        data-remote-code-block
-        className={[
-          "min-w-0",
-          "[&_[data-code-block]>div]:overflow-x-hidden",
-          "[&_[data-code-block]_pre]:!min-w-0",
-          "[&_[data-code-block]_pre]:!w-full",
-          "[&_[data-code-block]_pre]:!whitespace-pre-wrap",
-          "[&_[data-code-block]_code]:break-words",
-          "[&_[data-code-block]_code]:whitespace-pre-wrap",
-        ].join(" ")}
-      >
-        <CodeBlock
-          code={code}
-          language={language}
-          languageLabel={label}
-          isStreaming={false}
-        />
-      </div>
-    );
+    return <RemoteCodeBlock code={code} fenceLanguage={rawFence} />;
   },
   img() {
     return null;
@@ -208,23 +187,7 @@ const RemoteMarkdownRenderer = memo(function RemoteMarkdownRenderer({
   content,
 }: RemoteMarkdownRendererProps) {
   return (
-    <div
-      className={[
-        "space-y-4",
-        "[&_h1]:mt-5 [&_h1]:border-b [&_h1]:border-border/50 [&_h1]:pb-2 [&_h1]:text-base [&_h1]:font-semibold",
-        "[&_h2]:mt-5 [&_h2]:border-b [&_h2]:border-border/50 [&_h2]:pb-2 [&_h2]:text-base [&_h2]:font-semibold",
-        "[&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-medium",
-        "[&_ul]:space-y-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5",
-        "[&_li]:my-1",
-        "[&_a]:text-link [&_a]:underline [&_a]:underline-offset-2",
-        "[&_hr]:my-5 [&_hr]:border-border/50",
-        "[&_code]:rounded-sm [&_code]:bg-hover/35 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs",
-        "[&_[data-code-block]_code]:rounded-none [&_[data-code-block]_code]:bg-transparent [&_[data-code-block]_code]:p-0",
-        "[&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse",
-        "[&_th]:border [&_th]:border-border/40 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left",
-        "[&_td]:border [&_td]:border-border/40 [&_td]:px-2 [&_td]:py-1",
-      ].join(" ")}
-    >
+    <div className={REMOTE_PROSE_CLASS}>
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         components={REMOTE_MARKDOWN_COMPONENTS}

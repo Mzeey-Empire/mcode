@@ -84,6 +84,7 @@ import {
 import { CanonicalAcceptedProgress } from "../canonical/canonical-accepted-progress.js";
 import { BackgroundToolSettlementEffect } from "../turns/background-tool-settlement-effect.js";
 import { ThreadCreationCoordinator } from "../turns/thread-creation-coordinator.js";
+import { GithubPullRequestClient, PullRequestLinkFunnel } from "../../pull-requests/index.js";
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
 import { CompletedTurnWatermark } from "../turns/completed-turn-watermark.js";
@@ -275,6 +276,8 @@ export function registerAgentServices(container: DependencyContainer): void {
       () => c.resolve(ThreadBranchingService),
       () => c.resolve(PlanTurnService),
       () => c.resolve(ThreadStartupService),
+      // The link funnel is registered by the server bootstrap after the agent services, so resolve on first use.
+      () => ({ links: c.resolve(PullRequestLinkFunnel), targets: c.resolve(GithubPullRequestClient) }),
     )),
   });
   container.register<TurnRuntimeEventControl>(TURN_RUNTIME_EVENT_CONTROL, {

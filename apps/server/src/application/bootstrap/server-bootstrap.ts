@@ -4,6 +4,9 @@
  */
 
 import { setupContainer } from "../composition/container.js";
+import { PullRequestWatchService } from "../../features/pull-requests/status/pull-request-watch-service.js";
+import { PullRequestWakeService } from "../../features/pull-requests/status/pull-request-wake-service.js";
+import { PullRequestChangePublisher } from "../../features/pull-requests/status/pull-request-changes.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
@@ -55,6 +58,7 @@ import {
   CiWatcherService,
   PrDraftService,
   PullRequestMutationService,
+  PullRequestCandidateService,
   PullRequestService,
   ReviewWorktreeService,
   TurnPullRequestCompletionEffect,
@@ -129,6 +133,9 @@ import { invalidateAttentionOnSettledTurns, notifyTasksOnSettledTurns, ThreadAtt
 import { threadDescendantsSource } from "../../features/thread-control/attention/thread-descendants.js";
 import { ThreadControlApprovalRepo } from "../../features/thread-control/authority/persistence/thread-control-approval-repo.js";
 import { ThreadAutoCompleteService } from "../../features/thread-control/lifecycle/thread-auto-complete.js";
+import { GithubPullRequestClient } from "../../features/pull-requests/github/github-pull-request-client.js";
+import { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
+import { createPullRequestsToolkit } from "../../features/mcode-mcp/toolkits/pull-requests-toolkit.js";
 import { subscribeCommittedCanonicalEvents } from "../../features/agents/canonical/committed-canonical-events.js";
 import { approvalWaitingSource } from "../../features/thread-control/attention/approval-waiting-source.js";
 import { planWaitingSource } from "../../features/thread-control/attention/plan-waiting-source.js";
@@ -205,7 +212,6 @@ import { listenWithPortRetry } from "../../runtime/http/http-listener.js";
 import { createReliabilityHarnessAdapter } from "../../runtime/reliability-harness/control.js";
 import { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
 import { PullRequestReviewLinkRepo } from "../../features/pull-requests/reviews/persistence/pull-request-review-link-repo.js";
-import { rankPullRequests } from "@mcode/contracts/models/thread-pull-request";
 import { TurnSteerService } from "../../features/agents/steering/turn-steer-service.js";
 
 function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwnedTurnRuntime,
@@ -348,6 +354,8 @@ recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
 const container = await runStartupOrExit(() => setupContainer(getMcodeDir()), startupFailureTarget(getMcodeDir()));
+// Before anything spawns, so Windows puts each child in the job when it creates it.
+container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
 
 const browserAutomationCredentials = container.resolve(BrowserAutomationCredentialRegistry);
@@ -415,6 +423,7 @@ const backgroundCommands = new BackgroundCommandStore(db, databaseWriter);
 const mcodeMcpServer = new McodeMcpServer({
   authority: container.resolve(McodeSessionAuthority),
   toolkits: [
+    createPullRequestsToolkit({ authority: container.resolve(McodeSessionAuthority), service: () => container.resolve(PullRequestLinkService) }),
     browserToolkit,
     createBackgroundToolkit(backgroundCommands, async (threadId) => {
       await workerOwnedTurnRuntime.progress?.waitForSaved(threadId);
@@ -459,6 +468,7 @@ const pullRequestReviews = container.resolve(PullRequestReviewGitService);
 const githubService = container.resolve(GithubService);
 const pullRequestService = container.resolve(PullRequestService);
 const pullRequestMutationService = container.resolve(PullRequestMutationService);
+const pullRequestCandidateService = container.resolve(PullRequestCandidateService);
 const reviewWorktreeService = container.resolve(ReviewWorktreeService);
 const fileService = container.resolve(FileService);
 const projectIconService = container.resolve(ProjectIconService);
@@ -627,7 +637,6 @@ const settleActionObserver = new SettleActionObserver({
   actions: projectActionService,
 });
 const reliabilityHarness = createReliabilityHarnessAdapter(databaseWriter);
-const jobObject = container.resolve<JobObject>("JobObject");
 
 const portPush = new PortPush();
 const workspaceMoveStore = new WorkspaceMoveStore(db);
@@ -682,12 +691,16 @@ ipcServer.onConnection((port) => {
 });
 
 // Construct CI watcher with a combined broadcast that covers both WebSocket and IPC push
+const pullRequestChanges = new PullRequestChangePublisher((change) => pullRequestService.invalidateFromWatch(change), (change) => {
+  broadcast("pullRequest.changed", change);
+  portPush.send("pullRequest.changed", change);
+});
 const ciWatcherService = new CiWatcherService(githubService, (channel, data) => {
   broadcast(channel, data);
   portPush.send(channel, data);
-}, async ({ threadId, prNumber, state, title, url }) => {
-  await pullRequestLinkFunnel.observe(threadId, [{ number: prNumber, state, title, url }]);
-});
+}, ({ threadId, prNumber, state, title, url, linkVersion }) =>
+  pullRequestLinkFunnel.refresh(threadId, { number: prNumber, state, title, url }, linkVersion),
+  (entries) => pullRequestWatchService.poll(entries), (changes) => pullRequestChanges.publishSweep(changes));
 const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadId, pullRequests) => {
   broadcast("thread.pullRequests", { threadId, pullRequests });
   portPush.send("thread.pullRequests", { threadId, pullRequests });
@@ -698,16 +711,12 @@ const pullRequestLinkFunnel = new PullRequestLinkFunnel(databaseWriter, (threadI
     ciWatcherService.unwatch(threadId);
     return;
   }
-  ciWatcherService.setWatchSet(threadId, numbers, thread.branch, workspace.path);
-  const primary = rankPullRequests(thread.pull_requests)[0];
-  const checks = primary ? ciWatcherService.getEntry(threadId, primary.number)?.cache : null;
-  if (primary && checks) {
-    const payload = { threadId, prNumber: primary.number, checks };
-    broadcast("thread.checksUpdated", payload);
-    portPush.send("thread.checksUpdated", payload);
-  }
+  ciWatcherService.setWatchSet(threadId, numbers, workspace.path, thread.pull_requests);
 });
 container.registerInstance(PullRequestLinkFunnel, pullRequestLinkFunnel);
+const pullRequestWatchService = new PullRequestWatchService(container.resolve("Database"), databaseWriter,
+  container.resolve(GithubPullRequestClient), pullRequestLinkFunnel, (changes) => pullRequestChanges.publishSweep(changes));
+container.registerInstance(PullRequestWatchService, pullRequestWatchService);
 threadRepo.pullRequests = pullRequestLinkFunnel;
 container.resolve(PullRequestReviewLinkRepo).pullRequests = pullRequestLinkFunnel;
 container.registerInstance(CiWatcherService, ciWatcherService);
@@ -724,6 +733,21 @@ const cleanupWorker = container.resolve(CleanupWorker);
 const threadCompletionService = container.resolve(ThreadCompletionService);
 const threadAutoCompleteService = new ThreadAutoCompleteService(
   threadRepo, threadAttentionService, threadCompletionService, pullRequestLinkFunnel, settingsService,
+  {
+    read: async (pr, threadId) => {
+      const [owner, name] = pr.repository?.split("/") ?? [];
+      if (!owner || !name) throw new Error("Closed pull request has no repository");
+      const target = await container.resolve(GithubPullRequestClient).getExactPullRequestTarget({
+        owner, name, query: String(pr.number), states: ["open", "closed", "merged"],
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!target) throw new Error("Closed pull request could not be read");
+      if (target.state !== pr.state) {
+        await pullRequestLinkFunnel.refresh(threadId, { number: pr.number, state: target.state, title: pr.title, url: pr.url }, pr.linkVersion);
+      }
+      return target.state;
+    },
+  },
 );
 const pullRequestCompletionEffect = new TurnPullRequestCompletionEffect(
   threadRepo,
@@ -896,6 +920,7 @@ await settleCommitRequests();
 const turnSteers = container.resolve(TurnSteerService);
 const steerRuntime = container.resolve(TurnSteerRuntimePort);
 const coordinatorWake = new CoordinatorWakeService({
+  pullRequests: new PullRequestWakeService(container.resolve("Database"), databaseWriter, pullRequestLinkFunnel),
   tasks: delegatedTaskService, threads: threadRepo, canonical: canonicalSink, messages: messageRepo,
   steers: container.resolve(TurnSteerRepo), steer: turnSteers, plannedRestart,
   runtime: { runningTurn: (threadId) => steerRuntime.runningTurn(threadId),
@@ -912,6 +937,9 @@ function nudgeCoordinatorForThread(threadId: string): void {
 
 const stopObservingWakeTasks = delegatedTaskService.onRosterChanged((coordinatorId) => {
   if (coordinatorWakeReady) coordinatorWake.nudge(coordinatorId);
+});
+const stopObservingWakePullRequests = pullRequestLinkFunnel.onChanged((threadId) => {
+  if (coordinatorWakeReady) coordinatorWake.nudge(threadId);
 });
 const wakeTurnBoundaries = new Set(["turn.started", "turn.completed", "turn.errored", "turn.cancelled", "turn.interrupted"]);
 const stopObservingWakeTurns = subscribeCommittedCanonicalEvents((events) => {
@@ -1041,7 +1069,9 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   githubService,
   pullRequestService,
   pullRequestLinkFunnel,
+  pullRequestLinkService: container.resolve(PullRequestLinkService),
   pullRequestMutationService,
+  pullRequestCandidateService,
   reviewWorktreeService,
   fileService,
   projectIconService,
@@ -1340,6 +1370,7 @@ async function shutdown(): Promise<void> {
       logger.info("Shutdown initiated");
       coordinatorWakeReady = false;
       stopObservingWakeTasks();
+      stopObservingWakePullRequests();
       stopObservingWakeTurns();
       stopObservingWakeReleases();
       stopObservingRestartReleases();
@@ -1480,11 +1511,6 @@ async function shutdown(): Promise<void> {
   // 11. Close database
   shutdownCoordinator.setPhase("close database");
   await captureCleanupFailure(() => db.close());
-
-  // Close the Windows Job Object. With KILL_ON_JOB_CLOSE, any child processes
-  // still alive are terminated atomically by the OS. No-op on non-Windows.
-  shutdownCoordinator.setPhase("close Windows Job Object");
-  await captureCleanupFailure(() => jobObject.close());
 
   if (shutdownFailure) throw shutdownFailure;
 

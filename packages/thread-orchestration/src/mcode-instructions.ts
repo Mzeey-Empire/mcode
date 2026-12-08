@@ -9,6 +9,7 @@ export type McodeInstructionSectionKey =
   | "mcode_provider_subagents"
   | "mcode_nested_delegation"
   | "mcode_thread_control"
+  | "mcode_pull_requests"
   | "mcode_browser"
   | "mcode_visuals"
   | "mcode_background"
@@ -63,6 +64,15 @@ const PROVIDER_SUBAGENT_BLOCK = [
   "Use Mcode delegation for a child-agent request only when native collaboration cannot run the requested provider or model.",
 ].join(" ");
 
+const PULL_REQUESTS_BLOCK = [
+  "Mcode pull requests",
+  "- After creating or pushing a PR, call link_pull_request with its full GitHub URL. For a stack, pass every layer in urls (1 to 20) and inspect each outcome.",
+  "- Links belong to this thread. list_thread_pull_requests reads them; unlink_pull_request removes a URL or number. URL actions match the stored repository and number.",
+  "- Link and unlink require a live turn. Linking accepts only the workspace repository. A numberTaken result names the existing link; do not silently remove it.",
+  "- Linking does not start watching a PR. Do not infer links from the checked-out branch.",
+  "- Use watch_pull_request when asked to monitor or when your PR work awaits checks or reviews. Finish branch updates and pushes first, then watch and end your turn. until defaults to checks; use merged to keep watching. Changes wake you only when idle. No polling, sleeps or gh --watch. Before handing back, use unwatch_pull_request. Delegated children cannot watch; finish with the PR URL, head SHA, checks and review state.",
+].join("\n");
+
 const REPOSITORY_SEARCH_BLOCK = [
   "For broad repository searches, first list files with rg -l.",
   "Exclude fixtures and captured traces (*.ndjson) unless the task targets them, and bound line output with rg --max-columns 240 before reading matches.",
@@ -105,6 +115,7 @@ const SECTION_REGISTRY: readonly {
   { key: "mcode_provider_subagents", text: () => PROVIDER_SUBAGENT_BLOCK },
   { key: "mcode_nested_delegation", text: (input) => nestedDelegationBlock(input.nestedDelegationModel) },
   { key: "mcode_thread_control", text: (input) => input.toolkits.threadControl ? THREAD_CONTROL_BLOCK : undefined },
+  { key: "mcode_pull_requests", text: (input) => input.toolkits.threadControl ? PULL_REQUESTS_BLOCK : undefined },
   { key: "mcode_browser", text: (input) => input.toolkits.browser ? BROWSER_BLOCK : undefined },
   { key: "mcode_visuals", text: (input) => input.toolkits.visuals ? VISUALS_BLOCK : undefined },
   { key: "mcode_background", text: (input) => input.toolkits.background

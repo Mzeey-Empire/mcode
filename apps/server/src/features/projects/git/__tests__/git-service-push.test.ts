@@ -213,24 +213,22 @@ describe("GitPushService", () => {
   });
 });
 
-describe("GitRepositoryService.fetchBranchAt", () => {
+describe("GitRepositoryService.fetchPullRequestHeadAt", () => {
   it("does not accept a stale local branch when fetching a pull request fails", async () => {
     const mock = createMockGitExecutor();
     const gitService = new GitRepositoryService({} as WorkspaceRepo, mock.executor);
     vi.mocked(validateBranchName).mockImplementation(() => undefined);
-    mock.execFn.mockRejectedValue(new Error("pull request is unavailable"));
+    mock.execFn.mockImplementation(async (args: string[]) => {
+      if (args.includes("fetch")) throw new Error("pull request is unavailable");
+      return { stdout: "", stderr: "" };
+    });
 
-    await expect(gitService.fetchBranchAt("/repo", "contributor/review", 42)).rejects.toThrow(
-      "pull request is unavailable",
-    );
-    expect(mock.execFn).toHaveBeenCalledTimes(1);
-    expect(mock.execFn).toHaveBeenCalledWith([
-      "-C",
-      "/repo",
-      "fetch",
-      "origin",
-      "pull/42/head",
-    ]);
+    await expect(gitService.fetchPullRequestHeadAt("/repo", {
+      remoteUrl: "https://github.com/acme/widgets.git", number: 42, branch: "contributor/review",
+    })).rejects.toThrow("pull request is unavailable");
+    const commands = mock.execFn.mock.calls.map(([args]) => args.slice(2, 4).join(" "));
+    expect(commands.filter((command) => command.startsWith("fetch"))).toHaveLength(1);
+    expect(commands.some((command) => command.startsWith("branch") || command.startsWith("rev-parse"))).toBe(false);
   });
 });
 

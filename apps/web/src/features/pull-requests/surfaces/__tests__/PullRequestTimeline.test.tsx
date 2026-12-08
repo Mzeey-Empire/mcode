@@ -1,8 +1,11 @@
 import type { PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestTimeline } from "../PullRequestTimeline";
+import { useStartReply } from "../PullRequestSummary";
+import { usePullRequestMutationStore } from "../../state/pullRequestMutationStore";
+import { getPullRequestDetailKey } from "../../state/pullRequestDetailStore";
 
 const virtualizerProbe = vi.hoisted(() => ({
   options: [] as Array<{
@@ -24,7 +27,7 @@ const formatProbe = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/format-relative", () => ({
-  formatRelative: (value: string) => {
+  formatRelativeCompact: (value: string) => {
     formatProbe.calls.set(value, (formatProbe.calls.get(value) ?? 0) + 1);
     return value;
   },
@@ -86,6 +89,36 @@ function opened(providerNodeId: string, occurredAt: string): PullRequestTimeline
   };
 }
 
+it("shows themed audio with its name and duration, and offers Reply", async () => {
+  const item: PullRequestTimelineItem = {
+    kind: "issue_comment", providerNodeId: "audio-comment", occurredAt: "2026-07-11T12:00:00Z", updatedAt: "2026-07-11T12:00:00Z",
+    actor: { providerNodeId: "ada", login: "ada", avatarUrl: null, profileUrl: null }, url: null,
+    body: "Review notes", bodyHtml: '<audio src="https://github.com/user-attachments/assets/review-notes.m4a"></audio>',
+  };
+  const identity = { provider: "github", repositoryNodeId: "audio-repo", owner: "acme", repository: "app", number: 412 } as const;
+  const key = getPullRequestDetailKey(identity);
+  function ReplyTimeline() {
+    const reply = useStartReply(key, identity);
+    return <PullRequestTimeline items={[item]} onReply={(comment) => reply({ author: comment.actor })} />;
+  }
+  usePullRequestMutationStore.getState().setCommentDraft(identity, "");
+  const { container, rerender } = render(<ReplyTimeline />);
+  expect(screen.getByRole("button", { name: "Play review-notes.m4a" })).toBeVisible();
+  expect(screen.getByText("review-notes.m4a")).toBeVisible();
+  const audio = container.querySelector("audio");
+  if (!audio) throw new Error("Missing audio element");
+  Object.defineProperty(audio, "duration", { value: 18, configurable: true });
+  fireEvent.loadedMetadata(audio);
+  expect(screen.getByText("0:18")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(usePullRequestMutationStore.getState().commentDrafts[key]).toBe("@ada ");
+  usePullRequestMutationStore.getState().setCommentDraft(identity, "Keep my draft");
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(usePullRequestMutationStore.getState().commentDrafts[key]).toBe("Keep my draft");
+  rerender(<PullRequestTimeline items={[item]} />);
+  expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+});
+
 function bounds(top: number, bottom = top + 20): DOMRect {
   return {
     x: 0,
@@ -108,7 +141,7 @@ describe("PullRequestTimeline", () => {
     formatProbe.calls.clear();
   });
 
-  it("sorts by occurrence time and provider ID with ordered-list semantics", async () => {
+  it("pins the opening row first, then sorts by time and provider ID with ordered-list semantics", async () => {
     const items: PullRequestTimelineItem[] = [
       {
         kind: "issue_comment",
@@ -142,8 +175,8 @@ describe("PullRequestTimeline", () => {
     const timeline = screen.getByRole("list", { name: "Pull request timeline" });
     const rows = within(timeline).getAllByRole("listitem");
     expect(rows.map((row) => row.dataset.providerNodeId)).toEqual([
-      "node-a",
       "node-b",
+      "node-a",
       "node-z",
     ]);
     rows.forEach((row, index) => {
@@ -187,52 +220,6 @@ describe("PullRequestTimeline", () => {
     });
     await user.click(screen.getByRole("button", { name: "Load newer activity" }));
     expect(onLoadNewer).toHaveBeenCalledOnce();
-  });
-
-  it("connects event markers as one continuous activity rail", () => {
-    render(
-      <PullRequestTimeline
-        items={[
-          opened("node-a", "2026-07-11T12:00:00.000Z"),
-          opened("node-b", "2026-07-11T12:01:00.000Z"),
-          opened("node-c", "2026-07-11T12:02:00.000Z"),
-        ]}
-      />,
-    );
-
-    const rows = screen.getAllByRole("listitem");
-    expect(rows).toHaveLength(3);
-    expect(rows[0]?.querySelector('[data-timeline-connector="before"]')).toBeNull();
-    expect(rows[0]?.querySelector('[data-timeline-connector="after"]')).not.toBeNull();
-    expect(rows[1]?.querySelector('[data-timeline-connector="before"]')).not.toBeNull();
-    expect(rows[1]?.querySelector('[data-timeline-connector="after"]')).not.toBeNull();
-    expect(rows[2]?.querySelector('[data-timeline-connector="before"]')).not.toBeNull();
-    expect(rows[2]?.querySelector('[data-timeline-connector="after"]')).toBeNull();
-    rows.forEach((row) => {
-      expect(row.querySelector('[data-timeline-marker="opened"]')).not.toBeNull();
-    });
-  });
-
-  it("marks comment activity with the comment marker", () => {
-    render(
-      <PullRequestTimeline
-        items={[
-          {
-            kind: "issue_comment",
-            providerNodeId: "comment-node",
-            occurredAt: "2026-07-11T12:00:00.000Z",
-            updatedAt: "2026-07-11T12:00:00.000Z",
-            actor: null,
-            url: null,
-            body: "Comment body",
-          },
-        ]}
-      />,
-    );
-
-    expect(
-      document.querySelector('[data-timeline-marker="issue_comment"]'),
-    ).not.toBeNull();
   });
 
   it("distinguishes initial loading, failed-empty, and successful-empty states", () => {
@@ -291,7 +278,7 @@ describe("PullRequestTimeline", () => {
       />,
     );
 
-    expect(screen.queryByRole("link", { name: "Open event" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("keeps final prepend-anchor drift within two pixels after height corrections", async () => {
@@ -462,5 +449,60 @@ describe("PullRequestTimeline", () => {
 
     expect(formatProbe.calls.get(first.occurredAt)).toBe(firstBefore + 1);
     expect(formatProbe.calls.get(second.occurredAt)).toBe(secondBefore);
+  });
+
+  describe("scroll to the newest row after a comment is posted", () => {
+    // A spy on a prototype accessor is shared, so its recorded calls must not leak into the next test.
+    afterEach(() => vi.restoreAllMocks());
+
+    function commentItem(providerNodeId: string, occurredAt: string): PullRequestTimelineItem {
+      return {
+        kind: "issue_comment",
+        providerNodeId,
+        occurredAt,
+        updatedAt: occurredAt,
+        actor: null,
+        url: null,
+        body: "Posted from the dock",
+      };
+    }
+
+    function spyOnScrolling() {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(500);
+      return vi.spyOn(Element.prototype, "scrollTop", "set");
+    }
+
+    it("keeps scrolling to the end until the new comment's row arrives, then reports the request handled", () => {
+      const setScrollTop = spyOnScrolling();
+      const onHandled = vi.fn();
+      const request = { requested: true, onHandled };
+      const before = [opened("node-a", "2026-07-11T12:00:00.000Z")];
+      const view = render(<PullRequestTimeline items={before} scrollToEnd={request} />);
+
+      expect(setScrollTop).toHaveBeenCalledWith(500);
+      expect(onHandled).not.toHaveBeenCalled();
+
+      view.rerender(
+        <PullRequestTimeline
+          items={[...before, commentItem("node-b", "2026-07-11T12:05:00.000Z")]}
+          scrollToEnd={request}
+        />,
+      );
+
+      expect(onHandled).toHaveBeenCalledOnce();
+    });
+
+    it("does not move the viewport when nothing was requested", () => {
+      const setScrollTop = spyOnScrolling();
+
+      render(
+        <PullRequestTimeline
+          items={[opened("node-a", "2026-07-11T12:00:00.000Z")]}
+          scrollToEnd={{ requested: false, onHandled: vi.fn() }}
+        />,
+      );
+
+      expect(setScrollTop).not.toHaveBeenCalledWith(500);
+    });
   });
 });

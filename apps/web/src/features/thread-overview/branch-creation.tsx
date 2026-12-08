@@ -30,16 +30,9 @@ function updateThreadToNamedBranch(threadId: string, branch: string): void {
           ...candidate,
           branch,
           checkout_state: "named" as const,
-          pull_requests: [],
         }
         : candidate,
     ),
-    prUrlsByThreadId: Object.fromEntries(
-      Object.entries(state.prUrlsByThreadId).filter(([candidateId]) => candidateId !== threadId),
-    ),
-    checksById: Object.fromEntries(
-      Object.entries(state.checksById).filter(([candidateId]) => candidateId !== threadId),
-    ) as typeof state.checksById,
   }));
 }
 

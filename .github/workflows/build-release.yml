@@ -71,7 +71,10 @@ jobs:
       channel: stable
       version: ${{ inputs.version }}
       expected-legacy: true
-      signing-required: true
+      # Stable ships unsigned, as the README says, until the repository holds
+      # the CSC, Apple notarization, and Linux GPG secrets. Set this back to
+      # true once they exist; the target workflow then refuses to build without them.
+      signing-required: false
       retention-days: 90
     secrets: inherit
 

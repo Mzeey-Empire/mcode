@@ -4,6 +4,7 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
 } from "lucide-react";
+import type { PullRequestSummary } from "@mcode/contracts/pull-requests";
 import { memo, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -11,8 +12,13 @@ import {
   selectPullRequestByKey,
   selectPullRequestIsSelected,
 } from "@/features/pull-requests/state/pull-request-selectors";
-import { usePullRequestDetailStore } from "@/features/pull-requests/state/pullRequestDetailStore";
+import { selectSurfacePullRequestKey } from "@/features/pull-requests/state/pull-request-detail-selectors";
+import {
+  PULL_REQUEST_SCREEN_SURFACE,
+  usePullRequestDetailStore,
+} from "@/features/pull-requests/state/pullRequestDetailStore";
 import { usePullRequestStore } from "@/features/pull-requests/state/pullRequestStore";
+import { PullRequestRowChecks } from "./PullRequestRowChecks";
 
 /** Props for one normalized pull request inbox row. */
 export interface PullRequestRowProps {
@@ -21,31 +27,24 @@ export interface PullRequestRowProps {
   describedBy?: string;
   positionInSet?: number;
   setSize?: number;
+  /** Drop the author from the meta line where the section already implies it, such as Authored. */
+  hideAuthor?: boolean;
+  depth?: number;
+  parent?: number | null;
 }
-
-const checkPresentation = {
-  passing: { label: "Checks passing", tone: "bg-[var(--diff-add-strong)]/70" },
-  failing: {
-    label: "Checks failing",
-    tone: "bg-[var(--diff-remove-strong)]/75",
-  },
-  pending: { label: "Checks pending", tone: "bg-primary/75" },
-  neutral: { label: "Checks neutral", tone: "bg-muted/55" },
-  unknown: { label: "Checks unavailable", tone: "bg-muted/35" },
-} as const;
 
 const statePresentation = {
   open: {
     icon: GitPullRequest,
-    tone: "text-[var(--diff-add-strong)]",
+    tone: "text-success",
   },
   draft: {
     icon: GitPullRequestDraft,
-    tone: "text-muted/75",
+    tone: "text-muted",
   },
   closed: {
     icon: GitPullRequestClosed,
-    tone: "text-destructive/85",
+    tone: "text-error",
   },
   merged: {
     icon: GitMerge,
@@ -84,12 +83,72 @@ function safeRemoteImageUrl(value: string | null | undefined): string | null {
   }
 }
 
+function PullRequestRowMeta({
+  item,
+  hideAuthor,
+  parent,
+}: {
+  item: PullRequestSummary;
+  hideAuthor: boolean;
+  parent: number | null;
+}) {
+  const author = hideAuthor ? null : item.author;
+  const avatarUrl = safeRemoteImageUrl(author?.avatarUrl);
+  const namedBase = parent !== null ? `#${parent}` : item.baseIsDefault ? null : item.base.name;
+  return (
+    <span className="text-fade min-w-0 text-xs font-normal leading-4 text-muted">
+      {author && (
+        <span className="flex shrink-0 items-center gap-1.5">
+          {avatarUrl && (
+            <img
+              src={avatarUrl}
+              alt=""
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="size-4 shrink-0 rounded-full"
+            />
+          )}
+          <span>{author.login}</span>
+        </span>
+      )}
+      {parent === null && <span>
+        {item.identity.owner}/{item.identity.repository}
+      </span>}
+      {" "}<span className="font-mono">{item.head.name}</span>
+      {namedBase && (
+        <>
+          {" → "}<span className="font-mono">{namedBase}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+function PullRequestRowTrail({ item }: { item: PullRequestSummary }) {
+  return (
+    <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs font-normal tabular-nums">
+      <PullRequestRowChecks checks={item.checks} lifecycle={item.state} />
+      <span className="flex min-h-4.5 items-center gap-1.5 font-mono">
+        {item.additions > 0 && (
+          <span className="text-success">+{item.additions}</span>
+        )}
+        {item.deletions > 0 && (
+          <span className="text-error">−{item.deletions}</span>
+        )}
+      </span>
+    </span>
+  );
+}
+
 function PullRequestRowComponent({
   identityKey,
   onSelect,
   describedBy,
   positionInSet,
   setSize,
+  hideAuthor = false,
+  depth = 0,
+  parent = null,
 }: PullRequestRowProps) {
   const item = usePullRequestStore(selectPullRequestByKey(identityKey));
   const selected = usePullRequestStore(
@@ -97,7 +156,8 @@ function PullRequestRowComponent({
   );
   const select = usePullRequestStore((state) => state.setSelectedKey);
   const detailOpen = usePullRequestDetailStore(
-    (state) => state.activeKey === identityKey,
+    (state) =>
+      selectSurfacePullRequestKey(PULL_REQUEST_SCREEN_SURFACE)(state) === identityKey,
   );
 
   const accessibleName = useMemo(() => {
@@ -107,14 +167,12 @@ function PullRequestRowComponent({
   }, [item]);
 
   if (!item) return null;
-  const checks = checkPresentation[item.checks.state];
   const stateKey =
     item.state === "open" && item.readiness === "draft"
       ? "draft"
       : item.state;
   const state = statePresentation[stateKey];
   const StateIcon = state.icon;
-  const avatarUrl = safeRemoteImageUrl(item.author?.avatarUrl);
 
   return (
     <Button
@@ -127,6 +185,8 @@ function PullRequestRowComponent({
       aria-describedby={describedBy}
       aria-posinset={positionInSet}
       aria-setsize={setSize}
+      aria-level={depth + 1}
+      style={{ paddingLeft: 4 + depth * 20 }}
       variant="ghost"
       data-testid="pull-request-row"
       onMouseDown={(event) => event.preventDefault()}
@@ -139,70 +199,33 @@ function PullRequestRowComponent({
         }
       }}
       className={cn(
-        "group h-auto w-full justify-start rounded-none px-5 py-4 text-left shadow-none transition-colors duration-150",
+        "group h-auto min-h-13 w-full items-center justify-start gap-1.5 rounded-lg py-1.5 pl-1 pr-2.5 text-left shadow-none transition-colors duration-150",
         detailOpen
-          ? "bg-hover/40 text-ink hover:bg-hover/55"
+          ? "bg-selected text-ink hover:bg-selected"
           : selected
-            ? "bg-ink/[0.025] text-ink hover:bg-ink/[0.05]"
-            : "text-ink/90 hover:bg-ink/[0.035]",
+            ? "bg-hover text-ink hover:bg-hover"
+            : "text-ink hover:bg-hover",
       )}
     >
-      <span className="flex min-w-0 flex-1 items-start gap-3">
-        <span
-          data-pull-request-state={stateKey}
-          className={cn(
-            "relative mt-1 flex size-5 shrink-0 items-center justify-center",
-            state.tone,
-          )}
-        >
-          <StateIcon size={15} aria-hidden />
-          <span
-            aria-label={checks.label}
-            className={cn(
-              "absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full",
-              checks.tone,
-            )}
-          />
-        </span>
-        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="text-fade text-sm font-medium leading-5 tracking-[-0.01em]">
-              {item.title}
-            </span>
-            <span className="shrink-0 font-mono text-xs tabular-nums text-muted/70">
-              #{item.identity.number}
-            </span>
-          </span>
-          <time
-            dateTime={item.updatedAt}
-            className="justify-self-end text-right font-mono text-xs tabular-nums text-muted/80"
-          >
-            {relativeTime(item.updatedAt)}
-          </time>
-          <span className="flex min-w-0 items-center gap-2 font-mono text-xs text-muted">
-            {avatarUrl && (
-              <img
-                src={avatarUrl}
-                alt=""
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                className="size-4 shrink-0 rounded-full opacity-85"
-              />
-            )}
-            <span className="text-fade">
-              {item.identity.owner}/{item.identity.repository}
-            </span>
-            <span aria-hidden className="text-muted/35">
-              ·
-            </span>
-            <span className="text-fade">{item.head.name}</span>
-          </span>
-          <span className="flex items-center justify-end gap-2 font-mono text-xs font-medium tabular-nums text-muted/80">
-            {item.additions > 0 && <span>+{item.additions}</span>}
-            {item.deletions > 0 && <span>−{item.deletions}</span>}
-          </span>
-        </span>
+      <span
+        data-pull-request-state={stateKey}
+        className={cn(
+          "flex h-5 w-7 shrink-0 items-center justify-center self-start",
+          state.tone,
+        )}
+      >
+        <StateIcon size={16} aria-hidden />
       </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline gap-1.5 text-sm font-medium leading-5">
+          <span className="shrink-0 font-mono text-xs font-normal text-muted">
+            #{item.identity.number}
+          </span>
+          <span className="text-fade">{item.title}</span>
+        </span>
+        <PullRequestRowMeta item={item} hideAuthor={hideAuthor} parent={parent} />
+      </span>
+      <PullRequestRowTrail item={item} />
     </Button>
   );
 }

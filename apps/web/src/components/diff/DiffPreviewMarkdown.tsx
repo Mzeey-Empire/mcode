@@ -90,6 +90,8 @@ interface DiffPreviewMarkdownProps {
   readonly addedLines: ReadonlySet<number>;
   /** Takes over link clicks and must cancel default navigation itself; when omitted, links behave as plain anchors. */
   readonly onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
+  /** Hears a right-click on a link; it cancels the browser's menu itself when it shows its own. */
+  readonly onLinkContextMenu?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -107,6 +109,7 @@ export default function DiffPreviewMarkdown({
   content,
   addedLines,
   onLinkClick,
+  onLinkContextMenu,
 }: DiffPreviewMarkdownProps) {
   // Memoise the plugin list so we don't reinstantiate the closures every
   // render — only when the added-lines identity changes.
@@ -121,11 +124,18 @@ export default function DiffPreviewMarkdown({
         ? {
             ...COMPONENTS,
             a: ({ node: _node, href, children, ...props }) => (
-              <a {...props} href={href} onClick={(event) => onLinkClick(href ?? "", event)}>{children}</a>
+              <a
+                {...props}
+                href={href}
+                onClick={(event) => onLinkClick(href ?? "", event)}
+                onContextMenu={(event) => onLinkContextMenu?.(href ?? "", event)}
+              >
+                {children}
+              </a>
             ),
           }
         : COMPONENTS,
-    [onLinkClick],
+    [onLinkClick, onLinkContextMenu],
   );
 
   return (

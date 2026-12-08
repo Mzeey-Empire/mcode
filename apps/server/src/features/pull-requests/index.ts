@@ -13,6 +13,9 @@ export { GithubPullRequestClient } from "./github/github-pull-request-client.js"
 /** Serves pull-request queries and review-task capabilities. */
 export { PullRequestService } from "./queries/pull-request-service.js";
 
+/** Reads the reviewer and label candidates behind the Summary menus. */
+export { PullRequestCandidateService } from "./queries/pull-request-candidate-service.js";
+
 /** Executes explicit pull-request mutations after preflight. */
 export { PullRequestMutationService } from "./mutations/pull-request-mutation-service.js";
 

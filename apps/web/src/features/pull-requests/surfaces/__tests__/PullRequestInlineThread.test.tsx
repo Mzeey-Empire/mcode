@@ -1,34 +1,19 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PullRequestDiffInlineRow } from "@/features/pull-requests/lib/pull-request-diff-row-model";
+import type { PullRequestDiffConversation } from "@/features/pull-requests/lib/pull-request-code-items";
 import { usePullRequestReviewDraftStore } from "@/features/pull-requests/state/pullRequestReviewDraftStore";
-import { PullRequestInlineThread } from "../PullRequestInlineThread";
+import { FIXTURE_IDENTITY, createPullRequestDetail } from "../../__tests__/fixtures";
+import { PullRequestInlineThread, type PullRequestInlineThreadProps } from "../PullRequestInlineThread";
+import { pullRequestMutationExpected } from "../PullRequestMutationError";
+import { PullRequestCodeThreadProvider } from "../pullRequestCodeThreadContext";
 
 vi.mock("../RemoteMarkdown", () => ({
   RemoteMarkdown: ({ content }: { content: string }) => <p>{content}</p>,
 }));
 
-const row: PullRequestDiffInlineRow = {
-  kind: "inline",
-  key: "inline-1",
-  snapshotKey: "snapshot-a",
+const row: PullRequestDiffConversation = {
   path: "src/a.ts",
-  coordinate: {
-    subjectType: "line",
-    side: "right",
-    startSide: "right",
-    line: 8,
-    startLine: 8,
-    originalSide: "left",
-    originalStartSide: "left",
-    originalLine: 7,
-    originalStartLine: 7,
-    commitOid: "a".repeat(40),
-    headOid: "b".repeat(40),
-  },
-  placement: "outdated",
-  anchorLineKey: "line-8",
   threads: [
     {
       kind: "review_thread",
@@ -64,11 +49,44 @@ const row: PullRequestDiffInlineRow = {
     {
       localId: "draft-1",
       path: "src/a.ts",
-      coordinate: null,
+      coordinate: {
+        subjectType: "line",
+        side: "right",
+        startSide: "right",
+        line: 8,
+        startLine: 8,
+        originalSide: "left",
+        originalStartSide: "left",
+        originalLine: 7,
+        originalStartLine: 7,
+        commitOid: "a".repeat(40),
+        headOid: "b".repeat(40),
+      },
       outdated: true,
     },
   ],
 };
+
+function renderThread(
+  props: Omit<PullRequestInlineThreadProps, "getRemovedLines"> & Partial<Pick<PullRequestInlineThreadProps, "getRemovedLines">>,
+) {
+  return render(
+    <PullRequestCodeThreadProvider
+      value={{ identity: FIXTURE_IDENTITY, expected: pullRequestMutationExpected(createPullRequestDetail()) }}
+    >
+      <PullRequestInlineThread getRemovedLines={() => null} {...props} />
+    </PullRequestCodeThreadProvider>,
+  );
+}
+
+function withBody(body: string, overrides: Partial<(typeof row.threads)[number]> = {}): PullRequestDiffConversation {
+  const [thread] = row.threads;
+  return {
+    ...row,
+    drafts: [],
+    threads: [{ ...thread, ...overrides, comments: [{ ...thread.comments[0], body }] }],
+  };
+}
 
 describe("PullRequestInlineThread", () => {
   beforeEach(() => {
@@ -97,20 +115,17 @@ describe("PullRequestInlineThread", () => {
   });
 
   it("renders remote comments as inert content and labels outdated state", () => {
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={() => true}
-        onRemoveDraft={vi.fn()}
-        onRestoreFocus={vi.fn()}
-      />,
-    );
+    renderThread({
+      conversation: row,
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+    });
 
     expect(screen.getByText("Remote body")).toBeVisible();
     expect(screen.getAllByText("Outdated")).toHaveLength(2);
-    expect(screen.getByText("Review thread")).toBeVisible();
+    expect(screen.getByRole("article", { name: /^Review thread on src\/a\.ts/ })).toBeVisible();
     expect(screen.getByText("Local comment")).toBeVisible();
-    expect(screen.getAllByText("Comment on line R8")).toHaveLength(2);
+    expect(screen.getByText("Comment on line R8")).toBeVisible();
     expect(
       screen.queryByText("Line conversation", { exact: true }),
     ).not.toBeInTheDocument();
@@ -119,23 +134,15 @@ describe("PullRequestInlineThread", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("updates drafts and restores the originating line after discard", async () => {
+  it("updates a draft as it is typed and discards it on request", async () => {
     const user = userEvent.setup();
     const update = vi.fn(() => true);
     const remove = vi.fn();
-    const restore = vi.fn();
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-      callback(0);
-      return 1;
+    renderThread({
+      conversation: row,
+      onUpdateDraft: update,
+      onRemoveDraft: remove,
     });
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={update}
-        onRemoveDraft={remove}
-        onRestoreFocus={restore}
-      />,
-    );
 
     const editor = screen.getByRole("textbox", { name: "Review draft" });
     expect(editor).toHaveAttribute("placeholder", "Request change");
@@ -143,25 +150,75 @@ describe("PullRequestInlineThread", () => {
     expect(update).toHaveBeenLastCalledWith("draft-1", "Revised");
     await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(remove).toHaveBeenCalledWith("draft-1");
-    expect(restore).toHaveBeenCalledWith("line-8");
   });
 
-  it("closes the editor without discarding an autosaved draft", async () => {
+  it("discards the draft when Escape is pressed in its field", async () => {
+    const remove = vi.fn();
+    renderThread({ conversation: row, onUpdateDraft: () => true, onRemoveDraft: remove });
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Review draft" }), "{Escape}");
+
+    expect(remove).toHaveBeenCalledWith("draft-1");
+  });
+
+  it("leaves the field without discarding an autosaved draft when Done is pressed", async () => {
     const user = userEvent.setup();
     const remove = vi.fn();
-    const restore = vi.fn();
-    render(
-      <PullRequestInlineThread
-        row={row}
-        onUpdateDraft={() => true}
-        onRemoveDraft={remove}
-        onRestoreFocus={restore}
-      />,
-    );
+    renderThread({
+      conversation: row,
+      onUpdateDraft: () => true,
+      onRemoveDraft: remove,
+    });
 
+    const editor = screen.getByRole("textbox", { name: "Review draft" });
+    editor.focus();
+    expect(editor).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Done" }));
 
+    expect(editor).not.toHaveFocus();
     expect(remove).not.toHaveBeenCalled();
-    expect(restore).toHaveBeenCalledWith("line-8");
+    expect(editor).toHaveValue("Draft body");
+  });
+
+  it("folds a resolved thread to one line and opens it on request", async () => {
+    renderThread({
+      conversation: withBody("Settled remark", { isResolved: true }),
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+    });
+
+    expect(screen.queryByText("Settled remark")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^Resolved thread on src\/a\.ts/ }));
+    expect(screen.getByText("Settled remark")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Fold resolved thread" }));
+    expect(screen.queryByText("Settled remark")).not.toBeInTheDocument();
+  });
+
+  it("shows a suggested change as removed and added lines without an Apply button", () => {
+    renderThread({
+      conversation: withBody("Prefer a constant.\n\n```suggestion\nconst limit = 2;\n```"),
+      getRemovedLines: () => ["const limit = 1;"],
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+    });
+
+    const change = screen.getByRole("figure", { name: "Suggested change" });
+    expect(change.querySelector('[data-suggestion-line="remove"]')).toHaveTextContent("const limit = 1;");
+    expect(change.querySelector('[data-suggestion-line="add"]')).toHaveTextContent("const limit = 2;");
+    expect(screen.getByText("Prefer a constant.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /apply|commit suggestion/i })).not.toBeInTheDocument();
+  });
+
+  it("draws a suggestion's added lines alone when the diff does not hold the lines it replaces", () => {
+    renderThread({
+      conversation: withBody("```suggestion\nconst limit = 2;\n```"),
+      getRemovedLines: () => null,
+      onUpdateDraft: () => true,
+      onRemoveDraft: vi.fn(),
+    });
+
+    const change = screen.getByRole("figure", { name: "Suggested change" });
+    expect(change.querySelectorAll('[data-suggestion-line="remove"]')).toHaveLength(0);
+    expect(change.querySelectorAll('[data-suggestion-line="add"]')).toHaveLength(1);
   });
 });

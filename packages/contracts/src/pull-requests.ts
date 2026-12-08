@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { PULL_REQUEST_ATTACHMENT_MAX_FILES, PullRequestCommentAttachmentSchema } from "./pull-request-attachments.js";
 import { lazySchema } from "./utils/lazySchema.js";
+import { PullRequestStackMembershipSchema } from "./models/pull-request-stack.js";
 
 /** Default number of pull requests requested per inbox page. */
 export const PULL_REQUEST_LIST_DEFAULT_LIMIT = 30;
@@ -22,11 +24,32 @@ export const PULL_REQUEST_DETAIL_PAGE_DEFAULT_LIMIT = 30;
 /** Maximum number of records accepted in one pull request detail page. */
 export const PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT = 50;
 
+/**
+ * Maximum number of events in one Timeline page. A page reads at most the requested number of GitHub
+ * Timeline items, and a pushed commit can add a checks row of its own, so a page can hold twice the limit.
+ */
+export const PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS = PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT * 2;
+
 /** Maximum UTF-16 length of remote pull request prose exposed to the web app. */
 export const PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH = 64 * 1_024;
 
+/**
+ * Longest GitHub-rendered `bodyHTML` kept for one comment. The HTML carries signed media URLs and wrapper
+ * markup, so it runs several times longer than the Markdown source; a longer one is dropped and the comment
+ * falls back to its Markdown, never truncated into broken markup.
+ */
+export const PULL_REQUEST_COMMENT_HTML_MAX_LENGTH = 192 * 1_024;
+
 /** Maximum number of current reviewers returned with pull request detail. */
 export const PULL_REQUEST_REVIEWERS_MAX = 50;
+
+/** Maximum number of labels returned with pull request detail, and of candidates in one picker list. */
+export const PULL_REQUEST_LABELS_MAX = 100;
+
+/** Maximum number of reviewer candidates (users and teams together) in one picker list. */
+export const PULL_REQUEST_REVIEWER_CANDIDATES_MAX = 200;
+/** Most pull requests one stacks read may ask about, matching the inbox page limit. */
+export const PULL_REQUEST_STACKS_READ_MAX = 50;
 
 /** Maximum number of comments embedded in one review-thread record. */
 export const PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX = 20;
@@ -39,6 +62,21 @@ export const PULL_REQUEST_FILE_PAGE_MAX_LIMIT = 100;
 
 /** Maximum number of changed files GitHub exposes for one pull request. */
 export const PULL_REQUEST_FILE_MAX_COUNT = 3_000;
+
+/**
+ * Most changed files GitHub lists for a comparison of two commits. A list this long may be cut short, because
+ * GitHub gives the same answer for exactly this many files and for more.
+ */
+export const PULL_REQUEST_COMPARISON_FILE_LIMIT = 300;
+
+/** Default number of commits requested for one commit picker page. */
+export const PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT = 30;
+
+/** Maximum number of commits accepted in one commit picker page. */
+export const PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT = 100;
+
+/** Maximum length of one commit subject line exposed to the web app. */
+export const PULL_REQUEST_COMMIT_SUBJECT_MAX_LENGTH = 512;
 
 /** Maximum length of a remote repository path exposed to the web app. */
 export const PULL_REQUEST_FILE_PATH_MAX_LENGTH = 1_024;
@@ -197,14 +235,22 @@ export const PullRequestRefSchema = lazySchema(() =>
 /** Repository branch reference shown in the pull request inbox. */
 export type PullRequestRef = z.infer<ReturnType<typeof PullRequestRefSchema>>;
 
-/** Aggregate check state shown without loading pull request detail. */
+const checkCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Aggregate check state and the counts behind it, shown without loading pull request detail.
+ * Counts group runs the way a linked PR's own checks do: cancelled, skipped and neutral runs count in none.
+ */
 export const PullRequestChecksSummarySchema = lazySchema(() =>
   z.object({
     state: z.enum(["passing", "failing", "pending", "neutral", "unknown"]),
+    failing: checkCountSchema,
+    running: checkCountSchema,
+    passing: checkCountSchema,
   }),
 );
 
-/** Aggregate check state shown without loading pull request detail. */
+/** Aggregate check state and failing, running and passing counts shown without loading pull request detail. */
 export type PullRequestChecksSummary = z.infer<
   ReturnType<typeof PullRequestChecksSummarySchema>
 >;
@@ -228,6 +274,8 @@ export const PullRequestSummarySchema = lazySchema(() =>
     readiness: PullRequestReadinessSchema(),
     head: PullRequestRefSchema(),
     base: PullRequestRefSchema(),
+    /** True when the base branch is the base repository's default branch. */
+    baseIsDefault: z.boolean(),
     relationships: uniqueRelationships,
     checks: PullRequestChecksSummarySchema(),
     commentCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -251,6 +299,7 @@ export const PullRequestCapabilityNameSchema = lazySchema(() =>
     "close",
     "merge",
     "reviewWorktree",
+    "attachments",
   ]),
 );
 
@@ -298,6 +347,8 @@ export const PullRequestCapabilitiesSchema = lazySchema(() =>
     close: PullRequestCapabilitySchema(),
     merge: PullRequestCapabilitySchema(),
     reviewWorktree: PullRequestCapabilitySchema(),
+    /** Comment attachments need GitHub CLI 2.99.0 or later on github.com; an older server omits it. */
+    attachments: PullRequestCapabilitySchema().optional(),
   }),
 );
 
@@ -378,6 +429,11 @@ export const PullRequestCapabilitiesResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(true),
       viewer: PullRequestActorSchema(),
+      /**
+       * The GitHub host the viewer signed in to, such as `github.com`. The pull request identity carries no host,
+       * so this is what tells two accounts with the same node id on different hosts apart. An older server omits it.
+       */
+      host: z.string().min(1).max(253).optional(),
       capabilities: PullRequestCapabilitiesSchema(),
       fetchedAt: z.string().datetime({ offset: true }),
       staleAt: z.string().datetime({ offset: true }),
@@ -537,6 +593,17 @@ export const PullRequestFilesRequestSchema = lazySchema(() =>
       .max(PULL_REQUEST_FILE_PAGE_MAX_LIMIT)
       .default(PULL_REQUEST_FILE_PAGE_DEFAULT_LIMIT),
     cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+    /**
+     * Set when the comparison is one commit: baseOid is its first parent and headOid is this
+     * commit. The server rejects a value that differs from headOid.
+     */
+    commitOid: pullRequestOidSchema.optional(),
+    /**
+     * Set when the comparison is the net change between two commits of the pull request, such as Since your
+     * last review: baseOid and headOid are those commits and GitHub's own comparison lists the files. Never set
+     * together with commitOid.
+     */
+    range: z.literal(true).optional(),
   }),
 );
 
@@ -575,6 +642,10 @@ export const PullRequestPatchRequestSchema = lazySchema(() =>
     baseOid: pullRequestOidSchema,
     headOid: pullRequestOidSchema,
     locator: pullRequestFileLocatorSchema,
+    /** Set when the comparison is one commit; see {@link PullRequestFilesRequestSchema}. */
+    commitOid: pullRequestOidSchema.optional(),
+    /** Set when the comparison is a net range; see {@link PullRequestFilesRequestSchema}. */
+    range: z.literal(true).optional(),
   }),
 );
 
@@ -692,6 +763,141 @@ export const PullRequestPatchResultSchema = lazySchema(() => {
 /** Result of loading one immutable, snapshot-qualified file patch. */
 export type PullRequestPatchResult = z.infer<ReturnType<typeof PullRequestPatchResultSchema>>;
 
+/** One commit of a pull request, as the Code tab's comparison picker lists it. */
+export const PullRequestCommitSchema = lazySchema(() =>
+  z.object({
+    oid: pullRequestOidSchema,
+    abbreviatedOid: z.string().min(4).max(40),
+    /** First parent: the base of the comparison that shows only this commit. */
+    parentOid: pullRequestOidSchema,
+    subject: z.string().max(PULL_REQUEST_COMMIT_SUBJECT_MAX_LENGTH),
+    committedAt: z.string().datetime({ offset: true }),
+    additions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    deletions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    /** Null when GitHub cannot count the commit's files. */
+    changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+  }),
+);
+
+/** One commit of a pull request, as the Code tab's comparison picker lists it. */
+export type PullRequestCommit = z.infer<ReturnType<typeof PullRequestCommitSchema>>;
+
+/** Request for one page of a pull request's commits, newest first. */
+export const PullRequestCommitsRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    /** The head the viewer is looking at; a page from another head is a conflict, never painted. */
+    headOid: pullRequestOidSchema,
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT)
+      .default(PULL_REQUEST_COMMIT_PAGE_DEFAULT_LIMIT),
+    cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+  }),
+);
+
+/** Request for one page of a pull request's commits, newest first. */
+export type PullRequestCommitsRequest = z.infer<ReturnType<typeof PullRequestCommitsRequestSchema>>;
+
+/** Result of loading one page of a pull request's commits. */
+export const PullRequestCommitsResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      items: z.array(PullRequestCommitSchema()).max(PULL_REQUEST_COMMIT_PAGE_MAX_LIMIT),
+      nextCursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).nullable(),
+      headOid: pullRequestOidSchema,
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of loading one page of a pull request's commits. */
+export type PullRequestCommitsResult = z.infer<ReturnType<typeof PullRequestCommitsResultSchema>>;
+
+/** Request for one page of the files the viewer has marked Viewed on GitHub. */
+export const PullRequestViewedFilesRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    headOid: pullRequestOidSchema,
+    cursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).optional(),
+  }),
+);
+
+/** Request for one page of the files the viewer has marked Viewed on GitHub. */
+export type PullRequestViewedFilesRequest = z.infer<
+  ReturnType<typeof PullRequestViewedFilesRequestSchema>
+>;
+
+/** Result of loading one page of the viewer's Viewed files. */
+export const PullRequestViewedFilesResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      /** Paths whose viewer state is exactly Viewed; a file changed since it was viewed is not listed. */
+      paths: z.array(pullRequestFilePathSchema).max(PULL_REQUEST_FILE_PAGE_MAX_LIMIT),
+      nextCursor: z.string().min(1).max(PULL_REQUEST_CURSOR_MAX_LENGTH).nullable(),
+      headOid: pullRequestOidSchema,
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of loading one page of the viewer's Viewed files. */
+export type PullRequestViewedFilesResult = z.infer<
+  ReturnType<typeof PullRequestViewedFilesResultSchema>
+>;
+
+/** Request for the commit the viewer last reviewed, and what has been pushed since. */
+export const PullRequestSinceReviewRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    identity: PullRequestIdentitySchema(),
+    /** The head the viewer is looking at; an answer for another head is a conflict, never painted. */
+    headOid: pullRequestOidSchema,
+  }),
+);
+
+/** Request for the commit the viewer last reviewed, and what has been pushed since. */
+export type PullRequestSinceReviewRequest = z.infer<
+  ReturnType<typeof PullRequestSinceReviewRequestSchema>
+>;
+
+/** Result of reading the Since your last review comparison. */
+export const PullRequestSinceReviewResultSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      headOid: pullRequestOidSchema,
+      /**
+       * The comparison from the viewer's last submitted review to the head, or null when there is none to show:
+       * the viewer wrote the pull request, has no submitted review, the reviewed commit is no longer part of the
+       * pull request, or nothing was pushed after it.
+       */
+      baseline: z
+        .object({
+          oid: pullRequestOidSchema,
+          /** Commits after the baseline, counted by GitHub rather than from a capped list. */
+          commitCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+          /** Files the net comparison lists, at most {@link PULL_REQUEST_COMPARISON_FILE_LIMIT}. */
+          changedFiles: z.number().int().nonnegative().max(PULL_REQUEST_COMPARISON_FILE_LIMIT),
+        })
+        .nullable(),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of reading the Since your last review comparison. */
+export type PullRequestSinceReviewResult = z.infer<
+  ReturnType<typeof PullRequestSinceReviewResultSchema>
+>;
+
 /** Reasons a pull request read stopped before retaining every remote record. */
 export const PullRequestBoundedDataReasonSchema = lazySchema(() =>
   z.enum(["record_limit", "byte_limit", "catch_up_limit", "provider_limit"]),
@@ -792,6 +998,53 @@ export const PullRequestReviewerSchema = lazySchema(() =>
 /** Current reviewer and review state shown in pull request Summary. */
 export type PullRequestReviewer = z.infer<ReturnType<typeof PullRequestReviewerSchema>>;
 
+/** One repository label as a pull request carries it and a label picker offers it. */
+export const PullRequestLabelSchema = lazySchema(() =>
+  z.object({
+    providerNodeId: z.string().min(1).max(256),
+    name: z.string().min(1).max(100),
+  }),
+);
+
+/** One repository label as a pull request carries it and a label picker offers it. */
+export type PullRequestLabel = z.infer<ReturnType<typeof PullRequestLabelSchema>>;
+
+/**
+ * GitHub's own verdict on whether a pull request can merge now, as `mergeStateStatus` reports it. `draft`
+ * is not here: GitHub no longer reports it, and readiness already says so.
+ */
+export const PullRequestMergeStateStatusSchema = lazySchema(() =>
+  z.enum(["clean", "has_hooks", "unstable", "blocked", "behind", "dirty", "unknown"]),
+);
+
+/** GitHub's own verdict on whether a pull request can merge now. */
+export type PullRequestMergeStateStatus = z.infer<
+  ReturnType<typeof PullRequestMergeStateStatusSchema>
+>;
+
+/**
+ * What GitHub says about merging this pull request now and what the viewer may do about it: the merge bar
+ * picks its action from this. Absent from older servers, where the bar offers no merge action.
+ */
+export const PullRequestMergeStateSchema = lazySchema(() =>
+  z.object({
+    status: PullRequestMergeStateStatusSchema(),
+    /** The viewer has write access, or can merge as an administrator. */
+    viewerCanMerge: z.boolean(),
+    viewerCanEnableAutoMerge: z.boolean(),
+    viewerCanDisableAutoMerge: z.boolean(),
+    /** The repository setting that allows auto-merge at all. */
+    autoMergeAllowed: z.boolean(),
+    /** The scheduled auto-merge and the method it will use, or null when none is scheduled. */
+    autoMerge: z.object({ method: PullRequestMergeMethodSchema() }).nullable(),
+    /** The base branch merges through a merge queue, which a direct merge cannot use. */
+    queueRequired: z.boolean(),
+  }),
+);
+
+/** What GitHub says about merging this pull request now and what the viewer may do about it. */
+export type PullRequestMergeState = z.infer<ReturnType<typeof PullRequestMergeStateSchema>>;
+
 /** Bounded provider-neutral pull request detail used by the persistent header and Summary. */
 export const PullRequestDetailSchema = lazySchema(() =>
   z.object({
@@ -800,6 +1053,8 @@ export const PullRequestDetailSchema = lazySchema(() =>
     url: pullRequestHttpUrlSchema,
     title: z.string().max(512),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
     author: PullRequestActorSchema().nullable(),
     state: PullRequestStateSchema(),
     readiness: PullRequestReadinessSchema(),
@@ -810,6 +1065,15 @@ export const PullRequestDetailSchema = lazySchema(() =>
     changedFiles: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
+    /** When GitHub closed or merged the pull request; absent from older servers and while open. */
+    closedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    /** When GitHub merged the pull request; absent from older servers and unless merged. */
+    mergedAt: z.string().datetime({ offset: true }).nullable().optional(),
+    /** The merge commit GitHub recorded, which a merged header links to. */
+    mergeCommit: z
+      .object({ oid: z.string().regex(/^[0-9a-f]{40,64}$/i), url: pullRequestHttpUrlSchema })
+      .nullable()
+      .optional(),
     mergeability: PullRequestMergeabilitySchema(),
     mergeMethods: z
       .array(PullRequestMergeMethodSchema())
@@ -821,8 +1085,11 @@ export const PullRequestDetailSchema = lazySchema(() =>
       .default(["merge"]),
     defaultMergeMethod: PullRequestMergeMethodSchema().default("merge"),
     viewerCanBypassMergeRequirements: z.boolean().optional(),
+    mergeState: PullRequestMergeStateSchema().optional(),
     reviewDecision: PullRequestReviewDecisionSchema(),
     reviewers: z.array(PullRequestReviewerSchema()).max(PULL_REQUEST_REVIEWERS_MAX),
+    /** Absent from older servers, where Summary shows no Labels row rather than claiming there are none. */
+    labels: z.array(PullRequestLabelSchema()).max(PULL_REQUEST_LABELS_MAX).optional(),
     checks: PullRequestChecksSummarySchema(),
     checkCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     commentCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -883,6 +1150,16 @@ export const PullRequestCheckSchema = lazySchema(() =>
 /** Bounded individual check shown in the expandable Summary section. */
 export type PullRequestCheck = z.infer<ReturnType<typeof PullRequestCheckSchema>>;
 
+/**
+ * Whether GitHub hid a comment, and the reason it gave. Both are absent from older servers, which the view
+ * treats as not hidden. The body still travels so an expanded row can show it; views fold it by default.
+ */
+const minimizationFields = {
+  isMinimized: z.boolean().optional(),
+  /** GitHub's reason in its own words, such as "spam", "outdated", or "resolved". */
+  minimizedReason: z.string().min(1).max(64).nullable().optional(),
+};
+
 /** Bounded top-level issue comment shown in Summary and Timeline. */
 export const PullRequestIssueCommentSchema = lazySchema(() =>
   z.object({
@@ -890,6 +1167,9 @@ export const PullRequestIssueCommentSchema = lazySchema(() =>
     providerNodeId: z.string().min(1).max(256),
     author: PullRequestActorSchema().nullable(),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+    ...minimizationFields,
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -907,6 +1187,9 @@ export const PullRequestReviewCommentSchema = lazySchema(() =>
     providerNodeId: z.string().min(1).max(256),
     author: PullRequestActorSchema().nullable(),
     body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+    /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+    bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+    ...minimizationFields,
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
     url: pullRequestHttpUrlSchema.nullable(),
@@ -948,6 +1231,12 @@ export const PullRequestReviewThreadSchema = lazySchema(() =>
     commitOid: pullRequestOidSchema.nullable(),
     headOid: pullRequestOidSchema,
     isResolved: z.boolean(),
+    /** Who resolved the thread; null while unresolved, absent from older servers. */
+    resolvedBy: PullRequestActorSchema().nullable().optional(),
+    /** What the viewer may do with the thread; absent from older servers, which the view treats as none. */
+    viewerCanResolve: z.boolean().optional(),
+    viewerCanUnresolve: z.boolean().optional(),
+    viewerCanReply: z.boolean().optional(),
     isOutdated: z.boolean(),
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
@@ -1056,6 +1345,43 @@ export const PullRequestGetResultSchema = lazySchema(() => {
 /** Result of loading pull request detail, one checks page, or one comments page. */
 export type PullRequestGetResult = z.infer<ReturnType<typeof PullRequestGetResultSchema>>;
 
+/** Request to turn a repository owner, name, and number into a full stable identity. */
+export const PullRequestResolveRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    provider: PullRequestProviderSchema(),
+    owner: PullRequestIdentitySchema().shape.owner,
+    repository: PullRequestIdentitySchema().shape.repository,
+    number: PullRequestIdentitySchema().shape.number,
+  }),
+);
+
+/** Request to turn a repository owner, name, and number into a full stable identity. */
+export type PullRequestResolveRequest = z.infer<ReturnType<typeof PullRequestResolveRequestSchema>>;
+
+/**
+ * Identity plus the few fields a hover card or a tab header can paint before any detail read lands.
+ * Read-only: it never writes to GitHub or to a thread link.
+ */
+export const PullRequestResolveResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      identity: PullRequestIdentitySchema(),
+      url: pullRequestHttpUrlSchema,
+      title: z.string().max(512),
+      state: PullRequestStateSchema(),
+      readiness: PullRequestReadinessSchema(),
+      author: PullRequestActorSchema().nullable(),
+      openedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Result of resolving one repository owner, name, and number into a stable identity. */
+export type PullRequestResolveResult = z.infer<ReturnType<typeof PullRequestResolveResultSchema>>;
+
 /** Direction represented by one pull request Timeline read. */
 export const PullRequestTimelineLaneSchema = lazySchema(() =>
   z.enum(["initial", "older", "newer"]),
@@ -1075,6 +1401,10 @@ export const PullRequestTimelineKindSchema = lazySchema(() =>
     "readiness",
     "review_requested",
     "review_request_removed",
+    "force_push",
+    "labeled",
+    "unlabeled",
+    "renamed",
     "checks",
     "merged",
     "closed",
@@ -1114,6 +1444,9 @@ export const PullRequestTimelineItemSchema = lazySchema(() => {
       ...base,
       kind: z.literal("issue_comment"),
       body: z.string().max(PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH),
+      /** GitHub's rendered HTML for `body`, still untrusted; absent from older servers or when too long. */
+      bodyHtml: z.string().max(PULL_REQUEST_COMMENT_HTML_MAX_LENGTH).nullable().optional(),
+      ...minimizationFields,
       updatedAt: z.string().datetime({ offset: true }),
     }),
     z.object({
@@ -1147,11 +1480,30 @@ export const PullRequestTimelineItemSchema = lazySchema(() => {
     }),
     z.object({
       ...base,
+      kind: z.literal("force_push"),
+      /** The head before and after the push. GitHub leaves either out when it can no longer name the commit. */
+      beforeOid: pullRequestOidSchema.nullable(),
+      afterOid: pullRequestOidSchema.nullable(),
+    }),
+    z.object({ ...base, kind: z.literal("labeled"), label: z.string().min(1).max(256) }),
+    z.object({ ...base, kind: z.literal("unlabeled"), label: z.string().min(1).max(256) }),
+    z.object({
+      ...base,
+      kind: z.literal("renamed"),
+      previousTitle: z.string().max(512),
+      currentTitle: z.string().max(512),
+    }),
+    z.object({
+      ...base,
       kind: z.literal("checks"),
-      synthetic: z.literal(true),
-      checks: PullRequestChecksSummarySchema(),
-      totalCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-      headOid: z.string().regex(/^[0-9a-f]{40,64}$/i),
+      /** The commit these checks ran on. One row per commit, so a later push leaves this row in place. */
+      commitOid: pullRequestOidSchema,
+      /** Failed, at the latest failure's completion; or started, at the latest start of a check still running. */
+      outcome: z.enum(["failed", "started"]),
+      /** How many checks failed, or are running. */
+      count: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      /** The check's name when exactly one check is counted. */
+      name: z.string().min(1).max(512).nullable(),
     }),
     z.object({
       ...base,
@@ -1213,7 +1565,7 @@ export const PullRequestTimelineResultSchema = lazySchema(() => {
       lane: PullRequestTimelineLaneSchema(),
       items: z
         .array(PullRequestTimelineItemSchema())
-        .max(PULL_REQUEST_DETAIL_PAGE_MAX_LIMIT),
+        .max(PULL_REQUEST_TIMELINE_PAGE_MAX_ITEMS),
       olderCursor: cursor,
       newerCursor: cursor,
       hasMoreOlder: z.boolean(),
@@ -1526,6 +1878,8 @@ export const PullRequestPostCommentRequestSchema = lazySchema(() =>
   z.object({
     ...pullRequestMutationRequestBase,
     body: nonEmptyPullRequestMutationBodySchema,
+    /** Staged files to upload with the comment, named by the ids their uploads returned. */
+    attachments: z.array(PullRequestCommentAttachmentSchema()).max(PULL_REQUEST_ATTACHMENT_MAX_FILES).optional(),
   }),
 );
 
@@ -1766,6 +2120,145 @@ export type PullRequestCloseResult = z.infer<
   ReturnType<typeof PullRequestCloseResultSchema>
 >;
 
+/** Request to explicitly reopen one closed, unmerged pull request. */
+export const PullRequestReopenRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    /** Thread whose stored link should show the reopened state at once instead of after the next poll. */
+    threadId: z.string().min(1).max(128).optional(),
+  }),
+);
+
+/** Request to explicitly reopen one closed, unmerged pull request. */
+export type PullRequestReopenRequest = z.infer<
+  ReturnType<typeof PullRequestReopenRequestSchema>
+>;
+
+/** Result of explicitly reopening one pull request. */
+export const PullRequestReopenResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("reopen"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      state: z.literal("open"),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of explicitly reopening one pull request. */
+export type PullRequestReopenResult = z.infer<
+  ReturnType<typeof PullRequestReopenResultSchema>
+>;
+
+/** Request to resolve or unresolve one review thread of a pull request. */
+export const PullRequestSetThreadResolvedRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    threadProviderNodeId: z.string().min(1).max(256),
+    /** The state the thread should end in: true resolves it, false unresolves it. */
+    resolved: z.boolean(),
+  }),
+);
+
+/** Request to resolve or unresolve one review thread of a pull request. */
+export type PullRequestSetThreadResolvedRequest = z.infer<
+  ReturnType<typeof PullRequestSetThreadResolvedRequestSchema>
+>;
+
+/** Result of resolving or unresolving one review thread. */
+export const PullRequestSetThreadResolvedResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("threadResolution"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      thread: z.object({
+        providerNodeId: z.string().min(1).max(256),
+        isResolved: z.boolean(),
+        resolvedBy: PullRequestActorSchema().nullable(),
+      }),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of resolving or unresolving one review thread. */
+export type PullRequestSetThreadResolvedResult = z.infer<
+  ReturnType<typeof PullRequestSetThreadResolvedResultSchema>
+>;
+
+/** Request to mark one changed file Viewed or not Viewed for the signed-in GitHub viewer. */
+export const PullRequestSetFileViewedRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    path: pullRequestFilePathSchema,
+    /** The state the file should end in: true marks it Viewed, false clears it. */
+    viewed: z.boolean(),
+  }),
+);
+
+/** Request to mark one changed file Viewed or not Viewed for the signed-in GitHub viewer. */
+export type PullRequestSetFileViewedRequest = z.infer<
+  ReturnType<typeof PullRequestSetFileViewedRequestSchema>
+>;
+
+/** Result of marking one changed file Viewed or not Viewed. */
+export const PullRequestSetFileViewedResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("fileViewed"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      path: pullRequestFilePathSchema,
+      viewed: z.boolean(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of marking one changed file Viewed or not Viewed. */
+export type PullRequestSetFileViewedResult = z.infer<
+  ReturnType<typeof PullRequestSetFileViewedResultSchema>
+>;
+
+/** Request to post one reply inside an existing review thread, outside any pending review. */
+export const PullRequestReplyToThreadRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    threadProviderNodeId: z.string().min(1).max(256),
+    body: nonEmptyPullRequestMutationBodySchema,
+  }),
+);
+
+/** Request to post one reply inside an existing review thread, outside any pending review. */
+export type PullRequestReplyToThreadRequest = z.infer<
+  ReturnType<typeof PullRequestReplyToThreadRequestSchema>
+>;
+
+/** Result of posting one review-thread reply. */
+export const PullRequestReplyToThreadResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("threadReply"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      comment: z.object({
+        providerNodeId: z.string().min(1).max(256),
+        url: pullRequestHttpUrlSchema,
+        createdAt: z.string().datetime({ offset: true }),
+      }),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of posting one review-thread reply. */
+export type PullRequestReplyToThreadResult = z.infer<
+  ReturnType<typeof PullRequestReplyToThreadResultSchema>
+>;
+
 /** Request to explicitly merge one pull request at its confirmed head. */
 export const PullRequestMergeRequestSchema = lazySchema(() =>
   z.object({
@@ -1801,3 +2294,332 @@ export const PullRequestMergeResultSchema = lazySchema(() =>
 
 /** Result of explicitly merging one pull request. */
 export type PullRequestMergeResult = z.infer<ReturnType<typeof PullRequestMergeResultSchema>>;
+
+/**
+ * Request to merge a stack of pull requests, all or nothing. `identity` is the highest pull request to merge:
+ * GitHub merges that one and every unmerged pull request below it. `members` is what the user confirmed,
+ * bottom first and ending with `identity.number`; the server refuses when the live stack no longer matches.
+ */
+export const PullRequestMergeStackRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    method: PullRequestMergeMethodSchema(),
+    members: z.array(PullRequestIdentitySchema().shape.number).min(1).max(100),
+    /** Thread whose stored links should show the merge at once instead of after the next poll. */
+    threadId: z.string().min(1).max(128).optional(),
+  }).refine((request) => request.members.at(-1) === request.identity.number, {
+    path: ["members"],
+    message: "The confirmed members must end with the pull request being merged",
+  }),
+);
+
+/** Request to merge a stack of pull requests, all or nothing. */
+export type PullRequestMergeStackRequest = z.infer<ReturnType<typeof PullRequestMergeStackRequestSchema>>;
+
+/**
+ * Result of merging a stack. `merged` means every member merged; `enqueued` means GitHub's merge queue took
+ * the whole group. A failure leaves every member unmerged and names the blocking pull request when known.
+ */
+export const PullRequestMergeStackResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("mergeStack"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      outcome: z.enum(["merged", "enqueued"]),
+      members: z.array(PullRequestIdentitySchema().shape.number).min(1).max(100),
+    }),
+    pullRequestMutationFailureSchema.extend({
+      blockingNumber: PullRequestIdentitySchema().shape.number.optional(),
+    }),
+  ]),
+);
+
+/** Result of merging a stack. */
+export type PullRequestMergeStackResult = z.infer<ReturnType<typeof PullRequestMergeStackResultSchema>>;
+
+/** Request for the stack GitHub reports for each of several pull requests. Read-only. */
+export const PullRequestStacksRequestSchema = lazySchema(() =>
+  z.object({
+    operationId: PullRequestOperationIdSchema(),
+    provider: PullRequestProviderSchema(),
+    pullRequests: z
+      .array(z.object({
+        owner: PullRequestIdentitySchema().shape.owner,
+        repository: PullRequestIdentitySchema().shape.repository,
+        number: PullRequestIdentitySchema().shape.number,
+      }))
+      .min(1)
+      .max(PULL_REQUEST_STACKS_READ_MAX),
+  }),
+);
+
+/** Request for the stack GitHub reports for each of several pull requests. */
+export type PullRequestStacksRequest = z.infer<ReturnType<typeof PullRequestStacksRequestSchema>>;
+
+/**
+ * The GitHub stack of each requested pull request that is in one. A pull request GitHub does not put in a
+ * stack, or that the viewer cannot read, has no entry.
+ */
+export const PullRequestStacksResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      stacks: z.array(z.object({
+        owner: PullRequestIdentitySchema().shape.owner,
+        repository: PullRequestIdentitySchema().shape.repository,
+        stack: PullRequestStackMembershipSchema(),
+      })).max(PULL_REQUEST_STACKS_READ_MAX),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** The GitHub stack of each requested pull request that is in one. */
+export type PullRequestStacksResult = z.infer<ReturnType<typeof PullRequestStacksResultSchema>>;
+
+/** Request to schedule a merge that GitHub performs once its required checks and reviews pass. */
+export const PullRequestEnableAutoMergeRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    method: PullRequestMergeMethodSchema(),
+  }),
+);
+
+/** Request to schedule a merge that GitHub performs once its required checks and reviews pass. */
+export type PullRequestEnableAutoMergeRequest = z.infer<
+  ReturnType<typeof PullRequestEnableAutoMergeRequestSchema>
+>;
+
+/** Result of scheduling an auto-merge. */
+export const PullRequestEnableAutoMergeResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("enableAutoMerge"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      method: PullRequestMergeMethodSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of scheduling an auto-merge. */
+export type PullRequestEnableAutoMergeResult = z.infer<
+  ReturnType<typeof PullRequestEnableAutoMergeResultSchema>
+>;
+
+/** Request to cancel a scheduled auto-merge. */
+export const PullRequestDisableAutoMergeRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase }),
+);
+
+/** Request to cancel a scheduled auto-merge. */
+export type PullRequestDisableAutoMergeRequest = z.infer<
+  ReturnType<typeof PullRequestDisableAutoMergeRequestSchema>
+>;
+
+/** Result of cancelling an auto-merge. */
+export const PullRequestDisableAutoMergeResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("disableAutoMerge"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of cancelling an auto-merge. */
+export type PullRequestDisableAutoMergeResult = z.infer<
+  ReturnType<typeof PullRequestDisableAutoMergeResultSchema>
+>;
+
+/** Request to read who the viewer can ask to review, or which labels exist, for one pull request's repository. */
+export const PullRequestCandidatesRequestSchema = lazySchema(() =>
+  z.object({ identity: PullRequestIdentitySchema() }),
+);
+
+/** Request to read who the viewer can ask to review, or which labels exist, for one pull request's repository. */
+export type PullRequestCandidatesRequest = z.infer<ReturnType<typeof PullRequestCandidatesRequestSchema>>;
+
+/**
+ * The first 100 assignable users and the eligible organization teams of the repository, read once per
+ * repository and viewer and filtered by the client as the user types. `teamsOmitted` is true when the viewer's
+ * token lacks the scope to list teams, so the menu can say teams are unavailable instead of listing none.
+ */
+export const PullRequestReviewerCandidatesResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      candidates: z.array(PullRequestReviewerTargetSchema()).max(PULL_REQUEST_REVIEWER_CANDIDATES_MAX),
+      teamsOmitted: z.boolean(),
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Reviewer candidates for one pull request's repository. */
+export type PullRequestReviewerCandidatesResult = z.infer<
+  ReturnType<typeof PullRequestReviewerCandidatesResultSchema>
+>;
+
+/** The first 100 labels of the repository, read once per repository and viewer and filtered by the client. */
+export const PullRequestLabelCandidatesResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      labels: z.array(PullRequestLabelSchema()).max(PULL_REQUEST_LABELS_MAX),
+      fetchedAt: z.string().datetime({ offset: true }),
+    }),
+    z.object({ ok: z.literal(false), error: PullRequestErrorSchema() }),
+  ]),
+);
+
+/** Label candidates for one pull request's repository. */
+export type PullRequestLabelCandidatesResult = z.infer<
+  ReturnType<typeof PullRequestLabelCandidatesResultSchema>
+>;
+
+/** Request to ask one user or team to review a pull request, keeping the reviewers already requested. */
+export const PullRequestRequestReviewRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    reviewer: PullRequestReviewerTargetSchema(),
+  }),
+);
+
+/** Request to ask one user or team to review a pull request, keeping the reviewers already requested. */
+export type PullRequestRequestReviewRequest = z.infer<
+  ReturnType<typeof PullRequestRequestReviewRequestSchema>
+>;
+
+/** Result of requesting one review. */
+export const PullRequestRequestReviewResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("requestReview"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      reviewer: PullRequestReviewerTargetSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of requesting one review. */
+export type PullRequestRequestReviewResult = z.infer<
+  ReturnType<typeof PullRequestRequestReviewResultSchema>
+>;
+
+/**
+ * GitHub's REST withdrawal names a user by login and a team by slug, and both travel in a request body, so
+ * unlike a request-review target they are held to GitHub's own character rules: a login is letters, digits,
+ * and hyphens (enterprise-managed accounts add an underscore) up to 39 long, and a slug is a lowercased name.
+ */
+const PULL_REQUEST_LOGIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
+const PULL_REQUEST_TEAM_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** The user or team whose pending review request is withdrawn, named the way GitHub's REST write names it. */
+export const PullRequestWithdrawnReviewerSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("user"),
+      actor: PullRequestActorSchema().extend({ login: z.string().regex(PULL_REQUEST_LOGIN_PATTERN) }),
+    }),
+    z.object({
+      kind: z.literal("team"),
+      providerNodeId: z.string().min(1).max(256),
+      organization: z.string().min(1).max(100),
+      slug: z.string().regex(PULL_REQUEST_TEAM_SLUG_PATTERN),
+    }),
+  ]),
+);
+
+/** The user or team whose pending review request is withdrawn, named the way GitHub's REST write names it. */
+export type PullRequestWithdrawnReviewer = z.infer<ReturnType<typeof PullRequestWithdrawnReviewerSchema>>;
+
+/** Request to withdraw one pending review request from a pull request, keeping the others. */
+export const PullRequestRemoveReviewRequestRequestSchema = lazySchema(() =>
+  z.object({
+    ...pullRequestMutationRequestBase,
+    reviewer: PullRequestWithdrawnReviewerSchema(),
+  }),
+);
+
+/** Request to withdraw one pending review request from a pull request, keeping the others. */
+export type PullRequestRemoveReviewRequestRequest = z.infer<
+  ReturnType<typeof PullRequestRemoveReviewRequestRequestSchema>
+>;
+
+/** Result of withdrawing one review request. */
+export const PullRequestRemoveReviewRequestResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("removeReviewRequest"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      reviewer: PullRequestWithdrawnReviewerSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of withdrawing one review request. */
+export type PullRequestRemoveReviewRequestResult = z.infer<
+  ReturnType<typeof PullRequestRemoveReviewRequestResultSchema>
+>;
+
+/** Request to put one repository label on a pull request. */
+export const PullRequestAddLabelRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase, label: PullRequestLabelSchema() }),
+);
+
+/** Request to put one repository label on a pull request. */
+export type PullRequestAddLabelRequest = z.infer<ReturnType<typeof PullRequestAddLabelRequestSchema>>;
+
+/** Result of adding one label. */
+export const PullRequestAddLabelResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("addLabel"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      label: PullRequestLabelSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of adding one label. */
+export type PullRequestAddLabelResult = z.infer<ReturnType<typeof PullRequestAddLabelResultSchema>>;
+
+/** Request to take one label off a pull request. */
+export const PullRequestRemoveLabelRequestSchema = lazySchema(() =>
+  z.object({ ...pullRequestMutationRequestBase, label: PullRequestLabelSchema() }),
+);
+
+/** Request to take one label off a pull request. */
+export type PullRequestRemoveLabelRequest = z.infer<
+  ReturnType<typeof PullRequestRemoveLabelRequestSchema>
+>;
+
+/** Result of removing one label. */
+export const PullRequestRemoveLabelResultSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      ok: z.literal(true),
+      effect: z.literal("removeLabel"),
+      idempotencyKey: pullRequestMutationIdempotencyKeySchema,
+      label: PullRequestLabelSchema(),
+    }),
+    pullRequestMutationFailureSchema,
+  ]),
+);
+
+/** Result of removing one label. */
+export type PullRequestRemoveLabelResult = z.infer<
+  ReturnType<typeof PullRequestRemoveLabelResultSchema>
+>;

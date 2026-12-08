@@ -97,12 +97,10 @@ vi.mock("./ResizableRightPanel", () => ({
     testId?: string;
     "aria-hidden"?: boolean;
     "data-right-panel-root"?: string;
-    "data-posture"?: string;
     className?: string;
   }) => (
     <div
       data-testid={testId}
-      data-posture={props["data-posture"]}
       className={props.className}
       aria-hidden={props["aria-hidden"]}
       data-right-panel-root={props["data-right-panel-root"]}
@@ -717,31 +715,6 @@ describe("RightPanel", () => {
     // Any translate, including translate-x-0, traps Design overlays below the
     // body-level Browser surface host that paints the hosted page.
     expect(screen.getByTestId("right-panel").className).not.toMatch(/(^|\s)-?translate-/);
-  });
-
-  it("floats Review over the conversation when it cannot dock and docks it again without remounting it", async () => {
-    useDiffStore.setState({
-      rightPanelFallbackByWorkspace: {
-        "workspace-1": createRightPanelState({ visible: true, width: 560, openTabs: ["changes"], activeTab: "changes" }),
-      },
-    });
-    await renderPanel();
-    const panel = screen.getByTestId("right-panel");
-    const reviewBody = screen.getByTestId("review-controls");
-    const toggle = screen.getByRole("button", { name: "Hide panel" });
-    act(() => toggle.focus());
-    expect(panel).toHaveAttribute("data-posture", "docked");
-
-    // Docking needs the composer's 480px beside the panel's 384px.
-    act(() => setLayoutMeasurements(863));
-    expect(panel).toHaveAttribute("data-posture", "floating");
-    expect(screen.getByTestId("review-controls")).toBe(reviewBody);
-    expect(toggle).toHaveFocus();
-
-    act(() => setLayoutMeasurements(864));
-    expect(panel).toHaveAttribute("data-posture", "docked");
-    expect(screen.getByTestId("review-controls")).toBe(reviewBody);
-    expect(toggle).toHaveFocus();
   });
 
   it("keeps an idle existing Browser page behind the default panel screen", async () => {

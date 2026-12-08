@@ -20,6 +20,7 @@ const ALTERED: SettingsPatch = {
   appearance: { theme: "dark" },
   notifications: { enabled: false },
   externalApps: { defaultEditor: "vscode" },
+  links: { pullRequest: { click: "system", modifiedClick: "panel" }, web: { click: "browser", modifiedClick: "system" } },
   diagnostics: { recording: false, crashDumps: true },
   graphics: { hardwareAcceleration: true },
   updates: { channel: "nightly", checkInterval: "1day", autoDownload: false, autoInstallOnQuit: false, providerCliChecks: false },

@@ -7,7 +7,7 @@
 import { injectable, inject } from "tsyringe";
 import * as NodeChildProcess from "node:child_process";
 import type { PrInfo, ChecksStatus, CheckRun, PullRequestTargetsListParams, PullRequestTargetsListResult } from "@mcode/contracts/github";
-import { parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "./github-pull-request-normalizers.js";
+import { normalizeGithubCheckConclusion, parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "./github-pull-request-normalizers.js";
 import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import { GithubPullRequestClient, GithubPullRequestClientError } from "./github-pull-request-client.js";
 import { logger } from "@mcode/shared";
@@ -31,6 +31,7 @@ export interface PullRequestWatchTarget {
   threadId: string;
   prNumber: number;
   repoPath: string;
+  repository?: string | null;
 }
 
 /** One watched pull request snapshot returned from GitHub. */
@@ -47,9 +48,6 @@ export interface PullRequestWatchSnapshot {
  * Handles GitHub PR lookups and listing via the `gh` CLI.
  *
  * Rate-limit strategy:
- * - `getCheckRuns` uses `gh api --cache 5s` so ETag conditional requests are sent on every poll;
- *   GitHub 304 Not Modified responses do not count against the 5,000 req/hr limit.
- * - Concurrent `getCheckRuns` calls for the same branch+repo are deduplicated via `checkRunsInflight`.
  * - `resolveRepoSlug` results are cached per path with a 30-minute TTL.
  * - A semaphore (`maxConcurrent = 3`) caps the number of live `gh` subprocesses at any time.
  */
@@ -59,8 +57,6 @@ export class GithubService {
   private static readonly SLUG_TTL_MS = 30 * 60 * 1000;
   private readonly slugCache = new Map<string, { promise: Promise<string>; expiresAt: number }>();
 
-  /** In-flight deduplication map for getCheckRuns to avoid redundant concurrent fetches. */
-  private readonly checkRunsInflight = new Map<string, CheckRunsInflight>();
   /** Live gh subprocesses keyed by the repository path that owns their cwd. */
   private readonly activeProcesses = new Set<TrackedGithubProcess>();
   /** Active batched watch requests, including repository work waiting for a worker. */
@@ -79,26 +75,6 @@ export class GithubService {
   ) {}
 
   /**
-   * Cancel an in-flight check-run lookup for one branch and repository path.
-   * Used before thread/worktree deletion so a running `gh` child cannot keep
-   * the worktree directory open on Windows.
-   */
-  async cancelCheckRuns(branch: string, repoPath: string): Promise<void> {
-    const key = this.inflightKey(branch, repoPath);
-    const inflight = this.checkRunsInflight.get(key);
-    if (inflight) {
-      inflight.cancelled = true;
-      this.checkRunsInflight.delete(key);
-      inflight.resolve(noChecks());
-    }
-
-    const normalized = normalizeRepoPath(repoPath);
-    await this.cancelProcesses(
-      (process) => process.checkRunsKey === key || process.repoPath === normalized,
-    );
-  }
-
-  /**
    * Cancel every tracked gh subprocess running from a repository path.
    * This is a broader cleanup hook for worktree removal and shutdown paths.
    */
@@ -109,12 +85,6 @@ export class GithubService {
         request.cancelledRepoPaths.add(normalized);
       }
     }
-    for (const [key, inflight] of this.checkRunsInflight) {
-      if (inflight.repoPath !== normalized) continue;
-      inflight.cancelled = true;
-      this.checkRunsInflight.delete(key);
-      inflight.resolve(noChecks());
-    }
     await this.cancelProcesses((process) => process.repoPath === normalized);
   }
 
@@ -123,21 +93,12 @@ export class GithubService {
     for (const request of this.pullRequestWatchRequests) {
       request.cancelled = true;
     }
-    for (const inflight of this.checkRunsInflight.values()) {
-      inflight.cancelled = true;
-      inflight.resolve(noChecks());
-    }
-    this.checkRunsInflight.clear();
     await this.cancelProcesses(() => true);
-  }
-
-  private inflightKey(branch: string, repoPath: string): string {
-    return `${normalizeRepoPath(repoPath) ?? repoPath}\0${branch}`;
   }
 
   private trackProcess(
     child: NodeChildProcess.ChildProcess | undefined,
-    meta: { repoPath?: string | null; checkRunsKey?: string | null },
+    meta: { repoPath?: string | null },
   ): TrackedGithubProcess | null {
     if (!child || typeof child.once !== "function") return null;
 
@@ -156,7 +117,6 @@ export class GithubService {
     tracked = {
       child,
       repoPath: normalizeRepoPath(meta.repoPath),
-      checkRunsKey: meta.checkRunsKey ?? null,
       done,
       finish,
     };
@@ -271,12 +231,13 @@ export class GithubService {
     });
   }
 
-  /** Page open PR targets using the normalized origin identity. */
+  /** Page PR targets in the requested repository, defaulting to origin. */
   async listPullRequestTargets(params: PullRequestTargetsListParams): Promise<PullRequestTargetsListResult> {
     const workspace = this.workspaceRepo.findById(params.workspaceId);
     if (!workspace) throw new Error(`Workspace not found: ${params.workspaceId}`);
-    const remote = await this.gitRepository.getRemoteUrl(workspace.path);
-    const identity = githubOriginIdentity(remote.webUrl);
+    const identity = params.repository
+      ? githubOriginIdentity(`https://github.com/${params.repository}`)
+      : githubOriginIdentity((await this.gitRepository.getRemoteUrl(workspace.path)).webUrl);
     if (!identity) {
       return { ok: false, error: { code: "remote_not_github", message: "The origin remote is not a GitHub repository." } };
     }
@@ -348,108 +309,6 @@ export class GithubService {
   }
 
   /**
-   * Fetch CI check runs for a branch via the GitHub REST API.
-   * Uses `gh api --cache 5s` so ETag conditional requests are sent automatically -
-   * 304 Not Modified responses do not count against the 5,000/hr rate limit.
-   * Returns aggregate status and individual check details.
-   *
-   * Guards:
-   * - Empty branch returns no_checks immediately without a network call (avoids malformed URL).
-   * - Concurrent calls for the same branch+repo are deduplicated (single in-flight request).
-   * - Unknown conclusion values are treated conservatively as failure.
-   */
-  async getCheckRuns(branch: string, repoPath: string): Promise<ChecksStatus> {
-    // C1: Empty branch would produce a malformed API URL - short-circuit immediately.
-    if (!branch) {
-      return { aggregate: "no_checks", runs: [], fetchedAt: Date.now() };
-    }
-
-    const inflightKey = this.inflightKey(branch, repoPath);
-
-    // M6: Return an existing in-flight promise if one exists for this branch+repo pair.
-    const inflight = this.checkRunsInflight.get(inflightKey);
-    if (inflight) return inflight.promise;
-
-    // Register before any await so deletion/shutdown can cancel queued or slug-resolving fetches.
-    let resolvePromise!: (value: ChecksStatus) => void;
-    const promise = new Promise<ChecksStatus>((res) => { resolvePromise = res; });
-    const inflightController: CheckRunsInflight = {
-      promise,
-      resolve: resolvePromise,
-      repoPath: normalizeRepoPath(repoPath),
-      branch,
-      cancelled: false,
-    };
-    this.checkRunsInflight.set(inflightKey, inflightController);
-
-    const activeProcess: { current: TrackedGithubProcess | null } = { current: null };
-    let acquired = false;
-    let released = false;
-    /** Releases the concurrency slot at most once, guarding against double-release. */
-    const releaseOnce = (): void => {
-      if (acquired && !released) {
-        released = true;
-        this.release();
-      }
-    };
-
-    void (async () => {
-      try {
-        const slug = await this.resolveRepoSlug(repoPath);
-        if (inflightController.cancelled) return;
-
-        await this.acquire();
-        acquired = true;
-        if (inflightController.cancelled) {
-          releaseOnce();
-          return;
-        }
-
-        const child = NodeChildProcess.execFile(
-          "gh",
-          [
-            "api",
-            `repos/${slug}/commits/${encodeURIComponent(branch)}/check-runs`,
-            "--cache", "5s",
-            "-H", "Accept: application/vnd.github+json",
-            "--jq", ".check_runs | map({name: .name, status: .status, conclusion: .conclusion, startedAt: .started_at, completedAt: .completed_at, appId: .app.id})",
-          ],
-          { cwd: repoPath, encoding: "utf-8", timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
-          (error, stdout) => {
-            activeProcess.current?.finish();
-            releaseOnce();
-            if (this.checkRunsInflight.get(inflightKey) === inflightController) {
-              this.checkRunsInflight.delete(inflightKey);
-            }
-            if (inflightController.cancelled) return;
-            const now = Date.now();
-            resolvePromise(error || !stdout ? noChecksAt(now) : parseGithubCheckRuns(stdout, now));
-          },
-        );
-        activeProcess.current = this.trackProcess(child, {
-          repoPath,
-          checkRunsKey: inflightKey,
-        });
-      } catch {
-        releaseOnce();
-        if (!inflightController.cancelled) {
-          resolvePromise({ aggregate: "no_checks", runs: [], fetchedAt: Date.now() });
-        }
-      }
-    })();
-
-    try {
-      return await promise;
-    } finally {
-      releaseOnce();
-      if (this.checkRunsInflight.get(inflightKey) === inflightController) {
-        this.checkRunsInflight.delete(inflightKey);
-      }
-      activeProcess.current?.finish();
-    }
-  }
-
-  /**
    * Fetch lifecycle state and check runs for many linked threads in bounded GraphQL batches.
    * Threads in the same repository share one GitHub request per batch, and duplicate PR
    * identities are queried once before their result is fanned back out to each thread.
@@ -516,7 +375,7 @@ export class GithubService {
     request: PullRequestWatchRequest,
   ): Promise<PullRequestWatchSnapshot[]> {
     if (this.isPullRequestWatchCancelled(request, group.repoPath)) return [];
-    const slug = await this.resolveRepoSlug(group.repoPath);
+    const slug = group.repository ?? await this.resolveRepoSlug(group.repoPath);
     if (this.isPullRequestWatchCancelled(request, group.repoPath)) return [];
     const [owner, repository] = slug.split("/");
     if (!owner || !repository) throw new Error(`Unexpected repository slug: ${slug}`);
@@ -589,7 +448,7 @@ export class GithubService {
     }
 
     if (this.isPullRequestWatchCancelled(request, repoPath)) return new Map();
-    const stdout = await new Promise<string>((resolve, reject) => {
+    return new Promise<Map<number, Omit<PullRequestWatchSnapshot, "threadId">>>((resolve, reject) => {
       let tracked: TrackedGithubProcess | null = null;
       const child = NodeChildProcess.execFile(
         "gh",
@@ -603,16 +462,16 @@ export class GithubService {
         },
         (error, output) => {
           tracked?.finish();
-          if (error) {
-            reject(error);
-            return;
+          try {
+            // GraphQL can return usable aliases alongside errors and a non-zero gh exit.
+            resolve(parsePullRequestWatchBatch(output, prNumbers));
+          } catch (parseError) {
+            reject(error ?? parseError);
           }
-          resolve(output);
         },
       );
       tracked = this.trackProcess(child, { repoPath });
     });
-    return parsePullRequestWatchBatch(stdout, prNumbers);
   }
 
   private isPullRequestWatchCancelled(
@@ -670,21 +529,13 @@ export class GithubService {
 interface TrackedGithubProcess {
   child: NodeChildProcess.ChildProcess;
   repoPath: string | null;
-  checkRunsKey: string | null;
   done: Promise<void>;
   finish(): void;
 }
 
-interface CheckRunsInflight {
-  promise: Promise<ChecksStatus>;
-  resolve: (value: ChecksStatus) => void;
-  repoPath: string | null;
-  branch: string;
-  cancelled: boolean;
-}
-
 interface PullRequestWatchRepositoryGroup {
   repoPath: string;
+  repository?: string | null;
   targets: PullRequestWatchTarget[];
 }
 
@@ -702,84 +553,6 @@ interface RawWatchCheckRun {
   appId: number;
 }
 
-interface GithubCheckRunInput {
-  name?: string;
-  status?: string;
-  conclusion?: string | null;
-  startedAt?: string | null;
-  completedAt?: string | null;
-  appId?: number | null;
-}
-
-type GithubCheckRun = CheckRun & { appId: number };
-
-const githubCheckConclusionMap: Record<string, CheckRun["conclusion"]> = {
-  success: "success",
-  failure: "failure",
-  cancelled: "cancelled",
-  skipped: "skipped",
-  timed_out: "timed_out",
-  neutral: "neutral",
-  action_required: "failure",
-};
-
-function noChecks(): ChecksStatus {
-  return noChecksAt(Date.now());
-}
-
-function noChecksAt(fetchedAt: number): ChecksStatus {
-  return { aggregate: "no_checks", runs: [], fetchedAt };
-}
-
-function parseGithubCheckRuns(stdout: string, fetchedAt: number): ChecksStatus {
-  try {
-    const items = JSON.parse(stdout) as GithubCheckRunInput[];
-    if (items.length === 0) return noChecksAt(fetchedAt);
-    const runs = deduplicateGithubCheckRuns(items.map(normalizeGithubCheckRun));
-    return { aggregate: githubCheckAggregate(runs), runs, fetchedAt };
-  } catch {
-    return noChecksAt(fetchedAt);
-  }
-}
-
-function normalizeGithubCheckRun(input: GithubCheckRunInput): GithubCheckRun {
-  const status = (input.status ?? "in_progress") as CheckRun["status"];
-  const rawConclusion = input.conclusion ?? null;
-  return {
-    name: input.name ?? "unknown",
-    status,
-    conclusion: rawConclusion === null ? null : githubCheckConclusionMap[rawConclusion] ?? "failure",
-    durationMs: githubCheckDuration(status, input.startedAt, input.completedAt),
-    startedAt: input.startedAt ?? null,
-    appId: typeof input.appId === "number" ? input.appId : 0,
-  };
-}
-
-function githubCheckDuration(
-  status: CheckRun["status"],
-  startedAt: string | null | undefined,
-  completedAt: string | null | undefined,
-): number | null {
-  if (status !== "completed" || !startedAt || !completedAt) return null;
-  return new Date(completedAt).getTime() - new Date(startedAt).getTime();
-}
-
-function deduplicateGithubCheckRuns(rawRuns: readonly GithubCheckRun[]): CheckRun[] {
-  const latest = new Map<string, GithubCheckRun>();
-  for (const run of rawRuns) {
-    const key = `${run.name}\0${run.appId}`;
-    const existing = latest.get(key);
-    if (!existing || (run.startedAt ?? "") > (existing.startedAt ?? "")) latest.set(key, run);
-  }
-  return [...latest.values()].map(({ appId: _appId, ...run }) => run);
-}
-
-function githubCheckAggregate(runs: readonly CheckRun[]): ChecksStatus["aggregate"] {
-  if (runs.some((run) => run.conclusion === "failure" || run.conclusion === "timed_out")) return "failing";
-  if (runs.some((run) => run.status !== "completed")) return "pending";
-  return runs.some((run) => run.conclusion === "success") ? "passing" : "no_checks";
-}
-
 function normalizeRepoPath(repoPath: string | null | undefined): string | null {
   if (!repoPath) return null;
   const normalized = repoPath.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -794,8 +567,8 @@ function groupWatchTargetsByRepository(
 ): PullRequestWatchRepositoryGroup[] {
   const groups = new Map<string, PullRequestWatchRepositoryGroup>();
   for (const target of targets) {
-    const key = normalizeRepoPath(target.repoPath) ?? target.repoPath;
-    const group = groups.get(key) ?? { repoPath: target.repoPath, targets: [] };
+    const key = JSON.stringify([normalizeRepoPath(target.repoPath) ?? target.repoPath, target.repository ?? null]);
+    const group = groups.get(key) ?? { repoPath: target.repoPath, repository: target.repository, targets: [] };
     group.targets.push(target);
     groups.set(key, group);
   }
@@ -868,10 +641,13 @@ function parsePullRequestWatchBatch(
     throw new Error("GitHub returned an invalid pull request watch response");
   }
 
+  const erroredAliases = readWatchErroredAliases(envelope.errors);
   const fetchedAt = Date.now();
   const snapshots = new Map<number, Omit<PullRequestWatchSnapshot, "threadId">>();
   for (const [index, expectedPrNumber] of expectedPrNumbers.entries()) {
-    const pullRequest = envelope.data.repository[`pr${index}`];
+    const alias = `pr${index}`;
+    if (erroredAliases.has(alias)) continue;
+    const pullRequest = envelope.data.repository[alias];
     if (pullRequest === null) continue;
     if (!isRecord(pullRequest)) {
       throw new Error(`GitHub returned invalid data for pull request ${expectedPrNumber}`);
@@ -891,6 +667,23 @@ function parsePullRequestWatchBatch(
     });
   }
   return snapshots;
+}
+
+function readWatchErroredAliases(errors: unknown): Set<string> {
+  const aliases = new Set<string>();
+  if (errors === undefined) return aliases;
+  if (!Array.isArray(errors)) {
+    throw new Error("GitHub returned invalid pull request watch errors");
+  }
+  for (const error of errors) {
+    if (!isRecord(error) || !Array.isArray(error.path)
+      || error.path[0] !== "repository" || typeof error.path[1] !== "string"
+      || !/^pr\d+$/.test(error.path[1])) {
+      throw new Error("GitHub returned an unscoped pull request watch error");
+    }
+    aliases.add(error.path[1]);
+  }
+  return aliases;
 }
 
 function readWatchCheckRuns(pullRequest: Record<string, unknown>): RawWatchCheckRun[] {
@@ -952,7 +745,7 @@ function summarizeWatchCheckRuns(
       : check.status === "QUEUED"
         ? "queued"
         : "in_progress";
-    const conclusion = normalizeWatchConclusion(check.conclusion);
+    const conclusion = normalizeGithubCheckConclusion(check.conclusion);
     const durationMs = status === "completed" && check.startedAt && check.completedAt
       ? new Date(check.completedAt).getTime() - new Date(check.startedAt).getTime()
       : null;
@@ -972,17 +765,6 @@ function summarizeWatchCheckRuns(
     aggregate = "no_checks";
   }
   return { aggregate, runs, fetchedAt };
-}
-
-function normalizeWatchConclusion(conclusion: string | null): CheckRun["conclusion"] {
-  if (conclusion === null) return null;
-  const normalized = conclusion.toLowerCase();
-  if (normalized === "success") return "success";
-  if (normalized === "cancelled") return "cancelled";
-  if (normalized === "skipped") return "skipped";
-  if (normalized === "timed_out") return "timed_out";
-  if (normalized === "neutral") return "neutral";
-  return "failure";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

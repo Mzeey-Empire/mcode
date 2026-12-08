@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PullRequestDetail, PullRequestGetRequest, PullRequestFilesRequest, PullRequestListRequest, PullRequestPatchRequest, PullRequestRelationship, PullRequestSummary, PullRequestTimelineRequest } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH } from "@mcode/contracts/pull-requests";
-import { GithubPullRequestClientError } from "../../github/github-pull-request-client.js";
+import { GithubPullRequestClient, GithubPullRequestClientError } from "../../github/github-pull-request-client.js";
 import type {
   PullRequestRemoteClient,
   PullRequestRemoteChecksRequest,
@@ -20,6 +20,31 @@ import {
   resolvePullRequestCapabilities,
 } from "../pull-request-service.js";
 import { createPullRequestFileLocator } from "../../github/github-pull-request-file-normalizers.js";
+import { createMockPullRequestChecks } from "@mcode/contracts/testing";
+import { PullRequestChangePublisher } from "../../status/pull-request-changes.js";
+
+it("invalidates detail and Code reads before publishing one combined head change", async () => {
+  const fake = fakeClient();
+  const service = new PullRequestService(fake.client);
+  await service.get(getRequest());
+  await service.files(filesRequest());
+  const order: string[] = [];
+  const events: unknown[] = [];
+  const publisher = new PullRequestChangePublisher((event) => {
+    service.invalidateFromWatch(event);
+    order.push("invalidate");
+  }, (event) => { order.push("publish"); events.push(event); });
+  publisher.publishSweep([{ repository: "Mzeey-Empire/mcode", number: 10, changed: ["head"] },
+    { repository: "Mzeey-Empire/mcode", number: 10, changed: ["checks"] }]);
+  await service.get(getRequest());
+  await service.files(filesRequest());
+  expect(order).toEqual(["invalidate", "publish"]);
+  expect(events).toEqual([{ owner: "Mzeey-Empire", repository: "mcode", number: 10, revision: 1, changed: ["head", "checks"] }]);
+  expect(fake.getDetail).toHaveBeenCalledTimes(2);
+  expect(fake.listFiles).toHaveBeenCalledTimes(2);
+  publisher.publishSweep([]);
+  expect(events).toHaveLength(1);
+});
 
 function viewer(
   id = "U_viewer",
@@ -72,8 +97,9 @@ function summary(
       name: "main",
       oid: "b".repeat(40),
     },
+    baseIsDefault: true,
     relationships,
-    checks: { state: "passing" },
+    checks: createMockPullRequestChecks("passing"),
     commentCount: 4,
     additions: 80,
     deletions: 12,
@@ -226,6 +252,35 @@ function page(
   };
 }
 
+const resolvedPullRequest: PullRequestRemoteClient["resolvePullRequest"] = async (request) => ({
+  ok: true,
+  identity: { provider: "github", repositoryNodeId: "R_repo", owner: request.owner, repository: request.repository, number: request.number },
+  url: `https://github.com/${request.owner}/${request.repository}/pull/${request.number}`,
+  title: "Resolved",
+  state: "open",
+  readiness: "ready",
+  author: null,
+  openedAt: "2026-07-10T12:00:00.000Z",
+});
+
+function fakeCommitReads(options: {
+  listCommits?: PullRequestRemoteClient["listCommits"];
+  listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
+  readSinceReview?: PullRequestRemoteClient["readSinceReview"];
+}) {
+  return {
+    readSinceReview: vi.fn(
+      options.readSinceReview ?? (async () => ({ headOid: "a".repeat(40), baseline: null })),
+    ),
+    listCommits: vi.fn(
+      options.listCommits ?? (async () => ({ items: [], nextCursor: null, headOid: "a".repeat(40) })),
+    ),
+    listViewedFiles: vi.fn(
+      options.listViewedFiles ?? (async () => ({ paths: [], nextCursor: null, headOid: "a".repeat(40) })),
+    ),
+  };
+}
+
 function fakeClient(options: {
   viewer?: PullRequestViewerContext;
   getViewer?: (signal: AbortSignal) => Promise<PullRequestViewerContext>;
@@ -236,6 +291,9 @@ function fakeClient(options: {
   listTimeline?: (request: PullRequestRemoteTimelineRequest) => ReturnType<PullRequestRemoteClient["listTimeline"]>;
   listFiles?: (request: PullRequestRemoteFilesRequest) => ReturnType<PullRequestRemoteClient["listFiles"]>;
   getPatch?: (request: PullRequestRemotePatchRequest) => ReturnType<PullRequestRemoteClient["getPatch"]>;
+  listCommits?: PullRequestRemoteClient["listCommits"];
+  listViewedFiles?: PullRequestRemoteClient["listViewedFiles"];
+  readSinceReview?: PullRequestRemoteClient["readSinceReview"];
 } = {}) {
   const getViewer = vi.fn(
     options.getViewer ?? (async () => options.viewer ?? viewer()),
@@ -291,6 +349,8 @@ function fakeClient(options: {
       headOid: "a".repeat(40),
     })),
   );
+  const resolvePullRequest = vi.fn(resolvedPullRequest);
+  const { listCommits, listViewedFiles, readSinceReview } = fakeCommitReads(options);
   const getPatch = vi.fn(
     options.getPatch ?? (async (request) => ({
       kind: "patch" as const,
@@ -322,6 +382,10 @@ function fakeClient(options: {
       listTimeline,
       listFiles,
       getPatch,
+      resolvePullRequest,
+      listCommits,
+      listViewedFiles,
+      readSinceReview,
     } satisfies PullRequestRemoteClient,
     getViewer,
     listPage,
@@ -331,10 +395,37 @@ function fakeClient(options: {
     listTimeline,
     listFiles,
     getPatch,
+    resolvePullRequest,
+    listCommits,
+    listViewedFiles,
+    readSinceReview,
   };
 }
 
 describe("PullRequestService", () => {
+  describe("resolve", () => {
+    const request = { operationId: "resolve-1", provider: "github" as const, owner: "Mzeey-Empire", repository: "mcode", number: 42 };
+
+    it("returns the identity the detail reads need and reads GitHub every time", async () => {
+      const fake = fakeClient();
+      const service = new PullRequestService(fake.client);
+
+      expect(await service.resolve(request)).toMatchObject({ ok: true, identity: { repositoryNodeId: "R_repo", number: 42 } });
+      await service.resolve({ ...request, operationId: "resolve-2" });
+
+      expect(fake.resolvePullRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it("returns a failed lookup as a typed error instead of throwing", async () => {
+      const fake = fakeClient();
+      fake.resolvePullRequest.mockRejectedValueOnce(new GithubPullRequestClientError("not_found", "The pull request was not found."));
+
+      expect(await new PullRequestService(fake.client).resolve(request)).toMatchObject({
+        ok: false, error: { code: "not_found" },
+      });
+    });
+  });
+
   it("resolves provider write support independently from team-request scope", async () => {
     const context = viewer("U_scopeless", ["repo"]);
     const { client } = fakeClient({ viewer: context });
@@ -349,12 +440,31 @@ describe("PullRequestService", () => {
       close: { allowed: true },
       merge: { allowed: true },
       reviewWorktree: { allowed: true },
+      attachments: { allowed: false, reason: "unsupported" },
     });
     const result = await service.capabilities({
       operationId: "capabilities-1",
       provider: "github",
     });
     expect(result.ok).toBe(true);
+  });
+
+  it("reports the viewer's GitHub host with the capabilities, and omits it when the server has none", async () => {
+    const withHost = new PullRequestService(fakeClient({ viewer: { ...viewer(), host: "github.com" } }).client);
+    const withoutHost = new PullRequestService(fakeClient().client);
+
+    const known = await withHost.capabilities({ operationId: "capabilities-host", provider: "github" });
+    const unknown = await withoutHost.capabilities({ operationId: "capabilities-no-host", provider: "github" });
+
+    expect(known.ok && known.host).toBe("github.com");
+    expect(unknown.ok && "host" in unknown).toBe(false);
+  });
+
+  it("offers comment attachments only when the viewer's CLI can attach files", () => {
+    expect(resolvePullRequestCapabilities({ ...viewer("U_cli", ["repo"]), canAttachFiles: true }).attachments)
+      .toEqual({ allowed: true });
+    expect(resolvePullRequestCapabilities({ ...viewer("U_cli", ["repo"]), canAttachFiles: false }).attachments)
+      .toEqual({ allowed: false, reason: "unsupported" });
   });
 
   it("invalidates viewer inbox pages after a successful remote mutation", async () => {
@@ -1394,6 +1504,55 @@ describe("PullRequestService", () => {
     expect(getPatch).toHaveBeenCalledTimes(2);
   });
 
+  it("drops the cached detail when the file list read sees a push, and still reports the conflict", async () => {
+    const pushedHead = "e".repeat(40);
+    let pushed = false;
+    // The real GitHub client reads the files, so the head it hands the service is the one the service records.
+    const run = vi.fn(async (args: readonly string[]) => {
+      if (args.includes("graphql")) {
+        return {
+          stdout: JSON.stringify({
+            data: {
+              repositoryNode: {
+                id: "R_repo",
+                name: "mcode",
+                owner: { login: "Mzeey-Empire" },
+                pullRequest: { number: 10, baseRefOid: "b".repeat(40), headRefOid: pushed ? pushedHead : "a".repeat(40) },
+              },
+            },
+          }),
+          stderr: "",
+        };
+      }
+      pushed = true;
+      return {
+        stdout: JSON.stringify([{
+          sha: "c".repeat(40),
+          filename: "src/file.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          changes: 2,
+          has_patch: true,
+        }]),
+        stderr: "",
+      };
+    });
+    const github = new GithubPullRequestClient({ run });
+    const { client, getDetail } = fakeClient();
+    const service = new PullRequestService({ ...client, listFiles: (request) => github.listFiles(request) });
+    await service.get(getRequest());
+    await service.get(getRequest({ operationId: "get-cached" }));
+    expect(getDetail).toHaveBeenCalledTimes(1);
+
+    const files = await service.files(filesRequest());
+    expect(files).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(run).toHaveBeenCalledTimes(2);
+
+    await service.get(getRequest({ operationId: "get-after-push" }));
+    expect(getDetail).toHaveBeenCalledTimes(2);
+  });
+
   it("reports partial search after four provider pages and retains continuation", async () => {
     const { client, listFiles } = fakeClient({
       listFiles: async (request) => ({
@@ -1513,6 +1672,163 @@ describe("PullRequestService", () => {
     await service.patch(patchRequest(firstLocator, { operationId: "patch-lru-3" }));
 
     expect(getPatch).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("PullRequestService commit comparison and Viewed state", () => {
+  const identity = () => summary(["authored"]).identity;
+  const commitOid = "c".repeat(40);
+  const commitItem = {
+    oid: commitOid,
+    abbreviatedOid: "ccccccc",
+    parentOid: "b".repeat(40),
+    subject: "Fix navigation",
+    committedAt: "2026-07-10T12:00:00.000Z",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+  };
+
+  it("pages commits against the head the viewer sees and rejects a page from another head", async () => {
+    let remoteHead = "a".repeat(40);
+    const { client, listCommits } = fakeClient({
+      listCommits: async () => ({ items: [commitItem], nextCursor: "older", headOid: remoteHead }),
+    });
+    const service = new PullRequestService(client);
+    const request = { operationId: "commits-1", identity: identity(), headOid: "a".repeat(40), limit: 30 };
+
+    expect(await service.commits(request)).toMatchObject({ ok: true, items: [commitItem], nextCursor: "older" });
+    remoteHead = "e".repeat(40);
+    expect(await service.commits({ ...request, operationId: "commits-2" }))
+      .toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(listCommits).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists one commit's own files without disturbing the pull request's cached snapshot", async () => {
+    const remoteFile = {
+      globalPosition: 0, path: "src/only-in-commit.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+    const { client, listFiles } = fakeClient({
+      listFiles: async (request) => ({
+        items: request.commit ? [remoteFile] : [],
+        page: request.page,
+        hasNextPage: false,
+        providerLimitReached: false,
+        baseOid: request.commit?.baseOid ?? "b".repeat(40),
+        headOid: request.commit?.headOid ?? "a".repeat(40),
+      }),
+    });
+    const service = new PullRequestService(client);
+    await service.files(filesRequest({ operationId: "all-1" }));
+
+    const commit = await service.files(filesRequest({
+      operationId: "commit-1", baseOid: "b".repeat(40), headOid: commitOid, commitOid,
+    }));
+    await service.files(filesRequest({ operationId: "all-2" }));
+
+    expect(commit).toMatchObject({ ok: true, headOid: commitOid, items: [{ path: "src/only-in-commit.ts" }] });
+    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(listFiles.mock.calls[1][0].commit).toEqual({ baseOid: "b".repeat(40), headOid: commitOid });
+  });
+
+  it("rejects a commit comparison whose head is not the commit", async () => {
+    const { client, listFiles } = fakeClient();
+    const result = await new PullRequestService(client).files(filesRequest({ commitOid }));
+    expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(listFiles).not.toHaveBeenCalled();
+  });
+
+  it("returns a commit patch without recording the commit as a new pull request head", async () => {
+    const remoteFile = {
+      globalPosition: 0, path: "src/file.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+    const locator = createPullRequestFileLocator(remoteFile);
+    const { client, getPatch } = fakeClient();
+    const service = new PullRequestService(client);
+
+    const result = await service.patch(patchRequest(locator, { headOid: commitOid, commitOid }));
+
+    expect(result).toMatchObject({ ok: true, headOid: commitOid });
+    expect(getPatch.mock.calls[0][0].commitScoped).toBe(true);
+  });
+
+  describe("net range comparison and Since your last review", () => {
+    const baselineOid = "9".repeat(40);
+    const remoteFile = {
+      globalPosition: 0, path: "src/net-edit.ts", previousPath: null, changeType: "modified" as const,
+      additions: 1, deletions: 1, changes: 2, blobOid: "c".repeat(40), hasPatch: true,
+    };
+
+    it("lists a range's files through the comparison and leaves the pull request's cached snapshot alone", async () => {
+      const { client, listFiles } = fakeClient({
+        listFiles: async (request) => ({
+          items: request.range ? [remoteFile] : [],
+          page: request.page,
+          hasNextPage: false,
+          providerLimitReached: false,
+          baseOid: request.range?.baseOid ?? "b".repeat(40),
+          headOid: request.range?.headOid ?? "a".repeat(40),
+        }),
+      });
+      const service = new PullRequestService(client);
+      await service.files(filesRequest({ operationId: "all-1" }));
+
+      const range = await service.files(filesRequest({
+        operationId: "range-1", baseOid: baselineOid, headOid: "a".repeat(40), range: true,
+      }));
+      await service.files(filesRequest({ operationId: "all-2" }));
+
+      expect(range).toMatchObject({ ok: true, baseOid: baselineOid, items: [{ path: "src/net-edit.ts" }] });
+      // The second All commits read is served from cache: the range did not look like a force-push.
+      expect(listFiles).toHaveBeenCalledTimes(2);
+      expect(listFiles.mock.calls[1][0].range).toEqual({ baseOid: baselineOid, headOid: "a".repeat(40) });
+      expect(listFiles.mock.calls[1][0].commit).toBeUndefined();
+    });
+
+    it("rejects a comparison that names both a single commit and a range", async () => {
+      const { client, listFiles } = fakeClient();
+      const result = await new PullRequestService(client).files(filesRequest({ commitOid: "a".repeat(40), range: true }));
+
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(listFiles).not.toHaveBeenCalled();
+    });
+
+    it("returns a range patch without recording the baseline as a new pull request base", async () => {
+      const locator = createPullRequestFileLocator(remoteFile);
+      const { client, getPatch } = fakeClient();
+
+      const result = await new PullRequestService(client)
+        .patch(patchRequest(locator, { baseOid: baselineOid, range: true }));
+
+      expect(result).toMatchObject({ ok: true, baseOid: baselineOid });
+      expect(getPatch.mock.calls[0][0].rangeScoped).toBe(true);
+      expect(getPatch.mock.calls[0][0].commitScoped).toBeUndefined();
+    });
+
+    it("hands the baseline to the viewer and rejects an answer for another head", async () => {
+      let remoteHead = "a".repeat(40);
+      const baseline = { oid: baselineOid, commitCount: 3, changedFiles: 2 };
+      const { client } = fakeClient({ readSinceReview: async () => ({ headOid: remoteHead, baseline }) });
+      const service = new PullRequestService(client);
+      const request = { operationId: "since-1", identity: identity(), headOid: "a".repeat(40) };
+
+      expect(await service.sinceReview(request)).toEqual({ ok: true, headOid: remoteHead, baseline });
+      remoteHead = "e".repeat(40);
+      expect(await service.sinceReview({ ...request, operationId: "since-2" }))
+        .toMatchObject({ ok: false, error: { code: "conflict" } });
+    });
+  });
+
+  it("reads Viewed paths against the head the viewer sees", async () => {
+    const { client } = fakeClient({
+      listViewedFiles: async () => ({ paths: ["src/a.ts"], nextCursor: null, headOid: "e".repeat(40) }),
+    });
+    const result = await new PullRequestService(client).viewedFiles({
+      operationId: "viewed-1", identity: identity(), headOid: "a".repeat(40),
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "conflict" } });
   });
 });
 

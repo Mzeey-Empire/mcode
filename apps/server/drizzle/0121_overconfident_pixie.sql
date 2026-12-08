@@ -1,0 +1,1 @@
+ALTER TABLE `pull_request_watches` ADD `baseline` text;

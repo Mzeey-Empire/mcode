@@ -51,6 +51,11 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
     expandedIn: "0113_curious_the_twelve",
     reason: "Older builds' No project sweep ignores retain_until and would delete a retained folder.",
   },
+  "0120_pr_links_cutover": {
+    breaks: [],
+    expandedIn: "0119_pr_links_expand_settled",
+    reason: "Only builds carrying the settled-link and pending-notice rules may open the cutover database.",
+  },
   "0112_eminent_millenium_guard": {
     breaks: [],
     expandedIn: "0112_eminent_millenium_guard",
@@ -95,6 +100,12 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
 
 /** Migrations after the floor migration that are not auto-additive but do not break older builds. */
 export const COMPATIBLE_STEPS: Readonly<Record<string, CompatibleStep>> = {
+  "0122_pr_links_convert": {
+    reason: "Release N accepts imported sources; its explicit links supply repositories and its source-null observation inserts are already ignored after cutover.",
+  },
+  "0118_unknown_green_goblin": {
+    reason: "Backfills nullable link identity columns and seeds a new counter. Older builds ignore the added columns and tables; their delete and insert writes remain valid until the later cutover.",
+  },
   "0110_polite_gladiator": {
     reason: "Backfills failure_seen_at on existing startup failures and interruptions. Older builds do not read or write that column.",
   },

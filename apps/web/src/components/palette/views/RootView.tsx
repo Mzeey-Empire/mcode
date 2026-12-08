@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { projectWorkspaces } from "@/features/projects/state/project-workspaces";
 import { useIsNoProjectWorkspace } from "@/features/projects/state/workspace-selectors";
 import { useRecentThreadsStore } from "@/stores/recentThreadsStore";
+import { useUiStore } from "@/stores/uiStore";
 import { executeCommand, getCommandsSnapshot, isCommandAvailable, subscribeCommands } from "@/lib/command-registry";
 import { getKeybindingForCommand, formatKeybinding } from "@/lib/keybinding-manager";
 import { isMac } from "@/lib/platform";
@@ -167,6 +168,7 @@ export function RootView() {
       // correctly (per-workspace `useWorkspaceStore.threads` would miss them).
       const thread = recentThreads.find((t) => t.id === id);
       if (thread) setActiveWorkspace(String(thread.workspace_id));
+      useUiStore.getState().setPrimarySurface("chat");
       setActiveThread(id);
       close();
     }
