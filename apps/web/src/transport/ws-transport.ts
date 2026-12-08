@@ -655,13 +655,6 @@ export function createWsTransport(
     pending = new Map();
   }
 
-  // A slow server is not a dead one: a loaded host can stall its event loop for
-  // seconds while push frames keep flowing. Any inbound frame proves the socket
-  // carries traffic, so silence alone catches a hung server or a half-open
-  // socket, which never fires `close`. Frames do not prove requests are being
-  // answered, though, and many RPCs have no deadline of their own. A probe left
-  // unanswered for the same limit means the request path is broken, so close
-  // locally and let onclose reject pending calls and reconnect.
   // A paused client (sleep, throttled tab, blocked renderer) could not hear the
   // server either, so grant the server one short window to be heard.
   function grantWakeGrace(now: number): void {
@@ -680,6 +673,13 @@ export function createWsTransport(
     }
   }
 
+  // A slow server is not a dead one: a loaded host can stall its event loop for
+  // seconds while push frames keep flowing. Any inbound frame proves the socket
+  // carries traffic, so silence alone catches a hung server or a half-open
+  // socket, which never fires `close`. Frames do not prove requests are being
+  // answered, though, and many RPCs have no deadline of their own. A probe left
+  // unanswered for the same limit means the request path is broken, so close
+  // locally and let onclose reject pending calls and reconnect.
   function heartbeatTick(): void {
     if (closed || ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
