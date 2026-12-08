@@ -145,7 +145,7 @@ export class StartupFixService {
 
   /** Hold manual Setup recovery while its repair agent owns the checkout. */
   requireInactive(parentThreadId: string): void {
-    if (this.checkouts.has(parentThreadId) || this.deps.store.findActive(parentThreadId)) throw active();
+    if (this.heldCheckout(parentThreadId) || this.deps.store.findActive(parentThreadId)) throw active();
   }
 
   /** Contain the repair before Setup releases the parent's held first Turn. */
@@ -155,7 +155,7 @@ export class StartupFixService {
 
   /** Release an action repair's checkout before admitting a parent message. */
   async beforeParentSend(parentThreadId: string): Promise<void> {
-    const checkout = this.checkouts.get(parentThreadId);
+    const checkout = this.heldCheckout(parentThreadId);
     if (checkout && this.deps.store.get(checkout.fixId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
   }
 
@@ -191,7 +191,7 @@ export class StartupFixService {
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */
   async stop(parentThreadId: string, cause: "user" | "continued" | "thread-deleted" = "user"): Promise<StartupFix | null> {
-    const checkout = this.checkouts.get(parentThreadId);
+    const checkout = this.heldCheckout(parentThreadId);
     if (!checkout) return null;
     const settled = await this.deps.store.settle(checkout.fixId, "stopped", cause);
     checkout.stopping ??= this.stopCheckout(checkout, settled.fix);
@@ -223,6 +223,18 @@ export class StartupFixService {
       await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
     }
     this.releaseCheckout(parentThreadId, checkout);
+  }
+
+  private heldCheckout(parentThreadId: string): StartupFixCheckout | undefined {
+    const checkout = this.checkouts.get(parentThreadId);
+    if (!checkout || checkout.launch || checkout.stopping) return checkout;
+    const fix = this.deps.store.get(checkout.fixId);
+    if (fix?.state === "running") return checkout;
+    const threadId = fix ? this.fixThreadId(fix) : null;
+    if (threadId && this.isRuntimeBusy(threadId)) return checkout;
+    // A committed outcome can reach Setup before the runtime-release callback does.
+    this.releaseCheckout(parentThreadId, checkout);
+    return undefined;
   }
 
   private releaseCheckout(parentThreadId: string, checkout: StartupFixCheckout): void {

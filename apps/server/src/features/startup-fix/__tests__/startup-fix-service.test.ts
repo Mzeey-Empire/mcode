@@ -14,7 +14,7 @@ import { ThreadCreationCoordinator, type CreateAndSendCommand, type CreateAndSen
 import { WorkspaceEnvironmentAutomaticStore } from "../../projects/environment/workspace-environment-automatic-store.js";
 import { ProjectActionRunRepo } from "../../projects/environment/persistence/project-action-run-repo.js";
 import { CanonicalAgentStore } from "../../agents/canonical/canonical-agent-store.js";
-import { StartupFixService, type StartupFixDeps } from "../startup-fix-service.js";
+import { StartupFixService, StartupFixServiceError, type StartupFixDeps } from "../startup-fix-service.js";
 import { StartupFixStore } from "../startup-fix-store.js";
 import { buildSetupFixHandoff } from "../handoff-message.js";
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -274,6 +274,31 @@ describe("startup fix service", () => {
     environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
     await expect(environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
     expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1", state: "failed" } });
+  });
+
+  it("holds a completed fix until both its launch and runtime are released", async () => {
+    const h = await harness();
+    const created = deferred();
+    const returnCreation = deferred();
+    const createAndSend = h.deps.commands.createAndSend;
+    h.deps.commands.createAndSend = async (command, options) => {
+      const thread = await createAndSend(command, options);
+      created.resolve();
+      await returnCreation.promise;
+      return thread;
+    };
+    const starting = h.service.start(h.input);
+    await created.promise;
+    await h.store.settle(h.store.findActive(h.parent.id)!.fixId, "completed");
+    expect(() => h.service.requireInactive(h.parent.id)).toThrow(StartupFixServiceError);
+
+    h.deps.runtimePhase = () => "finalizing";
+    returnCreation.resolve();
+    await starting;
+    expect(() => h.service.requireInactive(h.parent.id)).toThrow(StartupFixServiceError);
+
+    h.deps.runtimePhase = () => undefined;
+    expect(() => h.service.requireInactive(h.parent.id)).not.toThrow();
   });
 
   it("finishes a pending Setup follow-up superseded by another active fix", async () => {
