@@ -11,6 +11,13 @@ import { PtyHostSupervisor } from "../../host/pty-host-supervisor.js";
 import type { SpawnPtyHostChildOptions } from "../../host/pty-host-child.js";
 import { TerminalIoWorker } from "../worker-pty-host-child.js";
 
+const DATA_TOKEN = "data-socket-token";
+
+type ClientReport =
+  | { readonly kind: "open"; readonly at: number }
+  | { readonly kind: "echo"; readonly typedAt: number; readonly echoedAt: number }
+  | { readonly kind: "closed"; readonly code: number };
+
 const TEST_PLATFORM: TerminalPlatform =
   process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
 const nativeRequire = NodeModule.createRequire(import.meta.url);
@@ -52,6 +59,35 @@ function hostOptions(): SpawnPtyHostChildOptions {
         .join(NodePath.delimiter),
     },
   };
+}
+
+function protectedEnv(): PtyHostCreate["protectedEnv"] {
+  return ["SystemRoot", "ComSpec"].flatMap((name) => {
+    const value = process.env[name];
+    return value === undefined ? [] : [{ name, value }];
+  });
+}
+
+function listeningTerminalIo(): TerminalIoWorker {
+  const terminalIo = new TerminalIoWorker();
+  terminalIo.listen({
+    authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  });
+  return terminalIo;
+}
+
+/** Resolves true when the socket opens and false when the server refuses it. */
+function socketOpens(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(url);
+    socket.onopen = () => {
+      socket.close();
+      resolve(true);
+    };
+    socket.onerror = () => resolve(false);
+    socket.onclose = () => resolve(false);
+  });
 }
 
 describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY host run through the terminal I/O worker", () => {
@@ -156,4 +192,61 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       child.disposeContainment?.();
     }
   }, 30_000);
+
+  it("echoes typed input over the data socket while the main thread is blocked", async () => {
+    const terminalIo = listeningTerminalIo();
+    const supervisor = new PtyHostSupervisor({
+      platform: TEST_PLATFORM,
+      cleanupLedger: new InMemoryPtyHostCleanupLedger(),
+      startupTimeoutMs: 20_000,
+      operationTimeoutMs: 20_000,
+      commands: terminalIo,
+      spawnHost: (hostGeneration) => terminalIo.spawnHost(hostOptions(), hostGeneration),
+    });
+    const client = new Worker(new URL("./terminal-data-client.worker.ts", import.meta.url), { type: "module" });
+    const reports: ClientReport[] = [];
+    client.addEventListener("message", (event: MessageEvent<ClientReport>) => reports.push(event.data));
+    try {
+      await supervisor.start();
+      await supervisor.create({
+        sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
+        protectedEnv: protectedEnv(), cols: 80, rows: 24,
+      });
+      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      const { port } = await terminalIo.dataChannelReady();
+      // Wait for the prompt, so the shell is reading input before the clock starts.
+      const shellOutput: string[] = [];
+      const decoder = new TextDecoder();
+      terminalIo.subscribeTerminalData((event) => {
+        if (event.kind === "legacyData") shellOutput.push(decoder.decode(event.bytes));
+      });
+      terminalIo.legacyResume("terminal");
+      await vi.waitFor(() => expect(shellOutput.join("")).toMatch(/[>$]\s*$/), { timeout: 20_000 });
+
+      client.postMessage({ kind: "connect", url: `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, ptyId: "terminal", marker: "mcode4a" });
+      // The client connects, authenticates, types and reads the echo while this thread waits.
+      const blockedAt = Date.now();
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
+      const unblockedAt = Date.now();
+
+      await vi.waitFor(() => expect(reports.some((report) => report.kind === "echo")).toBe(true), { timeout: 5_000 });
+      const echo = reports.find((report) => report.kind === "echo");
+      expect(echo?.kind === "echo" && echo.echoedAt).toBeGreaterThan(blockedAt);
+      expect(echo?.kind === "echo" && echo.echoedAt).toBeLessThan(unblockedAt);
+      expect(echo?.kind === "echo" && echo.echoedAt - echo.typedAt).toBeLessThan(50);
+    } finally {
+      client.terminate();
+      await supervisor.shutdown();
+    }
+  }, 40_000);
+
+  it("refuses a data socket with a missing or wrong token", async () => {
+    const terminalIo = listeningTerminalIo();
+    // The worker starts with the listener, so no host is needed to reach the socket.
+    const { port } = await terminalIo.dataChannelReady();
+
+    await expect(socketOpens(`ws://127.0.0.1:${port}/`)).resolves.toBe(false);
+    await expect(socketOpens(`ws://127.0.0.1:${port}/?token=wrong-token`)).resolves.toBe(false);
+    await expect(socketOpens(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`)).resolves.toBe(true);
+  }, 20_000);
 });

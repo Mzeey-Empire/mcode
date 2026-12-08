@@ -254,6 +254,23 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           },
         });
         supervisor.subscribe((event) => events.push(event));
+        // Output stays in the IO worker; its relayed frames stand in for the host's output events.
+        terminalIo.subscribeTerminalData((event) => {
+          if (event.kind !== "legacyData") return;
+          events.push({
+            contractVersion: 1,
+            kind: "output",
+            sessionId: event.ptyId,
+            hostGeneration: supervisor.health().hostGeneration,
+            outputSeq: String(event.seq),
+            dataBase64: Buffer.from(event.bytes).toString("base64"),
+          });
+        });
+        // The corpus uses the host session id as the terminal id; the worker stamps commandSeq from 1.
+        function routeShell(sessionId: string): void {
+          supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
+          terminalIo.legacyResume(sessionId);
+        }
         await expect(supervisor.start()).resolves.toMatchObject({
           state: "healthy",
         });
@@ -298,8 +315,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             cols: workload.initialDimensions.cols,
             rows: workload.initialDimensions.rows,
           });
-          // The corpus uses the host session id as the terminal id; the worker stamps commandSeq from 1.
-          supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
+          routeShell(sessionId);
           expect(running).toMatchObject({
             state: "running",
             containment: IS_POSIX ? "process-group" : "job-object",
@@ -502,6 +518,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         );
         if (running.kind !== "running")
           throw new Error("Expected a running PTY event");
+        routeShell(SECOND_SESSION_ID);
         await waitForOutput(
           events,
           SECOND_SESSION_ID,
@@ -509,7 +526,6 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             TEST_PLATFORM === "windows" ? value.includes(">") : value.length > 0,
           10_000,
         );
-        supervisor.route({ ptyId: SECOND_SESSION_ID, hostSessionId: SECOND_SESSION_ID, hostGeneration: "1", phase: "shell" });
         await supervisor.write(SECOND_SESSION_ID, workloadCommand(cleanupScriptPath, nodeExecutable).toString("utf8"));
         const crashOutput = await waitForOutput(
           events,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "../utils/lazySchema.js";
+import { TerminalReattachResultSchema } from "./terminal-data-channel.js";
 
 /** Additive metadata shared by retained terminal records and create responses. */
 const terminalMetadata = () => ({
@@ -74,19 +75,7 @@ export const LegacyTerminalMethods = lazySchema(() => ({
       lastSeq: z.number().int().min(-1),
       cold: z.boolean().optional(),
     }),
-    result: z.discriminatedUnion("mode", [
-      z.object({ mode: z.literal("delta"), replayThrough: z.number().int().min(-1).optional() }),
-      z.object({
-        mode: z.literal("checkpoint"),
-        checkpoint: z.string(),
-        checkpointThrough: z.number().int().min(-1),
-        replayThrough: z.number().int().min(-1).optional(),
-      }),
-      z.object({
-        mode: z.literal("reset"),
-        discardThrough: z.number().int().min(-1),
-      }),
-    ]),
+    result: TerminalReattachResultSchema(),
   },
   "terminal.listActive": {
     params: z.object({}),

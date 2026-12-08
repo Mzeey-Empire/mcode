@@ -244,7 +244,7 @@ describe("ProjectActionService port reachability", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const run = await f.actions.start(actionSlot);
     if (!run.terminalSessionId) throw new Error("Missing action terminal");
-    f.backend.reattach(run.terminalSessionId, -1);
+    await f.backend.reattach(run.terminalSessionId, -1);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(Buffer.concat(replay).toString()).toContain(url);
     expect(f.actions.get(actionSlot)?.port).toBeNull();
@@ -339,7 +339,7 @@ describe("ProjectActionService with the in-memory PTY host", () => {
       ptyId: run.terminalSessionId, kind: "action", actionId: "build", state: "running",
     })]);
     if (!run.terminalSessionId) throw new Error("Action did not create a terminal");
-    expect(f.backend.reattach(run.terminalSessionId, -1)).toEqual({ mode: "delta", replayThrough: 1 });
+    expect(await f.backend.reattach(run.terminalSessionId, -1)).toEqual({ mode: "delta", replayThrough: 1 });
     const commandId = f.creates.mock.calls[0][0].sessionId;
     expect(updates.map(({ status, revision }) => ({ status, revision }))).toEqual([{ status: "running", revision: 0 }]);
     f.host.emitOutput(commandId, Buffer.from("ready\r\n"));
@@ -352,8 +352,11 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     await vi.waitFor(() => expect(f.actions.get(actionSlot)).toMatchObject({ status: "failed", exitCode: 2 }));
     await vi.waitFor(() => expect(f.creates).toHaveBeenCalledTimes(2));
     f.host.emitOutput(f.creates.mock.calls[1][0].sessionId, Buffer.from("PS> "));
-    bytes.length = 0;
-    f.backend.reattach(run.terminalSessionId, -1);
+    // The shell's first output waits in the data plane until its route lands.
+    await vi.waitFor(async () => {
+      bytes.length = 0;
+      expect(await f.backend.reattach(run.terminalSessionId!, -1)).toEqual({ mode: "delta", replayThrough: 5 });
+    });
     expect(Buffer.concat(bytes).toString()).toBe(
       `\u001b[90mPS ${f.creates.mock.calls[0][0].cwd}> \u001b[39mvite --open http://localhost:5173/\u001b[0m\r\nready\r\nlistening\r\nserving\r\nPS> `,
     );

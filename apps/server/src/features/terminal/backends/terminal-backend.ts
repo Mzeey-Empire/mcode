@@ -3,6 +3,7 @@ import type { TerminalBackendCapabilities } from "@mcode/contracts/models/termin
 import type { TerminalErrorCode, TerminalProfileInUseData, TerminalRetryClass } from "@mcode/contracts/models/terminal";
 import type { WorkspaceEnvironmentActionLaunchSnapshot } from "@mcode/contracts/models/workspace-environment";
 import type { WebSocket } from "ws";
+import type { TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 
 /** Dependency-injection token for the server Terminal backend. */
 export const TERMINAL_BACKEND_TOKEN = "TerminalBackend";
@@ -37,11 +38,8 @@ export class TerminalCapacityError extends Error {}
 /** A launch cancelled by closing its owning terminal. */
 export class ActionTerminalClosedError extends Error {}
 
-/** Result of a legacy Terminal reattachment. */
-export type TerminalReattachResult =
-  | { mode: "delta"; replayThrough: number }
-  | { mode: "checkpoint"; checkpoint: string; checkpointThrough: number; replayThrough: number }
-  | { mode: "reset"; discardThrough: number };
+/** Result of a Terminal reattachment. */
+export type { TerminalReattachResult };
 
 /** A Terminal create that completed after its owning WebSocket disconnected. */
 export type DisconnectedTerminalCreate = { readonly method: "terminal.create"; readonly ptyId: string };
@@ -117,8 +115,8 @@ export abstract class TerminalBackend {
   abstract killByThread(threadId: string, includeActions?: boolean): Promise<void>;
   abstract shutdown(): Promise<void>;
   abstract setGracefulKill(enabled: boolean): void;
-  abstract reattach(ptyId: string, lastSeq: number, cold?: boolean): TerminalReattachResult;
-  abstract checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean };
+  abstract reattach(ptyId: string, lastSeq: number, cold?: boolean): Promise<TerminalReattachResult>;
+  abstract checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }>;
   abstract listActiveSessions(): LegacyTerminalRecord[];
   abstract hasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;
 

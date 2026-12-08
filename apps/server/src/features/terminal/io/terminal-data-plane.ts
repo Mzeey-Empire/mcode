@@ -1,0 +1,288 @@
+/**
+ * Terminal output state owned by the terminal I/O worker: sequence numbers,
+ * replay, checkpoints and flow control for every terminal. State is keyed by
+ * the terminal's stable ptyId, so replay continues across phases, host
+ * sessions and host restarts while each host session's output is checked
+ * against the route main posted for it.
+ */
+
+import * as NodeBuffer from "node:buffer";
+import type { PtyHostEvent } from "../host/pty-host-protocol.js";
+import type { PtyHostRoute } from "../host/pty-host-adapter.js";
+import type { TerminalReattachResult } from "../backends/terminal-backend.js";
+import { TerminalReplayBuffer, replayCapBytesForScrollback } from "../backends/legacy/terminal-replay-buffer.js";
+import { TerminalFlowControl } from "./terminal-flow-control.js";
+import { getDefaultTerminalSettingsDocument } from "@mcode/contracts/models/terminal-settings";
+
+/** Output held for host sessions main has not routed yet, across all sessions. */
+export const MAX_FENCED_OUTPUT_BYTES = 1_048_576;
+
+type HostOutput = Extract<PtyHostEvent, { kind: "output" }>;
+type HostExit = Extract<PtyHostEvent, { kind: "exit" }>;
+
+/** Settings main forwards when the terminal settings change. */
+export interface TerminalDataSettings {
+  readonly scrollback: number;
+  readonly highBytes: number;
+  readonly lowBytes: number;
+}
+
+/** Settings in effect until main sends the user's. */
+export function defaultTerminalDataSettings(): TerminalDataSettings {
+  const { behavior, flowControl } = getDefaultTerminalSettingsDocument().terminal;
+  return { scrollback: behavior.scrollback, highBytes: flowControl.serverHighBytes, lowBytes: flowControl.serverLowBytes };
+}
+
+/** The exit a client receives after a terminal's final output. */
+export interface TerminalExitFrame {
+  readonly ptyId: string;
+  readonly code: number;
+  readonly exitCode?: null;
+}
+
+/** Where the data plane delivers what it produces. */
+export interface TerminalDataSinks {
+  /** One output chunk released by flow control, for every reading client. */
+  output(ptyId: string, seq: number, bytes: Uint8Array): void;
+  /** A terminal's exit, after its final output. */
+  exit(frame: TerminalExitFrame): void;
+  /** Command-phase output for main's action terminal events. */
+  actionOutput(ptyId: string, bytes: Uint8Array): void;
+  /** A host exit that waited behind its session's held output, now recorded. */
+  releaseExit(event: HostExit): void;
+  /** Held output outgrew its bound; the host that produced it must fail. */
+  overflow(hostGeneration: string): void;
+}
+
+/** One reattach: the chunks to replay before the reply, then the reply. */
+export interface TerminalReattach {
+  readonly chunks: ReadonlyArray<{ readonly seq: number; readonly bytes: Uint8Array }>;
+  readonly result: TerminalReattachResult;
+}
+
+interface RoutedSession {
+  readonly hostSessionId: string;
+  readonly hostGeneration: string;
+  readonly phase: "command" | "shell";
+  /** The terminal's sequence when this session was routed; its outputSeq counts from here. */
+  readonly outputOffset: number;
+}
+
+interface TerminalOutput {
+  sequence: number;
+  readonly replay: TerminalReplayBuffer;
+  readonly flow: TerminalFlowControl;
+  route: RoutedSession | null;
+}
+
+/** Output a host session sent before main routed it, and its exit if that came too. */
+interface Fence {
+  readonly hostGeneration: string;
+  readonly outputs: HostOutput[];
+  bytes: number;
+  exit: HostExit | null;
+}
+
+/** Sequences, buffers and releases terminal output; see the file comment. */
+export class TerminalDataPlane {
+  private readonly terminals = new Map<string, TerminalOutput>();
+  private readonly routedSessions = new Map<string, string>();
+  private readonly fences = new Map<string, Fence>();
+  private fencedBytes = 0;
+
+  constructor(
+    private readonly sinks: TerminalDataSinks,
+    private settings: TerminalDataSettings,
+  ) {}
+
+  /** Starts a terminal's output state, paused until its client asks for output. */
+  open(ptyId: string): void {
+    if (this.terminals.has(ptyId)) return;
+    const flow = new TerminalFlowControl({
+      sink: (sequence, bytes) => this.sinks.output(ptyId, sequence, bytes),
+      highBytes: this.settings.highBytes,
+      lowBytes: this.settings.lowBytes,
+    });
+    flow.pause("client-request");
+    const replay = new TerminalReplayBuffer(replayCapBytesForScrollback(this.settings.scrollback));
+    this.terminals.set(ptyId, { sequence: 0, replay, flow, route: null });
+  }
+
+  /** Drops a closed terminal's output state. */
+  remove(ptyId: string): void {
+    const terminal = this.terminals.get(ptyId);
+    if (!terminal) return;
+    if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
+    this.terminals.delete(ptyId);
+  }
+
+  /** Applies new scrollback retention to every live replay buffer and new marks to later terminals. */
+  updateSettings(settings: TerminalDataSettings): void {
+    if (settings.scrollback !== this.settings.scrollback) {
+      const cap = replayCapBytesForScrollback(settings.scrollback);
+      for (const terminal of this.terminals.values()) terminal.replay.setCap(cap);
+    }
+    this.settings = settings;
+  }
+
+  /**
+   * Starts recording a running host session's output, then records what it
+   * sent before main routed it. Its sequence continues from the terminal's
+   * last one, so a new phase or a restarted host leaves no gap.
+   */
+  route(route: PtyHostRoute): void {
+    // A route names a live terminal; opening it here keeps a session routed
+    // without an open from holding its output, and its exit, forever.
+    this.open(route.ptyId);
+    const terminal = this.require(route.ptyId);
+    if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
+    terminal.route = {
+      hostSessionId: route.hostSessionId, hostGeneration: route.hostGeneration,
+      phase: route.phase, outputOffset: terminal.sequence,
+    };
+    this.routedSessions.set(route.hostSessionId, route.ptyId);
+    const fence = this.takeFence(route.hostSessionId);
+    if (!fence) return;
+    for (const event of fence.outputs) this.recordHostOutput(route.ptyId, event);
+    if (fence.exit) this.sinks.releaseExit(fence.exit);
+  }
+
+  /** Stops recording one host session; a later phase's route is left alone. */
+  unroute(ptyId: string, hostSessionId: string): void {
+    const terminal = this.terminals.get(ptyId);
+    if (terminal?.route?.hostSessionId === hostSessionId) terminal.route = null;
+    if (this.routedSessions.get(hostSessionId) === ptyId) this.routedSessions.delete(hostSessionId);
+    // A session main gave up on before routing it: its output has no terminal
+    // to land in, but main still needs its exit.
+    const fence = this.takeFence(hostSessionId);
+    if (fence?.exit) this.sinks.releaseExit(fence.exit);
+  }
+
+  /** Records one host output event, holding it until main routes its session. */
+  hostOutput(event: HostOutput): void {
+    const ptyId = this.routedSessions.get(event.sessionId);
+    if (ptyId !== undefined) {
+      this.recordHostOutput(ptyId, event);
+      return;
+    }
+    const fence = this.fences.get(event.sessionId) ?? { hostGeneration: event.hostGeneration, outputs: [], bytes: 0, exit: null };
+    const bytes = event.dataBase64.length;
+    if (this.fencedBytes + bytes > MAX_FENCED_OUTPUT_BYTES) {
+      this.sinks.overflow(event.hostGeneration);
+      return;
+    }
+    fence.outputs.push(event);
+    fence.bytes += bytes;
+    this.fencedBytes += bytes;
+    this.fences.set(event.sessionId, fence);
+  }
+
+  /**
+   * Holds a host exit behind its session's held output, so main sees the
+   * exit only after that output is recorded. Returns false when nothing is held.
+   */
+  holdExit(event: HostExit): boolean {
+    const fence = this.fences.get(event.sessionId);
+    if (!fence) return false;
+    fence.exit = event;
+    return true;
+  }
+
+  /** Forgets output held for a host generation that has exited. */
+  hostExited(hostGeneration: string): void {
+    for (const [sessionId, fence] of this.fences) {
+      if (fence.hostGeneration === hostGeneration) this.takeFence(sessionId);
+    }
+  }
+
+  /** Records output main synthesized, such as an action's command echo. */
+  inject(ptyId: string, bytes: Uint8Array): void {
+    const terminal = this.terminals.get(ptyId);
+    if (terminal) this.record(terminal, ++terminal.sequence, bytes);
+  }
+
+  /** Releases held output, then sends the exit after it. */
+  exited(ptyId: string, exitCode: number | null): void {
+    this.terminals.get(ptyId)?.flow.resume();
+    this.sinks.exit({ ptyId, code: exitCode ?? 0, ...(exitCode === null ? { exitCode: null } : {}) });
+  }
+
+  /** Holds a terminal's output for its client. Idempotent. */
+  pause(ptyId: string): void {
+    this.require(ptyId).flow.pause("client-request");
+  }
+
+  /** Releases the client's hold on a terminal's output. Idempotent. */
+  resume(ptyId: string): void {
+    this.require(ptyId).flow.release("client-request");
+  }
+
+  /** Holds or releases every terminal against the worst client socket's unsent bytes. */
+  applyBufferedAmount(bufferedAmount: number): void {
+    for (const { flow } of this.terminals.values()) {
+      if (bufferedAmount > flow.marks.high) {
+        flow.pause("socket-buffered");
+      } else if (bufferedAmount < flow.marks.low) {
+        flow.release("socket-buffered");
+      }
+    }
+  }
+
+  /**
+   * Prepares a reconnecting client's restore: the chunks after lastSeq, or a
+   * checkpoint or reset when the replay window no longer reaches back that far.
+   */
+  reattach(ptyId: string, lastSeq: number, cold = false): TerminalReattach {
+    const { replay } = this.require(ptyId);
+    const restore = cold ? replay.restoreCold() : null;
+    if (restore?.mode === "checkpoint") {
+      return {
+        chunks: restore.chunks,
+        result: {
+          mode: "checkpoint", checkpoint: restore.checkpoint.data,
+          checkpointThrough: restore.checkpoint.seq, replayThrough: replay.latest,
+        },
+      };
+    }
+    if (restore?.mode === "reset") return { chunks: [], result: { mode: "reset", discardThrough: restore.discardThrough } };
+    const delta = restore ? { chunks: restore.chunks, gapped: false } : replay.replay(lastSeq);
+    if (delta.gapped) return { chunks: [], result: { mode: "reset", discardThrough: replay.latest } };
+    return { chunks: delta.chunks, result: { mode: "delta", replayThrough: replay.latest } };
+  }
+
+  /** Saves a bounded serialized renderer state for a later cold mount. */
+  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
+    return { accepted: this.require(ptyId).replay.checkpointAt(seq, data) };
+  }
+
+  private recordHostOutput(ptyId: string, event: HostOutput): void {
+    const terminal = this.terminals.get(ptyId);
+    const route = terminal?.route;
+    if (!terminal || !route || route.hostSessionId !== event.sessionId || route.hostGeneration !== event.hostGeneration) return;
+    const sequence = route.outputOffset + Number(event.outputSeq);
+    if (sequence <= terminal.sequence) return;
+    terminal.sequence = sequence;
+    const bytes = NodeBuffer.Buffer.from(event.dataBase64, "base64");
+    this.record(terminal, sequence, bytes);
+    if (route.phase === "command") this.sinks.actionOutput(ptyId, bytes);
+  }
+
+  private record(terminal: TerminalOutput, sequence: number, bytes: Uint8Array): void {
+    terminal.replay.record(sequence, bytes);
+    terminal.flow.push(sequence, bytes);
+  }
+
+  private takeFence(hostSessionId: string): Fence | undefined {
+    const fence = this.fences.get(hostSessionId);
+    if (!fence) return undefined;
+    this.fences.delete(hostSessionId);
+    this.fencedBytes -= fence.bytes;
+    return fence;
+  }
+
+  private require(ptyId: string): TerminalOutput {
+    const terminal = this.terminals.get(ptyId);
+    if (!terminal) throw new Error(`PTY not found: ${ptyId}`);
+    return terminal;
+  }
+}

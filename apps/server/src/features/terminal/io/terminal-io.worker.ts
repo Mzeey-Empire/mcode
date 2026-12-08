@@ -1,3 +1,5 @@
+// The server's tsconfig loads only part of bun-types; the data socket needs Bun.serve.
+/// <reference types="bun-types/serve" />
 /**
  * Terminal I/O worker: owns each PTY host child process and its Node IPC pipe,
  * so host traffic is read and written off the server's main event loop.
@@ -8,21 +10,54 @@
  * The worker is the one sender of each host session's input, resize and close:
  * the host accepts only commandSeq === last + 1 and a closeSeq one past the
  * last command, so stamping and sending happen together here, in arrival order.
+ *
+ * It also owns terminal output (see TerminalDataPlane) and serves it on the
+ * terminal data socket, so a keystroke's echo never waits on the main thread.
  */
 
 import * as NodeBuffer from "node:buffer";
 import * as NodeChildProcess from "node:child_process";
-import { PtyHostServerMessageSchema, type PtyHostServerMessage } from "../host/pty-host-protocol.js";
+import * as NodeWorkerThreads from "node:worker_threads";
+import * as Bun from "bun";
+import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import {
+  TerminalDataClientFrameSchema,
+  type TerminalDataClientFrame,
+  type TerminalDataServerFrame,
+} from "@mcode/contracts/ws/terminal-data-channel";
+import { extractToken, matchesAuthToken, validateInstanceAttachment, type RequestLike } from "../../../application/transport/auth.js";
+import {
+  PtyHostServerMessageSchema,
+  parsePtyHostEvent,
+  type PtyHostEvent,
+  type PtyHostServerMessage,
+} from "../host/pty-host-protocol.js";
+import { TerminalDataPlane, defaultTerminalDataSettings } from "./terminal-data-plane.js";
+import {
+  TerminalIoWorkerDataSchema,
   parseMainToIoMessage,
   type IoToMainMessage,
   type MainToIoMessage,
+  type TerminalDataChannelConfig,
 } from "./terminal-io-protocol.js";
 
 /** Matches the supervisor's outbound bound, which no longer sees command traffic. */
 const MAX_COMMAND_QUEUE_BYTES = 1_048_576;
+/** Unsent bytes a data socket may hold before it is cut off; matches push.ts MAX_QUEUED_PUSH_BYTES. */
+const MAX_QUEUED_SOCKET_BYTES = 16 * 1_024 * 1_024;
+/** How often socket backpressure is applied to flow control. */
+const BUFFERED_AMOUNT_POLL_MS = 50;
 
-type CommandMessage = Extract<MainToIoMessage, { kind: "input" | "resize" | "close" }>;
+/** A command to stamp and send; main's carry a request id, the data socket's do not. */
+type HostCommand =
+  | { readonly kind: "input"; readonly ptyId: string; readonly data: string }
+  | { readonly kind: "resize"; readonly ptyId: string; readonly cols: number; readonly rows: number }
+  | {
+    readonly kind: "close";
+    readonly ptyId: string;
+    readonly hostSessionId: string;
+    readonly reason: Extract<MainToIoMessage, { kind: "close" }>["reason"];
+  };
 
 /** The host session a terminal's commands reach, posted by main once the session runs. */
 interface Route {
@@ -39,9 +74,48 @@ const hosts = new Map<number, NodeChildProcess.ChildProcess>();
 const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
+const sockets = new Set<Bun.ServerWebSocket<unknown>>();
+/** The main WebSocket's worst unsent bytes, while clients still read the legacy push. */
+let legacyBufferedAmount = 0;
+
+const dataPlane = new TerminalDataPlane({
+  output: (ptyId, seq, bytes) => {
+    broadcast(encodeTerminalDataFrame(ptyId, seq, bytes));
+    bridgeToLegacyPush({ kind: "legacyData", ptyId, seq, bytes: copyBytes(bytes) });
+  },
+  exit: (frame) => {
+    broadcast(JSON.stringify({ t: "exit", ...frame } satisfies TerminalDataServerFrame));
+    bridgeToLegacyPush({ kind: "legacyExit", ...frame });
+  },
+  actionOutput: (ptyId, bytes) => post({ kind: "actionOutput", ptyId, bytes: copyBytes(bytes) }),
+  releaseExit: (event) => {
+    const hostId = hostIdsByGeneration.get(event.hostGeneration);
+    if (hostId !== undefined) post({ kind: "hostMessage", hostId, message: event });
+  },
+  overflow: (hostGeneration) => {
+    // The supervisor failed a host whose held events outgrew this bound; the
+    // worker holds them now, so it ends the host and main restarts it.
+    const hostId = hostIdsByGeneration.get(hostGeneration);
+    if (hostId !== undefined) hosts.get(hostId)?.kill("SIGKILL");
+  },
+}, defaultTerminalDataSettings());
 
 function post(message: IoToMainMessage): void {
   globalThis.postMessage(message);
+}
+
+/**
+ * LEGACY PUSH BRIDGE (unit 4b deletes): clients still read output and exits
+ * from the main WebSocket's terminal.data and terminal.exit pushes, so main
+ * relays what the data socket sends. Each chunk crosses to main once, here.
+ */
+function bridgeToLegacyPush(message: Extract<IoToMainMessage, { kind: "legacyData" | "legacyExit" }>): void {
+  post(message);
+}
+
+/** A pooled Buffer views a shared 8 KiB slab; posting it would clone the whole slab. */
+function copyBytes(bytes: Uint8Array): Uint8Array {
+  return new Uint8Array(bytes);
 }
 
 function errorMessage(error: unknown): string {
@@ -64,13 +138,14 @@ function spawnHost(message: Extract<MainToIoMessage, { kind: "spawnHost" }>): vo
   }
   hosts.set(hostId, child);
   hostIdsByGeneration.set(message.hostGeneration, hostId);
-  child.on("message", (value: unknown) => post({ kind: "hostMessage", hostId, message: value }));
+  child.on("message", (value: unknown) => receiveHostMessage(hostId, message.hostGeneration, value));
   child.on("error", (error) => post({ kind: "hostError", hostId, message: error.message }));
   child.on("disconnect", () => post({ kind: "hostDisconnect", hostId }));
   child.on("exit", (code, signal) => {
     hosts.delete(hostId);
     commandBytes.delete(hostId);
     if (hostIdsByGeneration.get(message.hostGeneration) === hostId) hostIdsByGeneration.delete(message.hostGeneration);
+    dataPlane.hostExited(message.hostGeneration);
     post({ kind: "hostExit", hostId, code, signal });
   });
   if (message.forwardStderr) {
@@ -79,6 +154,29 @@ function spawnHost(message: Extract<MainToIoMessage, { kind: "spawnHost" }>): vo
   }
   // Child events are asynchronous, so the pid reaches the main thread before any of them.
   if (child.pid !== undefined) post({ kind: "hostSpawned", hostId, pid: child.pid });
+}
+
+/**
+ * Keeps output on this thread and passes every other host event to main.
+ * Main still validates those, so an invalid output or exit is passed on
+ * as it came and fails the host there.
+ */
+function receiveHostMessage(hostId: number, hostGeneration: string, value: unknown): void {
+  const kind = typeof value === "object" && value !== null ? (value as { kind?: unknown }).kind : undefined;
+  if (kind === "output" || kind === "exit") {
+    let event: PtyHostEvent | null = null;
+    try {
+      event = parsePtyHostEvent(value, hostGeneration);
+    } catch {
+      // Main's parse rejects it too and fails the host.
+    }
+    if (event?.kind === "output") {
+      dataPlane.hostOutput(event);
+      return;
+    }
+    if (event?.kind === "exit" && dataPlane.holdExit(event)) return;
+  }
+  post({ kind: "hostMessage", hostId, message: value });
 }
 
 function sendToHost(message: Extract<MainToIoMessage, { kind: "hostMessage" }>): void {
@@ -104,7 +202,7 @@ interface CommandTarget {
 }
 
 /** Finds the live host session a command reaches, or says why it cannot be sent. */
-function commandTarget(message: CommandMessage): CommandTarget | string {
+function commandTarget(message: HostCommand): CommandTarget | string {
   const route = routes.get(message.ptyId);
   if (!route) return `PTY not found: ${message.ptyId}`;
   if (message.kind === "close" && message.hostSessionId !== route.hostSessionId) return "PTY host session is stale";
@@ -115,9 +213,11 @@ function commandTarget(message: CommandMessage): CommandTarget | string {
   return { route, hostId, child };
 }
 
-function sendCommand(message: CommandMessage): void {
-  const reply = (error?: string): void =>
-    post(error === undefined ? { kind: "commandResult", id: message.id } : { kind: "commandResult", id: message.id, error });
+function replyToMain(id: number): (error?: string) => void {
+  return (error) => post(error === undefined ? { kind: "commandResult", id } : { kind: "commandResult", id, error });
+}
+
+function sendCommand(message: HostCommand, reply: (error?: string) => void): void {
   const target = commandTarget(message);
   if (typeof target === "string") return reply(target);
   const { route, hostId, child } = target;
@@ -145,7 +245,7 @@ function sendCommand(message: CommandMessage): void {
   else route.commandSeq += 1n;
 }
 
-function hostCommand(message: CommandMessage, route: Route, sequence: string): PtyHostServerMessage {
+function hostCommand(message: HostCommand, route: Route, sequence: string): PtyHostServerMessage {
   const session = { contractVersion: 1, sessionId: route.hostSessionId, hostGeneration: route.hostGeneration } as const;
   switch (message.kind) {
     case "input":
@@ -157,6 +257,135 @@ function hostCommand(message: CommandMessage, route: Route, sequence: string): P
       return { ...session, kind: "command.resize", attachmentEpoch: "0", commandSeq: sequence, cols: message.cols, rows: message.rows };
     case "close":
       return { ...session, kind: "close", closeSeq: sequence, reason: message.reason };
+  }
+}
+
+function broadcast(frame: string | Uint8Array): void {
+  for (const socket of sockets) sendFrame(socket, frame);
+}
+
+/** Sends one frame, cutting off a client too slow to drain what it already has. */
+function sendFrame(socket: Bun.ServerWebSocket<unknown>, frame: string | Uint8Array): void {
+  const bytes = typeof frame === "string" ? NodeBuffer.Buffer.byteLength(frame, "utf8") : frame.byteLength;
+  if (socket.getBufferedAmount() + bytes > MAX_QUEUED_SOCKET_BYTES) {
+    sockets.delete(socket);
+    socket.terminate();
+    return;
+  }
+  socket.send(frame);
+}
+
+function applyBufferedAmount(): void {
+  let worst = legacyBufferedAmount;
+  for (const socket of sockets) worst = Math.max(worst, socket.getBufferedAmount());
+  dataPlane.applyBufferedAmount(worst);
+}
+
+function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | NodeBuffer.Buffer): void {
+  let frame: TerminalDataClientFrame;
+  try {
+    if (typeof raw !== "string") throw new Error("binary frame");
+    frame = TerminalDataClientFrameSchema().parse(JSON.parse(raw));
+  } catch {
+    socket.close(1008, "Invalid terminal frame");
+    return;
+  }
+  switch (frame.t) {
+    case "write":
+      // A write races its terminal's exit as typing always has; with no reply
+      // to carry it, a write the host can no longer take is dropped.
+      sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, () => undefined);
+      return;
+    case "pause":
+    case "resume":
+      try {
+        if (frame.t === "pause") dataPlane.pause(frame.ptyId);
+        else dataPlane.resume(frame.ptyId);
+      } catch {
+        // The terminal closed; its view unmounts once it reads the exit.
+      }
+      return;
+    case "reattach":
+    case "checkpoint":
+      try {
+        if (frame.t === "checkpoint") {
+          sendFrame(socket, JSON.stringify({ t: "checkpointed", id: frame.id, ...dataPlane.checkpoint(frame.ptyId, frame.seq, frame.data) } satisfies TerminalDataServerFrame));
+          return;
+        }
+        const { chunks, result } = dataPlane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
+        // One socket carries the replay and then the reply, so the client
+        // reads every replayed chunk before it learns the replay is done.
+        for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
+        sendFrame(socket, JSON.stringify({ t: "reattached", id: frame.id, result } satisfies TerminalDataServerFrame));
+      } catch (error) {
+        sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
+      }
+  }
+}
+
+/** Admits a client that presents this server's token and, in single-instance mode, its instance. */
+function admits(request: Request, config: TerminalDataChannelConfig): boolean {
+  const url = new URL(request.url);
+  const presented: RequestLike = {
+    url: url.pathname + url.search,
+    headers: {
+      authorization: request.headers.get("authorization") ?? undefined,
+      cookie: request.headers.get("cookie") ?? undefined,
+    },
+  };
+  return validateInstanceAttachment(presented, config).ok && matchesAuthToken(extractToken(presented), config.authToken);
+}
+
+function listen(config: TerminalDataChannelConfig): void {
+  const server = Bun.serve({
+    hostname: config.hostname,
+    port: config.port,
+    fetch(request: Request, bunServer: Bun.Server<unknown>) {
+      if (!admits(request, config)) return new Response("Unauthorized", { status: 401 });
+      return bunServer.upgrade(request, { data: undefined }) ? undefined : new Response("Upgrade required", { status: 426 });
+    },
+    websocket: {
+      open: (socket: Bun.ServerWebSocket<unknown>) => {
+        sockets.add(socket);
+      },
+      message: receiveClientFrame,
+      close: (socket: Bun.ServerWebSocket<unknown>) => {
+        sockets.delete(socket);
+      },
+    },
+  });
+  if (server.port === undefined) throw new Error("Terminal data socket has no port");
+  post({ kind: "listening", port: server.port });
+  setInterval(applyBufferedAmount, BUFFERED_AMOUNT_POLL_MS);
+}
+
+/** Applies a request main forwarded for a client of the legacy RPCs. */
+function receiveLegacyRequest(message: Extract<MainToIoMessage, { kind: `legacy${string}` }>): void {
+  // LEGACY PUSH BRIDGE (unit 4b deletes): main checked that the terminal exists.
+  try {
+    switch (message.kind) {
+      case "legacyPause":
+        dataPlane.pause(message.ptyId);
+        return;
+      case "legacyResume":
+        dataPlane.resume(message.ptyId);
+        return;
+      case "legacyBufferedAmount":
+        legacyBufferedAmount = message.bytes;
+        applyBufferedAmount();
+        return;
+      case "legacyCheckpoint":
+        post({ kind: "legacyCheckpointed", id: message.id, ...dataPlane.checkpoint(message.ptyId, message.seq, message.data) });
+        return;
+      case "legacyReattach": {
+        const { chunks, result } = dataPlane.reattach(message.ptyId, message.lastSeq, message.cold);
+        for (const { seq, bytes } of chunks) bridgeToLegacyPush({ kind: "legacyData", ptyId: message.ptyId, seq, bytes: copyBytes(bytes) });
+        post({ kind: "legacyReattached", id: message.id, result });
+        return;
+      }
+    }
+  } catch (error) {
+    if ("id" in message) replyToMain(message.id)(errorMessage(error));
   }
 }
 
@@ -177,12 +406,37 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
         hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
         phase: message.phase, commandSeq: 0n, closing: false,
       });
+      dataPlane.route(message);
       return;
     case "unroute":
       // A later phase may already own the terminal; only its own unroute removes it.
       if (routes.get(message.ptyId)?.hostSessionId === message.hostSessionId) routes.delete(message.ptyId);
+      dataPlane.unroute(message.ptyId, message.hostSessionId);
+      return;
+    case "input":
+    case "resize":
+    case "close":
+      sendCommand(message, replyToMain(message.id));
+      return;
+    case "open":
+      dataPlane.open(message.ptyId);
+      return;
+    case "inject":
+      dataPlane.inject(message.ptyId, message.bytes);
+      return;
+    case "exited":
+      dataPlane.exited(message.ptyId, message.code);
+      return;
+    case "remove":
+      dataPlane.remove(message.ptyId);
+      return;
+    case "settings":
+      dataPlane.updateSettings(message);
       return;
     default:
-      sendCommand(message);
+      receiveLegacyRequest(message);
   }
 };
+
+const { dataChannel } = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
+if (dataChannel) listen(dataChannel);

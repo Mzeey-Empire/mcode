@@ -31,11 +31,16 @@ describe("InMemoryPtyHostAdapter", () => {
     const adapter = new InMemoryPtyHostAdapter("7");
     const events: string[] = [];
     adapter.subscribe((event) => events.push(event.kind));
+    // Output stays in the data plane, as it stays in the IO worker.
+    adapter.terminalData.subscribeTerminalData((event) => {
+      if (event.kind === "legacyData") events.push(`data:${event.seq}:${new TextDecoder().decode(event.bytes)}`);
+    });
     await expect(adapter.start()).resolves.toEqual({ hostGeneration: "7", state: "healthy" });
     await expect(
       adapter.create(createRequest()),
     ).resolves.toMatchObject({ state: "running", containment: "job-object" });
     adapter.route({ ptyId: "terminal", hostSessionId: UUID, hostGeneration: "7", phase: "shell" });
+    adapter.terminalData.legacyResume("terminal");
     await adapter.write("terminal", "echo ok");
     adapter.emitOutput(UUID, new TextEncoder().encode("ok\r\n"));
     await expect(adapter.inspectChildren(UUID, "7")).resolves.toEqual({ hasChildren: false });
@@ -45,7 +50,7 @@ describe("InMemoryPtyHostAdapter", () => {
       "containment",
       "running",
       "commandAck",
-      "output",
+      "data:1:ok\r\n",
       "exit",
     ]);
   });

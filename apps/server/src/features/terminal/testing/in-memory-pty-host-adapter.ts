@@ -12,6 +12,7 @@ import {
   InMemoryPtyHostProtocol,
   type PtyHostEvent,
 } from "../host/pty-host-protocol.js";
+import { InMemoryTerminalDataChannel } from "./in-memory-terminal-data-channel.js";
 
 interface InMemorySession {
   readonly containment: "job-object" | "process-group";
@@ -20,13 +21,17 @@ interface InMemorySession {
   hasChildren: boolean;
 }
 
-/** Deterministic PTY host adapter for later session-runtime tests. */
+/**
+ * Deterministic PTY host adapter for later session-runtime tests. It runs the
+ * terminal data plane on the calling thread, where the worker would run it.
+ */
 export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   private readonly protocol: InMemoryPtyHostProtocol;
   private readonly sessions = new Map<string, InMemorySession>();
   protected readonly routes = new Map<string, PtyHostRoute>();
   private readonly listeners = new Set<(event: PtyHostEvent) => void>();
   private started = false;
+  readonly terminalData = new InMemoryTerminalDataChannel((event) => this.deliver(event));
 
   constructor(
     private readonly hostGeneration: string,
@@ -104,14 +109,16 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
     return { sessionId: input.sessionId, hostGeneration: this.hostGeneration, state: "running", containment };
   }
 
-  /** Routes a terminal's commands to one deterministic session. */
+  /** Routes a terminal's commands and output to one deterministic session. */
   route(route: PtyHostRoute): void {
     this.routes.set(route.ptyId, route);
+    this.terminalData.route(route);
   }
 
   /** Drops a terminal's route when it still names the session. */
   unroute(ptyId: string, hostSessionId: string): void {
     if (this.routes.get(ptyId)?.hostSessionId === hostSessionId) this.routes.delete(ptyId);
+    this.terminalData.unroute(ptyId, hostSessionId);
   }
 
   /** Stamps and applies input, then emits its cumulative acknowledgement. */
@@ -154,7 +161,7 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
       contractVersion: 1, kind: "close", sessionId: input.sessionId, hostGeneration: input.hostGeneration,
       closeSeq: (session.commandSeq + 1n).toString(), reason: input.reason,
     });
-    this.publish({ contractVersion: 1, kind: "exit", sessionId: input.sessionId, hostGeneration: this.hostGeneration, finalOutputSeq: session.outputSeq.toString(), code: 0, signal: null, reason: "user-close" });
+    this.publishExit({ contractVersion: 1, kind: "exit", sessionId: input.sessionId, hostGeneration: this.hostGeneration, finalOutputSeq: session.outputSeq.toString(), code: 0, signal: null, reason: "user-close" });
     this.sessions.delete(input.sessionId);
   }
 
@@ -163,7 +170,7 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
     if (this.started) {
       this.protocol.sendToHost({ contractVersion: 1, kind: "shutdown", hostGeneration: this.hostGeneration, reason: "app-shutdown" });
       for (const [sessionId, session] of this.sessions) {
-        this.publish({
+        this.publishExit({
           contractVersion: 1,
           kind: "exit",
           sessionId,
@@ -190,13 +197,14 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   emitOutput(sessionId: string, data: Uint8Array): void {
     const session = this.requireSession(sessionId);
     session.outputSeq += 1n;
-    this.publish({ contractVersion: 1, kind: "output", sessionId, hostGeneration: this.hostGeneration, outputSeq: session.outputSeq.toString(), dataBase64: NodeBuffer.Buffer.from(data).toString("base64") });
+    const event = this.protocol.receiveFromHost({ contractVersion: 1, kind: "output", sessionId, hostGeneration: this.hostGeneration, outputSeq: session.outputSeq.toString(), dataBase64: NodeBuffer.Buffer.from(data).toString("base64") });
+    this.terminalData.takeHostEvent(event);
   }
 
   /** Ends a shell naturally after its final output batch. */
   emitExit(sessionId: string, code: number | null): void {
     const session = this.requireSession(sessionId);
-    this.publish({
+    this.publishExit({
       contractVersion: 1, kind: "exit", sessionId, hostGeneration: this.hostGeneration,
       finalOutputSeq: session.outputSeq.toString(), code, signal: null, reason: "natural",
     });
@@ -204,8 +212,17 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   }
 
   private publish(event: PtyHostEvent): void {
+    this.deliver(this.protocol.receiveFromHost(event));
+  }
+
+  /** An exit waits behind its session's output held for a route, as in the worker. */
+  private publishExit(event: Extract<PtyHostEvent, { kind: "exit" }>): void {
     const validated = this.protocol.receiveFromHost(event);
-    for (const listener of this.listeners) listener(validated);
+    if (!this.terminalData.takeHostEvent(validated)) this.deliver(validated);
+  }
+
+  private deliver(event: PtyHostEvent): void {
+    for (const listener of this.listeners) listener(event);
   }
 
   private requireStarted(): void {

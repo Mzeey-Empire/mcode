@@ -37,9 +37,10 @@ export class LegacyTerminalBackend extends TerminalBackend {
     super();
   }
 
-  /** Reports the selected legacy protocol and its recovery features. */
+  /** Reports the selected legacy protocol, its recovery features and, once it listens, the data socket. */
   capabilities(): TerminalBackendCapabilities {
-    return LEGACY_CAPABILITIES;
+    const dataChannel = this.terminalService.dataChannel();
+    return dataChannel ? { ...LEGACY_CAPABILITIES, dataChannel: { port: dataChannel.port } } : LEGACY_CAPABILITIES;
   }
 
   /** Installs the output sender used by the legacy service. */
@@ -112,12 +113,12 @@ export class LegacyTerminalBackend extends TerminalBackend {
   }
 
   /** Replays retained legacy output after reconnect. */
-  reattach(ptyId: string, lastSeq: number, cold?: boolean): TerminalReattachResult {
+  reattach(ptyId: string, lastSeq: number, cold?: boolean): Promise<TerminalReattachResult> {
     return this.terminalService.reattach(ptyId, lastSeq, cold);
   }
 
   /** Stores one bounded legacy renderer checkpoint. */
-  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
+  checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
     return this.terminalService.checkpoint(ptyId, seq, data);
   }
 

@@ -15,6 +15,7 @@ import type {
   PtyHostHealth,
   PtyHostRoute,
   PtyHostRunning,
+  TerminalDataChannel,
 } from "./pty-host-adapter.js";
 import {
   PTY_HOST_HEARTBEAT_INTERVAL_MS,
@@ -65,7 +66,7 @@ export interface PtyHostChild {
  * commandSeq and closeSeq in arrival order. The terminal I/O worker is the
  * production channel; lifecycle (pending closes, health) stays with the supervisor.
  */
-export interface PtyHostCommandChannel {
+export interface PtyHostCommandChannel extends TerminalDataChannel {
   route(route: PtyHostRoute): void;
   unroute(ptyId: string, hostSessionId: string): void;
   input(ptyId: string, data: string): Promise<void>;
@@ -244,6 +245,11 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       throw error;
     }
     return result;
+  }
+
+  /** Terminal output lives with the command channel, in the terminal I/O worker. */
+  get terminalData(): TerminalDataChannel {
+    return this.options.commands;
   }
 
   /** Routes a running session's commands through the command channel. */

@@ -15,6 +15,9 @@ import {
   resolvePtyHostExecutable,
 } from "../host/pty-host-child.js";
 import { TerminalIoWorker } from "../io/worker-pty-host-child.js";
+
+/** Dependency-injection token for the one terminal I/O worker; bootstrap starts its data socket. */
+export const TERMINAL_IO_WORKER_TOKEN = "TerminalIoWorker";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../backends/terminal-backend.js";
 import { LegacyTerminalBackend } from "../backends/legacy/legacy-terminal-backend.js";
 import { TerminalService as LegacyTerminalService } from "../backends/legacy/terminal-service.js";
@@ -56,13 +59,17 @@ export function registerTerminalBackends(container: DependencyContainer): void {
     { lifecycle: Lifecycle.Singleton },
   );
 
+  let terminalIo: TerminalIoWorker | undefined;
+  container.register(TERMINAL_IO_WORKER_TOKEN, {
+    // One worker per server process; it serves every host generation and the data socket.
+    useFactory: () => (terminalIo ??= new TerminalIoWorker()),
+  } as never);
   let ptyHost: PtyHostSupervisor | undefined;
   container.register("PtyHost", {
     useFactory: (c: DependencyContainer) => {
       if (ptyHost) return ptyHost;
       const hostRuntime = c.resolve<HostRuntime>("HostRuntime");
-      // One worker per server process; it starts on the first spawn and serves every host generation.
-      const terminalIo = new TerminalIoWorker();
+      const terminalIo = c.resolve<TerminalIoWorker>(TERMINAL_IO_WORKER_TOKEN);
       ptyHost = new PtyHostSupervisor({
         platform: terminalPlatform(hostRuntime.platform),
         cleanupLedger: c.resolve(PtyHostCleanupLedger),
