@@ -38,7 +38,7 @@ class TimeoutSocket {
   onopen: (() => void) | null = null;
   onclose: ((event: { code: number; reason: string }) => void) | null = null;
   onerror: (() => void) | null = null;
-  onmessage: ((event: { data: string }) => void) | null = null;
+  onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
   readyState = 0;
   readonly requests: RpcRequest[] = [];
   respondToHeartbeats = true;
@@ -57,8 +57,8 @@ class TimeoutSocket {
     const parsed: unknown = JSON.parse(raw);
     if (!isRpcRequest(parsed)) throw new Error("Expected an RPC request");
     this.requests.push(parsed);
-    // A socket that ignores the liveness probe is closed by the watchdog;
-    // these tests exercise RPC timeouts on a live connection instead.
+    // A socket that stays silent is closed by the watchdog; these tests
+    // exercise RPC timeouts on a live connection instead.
     if (parsed.method === "app.version" && this.respondToHeartbeats) {
       queueMicrotask(() => this.respond(parsed, "0.0.1"));
     }
@@ -72,6 +72,26 @@ class TimeoutSocket {
   respond(request: RpcRequest, result: unknown): void {
     this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) });
   }
+
+  /** Delivers an unsolicited server frame, which proves the socket is alive. */
+  push(): void {
+    this.onmessage?.({ data: JSON.stringify({ type: "push", channel: "liveness.fixture", data: {} }) });
+  }
+}
+
+let clockSkewMs = 0;
+
+/**
+ * Moves the monotonic clock forward without running timers, as a sleeping
+ * laptop or a blocked renderer does. Fake timers cannot do this: advancing
+ * them fires every tick in between.
+ */
+function skipClientClock(ms: number): void {
+  if (clockSkewMs === 0) {
+    const fakeNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => fakeNow() + clockSkewMs);
+  }
+  clockSkewMs += ms;
 }
 
 const LEGACY_CAPABILITIES = {
@@ -94,6 +114,7 @@ describe("interactive RPC timeout recovery", () => {
 
   beforeEach(async () => {
     vi.useFakeTimers();
+    clockSkewMs = 0;
     TimeoutSocket.instances = [];
     vi.stubGlobal("WebSocket", TimeoutSocket);
     transport = createWsTransport("ws://fixture.invalid");
@@ -193,33 +214,6 @@ describe("interactive RPC timeout recovery", () => {
     await vi.waitFor(() => expect(pendingStates()).toEqual([["req-c", "thread-c", false]]));
   });
 
-  it("checks every five seconds and reconnects after three missed reply checks", async () => {
-    socket.respondToHeartbeats = false;
-
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(socket.requests.filter((request) => request.method === "app.version")).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
-    expect(socket.requests.filter((request) => request.method === "app.version")).toHaveLength(3);
-
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(socket.readyState).toBe(3);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(TimeoutSocket.instances).toHaveLength(2);
-  });
-
-  it("resets missed checks when a delayed heartbeat reply arrives", async () => {
-    socket.respondToHeartbeats = false;
-    await vi.advanceTimersByTimeAsync(15_000);
-    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
-    await vi.advanceTimersByTimeAsync(0);
-
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(socket.readyState).toBe(3);
-  });
-
   it("stops heartbeat requests when the transport is closed", async () => {
     await vi.advanceTimersByTimeAsync(5_000);
     const requestCount = socket.requests.length;
@@ -230,21 +224,192 @@ describe("interactive RPC timeout recovery", () => {
     expect(TimeoutSocket.instances).toHaveLength(1);
   });
 
-  it("ignores an old heartbeat reply after a replacement connection starts checking", async () => {
-    socket.respondToHeartbeats = false;
-    await vi.advanceTimersByTimeAsync(5_000);
-    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
-    socket.close();
-    // Keep the old reply's Promise continuation queued until the new socket
-    // has sent its first probe, reproducing a reconnect boundary race.
-    vi.advanceTimersByTime(1_000);
+  function probeCount(target: TimeoutSocket): number {
+    return target.requests.filter((request) => request.method === "app.version").length;
+  }
+
+  function reconnect(): TimeoutSocket {
     const replacement = TimeoutSocket.instances[1];
     if (!replacement) throw new Error("Expected replacement WebSocket");
+    return replacement;
+  }
+
+  it("keeps the socket open while push frames arrive and the probe is never answered", async () => {
+    socket.respondToHeartbeats = false;
+
+    for (let elapsed = 0; elapsed < 130_000; elapsed += 3_000) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      socket.push();
+    }
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    expect(TimeoutSocket.instances).toHaveLength(1);
+  });
+
+  it("counts a binary frame as proof the server is alive", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    socket.respondToHeartbeats = false;
+
+    for (let elapsed = 0; elapsed < 130_000; elapsed += 3_000) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      socket.onmessage?.({ data: new Uint8Array([0xff]).buffer });
+    }
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+  });
+
+  it("keeps the socket open when a probe reply arrives after 30 seconds", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(probeCount(socket)).toBe(1);
+
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    await vi.advanceTimersByTimeAsync(55_000);
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    // The reply frees the probe slot, so the next interval probes again.
+    expect(probeCount(socket)).toBe(2);
+  });
+
+  it("sends one probe at a time while the previous one is unanswered", async () => {
+    socket.respondToHeartbeats = false;
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(probeCount(socket)).toBe(1);
+  });
+
+  it("probes again on a replacement socket after closing with a probe in flight", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const replacement = reconnect();
+    replacement.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(65_000);
+
+    expect(probeCount(replacement)).toBeGreaterThan(0);
+    expect(replacement.readyState).toBe(TimeoutSocket.OPEN);
+    expect(TimeoutSocket.instances).toHaveLength(2);
+  });
+
+  it("grants one wake grace after a client gap, then closes a silent socket", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(70_000);
+    // This tick sees the gap: 45 s of silence is already counted, 15 s remain.
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("keeps the socket open when a frame arrives inside the wake grace window", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(70_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    socket.push();
+
+    // Without the frame the grace window would have closed the socket at 25 s.
+    await vi.advanceTimersByTimeAsync(48_000);
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+  });
+
+  it("does not grant a second wake grace without inbound traffic", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(70_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    skipClientClock(70_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("does not shorten a silence window that is already shorter than the grace window", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(12_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    // 22 s of silence at the gap leaves 38 s, not the 15 s a reset would give.
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("grants a new wake grace after the server has been heard from", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(70_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    socket.push();
+
+    skipClientClock(70_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("does not let a settled probe from a replaced socket free the replacement's probe slot", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    // Synchronous steps keep the old reply's continuation queued until the
+    // replacement has sent its own probe, reproducing a reconnect boundary race.
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    socket.close();
+    vi.advanceTimersByTime(1_000);
+    const replacement = reconnect();
     replacement.respondToHeartbeats = false;
     replacement.open();
     vi.advanceTimersByTime(5_000);
     await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(15_000);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(probeCount(replacement)).toBe(1);
+  });
+
+  it("keeps the 60 second limit when the wall clock moves backward", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.setSystemTime(new Date(Date.now() - 3_600_000));
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("ignores frames and probe replies from a replaced socket", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    const oldProbe = latestRequest(socket, "app.version");
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const replacement = reconnect();
+    replacement.respondToHeartbeats = false;
+    replacement.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (let elapsed = 0; elapsed < 60_000; elapsed += 3_000) {
+      await vi.advanceTimersByTimeAsync(3_000);
+      socket.push();
+      socket.respond(oldProbe, "0.0.1");
+    }
 
     expect(replacement.readyState).toBe(3);
   });
