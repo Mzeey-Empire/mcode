@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 
 const previewTest = vi.hoisted(() => {
   type IpcHandler = (...args: unknown[]) => unknown;
@@ -66,7 +67,7 @@ const profileTestRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode
 describe("Preview feature public interface", () => {
   beforeAll(() => {
     vi.useFakeTimers();
-    registerPreviewBrowserHandlers("linux");
+    registerPreviewBrowserHandlers("linux", { run: runBoundary, start: startBoundary });
     browserProfiles.sessionForWorkspace("11111111-1111-4111-8111-111111111111");
   });
 
@@ -248,8 +249,22 @@ describe("Preview feature public interface", () => {
     expect(previewTest.previewSession.clearStorageData).toHaveBeenCalledTimes(1);
     expect(previewTest.previewSession.clearCache).toHaveBeenCalledTimes(1);
 
+    guest.session = previewTest.previewSession;
+    const clearFailure = new Error("cache unavailable");
+    previewTest.previewSession.clearCache.mockRejectedValueOnce(clearFailure);
+    await expect(clearCache({ sender })).rejects.toBe(clearFailure);
+    let finishClear = () => {};
+    previewTest.previewSession.clearCache.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishClear = resolve;
+    }));
+    const pendingClear = clearCache({ sender });
     const oldTabId = opened.data.tabId;
     disposePreviewForWindow(win as never);
+    try {
+      await expect(pendingClear).resolves.toBeUndefined();
+    } finally {
+      finishClear();
+    }
 
     expect(guest.removeListener).toHaveBeenCalled();
     expect(guest.setWindowOpenHandler).toHaveBeenCalledTimes(2);
@@ -259,6 +274,43 @@ describe("Preview feature public interface", () => {
       { threadId: "thread-1", workspaceId: "11111111-1111-4111-8111-111111111111" },
     )) as { ok: true; data: { tabId: string } };
     expect(reopened.data.tabId).not.toBe(oldTabId);
+  });
+
+  it("does not restart discard work when a visible sync finishes after window disposal", async () => {
+    const sender = { id: 401, isDestroyed: vi.fn(() => false), send: vi.fn() };
+    const win = { id: 41, webContents: sender, isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true) };
+    previewTest.browserWindowFromWebContents.mockReturnValue(win);
+    const session = getSession(win as never);
+    const pending = previewTest.handlers.get("preview:sync")!({ sender }, {
+      visible: true,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      threadId: "closing-thread",
+      resumeUrlHint: "https://example.test/late",
+    });
+
+    disposePreviewForWindow(win as never);
+    await pending;
+
+    expect(sessions.has(win.id)).toBe(false);
+    expect(session.resumePreviewUrl).toBeNull();
+    expect(session.discardSweepTimer).toBeNull();
+    expect(session.discardHiddenTimer).toBeNull();
+  });
+
+  it("settles resolve-only navigation when its window closes before resolution completes", async () => {
+    const sender = { id: 501, isDestroyed: vi.fn(() => false), send: vi.fn() };
+    const win = { id: 51, webContents: sender, isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true) };
+    previewTest.browserWindowFromWebContents.mockReturnValue(win);
+    const resolve = previewTest.handlers.get("preview:resolve-navigation")!;
+    await expect(resolve({ sender }, "localhost:3000")).resolves.toEqual({ ok: true, url: "http://localhost:3000" });
+    const pending = resolve({ sender }, "https://example.test/late");
+
+    disposePreviewForWindow(win as never);
+
+    await expect(pending).resolves.toEqual({ ok: false, error: "no-window" });
+    previewTest.browserWindowFromWebContents.mockReturnValue(null);
+    await expect(resolve({ sender }, "https://example.test")).resolves.toEqual({ ok: false, error: "no-window" });
   });
 
   it("refuses an attachment without a prepared token through the public interface", () => {

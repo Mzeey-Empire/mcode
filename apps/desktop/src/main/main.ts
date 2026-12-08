@@ -567,7 +567,7 @@ function registerIpcHandlers(): void {
   });
 
   registerPreviewBrowserHandlers(hostRuntime.platform, mainRunner);
-  registerVisualPreviewHandlers();
+  registerVisualPreviewHandlers(mainRunner);
 }
 
 // ---------------------------------------------------------------------------

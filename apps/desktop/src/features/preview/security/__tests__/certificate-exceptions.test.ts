@@ -13,7 +13,7 @@ const electron = vi.hoisted(() => {
   });
   const sessions = new Map<string, ReturnType<typeof makeSession>>();
   return {
-    app: { on: vi.fn() },
+    app: { on: vi.fn(), removeListener: vi.fn() },
     ipcMain: { on: vi.fn() },
     sessions,
     session: { fromPartition: vi.fn((partition: string) => {
@@ -79,6 +79,30 @@ function proceed(target = guest): void {
 }
 
 describe("Browser certificate exceptions", () => {
+  it("removes app and guest listeners and revokes pending failures when its scope closes", () => {
+    rejectCertificate();
+    expect(guest.listenerCount("did-start-navigation")).toBe(1);
+    expect(guest.listenerCount("did-navigate")).toBe(1);
+    expect(guest.listenerCount("destroyed")).toBe(1);
+    const stop = trust.register();
+    stop();
+    expect(electron.app.removeListener.mock.calls).toEqual([
+      ["certificate-error", electron.app.on.mock.calls[0]![1]],
+    ]);
+    expect(guest.eventNames()).toEqual([]);
+    expect(trust.state(guest).failure).toBeNull();
+    expect(trust.proceed(guest, certificate.fingerprint)).toBe(false);
+    stop();
+    expect(electron.app.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases navigation listeners and stale trust when the guest is destroyed", () => {
+    rejectCertificate();
+    guest.emit("destroyed");
+    expect(guest.eventNames()).toEqual([]);
+    expect(trust.proceed(guest, certificate.fingerprint)).toBe(false);
+  });
+
   it("rejects a main frame and returns bounded certificate details in Unix seconds", () => {
     const { event, callback } = rejectCertificate();
     expect(callback.mock.calls).toEqual([[false]]);
