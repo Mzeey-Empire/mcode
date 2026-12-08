@@ -309,7 +309,8 @@ const WorkspaceCiRollupChip = memo(function WorkspaceCiRollupChip({
             aria-label={rollup.label}
             className={cn(
               "shrink-0 inline-flex items-center gap-0.5 px-1 h-5 rounded-[3px] border group-hover/ws:hidden group-focus-within/ws:hidden",
-              "text-body-small font-medium tabular-nums",
+              // The 20px body-small line would overflow the badge's 18px interior.
+              "text-body-small leading-none font-medium tabular-nums",
               chromeClass,
             )}
           >
@@ -371,7 +372,7 @@ function ProjectTitle({ workspace, onClick }: { workspace: Workspace; onClick: (
   return (
     <Tooltip disabled={dragging}>
       <TooltipTrigger render={
-        <Button data-project-title type="button" variant="ghost" size="compact" aria-label={`Open project ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={(event) => { event.stopPropagation(); onClick(); }} className="h-auto min-w-0 flex-1 shrink justify-start rounded-sm p-0 text-left font-medium text-muted hover:bg-transparent hover:text-muted focus-visible:outline-none dark:hover:bg-transparent">
+        <Button data-project-title type="button" variant="ghost" size="compact" aria-label={`Open project ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={(event) => { event.stopPropagation(); onClick(); }} className="h-auto min-w-0 flex-1 shrink justify-start rounded-sm p-0 text-left text-body font-medium text-muted hover:bg-transparent hover:text-muted focus-visible:outline-none dark:hover:bg-transparent">
           <span className="flex-1 text-fade">{workspace.name}</span>
         </Button>
       } />
@@ -401,7 +402,7 @@ function ProjectCollapsedStatus({ status }: { status: ThreadRowState }) {
 
 function ProjectDisclosure({ name, isExpanded, onToggle }: { name: string; isExpanded: boolean; onToggle: () => void }) {
   return (
-    <Button type="button" variant="ghost" size="icon-compact" aria-label={`Toggle threads for ${name}`} aria-expanded={isExpanded} onKeyDown={stopDragStartKeys} onClick={(event) => { event.stopPropagation(); onToggle(); }} className="mr-1 size-3.5 shrink-0 text-muted hover:bg-transparent hover:text-ink active:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent">
+    <Button type="button" variant="ghost" size="icon-compact" aria-label={`Toggle threads for ${name}`} aria-expanded={isExpanded} onKeyDown={stopDragStartKeys} onClick={(event) => { event.stopPropagation(); onToggle(); }} className="mr-1 size-4 shrink-0 text-muted hover:bg-transparent hover:text-ink active:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent">
       <ChevronRight aria-hidden className={cn("size-4 transition-transform duration-150 motion-reduce:transition-none", isExpanded && "rotate-90")} />
     </Button>
   );

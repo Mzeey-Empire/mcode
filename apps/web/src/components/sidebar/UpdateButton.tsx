@@ -24,8 +24,8 @@ export const RELEASE_NOTES_HOVER_DELAY_MS = 300;
 // The slot shares the footer with fixed icons, so a narrow sidebar shrinks the label and fades its end.
 const SHRINK_CLASS = "min-w-0 max-w-full shrink";
 // A hover card or menu sets aria-expanded; the pill keeps its fill instead of the darker toggled-on fill.
-const FILLED_CLASS = cn(SHRINK_CLASS, "gap-1.5 px-2 text-caption aria-expanded:bg-selected");
-const GHOST_TEXT_CLASS = cn(SHRINK_CLASS, "gap-1.5 px-2 text-caption font-normal text-muted");
+const FILLED_CLASS = cn(SHRINK_CLASS, "gap-1.5 px-2 text-body-small aria-expanded:bg-selected");
+const GHOST_TEXT_CLASS = cn(SHRINK_CLASS, "gap-1.5 px-2 text-body-small font-normal text-muted");
 
 /**
  * Sidebar footer update control. One slot walks the whole update lifecycle:
@@ -236,7 +236,7 @@ function WhatsNewPill({ version, notes }: WhatsNewPillProps) {
 }
 
 function VersionText({ children }: { children: string }) {
-  return <span className="font-mono text-caption font-normal text-muted [font-variant-ligatures:none]">{children}</span>;
+  return <span className="font-mono text-body-small font-normal text-muted [font-variant-ligatures:none]">{children}</span>;
 }
 
 interface ReleaseNotesHoverProps {

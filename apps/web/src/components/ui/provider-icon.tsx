@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
  * Provider icon sizes. 16 and 20 are the product roles; 12 is the mark inside
  * a disc and in dense rows that their section tickets have not restyled yet;
  * 14 is the composer capsule's model part, beside its 13px compact text;
- * 10 is only the rear mark of {@link ProviderIconStack}.
+ * 10 is only the rear mark of {@link ProviderIconStack}, and 12 is its rear mark at size 14.
  */
 export type ProviderIconSize = 10 | 12 | 14 | 16 | 20;
 
@@ -138,31 +138,45 @@ export function providerLabel(provider: string): string {
   return isKnownProvider(provider) ? PROVIDER_LABELS[provider] : (provider || "Provider");
 }
 
+/** The front mark's size in a {@link ProviderIconStack}: 12 (the default) or 14. */
+export type ProviderIconStackSize = 12 | 14;
+
+// Each size lists its whole box in static strings so Tailwind can see the classes. The box is the
+// front mark plus 4px, the rear mark is 2px smaller than the front, and the mask is centred on the
+// front mark's centre with a radius 1px beyond the front mark's.
+const STACK_SPEC: Record<ProviderIconStackSize, { box: string; rear: ProviderIconSize; mask: string }> = {
+  12: { box: "size-4", rear: 10, mask: "[mask-image:radial-gradient(circle_at_100%_100%,transparent_7px,black_7.5px)]" },
+  14: { box: "size-[18px]", rear: 12, mask: "[mask-image:radial-gradient(circle_at_11px_11px,transparent_8px,black_8.5px)]" },
+};
+
 /** Props for {@link ProviderIconStack}. */
 export interface ProviderIconStackProps {
   /** The thread's current provider, drawn in front at the bottom right. */
   current: string;
   /** The provider used before it, drawn behind at the top left. */
   previous: string;
+  /** The front mark's size; the rear mark is 2px smaller. Defaults to 12, in a 16px box. */
+  size?: ProviderIconStackSize;
   className?: string;
 }
 
 /**
- * Two provider marks stacked inside one 16px slot, so a thread that switched
+ * Two provider marks stacked inside one box (16px at the default size), so a thread that switched
  * provider keeps its title aligned with single-provider rows. The rear mark is
  * masked by a circle 1px wider than the front mark, which reads as a ring in
  * the row's background whatever that background is (rest, hover, selected).
  * Decorative: the caller labels the slot.
  */
-export function ProviderIconStack({ current, previous, className }: ProviderIconStackProps) {
+export function ProviderIconStack({ current, previous, size = 12, className }: ProviderIconStackProps) {
+  const spec = STACK_SPEC[size];
   return (
-    <span aria-hidden data-testid="provider-icon-stack" className={cn("relative block size-4 shrink-0", className)}>
+    <span aria-hidden data-testid="provider-icon-stack" className={cn("relative block shrink-0", spec.box, className)}>
       <ProviderIcon
         provider={previous}
-        size={10}
-        className="absolute left-0 top-0 [mask-image:radial-gradient(circle_at_100%_100%,transparent_7px,black_7.5px)]"
+        size={spec.rear}
+        className={cn("absolute left-0 top-0", spec.mask)}
       />
-      <ProviderIcon provider={current} size={12} className="absolute bottom-0 right-0" />
+      <ProviderIcon provider={current} size={size} className="absolute bottom-0 right-0" />
     </span>
   );
 }

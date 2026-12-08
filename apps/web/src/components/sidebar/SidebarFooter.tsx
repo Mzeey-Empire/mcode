@@ -64,7 +64,7 @@ function SettingsFileFooter({ onCloseSettings }: { onCloseSettings: (() => void)
       >
         <Braces aria-hidden />
         Edit settings.json
-        <ExternalLink size={11} aria-hidden />
+        <ExternalLink size={13} aria-hidden />
       </Button>}
       {/* Settings opened from the bottom of the app sidebar, so the way back sits in that same spot. */}
       <Tooltip>

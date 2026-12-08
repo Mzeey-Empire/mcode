@@ -485,7 +485,7 @@ const SURFACE_CLASS: Record<ThreadRowVariant, string> = {
 // The fill starts 18px in, after the line, so hover and selection never paint over it. Each row
 // draws its own segment and an 8px-radius elbow into its title, so the line survives virtualization.
 const TREE_LINE_CLASS = "ml-4.5 before:pointer-events-none before:absolute before:inset-y-0 before:-left-2 before:w-px before:bg-tree after:pointer-events-none after:absolute after:top-0 after:-left-2 after:w-2 after:rounded-bl-[8px] after:border-b after:border-l after:border-tree";
-const TREE_ELBOW_CLASS: Record<Exclude<ThreadRowVariant, "flat">, string> = { grouped: "after:h-4.5", closed: "after:h-4" };
+const TREE_ELBOW_CLASS: Record<Exclude<ThreadRowVariant, "flat">, string> = { grouped: "after:h-5", closed: "after:h-4" };
 
 /** A Projects view row's segment of its project's thread line, curving into a one-line title. */
 export function groupedTreeLineClass(treeLine: ThreadTreeLine): string | undefined {
@@ -659,7 +659,7 @@ function ThreadRowProviderSlot({ provider, providersUsed, className }: { provide
     : `Provider, ${providerLabel(provider)}`;
   return (
     <div aria-label={label} className={cn("flex h-5 w-4 shrink-0 items-center justify-center", className)}>
-      {previous ? <ProviderIconStack current={provider} previous={previous} /> : <ProviderIcon provider={provider} size={14} />}
+      {previous ? <ProviderIconStack current={provider} previous={previous} size={14} /> : <ProviderIcon provider={provider} size={14} />}
     </div>
   );
 }
@@ -854,7 +854,7 @@ function ThreadRowLookStatus({ look, iconOnly = false }: { look: ThreadStatusLoo
   if (iconOnly) return <IconOnlyStatus look={look} />;
   return (
     <>
-      <StatusMark state={look.state} label={look.label} icon={look.icon} />
+      <StatusMark state={look.state} label={look.label} icon={look.icon} size="large" />
       <StatusDetailTrigger detail={look.detail}>
         <ThreadRowCaption aria-hidden className={cn("font-medium", STATUS_LABEL_TEXT_CLASS[look.state])}>{look.label}</ThreadRowCaption>
       </StatusDetailTrigger>

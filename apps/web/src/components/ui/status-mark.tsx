@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner, type SpinnerSize } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 /**
@@ -42,29 +42,41 @@ export interface StatusMarkProps {
   label: string;
   /** Draws this 14px glyph in the state's colour instead of the dot. A running mark keeps its spinner. */
   icon?: LucideIcon;
+  /**
+   * `large` grows the spinner to 14px, the glyph to 16px and the slot to 18px, for a mark beside
+   * 14px text. The dot keeps its 8px. Defaults to `default`.
+   */
+  size?: "default" | "large";
   className?: string;
 }
+
+// Each size lists its slot class whole so Tailwind can see it.
+const MARK_SIZE = {
+  default: { slot: "size-4", spinner: 12, glyph: 14 },
+  large: { slot: "size-4.5", spinner: 14, glyph: 16 },
+} as const;
 
 /**
  * The Paper status mark: an 8px dot or ring, or a neutral spinner, in a 16px slot.
  * `data-status-mark` exposes the state so a row can style itself, for example
  * a sidebar row reacting to its thread's status.
  */
-export function StatusMark({ state, label, icon: Icon, className }: StatusMarkProps) {
+export function StatusMark({ state, label, icon: Icon, size = "default", className }: StatusMarkProps) {
+  const { slot, spinner, glyph } = MARK_SIZE[size];
   return (
     <span
       role="img"
       aria-label={label}
       data-status-mark={state}
-      className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}
+      className={cn("inline-flex shrink-0 items-center justify-center", slot, className)}
     >
-      {markGlyph(state, Icon)}
+      {markGlyph(state, Icon, spinner, glyph)}
     </span>
   );
 }
 
-function markGlyph(state: StatusMarkState, Icon: LucideIcon | undefined) {
-  if (state === "running") return <Spinner size={12} className="text-ink" />;
-  if (Icon) return <Icon size={14} aria-hidden className={STATUS_MARK_TEXT_CLASS[state]} />;
+function markGlyph(state: StatusMarkState, Icon: LucideIcon | undefined, spinnerPx: SpinnerSize, glyphPx: number) {
+  if (state === "running") return <Spinner size={spinnerPx} className="text-ink" />;
+  if (Icon) return <Icon size={glyphPx} aria-hidden className={STATUS_MARK_TEXT_CLASS[state]} />;
   return <span aria-hidden className={cn("size-2 rounded-full", DOT_CLASS[state])} />;
 }

@@ -66,7 +66,7 @@ export function DraftTag({ iconOnly = false }: { iconOnly?: boolean }) {
 export function IconOnlyStatus({ look }: { look: ThreadStatusLook }) {
   return (
     <SidebarLabelTrigger label={look.detail ? `${look.label} · ${look.detail}` : look.label}>
-      <span className="inline-flex"><StatusMark state={look.state} label={look.label} icon={look.icon} /></span>
+      <span className="inline-flex"><StatusMark state={look.state} label={look.label} icon={look.icon} size="large" /></span>
     </SidebarLabelTrigger>
   );
 }
