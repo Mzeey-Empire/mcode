@@ -656,20 +656,22 @@ export function createWsTransport(
   }
 
   // A paused client (sleep, throttled tab, blocked renderer) could not hear the
-  // server either, so grant the server one short window to be heard.
+  // server either, so grant the server one short window to be heard. A grace is
+  // spent only when it moves a deadline forward: a short pause that leaves the
+  // deadline alone must not use up the grace a later long sleep needs.
   function grantWakeGrace(now: number): void {
     const graceStart = now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS);
-    if (!wakeGraceUsed) {
+    if (!wakeGraceUsed && graceStart > lastInboundAt) {
       wakeGraceUsed = true;
-      lastInboundAt = Math.max(lastInboundAt, graceStart);
+      lastInboundAt = graceStart;
     }
     // A probe sent before the pause could not be answered to a paused client.
     // Inbound frames re-arm the silence grace above, so the probe needs its own
     // flag: otherwise a throttled renderer that sees a push between every tick
     // would extend one unanswered probe forever.
-    if (probeInFlight && !probeGraceUsed) {
+    if (probeInFlight && !probeGraceUsed && graceStart > probeSentAt) {
       probeGraceUsed = true;
-      probeSentAt = Math.max(probeSentAt, graceStart);
+      probeSentAt = graceStart;
     }
   }
 

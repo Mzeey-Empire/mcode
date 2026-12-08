@@ -403,6 +403,66 @@ describe("interactive RPC timeout recovery", () => {
     expect(socket.readyState).toBe(3);
   });
 
+  it("does not spend a probe's wake grace on a short pause that leaves its deadline unchanged", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+
+    // A pause just over two intervals while the probe is 16 s old: the grace
+    // window starts before the probe was sent, so it extends nothing.
+    skipClientClock(11_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.push();
+
+    // A real sleep follows. The probe still has its one grace to spend here.
+    skipClientClock(300_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("keeps the socket open when a probe reply arrives after a short pause and a long sleep", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(11_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.push();
+    skipClientClock(300_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    socket.respondToHeartbeats = true;
+    await vi.advanceTimersByTimeAsync(70_000);
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+  });
+
+  it("does not spend the silence wake grace on a short pause that leaves its deadline unchanged", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    // Inbound was last heard at connect, 16 s ago: the grace window starts
+    // before that, so it extends nothing.
+    skipClientClock(11_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    // No inbound frame arrived in between, so nothing re-armed the grace.
+    skipClientClock(300_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(3);
+  });
+
   it("gives an unanswered probe one wake grace even when push frames arrive between every paused tick", async () => {
     socket.respondToHeartbeats = false;
     await vi.advanceTimersByTimeAsync(5_000);
