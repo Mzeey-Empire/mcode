@@ -11,6 +11,8 @@ import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore
 import type { HistoryPageLoadResult } from "@/stores/threadStore";
 import type { SubagentRosterTarget } from "../narrative";
 import { SubagentProviderScope } from "../narrative/subagent-provider";
+import { SubagentPreviewScope } from "../narrative/SubagentPreview";
+import { PreviewScrollGuard } from "@/lib/preview-scroll-guard";
 import { TranscriptNarrativeRow } from "./TranscriptNarrativeRow";
 import { narrativeRowMargin } from "../narrative/NarrativeRows";
 import { findSelectedTextCommentContent, lastVisibleRangeRect, reconstructCanonicalMessageRange } from "./selected-text-projection";
@@ -453,8 +455,10 @@ function useForkPointReport(
 }
 
 function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data: MessageListData }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLElement | null>(null);
+  const [previewGuard] = useState(() => new PreviewScrollGuard());
   const controllerRef = useRef<TranscriptViewport | null>(null);
   const turnExpandRef = useRef(new Map<string, boolean>());
   const [hosts, setHosts] = useState<readonly TranscriptHost[]>([]);
@@ -524,12 +528,14 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     const view = new TranscriptViewport(containerRef.current, setHosts, syncPosition);
     controllerRef.current = view;
     viewportRef.current = view.viewport;
+    const detachPreviewGuard = previewGuard.attach(view.viewport);
     return () => {
+      detachPreviewGuard();
       view.destroy();
       controllerRef.current = null;
       viewportRef.current = null;
     };
-  }, [syncPosition]);
+  }, [syncPosition, previewGuard]);
 
   const chrome = props.chromeInsets ?? NO_CHROME;
   // Runs before the rows effect so the first restore already lands clear of the chrome.
@@ -671,7 +677,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   }, [sourceTarget, sourceCallbacks, items, data.hasMore, data.hasNewer, data.isLoadingMore, data.isLoadingNewer, data.loadOlderMessages, data.loadNewerMessages, data.renderedThreadId]);
 
   return (
-    <div className="relative h-full" data-testid="message-list">
+    <div ref={rootRef} className="relative h-full" data-testid="message-list">
       {/* Rows fade out across the header's bottom edge and stay visible around the composer card. A fade spanning
           the whole header left text half-visible in the gaps between its controls. */}
       <div
@@ -681,6 +687,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
           maskImage: `linear-gradient(to bottom, transparent ${Math.max(0, chrome.top - HEADER_EDGE_FADE_PX)}px, black ${chrome.top}px)`,
         }}
       />
+      <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
           <div className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))} data-performance-virtual-item-key={isMessageListPerformanceBuild() ? item.key : undefined}>
             <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
@@ -701,6 +708,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
             </div>
           </div>
       )} />
+      </SubagentPreviewScope>
       <MessageListOverlays
         contentPaddingRight={props.contentPaddingRight}
         messages={data.messages} isLoadingMore={data.isLoadingMore} isLoadingNewer={data.isLoadingNewer}
