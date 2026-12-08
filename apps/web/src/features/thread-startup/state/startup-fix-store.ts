@@ -40,6 +40,11 @@ export function runningSetupFix(fixesById: Readonly<Record<string, StartupFix>>,
 /** A fix with a recorded outcome, so its duration is known. */
 export type EndedStartupFix = StartupFix & { readonly state: "completed" | "failed" | "stopped"; readonly endedAt: string };
 
+/** The fix as an ended one, or undefined while it runs. */
+export function endedFix(fix: StartupFix | undefined): EndedStartupFix | undefined {
+  return fix && fix.state !== "running" && fix.endedAt !== null ? (fix as EndedStartupFix) : undefined;
+}
+
 /** Shows the newest Setup fix outcome unless it is still running, since a rerun creates a new attempt rather than the attempt the fix repaired. */
 export function endedSetupFix(fixesById: Readonly<Record<string, StartupFix>>, parentThreadId: string | undefined): EndedStartupFix | undefined {
   if (!parentThreadId) return undefined;
@@ -48,7 +53,25 @@ export function endedSetupFix(fixesById: Readonly<Record<string, StartupFix>>, p
     if (fix.parentThreadId !== parentThreadId || fix.target.kind !== "setup") continue;
     if (!latest || fix.createdAt > latest.createdAt) latest = fix;
   }
-  return latest && latest.state !== "running" && latest.endedAt !== null ? (latest as EndedStartupFix) : undefined;
+  return endedFix(latest);
+}
+
+/**
+ * The newest fix of a parent thread for one stopped action run, in any state. A fix names the run it
+ * answered, so a rerun's later failure (a new run, a new note) never reads this note's outcome.
+ */
+export function actionFixForRun(fixesById: Readonly<Record<string, StartupFix>>, parentThreadId: string, runId: string): StartupFix | undefined {
+  let latest: StartupFix | undefined;
+  for (const fix of Object.values(fixesById)) {
+    if (fix.parentThreadId !== parentThreadId || fix.target.kind !== "action" || fix.target.runId !== runId) continue;
+    if (!latest || fix.createdAt > latest.createdAt) latest = fix;
+  }
+  return latest;
+}
+
+/** Whether any fix of the parent thread is running, whatever it targets; the server runs one fix per parent at a time. */
+export function hasRunningFix(fixesById: Readonly<Record<string, StartupFix>>, parentThreadId: string): boolean {
+  return Object.values(fixesById).some((fix) => fix.parentThreadId === parentThreadId && fix.state === "running");
 }
 
 /** The fix that made this thread, when it is a fix thread. */

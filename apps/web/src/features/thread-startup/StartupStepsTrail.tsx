@@ -126,7 +126,7 @@ function TrailRow({ row, expanded, onToggle }: {
 }
 
 /** Ticks once a second only while a step is live, so idle trails hold no timer. */
-function useLiveNow(live: boolean): number {
+export function useLiveNow(live: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return;
@@ -267,14 +267,22 @@ function offersOutputToggle(startup: ThreadStartup | undefined): startup is Thre
   return startupDecision(startup) === "setup-failed" && startup?.threadId !== undefined;
 }
 
-/** The Setup row while a fix thread works on it: its title is the link, and a fix thread this client has not loaded reads without one. */
-function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: number }) {
+/** What a fix repaired: Setup, or a stopped action named in mono. */
+function FixSubject({ actionName }: { readonly actionName: string | undefined }) {
+  return actionName === undefined ? <>setup</> : <span className="font-mono">{actionName}</span>;
+}
+
+/**
+ * The row while a fix thread works: Setup's step row, or a stopped action's note for an action fix. Its title is the link,
+ * and a fix thread this client has not loaded reads without one.
+ */
+export function FixingRow({ fix, now, actionName }: { readonly fix: StartupFix; readonly now: number; readonly actionName?: string }) {
   const fixThread = useWorkspaceStore((state) => fix.fixThreadId ? state.threads.find((thread) => thread.id === fix.fixThreadId) : undefined);
   return (
-    <div data-testid="startup-step-setup" data-tone="live" className="flex h-6 items-center gap-2 text-caption">
+    <div data-testid={actionName === undefined ? "startup-step-setup" : "action-fix-running"} data-tone="live" className="flex h-6 items-center gap-2 text-caption">
       <MarkSlot><StatusMark tone="live" /></MarkSlot>
       <span className={cn("shrink-0", LABEL_CLASS.live)}>
-        Fixing setup
+        Fixing <FixSubject actionName={actionName} />
         {fixThread ? <> in <ThreadLink threadId={fixThread.id} className="font-normal">{fixThread.title}</ThreadLink></> : null}
       </span>
       <MetaText>{formatStartupDuration(now - Date.parse(fix.createdAt))}</MetaText>
@@ -283,13 +291,16 @@ function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: numbe
 }
 
 const OUTCOME_ROW: Record<EndedStartupFix["state"], { readonly label: string; readonly mark: ReactNode; readonly labelClass: string }> = {
-  completed: { label: "Fixed setup", mark: <Check size={12} className="text-muted" />, labelClass: "text-muted" },
+  completed: { label: "Fixed", mark: <Check size={12} className="text-muted" />, labelClass: "text-muted" },
   failed: { label: "Fix failed", mark: <CircleAlert size={14} className="text-error" />, labelClass: "font-medium text-ink" },
   stopped: { label: "Fix stopped", mark: <CirclePause size={14} className="text-muted" />, labelClass: "text-muted" },
 };
 
-/** What the fix did, above the Setup step: Fixed setup, Fix failed or Fix stopped, with the fix thread as the link and how long it ran. */
-function FixOutcomeRow({ fix }: { readonly fix: EndedStartupFix }) {
+/**
+ * What the fix did, above the Setup step or a stopped action's note: Fixed setup (or the action's name), Fix failed or Fix stopped,
+ * with the fix thread as the link and how long it ran.
+ */
+export function FixOutcomeRow({ fix, actionName }: { readonly fix: EndedStartupFix; readonly actionName?: string }) {
   const fixThread = useWorkspaceStore((state) => fix.fixThreadId ? state.threads.find((thread) => thread.id === fix.fixThreadId) : undefined);
   const row = OUTCOME_ROW[fix.state];
   return (
@@ -297,6 +308,7 @@ function FixOutcomeRow({ fix }: { readonly fix: EndedStartupFix }) {
       <MarkSlot>{row.mark}</MarkSlot>
       <span className={cn("shrink-0", row.labelClass)}>
         {row.label}
+        {fix.state === "completed" ? <> <FixSubject actionName={actionName} /></> : null}
         {fixThread ? <> in <ThreadLink threadId={fixThread.id} className="font-normal">{fixThread.title}</ThreadLink></> : null}
       </span>
       <MetaText>{formatStartupDuration(Date.parse(fix.endedAt) - Date.parse(fix.createdAt))}</MetaText>
