@@ -3,7 +3,7 @@ import type { ToolCall } from "@/transport/types";
 
 /** A short-lived presentation state; provider completion remains immediate. */
 export interface ToolCallTransition {
-  readonly phase: "entering" | "exiting";
+  readonly phase: "entering";
   readonly call: ToolCall;
   readonly expiresAt: number;
 }
@@ -19,14 +19,13 @@ function updateTransitions(
   for (const call of calls) {
     const old = prior.get(call.id);
     if (!old && !call.isComplete) next.set(call.id, { phase: "entering", call, expiresAt });
-    else if (old && !old.isComplete && call.isComplete) next.set(call.id, { phase: "exiting", call: old, expiresAt });
   }
   const ids = new Set(calls.map((call) => call.id));
   for (const id of next.keys()) if (!ids.has(id)) next.delete(id);
   return next;
 }
 
-/** Retains a completing tool's row for its exit, without delaying other live updates. */
+/** Marks a starting tool's row as entering for a beat, without delaying other live updates. */
 export function useToolCallTransitions(calls: readonly ToolCall[]) {
   const [state, setState] = useState<{
     calls: readonly ToolCall[];

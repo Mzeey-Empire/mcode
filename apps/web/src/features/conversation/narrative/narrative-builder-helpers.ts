@@ -1,7 +1,7 @@
 import { createSubagentPresentation, type SubagentPresentation } from "@mcode/contracts/models/tool-call-record";
 import { isDelegateTaskToolName, isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
 import type { ToolCall, ToolCallRecord } from "@/transport/types";
-import type { NarrativeItem, NarrativeCounts, SubagentActivity } from "./types";
+import type { NarrativeItem, NarrativeCounts, StepThought, SubagentActivity, ThoughtSegment } from "./types";
 
 /**
  * Provisional sub-agent presentation for a launch call, or undefined for any other tool.
@@ -73,16 +73,47 @@ export function buildToolCallHierarchy<T>(
   return { topLevel, childrenByParent };
 }
 
-/** Builds a grouped row for one contiguous sequence of completed tool calls. */
+/** The calls and reasoning of one step, collected until a boundary row closes it. */
+export interface PendingStep {
+  calls: ToolCall[];
+  thoughts: StepThought[];
+}
+
+/** Starts an empty step. */
+export function createPendingStep(): PendingStep {
+  return { calls: [], thoughts: [] };
+}
+
+/** Adds reasoning to the open step, so it nests instead of splitting the step. */
+export function addStepReasoning(step: PendingStep, segment: ThoughtSegment, isActive: boolean): void {
+  step.thoughts.push({ segment, isActive, afterCalls: step.calls.length });
+}
+
+/**
+ * Closes the open step into its rows and empties it. A step with calls is one row that nests its
+ * reasoning; reasoning with no call beside it stays its own row.
+ */
+export function flushStep(items: NarrativeItem[], step: PendingStep): void {
+  const group = createToolGroupItem(step.calls, step.thoughts);
+  if (group) items.push(group);
+  else for (const { segment, isActive } of step.thoughts) items.push({ type: "reasoning", segment, isActive });
+  step.calls.length = 0;
+  step.thoughts.length = 0;
+}
+
+/** Builds the row for one step, or nothing when it made no calls. */
 export function createToolGroupItem(
   calls: readonly ToolCall[],
+  thoughts: readonly StepThought[] = [],
 ): Extract<NarrativeItem, { type: "tool-group" }> | undefined {
   if (calls.length === 0) return undefined;
+  const live = [...calls].reverse().find((call) => !call.isComplete);
   return {
     type: "tool-group",
-    group: { calls: [...calls] },
+    group: { calls: [...calls], ...(thoughts.length > 0 ? { thoughts: [...thoughts] } : {}) },
     hasError: calls.some((call) => call.isError),
     hasCancelled: calls.some(isCancelledCall),
+    ...(live ? { live } : {}),
   };
 }
 

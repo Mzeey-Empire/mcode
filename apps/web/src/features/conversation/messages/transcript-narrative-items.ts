@@ -2,6 +2,7 @@ import type { Message, ToolCall } from "@/transport/types";
 import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import type { NarrativeItem } from "../narrative/types";
+import { stepChildren, type StepChild } from "../narrative/step-children";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { ToolCallTransition } from "./useToolCallTransitions";
 import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
@@ -19,10 +20,11 @@ export interface TranscriptNarrativeItem {
   readonly messageId?: string;
   readonly item: NarrativeItem;
   readonly index: number;
-  readonly transition?: "entering" | "exiting";
+  /** Set while a step's first call has just started, so the row fades in at full height. */
+  readonly transition?: "entering";
 }
 
-/** An expanded group child measured and mounted independently of its summary. */
+/** An expanded step child measured and mounted independently of its summary. */
 export interface TranscriptToolItem {
   readonly type: "tool-row";
   readonly key: string;
@@ -31,7 +33,7 @@ export interface TranscriptToolItem {
   readonly groupKey: string;
   /** Output keys of every call in the group, any of which holds the group open. */
   readonly groupCallKeys: readonly string[];
-  readonly toolCall: ToolCall;
+  readonly child: StepChild;
   readonly index: number;
   readonly count: number;
 }
@@ -49,15 +51,14 @@ function callDisclosureKey(call: ToolCall): string {
 }
 
 /**
- * Open-state key for the output of the one call a row discloses. Running,
- * lone, and grouped rows of a call share it, so a manual open survives the
- * call completing or its group growing.
+ * Open-state key for what a row discloses beneath itself. A call's output keeps one key whether the call
+ * is running, lone, or grouped, so a manual open survives the call completing or its step growing.
+ * A merged row of names and a reasoning row own their rows' keys.
  */
 export function toolCallDisclosureKey(row: TranscriptNarrativeItem | TranscriptToolItem): string | undefined {
-  const call = row.type === "tool-row" ? row.toolCall
-    : row.item.type === "active-tool" ? row.item.toolCall
-    : row.item.type === "tool-group" && rendersAsSingleCallRow(row.item.group.calls) ? row.item.group.calls[0]
-    : undefined;
+  if (row.type === "tool-row") return row.child.kind === "call" ? callDisclosureKey(row.child.call) : row.key;
+  if (row.item.type !== "tool-group" || !rendersAsSingleCallRow(row.item.group)) return undefined;
+  const [call] = row.item.group.calls;
   return call ? callDisclosureKey(call) : undefined;
 }
 
@@ -83,14 +84,22 @@ export function expandTranscriptToolGroups(
 ): (ChatVirtualItem | TranscriptNarrativeItem | TranscriptFoldNoteItem | TranscriptToolItem)[] {
   return items.flatMap((row): (ChatVirtualItem | TranscriptNarrativeItem | TranscriptFoldNoteItem | TranscriptToolItem)[] => {
     if (row.type !== "narrative-row" || row.item.type !== "tool-group" || !isTranscriptGroupOpen(row, expandedGroups)) return [row];
-    const calls = row.item.group.calls;
-    if (rendersAsSingleCallRow(calls)) return [row];
+    if (rendersAsSingleCallRow(row.item.group)) return [row];
     const groupCallKeys = transcriptGroupCallKeys(row);
-    return [row, ...calls.map((toolCall, index): TranscriptToolItem => ({
-      type: "tool-row", key: `${row.key}:call:${toolCall.id}`, groupKey: row.key, groupCallKeys, toolCall, index, count: calls.length,
+    const children = stepChildren(row.item.group);
+    return [row, ...children.map((child, index): TranscriptToolItem => ({
+      type: "tool-row", key: `${row.key}:${stepChildKey(child)}`, groupKey: row.key, groupCallKeys, child, index, count: children.length,
       messageId: row.messageId,
     }))];
   });
+}
+
+function stepChildKey(child: StepChild): string {
+  switch (child.kind) {
+    case "call": return `call:${child.call.id}`;
+    case "merged": return `merged:${child.callKind}`;
+    case "thought": return `thought:${child.segment.startedAt}`;
+  }
 }
 
 function rowIdentity(item: NarrativeItem): string {
@@ -98,7 +107,6 @@ function rowIdentity(item: NarrativeItem): string {
     case "thought": return `thought:${item.segment.startedAt}`;
     case "reasoning": return `reasoning:${item.segment.startedAt}`;
     case "tool-group": return `tool:${item.group.calls[0]?.id}`;
-    case "active-tool": return `tool:${item.toolCall.id}`;
     case "subagent": return `subagent:${item.toolCall.id}`;
     case "delta": return "delta";
     default: return markerRowIdentity(item);
@@ -261,39 +269,13 @@ function persistedFoldRows(
   );
 }
 
-/**
- * Calls that lead their completed group, which keys its row like the running row. That row takes the same slot,
- * so collapsing the running row first would only shrink and regrow the line.
- */
-function callsTakenOverInPlace(
-  item: NarrativeFlowVirtualItem,
-  transitions: ReadonlyMap<string, ToolCallTransition>,
-): ReadonlySet<string> {
-  const exiting = item.toolCalls.filter((call) => transitions.get(call.id)?.phase === "exiting");
-  if (exiting.length === 0) return new Set();
-  const settledLeads = new Set(buildNarrativeItems(item).items.flatMap((settled) =>
-    settled.type === "tool-group" && settled.group.calls[0] ? [settled.group.calls[0].id] : []));
-  return new Set(exiting.filter((call) => settledLeads.has(call.id)).map((call) => call.id));
-}
-
 function liveNarrativeRows(
   item: NarrativeFlowVirtualItem,
   prefix: string,
   transitions: ReadonlyMap<string, ToolCallTransition>,
 ): TranscriptNarrativeItem[] {
-  const takenOver = callsTakenOverInPlace(item, transitions);
-  const toolCalls = item.toolCalls.map((call) => {
-    const transition = transitions.get(call.id);
-    return transition?.phase === "exiting" && !takenOver.has(call.id) ? transition.call : call;
-  });
-  const current = new Map(item.toolCalls.map((call) => [call.id, call]));
-  const rows = narrativeRows(prefix, buildNarrativeItems({ ...item, toolCalls }).items);
-  return rows.map((row) => {
-    if (row.item.type !== "active-tool") return row;
-    return {
-      ...row,
-      transition: transitions.get(row.item.toolCall.id)?.phase,
-      item: { ...row.item, toolCall: current.get(row.item.toolCall.id)! },
-    };
+  return narrativeRows(prefix, buildNarrativeItems(item).items).map((row) => {
+    const lead = row.item.type === "tool-group" ? row.item.group.calls[0] : undefined;
+    return lead && transitions.get(lead.id)?.phase === "entering" ? { ...row, transition: "entering" } : row;
   });
 }
