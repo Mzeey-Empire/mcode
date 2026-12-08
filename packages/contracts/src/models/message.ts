@@ -157,6 +157,22 @@ export type ThreadMoveMarker = z.infer<ReturnType<typeof threadMoveMarker>>;
 /** Validates the persisted receipt without expanding its union in every message schema. */
 export const ThreadMoveMarkerSchema: () => z.ZodType<ThreadMoveMarker> = threadMoveMarker;
 
+/** Evidence retained when a released startup action stops during the thread. */
+export const ActionStopMarkerSchema = lazySchema(() => z.object({
+  actionId: z.string().min(1).max(256),
+  actionName: z.string().max(128),
+  runId: z.string().min(1).max(256),
+  exitCode: z.number().int().nullable(),
+  startedAt: z.string().datetime(),
+  stoppedAt: z.string().datetime(),
+  causeLine: z.string().max(512),
+  tail: z.string().max(4_000).refine((tail) => tail.split("\n").length <= 40),
+  dismissedAt: z.string().datetime().nullable(),
+}).strict());
+
+/** Persisted evidence for one stopped startup action run. */
+export type ActionStopMarker = z.infer<ReturnType<typeof ActionStopMarkerSchema>>;
+
 /** Content of the system message written when a context compaction ends; clients find it by this text. */
 export const CONTEXT_COMPACTED_NOTICE = "Context compacted";
 
@@ -198,6 +214,7 @@ export const MessageSchema = lazySchema(() =>
     /** Set on the system message that marks a provider switch in the timeline. */
     providerSwitch: ProviderSwitchMarkerSchema().nullable().optional(),
     threadMove: ThreadMoveMarkerSchema().nullable().optional(),
+    actionStop: ActionStopMarkerSchema().nullable().optional(),
     /** PR evidence shown instead of the hidden server wake prompt. */
     pullRequestWake: PullRequestWakeSchema().nullable().optional(),
     /** Set on the system message that shows an HTML visual in the timeline. */
