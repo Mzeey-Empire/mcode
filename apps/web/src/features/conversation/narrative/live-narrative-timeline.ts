@@ -247,9 +247,13 @@ function projectLiveTimeline(
   const step = createPendingStep();
   const latestThoughtStartedAt = preparation.thoughtSegments.at(-1)?.startedAt ?? -1;
   let emittedFinalDeltaFromTape = false;
+  const subagentEvents = preparation.timeline.filter(
+    (event): event is Extract<LiveTimelineEvent, { kind: "subagent" }> => event.kind === "subagent" && !event.call.parentToolCallId,
+  );
 
   for (let index = 0; index < preparation.timeline.length; index += 1) {
     const event = preparation.timeline[index]!;
+    if (event.kind === "subagent" && !event.call.parentToolCallId && event !== subagentEvents[0]) continue;
     if (event.kind === "tool") {
       step.calls.push(event.call);
       continue;
@@ -270,7 +274,9 @@ function projectLiveTimeline(
         }
         break;
       case "subagent": {
-        const groupedEvents = collectSiblingSubagentEvents(preparation.timeline, index);
+        const groupedEvents = event.call.parentToolCallId
+          ? collectSiblingSubagentEvents(preparation.timeline, index, event)
+          : { events: subagentEvents, lastIndex: index };
         items.push(createSubagentItem(createLiveSubagentActivities(
           groupedEvents.events,
           preparation.childrenByParent,
@@ -342,13 +348,13 @@ function shouldPromoteThoughtToFinalDelta(
 function collectSiblingSubagentEvents(
   timeline: readonly LiveTimelineEvent[],
   startIndex: number,
+  firstEvent: Extract<LiveTimelineEvent, { kind: "subagent" }>,
 ): { events: Extract<LiveTimelineEvent, { kind: "subagent" }>[]; lastIndex: number } {
-  const firstEvent = timeline[startIndex]! as Extract<LiveTimelineEvent, { kind: "subagent" }>;
   const events = [firstEvent];
   let lastIndex = startIndex;
   while (lastIndex + 1 < timeline.length) {
     const nextEvent = timeline[lastIndex + 1];
-    if (nextEvent?.kind !== "subagent" || !sameSubagentParent(firstEvent.call, nextEvent.call)) break;
+    if (nextEvent?.kind !== "subagent" || nextEvent.call.parentToolCallId !== firstEvent.call.parentToolCallId) break;
     events.push(nextEvent);
     lastIndex += 1;
   }
@@ -370,15 +376,6 @@ function createLiveSubagentActivities(
     ),
     hooks: hooks.filter((hook) => hook.toolName === NATIVE_AGENT_TOOL_NAME),
   }));
-}
-
-function sameSubagentParent(left: ToolCall, right: ToolCall): boolean {
-  return normalizedParentId(left) === normalizedParentId(right);
-}
-
-function normalizedParentId(toolCall: ToolCall): string | null {
-  const parentId = toolCall.parentToolCallId;
-  return typeof parentId === "string" && parentId.length > 0 ? parentId : null;
 }
 
 function shouldAppendStreamingSuffix(

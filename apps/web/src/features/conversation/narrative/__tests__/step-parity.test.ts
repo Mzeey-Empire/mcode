@@ -130,3 +130,67 @@ describe("steps read the same live and reloaded", () => {
     ]);
   });
 });
+
+describe("subagent grouping reads the same live and reloaded", () => {
+  function project(calls: readonly ToolCall[]) {
+    const live = buildNarrativeItems({
+      toolCalls: calls, hooks: [], thoughtSegments: [], streamingText: "", isAgentRunning: false,
+    }).items;
+    const saved = buildPersistedNarrativeItems({
+      tools: calls.map((call, index): ToolCallRecord => ({
+        id: call.id, message_id: "m-1", parent_tool_call_id: call.parentToolCallId ?? null,
+        tool_name: call.toolName, input_summary: JSON.stringify(call.toolInput), output_summary: "ok",
+        status: "completed", started_at: iso(call.startedAt ?? 0), completed_at: iso((call.startedAt ?? 0) + 50),
+        sort_order: index,
+      })),
+      thoughts: [], hooks: [],
+    });
+    return [live, saved];
+  }
+
+  function call(id: string, toolName: string, startedAt: number, parentToolCallId?: string): ToolCall {
+    return { id, toolName, startedAt, parentToolCallId, toolInput: {}, output: "ok", isError: false, isComplete: true };
+  }
+
+  function rows(items: readonly NarrativeItem[]) {
+    return items.map((item) => {
+      if (item.type === "subagent") {
+        return {
+          type: item.type,
+          grouped: item.activities !== undefined,
+          agents: (item.activities ?? [item]).map((activity) => ({
+            id: activity.toolCall.id, children: activity.children.map((child) => child.id),
+          })),
+        };
+      }
+      if (item.type === "tool-group") return { type: item.type, calls: item.group.calls.map((tool) => tool.id) };
+      return { type: item.type };
+    });
+  }
+
+  it("groups agents across tools at the first launch and keeps nested agents under their parent", () => {
+    for (const items of project([
+      call("before", "Read", 1000), call("agent-a", "Agent", 1100),
+      call("between", "Read", 1200), call("nested", "Agent", 1250, "agent-a"),
+      call("agent-b", "Agent", 1300), call("after", "Read", 1400),
+    ])) {
+      expect(rows(items)).toEqual([
+        { type: "tool-group", calls: ["before"] },
+        { type: "subagent", grouped: true, agents: [
+          { id: "agent-a", children: ["nested"] }, { id: "agent-b", children: [] },
+        ] },
+        { type: "tool-group", calls: ["between"] },
+        { type: "subagent", grouped: false, agents: [{ id: "nested", children: [] }] },
+        { type: "tool-group", calls: ["after"] },
+      ]);
+    }
+  });
+
+  it("keeps a single agent as a lone tile", () => {
+    for (const items of project([call("agent-a", "Agent", 1000)])) {
+      expect(rows(items)).toEqual([
+        { type: "subagent", grouped: false, agents: [{ id: "agent-a", children: [] }] },
+      ]);
+    }
+  });
+});
