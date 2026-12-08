@@ -40,7 +40,7 @@ function thoughtRecord(over: Partial<ThoughtSegmentRecord>): ThoughtSegmentRecor
 const openReasoning: ThoughtSegment = { text: "Weighing options.", startedAt: 20, kind: "reasoning", isExplicitNonFinal: true };
 
 describe("live reasoning narrative", () => {
-  it("renders reasoning between tools as one reasoning row", () => {
+  it("nests reasoning between tools in the step, never splitting it", () => {
     const { items, counts } = buildNarrativeItems({
       toolCalls: [tool("t1", 10), tool("t2", 30)],
       hooks: [],
@@ -48,7 +48,8 @@ describe("live reasoning narrative", () => {
       streamingText: "",
       isAgentRunning: true,
     });
-    expect(items.map((item) => item.type)).toEqual(["tool-group", "reasoning", "tool-group"]);
+    expect(items.map((item) => item.type)).toEqual(["tool-group"]);
+    expect(items[0]).toMatchObject({ group: { calls: [{ id: "t1" }, { id: "t2" }], thoughts: [{ afterCalls: 1, isActive: false }] } });
     expect(counts.thoughts).toBe(0);
   });
 
@@ -90,14 +91,14 @@ describe("live reasoning narrative", () => {
 });
 
 describe("persisted reasoning narrative", () => {
-  it("renders a reasoning record between tools as one reasoning row with its kind", () => {
+  it("nests a reasoning record between tools in the step with its kind", () => {
     const items = buildPersistedNarrativeItems({
       tools: [toolRecord("t1", 0), toolRecord("t2", 2)],
       thoughts: [thoughtRecord({ kind: "reasoning", is_final_response: 0 })],
       hooks: [],
     });
-    expect(items.map((item) => item.type)).toEqual(["tool-group", "reasoning", "tool-group"]);
-    expect(items[1]).toMatchObject({ segment: { kind: "reasoning" }, isActive: false });
+    expect(items.map((item) => item.type)).toEqual(["tool-group"]);
+    expect(items[0]).toMatchObject({ group: { thoughts: [{ segment: { kind: "reasoning" }, isActive: false, afterCalls: 1 }] } });
   });
 
   it("keeps a reasoning record whose text matches the answer", () => {

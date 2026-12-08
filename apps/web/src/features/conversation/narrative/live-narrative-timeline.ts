@@ -1,4 +1,3 @@
-import { isSubagentLaunchToolName } from "@mcode/contracts/models/subagent-roster";
 import { isTaskListToolName } from "@mcode/contracts/models/task-list-tools";
 import type { HookExecution, ToolCall } from "@/transport/types";
 import {
@@ -8,11 +7,14 @@ import {
   type SubagentLifecycle,
 } from "./subagent-lifecycle";
 import {
+  addStepReasoning,
   buildToolCallHierarchy,
+  createPendingStep,
   createSubagentItem,
-  createToolGroupItem,
+  flushStep,
   isSubagentLaunchCall,
   isTurnWorkRunning,
+  type PendingStep,
 } from "./narrative-builder-helpers";
 import {
   filterThoughtsMatchingAssistantBody,
@@ -53,7 +55,6 @@ export interface LiveNarrativePreparation {
   childrenByParent: ReadonlyMap<string, readonly ToolCall[]>;
   thoughtSegments: readonly ThoughtSegment[];
   timeline: readonly LiveTimelineEvent[];
-  activeToolCalls: readonly ToolCall[];
   hasRunningTopLevelTool: boolean;
 }
 
@@ -72,9 +73,6 @@ export function prepareLiveNarrative(
     (toolCall) => toolCall.parentToolCallId,
     true,
   );
-  const activeToolCalls = hierarchy.topLevel.filter(
-    (toolCall) => !toolCall.isComplete && !isSubagentLaunchToolName(toolCall.toolName),
-  );
   const hasRunningTopLevelTool = hierarchy.topLevel.some(isTurnWorkRunning);
   return {
     toolCalls,
@@ -90,7 +88,6 @@ export function prepareLiveNarrative(
       inputs.approvals ?? [],
       inputs.notices ?? [],
     ),
-    activeToolCalls,
     hasRunningTopLevelTool,
   };
 }
@@ -116,9 +113,6 @@ export function projectLiveNarrativeItems(
     inputs.isAgentRunning,
     streamingSuffix,
   );
-  for (const toolCall of preparation.activeToolCalls) {
-    items.push({ type: "active-tool", toolCall });
-  }
   if (shouldAppendStreamingSuffix(emittedFinalDeltaFromTape, streamingSuffix, inputs.isAgentRunning)) {
     items.push({ type: "delta", text: streamingSuffix });
   }
@@ -250,21 +244,22 @@ function projectLiveTimeline(
   streamingSuffix: string,
 ): { items: NarrativeItem[]; emittedFinalDeltaFromTape: boolean } {
   const items: NarrativeItem[] = [];
-  const pendingToolCalls: ToolCall[] = [];
+  const step = createPendingStep();
   const latestThoughtStartedAt = preparation.thoughtSegments.at(-1)?.startedAt ?? -1;
   let emittedFinalDeltaFromTape = false;
 
   for (let index = 0; index < preparation.timeline.length; index += 1) {
     const event = preparation.timeline[index]!;
     if (event.kind === "tool") {
-      if (event.call.isComplete) pendingToolCalls.push(event.call);
+      step.calls.push(event.call);
       continue;
     }
-    flushToolGroup(items, pendingToolCalls);
+    if (event.kind !== "thought" || !isReasoningSegment(event.segment)) flushStep(items, step);
     switch (event.kind) {
       case "thought":
         if (projectThoughtEvent(
           items,
+          step,
           event.segment,
           latestThoughtStartedAt,
           isAgentRunning,
@@ -289,7 +284,7 @@ function projectLiveTimeline(
         items.push(standaloneItem(event));
     }
   }
-  flushToolGroup(items, pendingToolCalls);
+  flushStep(items, step);
   return { items, emittedFinalDeltaFromTape };
 }
 
@@ -305,6 +300,7 @@ function standaloneItem(
 
 function projectThoughtEvent(
   items: NarrativeItem[],
+  step: PendingStep,
   segment: ThoughtSegment,
   latestThoughtStartedAt: number,
   isAgentRunning: boolean,
@@ -326,7 +322,8 @@ function projectThoughtEvent(
   // "active" would pin a trailing table or fence on its assembling skeleton
   // forever, since closed-ness there depends on text that will never arrive.
   const isActive = isAgentRunning && segment.endedAt == null;
-  items.push({ type: isReasoningSegment(segment) ? "reasoning" : "thought", segment, isActive });
+  if (isReasoningSegment(segment)) addStepReasoning(step, segment, isActive);
+  else items.push({ type: "thought", segment, isActive });
   return false;
 }
 
@@ -382,12 +379,6 @@ function sameSubagentParent(left: ToolCall, right: ToolCall): boolean {
 function normalizedParentId(toolCall: ToolCall): string | null {
   const parentId = toolCall.parentToolCallId;
   return typeof parentId === "string" && parentId.length > 0 ? parentId : null;
-}
-
-function flushToolGroup(items: NarrativeItem[], pendingToolCalls: ToolCall[]): void {
-  const toolGroup = createToolGroupItem(pendingToolCalls);
-  if (toolGroup) items.push(toolGroup);
-  pendingToolCalls.length = 0;
 }
 
 function shouldAppendStreamingSuffix(

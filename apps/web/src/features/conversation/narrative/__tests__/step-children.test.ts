@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import type { ToolCall } from "@/transport/types";
+import { mergedNames, stepChildren } from "../step-children";
+import type { ThoughtSegment } from "../types";
+
+function call(id: string, toolName: string, input: Record<string, unknown>, over: Partial<ToolCall> = {}): ToolCall {
+  return { id, toolName, toolInput: input, output: "ok", isError: false, isComplete: true, startedAt: 1, ...over };
+}
+
+const read = (id: string, file: string, over: Partial<ToolCall> = {}) => call(id, "Read", { file_path: file }, over);
+const reasoning: ThoughtSegment = { text: "Which file?", startedAt: 5, kind: "reasoning" };
+
+describe("stepChildren", () => {
+  it("merges every settled read of a step into one row at the first read", () => {
+    const children = stepChildren({ calls: [
+      read("a", "src/a.ts"), call("b", "Bash", { command: "ls" }), read("c", "src/c.ts"),
+    ] });
+
+    expect(children.map((child) => child.kind)).toEqual(["merged", "call"]);
+    expect(children[0]).toMatchObject({ kind: "merged", callKind: "Read" });
+    expect(children[0]?.kind === "merged" && children[0].calls.map((entry) => entry.id)).toEqual(["a", "c"]);
+  });
+
+  it("keeps a failed read as its own row so its outcome stays readable", () => {
+    const children = stepChildren({ calls: [
+      read("a", "src/a.ts"), read("b", "src/b.ts", { isError: true }), read("c", "src/c.ts"),
+    ] });
+
+    expect(children.map((child) => child.kind)).toEqual(["merged", "call"]);
+    expect(children[1]?.kind === "call" && children[1].call.id).toBe("b");
+  });
+
+  it("does not merge a read that is still running", () => {
+    const children = stepChildren({ calls: [read("a", "src/a.ts"), read("b", "src/b.ts", { isComplete: false })] });
+
+    expect(children.map((child) => child.kind)).toEqual(["call", "call"]);
+  });
+
+  it("places reasoning where it happened, between calls", () => {
+    const children = stepChildren({
+      calls: [call("a", "Bash", { command: "ls" }), call("b", "Bash", { command: "pwd" })],
+      thoughts: [{ segment: reasoning, isActive: false, afterCalls: 1 }],
+    });
+
+    expect(children.map((child) => child.kind)).toEqual(["call", "thought", "call"]);
+  });
+
+  it("puts reasoning that follows the last call after it", () => {
+    const children = stepChildren({
+      calls: [call("a", "Bash", { command: "ls" })],
+      thoughts: [{ segment: reasoning, isActive: false, afterCalls: 1 }],
+    });
+
+    expect(children.map((child) => child.kind)).toEqual(["call", "thought"]);
+  });
+});
+
+describe("mergedNames", () => {
+  it("lists each name once", () => {
+    expect(mergedNames([read("a", "src/a.ts"), read("b", "src/a.ts"), read("c", "src/c.ts")])).toEqual(["src/a.ts", "src/c.ts"]);
+  });
+
+  it("keeps two files of one name apart", () => {
+    expect(mergedNames([read("a", "src/index.ts"), read("b", "test/index.ts")])).toEqual(["src/index.ts", "test/index.ts"]);
+  });
+});
