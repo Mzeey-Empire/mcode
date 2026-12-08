@@ -10,7 +10,7 @@ import type { ToolCall } from "@/transport/types";
 import { extractToolInputDetail } from "./tool-detail";
 import { ShellToolCallRow } from "./ShellToolCallRow";
 import { BrowserActivitySummary, isBrowserNarrativeCall } from "./BrowserActivityRow";
-import { NarrativeToolRow, NarrativeToolRowDetail, type RowExpansion } from "./NarrativeToolRow";
+import { NarrativeToolRow, NarrativeToolRowDetail, ToolClock, type RowExpansion } from "./NarrativeToolRow";
 
 interface ActiveToolRowProps {
   toolCall: ToolCall;
@@ -19,8 +19,8 @@ interface ActiveToolRowProps {
 }
 
 /**
- * Renders the currently executing tool call as a collapsed row whose label
- * reads in the present tense, such as "Reading file".
+ * Renders a lone running call as a live row: a spinner, a present-tense verb
+ * such as "Reading files", and a ticking clock.
  */
 export function ActiveToolRow({ toolCall, expansion }: ActiveToolRowProps) {
   if (isBrowserNarrativeCall(toolCall)) {
@@ -30,15 +30,16 @@ export function ActiveToolRow({ toolCall, expansion }: ActiveToolRowProps) {
   if (isShellTool(toolCall.toolName)) return <ShellToolCallRow toolCall={toolCall} expansion={expansion} />;
 
   if (toolCall.toolName === "Approval review") {
-    return <NarrativeToolRow icon={DEFAULT_ICON} label="Reviewing" />;
+    return <NarrativeToolRow icon={DEFAULT_ICON} label="Reviewing" running />;
   }
 
   const canonicalName = resolveToolName(toolCall.toolName);
   const label = TOOL_PHASE_LABELS[canonicalName] ?? toolDisplayLabel(toolCall.toolName);
   const detail = extractToolInputDetail(toolCall);
   return (
-    <NarrativeToolRow icon={TOOL_ICONS[canonicalName] ?? DEFAULT_ICON} label={label}>
+    <NarrativeToolRow icon={TOOL_ICONS[canonicalName] ?? DEFAULT_ICON} label={label} running>
       {detail ? <NarrativeToolRowDetail kind="file">{detail}</NarrativeToolRowDetail> : null}
+      <ToolClock startedAt={toolCall.startedAt} />
     </NarrativeToolRow>
   );
 }
