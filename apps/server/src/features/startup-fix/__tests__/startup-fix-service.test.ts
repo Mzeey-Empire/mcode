@@ -33,6 +33,12 @@ afterEach(async () => {
   for (const close of cleanups.splice(0)) await close();
 });
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
 async function harness() {
   const owned = createOwnedTestDatabase();
   const reader = openReadOnlyDatabase(owned.db.filename);
@@ -192,6 +198,9 @@ describe("startup fix service", () => {
     await expect(service.start(h.input)).rejects.toThrow("Provider unavailable");
     expect((await service.start(h.input)).state).toBe("failed");
     expect(h.store.findActive(h.parent.id)).toBeNull();
+    await service.stopForContinue(h.parent.id);
+    expect(await service.stop(h.parent.id)).toBeNull();
+    expect(h.threads.listAll()).toHaveLength(1);
   });
 
   it.each([
@@ -284,28 +293,58 @@ describe("startup fix service", () => {
     expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1" } });
   });
 
-  it("settles and contains the repair before deleting its parent", async () => {
+  it.each(["launch", "runtime"] as const)("drains a paused %s before deleting its parent", async (paused) => {
     const h = await harness();
-    const fix = await h.service.start(h.input);
+    const created = deferred();
+    const returnCreation = deferred();
+    const createAndSend = h.deps.commands.createAndSend;
+    h.deps.commands.createAndSend = async (command, options) => {
+      const thread = await createAndSend(command, options);
+      created.resolve();
+      if (paused === "launch") await returnCreation.promise;
+      return thread;
+    };
+    const starting = h.service.start(h.input);
+    await created.promise;
+    if (paused === "runtime") await starting;
+    const fix = h.store.listAsParent(h.parent.id)[0];
     const pushed: string[] = [];
     h.store.subscribe((row) => pushed.push(row.state));
     const contained: string[] = [];
+    const stopping = deferred();
     h.deps.cancellation.agentService.stopSession = async () => {
       contained.push(h.store.get(fix.fixId)!.state);
+      stopping.resolve();
     };
-    await h.startups.complete(fix.fixId);
+    let busy = paused === "runtime";
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "finalizing" : undefined;
+    if (paused === "runtime") await h.startups.complete(fix.fixId);
+    let cleanupReached = false;
     const deletion = new ThreadDeletionTeardownService(
       h.threads,
       { beginThreadDeletion: () => () => {}, cancelSetupForThread: async () => {} },
       { beginThreadTeardown: async () => () => {}, stopForThread: async () => {} },
       { cancelForRepoPath: async () => {} }, { teardownThread: async () => {} },
-      { teardownThread: async () => { expect(contained).toEqual(["stopped"]); } },
+      { teardownThread: async () => { cleanupReached = true; expect(contained).toEqual(["stopped"]); } },
       { unwatchThreadWorktree: () => {} },
     );
     deletion.bindStartupFixStop((threadId) => h.service.stop(threadId, "thread-deleted"));
-    await deletion.teardownThread(h.parent.id);
+    const deleting = deletion.teardownThread(h.parent.id);
+    if (paused === "launch") {
+      await expect.poll(() => h.startups.get(fix.fixId)?.cancellation, { timeout: 60_000 }).toBe("requested");
+      expect(h.store.get(fix.fixId)?.fixThreadId).toBeNull();
+    } else {
+      await stopping.promise;
+    }
+    expect(cleanupReached).toBe(false);
+    busy = false;
+    returnCreation.resolve();
+    const bound = await starting;
+    await deleting;
+    expect(cleanupReached).toBe(true);
+    expect(h.store.get(fix.fixId)?.fixThreadId).toBe(bound.fixThreadId);
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "thread-deleted", followUp: null });
-    expect(pushed).toEqual(["stopped"]);
+    expect(pushed).toEqual(paused === "launch" ? ["stopped", "stopped"] : ["stopped"]);
   });
 
   it("keeps backticks in the command inside its Markdown code span", () => {
@@ -468,6 +507,49 @@ describe("action startup fixes", () => {
     expect(h.acceptedRuns()).toBe(0);
   });
 
+  it("holds concurrent sends, Retry and another fix until the same stop releases", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.startups.complete(fix.fixId);
+    const stopping = deferred();
+    const release = deferred();
+    let busy = true;
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "finalizing" : undefined;
+    h.deps.cancellation.agentService.stopSession = async () => {
+      stopping.resolve();
+      await release.promise;
+      busy = false;
+    };
+    const admitted: string[] = [];
+    const first = h.service.beforeParentSend(h.parent.id).then(() => { admitted.push("first"); });
+    await stopping.promise;
+    const second = h.service.beforeParentSend(h.parent.id).then(() => { admitted.push("second"); });
+    await Promise.resolve();
+    expect(admitted).toEqual([]);
+    h.environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    await expect(h.environment.retryAutomaticSetup({ threadId: h.parent.id })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    release.resolve();
+    await Promise.all([first, second]);
+    expect(admitted).toEqual(["first", "second"]);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
+    expect(h.acceptedRuns()).toBe(0);
+  });
+
+  it("lets Continue drain a completed fix whose follow-up is waiting for release", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.startups.complete(fix.fixId);
+    await h.store.settle(fix.fixId, "completed");
+    let busy = true;
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "finalizing" : undefined;
+    h.deps.cancellation.agentService.stopSession = async () => { busy = false; };
+    await h.service.stopForContinue(h.parent.id);
+    expect(busy).toBe(false);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", followUp: "pending" });
+    expect(h.acceptedRuns()).toBe(0);
+  });
+
   it("leaves messages in the fix thread alone and blocks parent sends if release times out", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);
@@ -477,15 +559,26 @@ describe("action startup fixes", () => {
     h.deps.runtimePhase = () => "running";
     await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
+    await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE",
+      message: expect.stringContaining("still stopping") });
+    expect(() => h.service.requireInactive(h.parent.id)).toThrow(StartupFixServiceError);
+    h.deps.runtimePhase = () => undefined;
+    h.deps.runtimeReleaseTimeoutMs = 60_000;
+    await h.service.beforeParentSend(h.parent.id);
+    expect(() => h.service.requireInactive(h.parent.id)).not.toThrow();
   });
 
   it("lets parent sends through while an ended fix thread keeps working", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);
     await h.store.settle(fix.fixId, "completed");
+    await h.service.onRuntimeReleased(fix.fixThreadId!);
     h.deps.runtimeReleaseTimeoutMs = 0;
     h.deps.runtimePhase = (id) => id === fix.fixThreadId ? "running" : undefined;
     await h.service.beforeParentSend(h.parent.id);
-    expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", stopCause: null });
+    await h.service.stopForContinue(h.parent.id);
+    expect(await h.service.stop(h.parent.id)).toBeNull();
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", stopCause: null, followUp: "done" });
+    expect(h.acceptedRuns()).toBe(1);
   });
 });

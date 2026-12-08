@@ -42,9 +42,17 @@ export interface StartupFixDeps {
   cancellation: CancelThreadStartupDeps;
 }
 
+interface StartupFixCheckout {
+  fixId: string;
+  launch: Promise<void> | null;
+  released: boolean;
+  stopping?: Promise<void>;
+}
+
 /** Owns repair relationships; startup, turns and Setup retain their lifecycle ownership. */
 export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
+  private readonly checkouts = new Map<string, StartupFixCheckout>();
   constructor(private readonly deps: StartupFixDeps) {}
 
   /** Replay a pending claim through Setup's serialized expected-attempt guard. */
@@ -66,7 +74,13 @@ export class StartupFixService {
   async onRuntimeReleased(threadId: string): Promise<void> {
     const startup = this.deps.startups.findByThreadId(threadId);
     const fix = this.deps.store.findByFixThread(threadId) ?? (startup ? this.deps.store.get(startup.startupId) : null);
-    if (fix) await this.reconcile(fix);
+    if (!fix) return;
+    const checkout = this.checkouts.get(fix.parentThreadId);
+    if (checkout?.fixId === fix.fixId) {
+      checkout.released = true;
+      if (!checkout.launch) this.releaseCheckout(fix.parentThreadId, checkout);
+    }
+    await this.reconcile(fix);
   }
 
   private async performFollowUp(fixId: string): Promise<void> {
@@ -131,28 +145,18 @@ export class StartupFixService {
 
   /** Hold manual Setup recovery while its repair agent owns the checkout. */
   requireInactive(parentThreadId: string): void {
-    if (this.deps.store.findActive(parentThreadId)) throw active();
+    if (this.checkouts.has(parentThreadId) || this.deps.store.findActive(parentThreadId)) throw active();
   }
 
   /** Contain the repair before Setup releases the parent's held first Turn. */
   async stopForContinue(parentThreadId: string): Promise<void> {
-    const fix = await this.stop(parentThreadId, "continued");
-    if (!fix) return;
-    const deadline = Date.now() + (this.deps.runtimeReleaseTimeoutMs ?? 10_000);
-    let threadId = this.fixThreadId(fix);
-    // A launch can still be binding its thread when Stop commits.
-    while (!threadId || this.isRuntimeBusy(threadId)) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw unavailable();
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
-      threadId = this.fixThreadId(this.deps.store.get(fix.fixId) ?? fix);
-    }
+    await this.stop(parentThreadId, "continued");
   }
 
   /** Release an action repair's checkout before admitting a parent message. */
   async beforeParentSend(parentThreadId: string): Promise<void> {
-    // Only a running fix shares the checkout; an ended fix thread is an ordinary thread the user may keep using.
-    if (this.deps.store.findActive(parentThreadId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
+    const checkout = this.checkouts.get(parentThreadId);
+    if (checkout && this.deps.store.get(checkout.fixId)?.target.kind === "action") await this.stopForContinue(parentThreadId);
   }
 
   /** Start once per request and exclude any other running fix for the parent. */
@@ -160,29 +164,69 @@ export class StartupFixService {
     const parsed = StartupFixStartInputSchema().parse(input);
     const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
     if (replay) return replay;
-    if (this.deps.store.findActive(parsed.threadId)) throw active();
+    this.requireInactive(parsed.threadId);
     const launch = parsed.target.kind === "setup" ? this.prepareSetup(parsed) : this.prepareAction(parsed.threadId, parsed.target.messageId);
     const claimed = await this.deps.store.insert(launch.fix, parsed.clientRequestId);
     if (!claimed.fix) throw active();
     if (!claimed.created) return claimed.fix;
+    let finishLaunch!: () => void;
+    const checkout: StartupFixCheckout = {
+      fixId: launch.fix.fixId, released: false,
+      launch: new Promise<void>((resolve) => { finishLaunch = resolve; }),
+    };
+    this.checkouts.set(parsed.threadId, checkout);
     try {
       const thread = await this.deps.commands.createAndSend(launch.command, launch.options);
-      const bound = await this.deps.store.bindFixThread(launch.fix.fixId, thread.id);
-      if (bound.state === "stopped") await this.stopRuntime(bound);
-      return bound;
+      return await this.deps.store.bindFixThread(launch.fix.fixId, thread.id);
     } catch (error) {
       await this.deps.store.settle(launch.fix.fixId, "failed");
       throw error;
+    } finally {
+      checkout.launch = null;
+      finishLaunch();
+      const fix = this.deps.store.get(checkout.fixId);
+      if (checkout.released || !fix || !this.fixThreadId(fix)) this.releaseCheckout(parsed.threadId, checkout);
     }
   }
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */
   async stop(parentThreadId: string, cause: "user" | "continued" | "thread-deleted" = "user"): Promise<StartupFix | null> {
-    const fix = this.deps.store.findActive(parentThreadId) ?? this.deps.store.listAsParent(parentThreadId)[0];
-    if (!fix) return null;
-    const settled = await this.deps.store.settle(fix.fixId, "stopped", cause);
-    if (settled.changed) await this.stopRuntime(settled.fix);
+    const checkout = this.checkouts.get(parentThreadId);
+    if (!checkout) return null;
+    const settled = await this.deps.store.settle(checkout.fixId, "stopped", cause);
+    checkout.stopping ??= this.stopCheckout(checkout, settled.fix);
+    await this.waitForCheckoutRelease(parentThreadId, checkout);
     return settled.fix;
+  }
+
+  private async stopCheckout(checkout: StartupFixCheckout, fix: StartupFix): Promise<void> {
+    if (checkout.launch) {
+      const startup = this.deps.startups.get(fix.fixId);
+      if (startup) {
+        await this.deps.cancellation.threadStartupService.cancel(fix.fixId);
+        if (startup.phase === "fetch") this.deps.cancellation.threadStartupFetchDecisions.cancel(fix.fixId);
+      }
+      await checkout.launch;
+    }
+    await this.stopRuntime(this.deps.store.get(fix.fixId) ?? fix);
+  }
+
+  private async waitForCheckoutRelease(parentThreadId: string, checkout: StartupFixCheckout): Promise<void> {
+    const timeout = this.deps.runtimeReleaseTimeoutMs ?? 10_000;
+    const deadline = Date.now() + timeout;
+    await waitForStopping(checkout.stopping!, timeout);
+    const fix = this.deps.store.get(checkout.fixId);
+    const threadId = fix ? this.fixThreadId(fix) : null;
+    while (!checkout.released && threadId && this.isRuntimeBusy(threadId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw stillStopping();
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+    }
+    this.releaseCheckout(parentThreadId, checkout);
+  }
+
+  private releaseCheckout(parentThreadId: string, checkout: StartupFixCheckout): void {
+    if (this.checkouts.get(parentThreadId) === checkout) this.checkouts.delete(parentThreadId);
   }
 
   /** Read the persisted relationship in both directions. */
@@ -234,7 +278,10 @@ export class StartupFixService {
     const marker = this.deps.messages.findByIdInThread(threadId, messageId)?.actionStop;
     if (!parent || parent.deleted_at || !parent.worktree_path || !marker || marker.dismissedAt) throw unavailable();
     const run = this.deps.actions.get({ threadId, actionId: marker.actionId });
-    if (!run || run.runId !== marker.runId || run.status === "running") throw unavailable();
+    if (!run || run.status === "running") throw unavailable();
+    if (run.runId !== marker.runId) {
+      throw new StartupFixServiceError("STARTUP_FIX_UNAVAILABLE", "This action run was superseded; use its latest stop note");
+    }
     return { parent: { ...parent, worktree_path: parent.worktree_path }, marker };
   }
 
@@ -273,6 +320,22 @@ export class StartupFixService {
       await this.deps.cancellation.agentService.stopSession(threadId, { by: "user" });
     }
   }
+}
+
+async function waitForStopping(stopping: Promise<void>, timeout: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      stopping,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(stillStopping()), timeout); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function stillStopping(): StartupFixServiceError {
+  return new StartupFixServiceError("STARTUP_FIX_UNAVAILABLE", "The fix is still stopping; wait before continuing");
 }
 
 function isFollowUpCapacityError(error: unknown): boolean {
