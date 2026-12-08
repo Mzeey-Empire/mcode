@@ -108,6 +108,7 @@ Point-in-time decisions. For a new ADR, use the next free number.
 - [0034: Ask me gates writes, network, and commands outside the project](adr/0034-ask-me-gates-writes-network-and-outside-commands.md)
 - [0035: A No project thread lives in a hidden workspace](adr/0035-no-project-thread-lives-in-a-hidden-workspace.md)
 - [0036: Move a No project thread into a project](adr/0036-move-a-no-project-thread-into-a-project.md)
+- [0037: Adopt Effect 4 for non-React code](adr/0037-adopt-effect-4-for-non-react-code.md)
 
 ## Agent runbooks
 
