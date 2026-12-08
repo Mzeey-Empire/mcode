@@ -1,0 +1,35 @@
+import { WinstonLoggerLive } from "@mcode/shared";
+import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import { makeCodexLifecycleLayer } from "@mcode/providers";
+import { Layer, type Scope } from "effect";
+import { EnvironmentLive, MemoryPressureLive, UtilityCompletionLive } from "../composition/container.js";
+import { SettingsLive } from "../../features/settings/settings-service.js";
+import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
+import { serverDiagnosticsLayer } from "../../runtime/diagnostics/server-diagnostics.js";
+import { ContainmentPolling } from "../../runtime/process/containment/containment-polling.js";
+import { ProcessStartWorkerClient, sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
+import { WindowsProcessScopeFactory } from "../../runtime/process/containment/windows-process-scope.js";
+
+/** Builds the bootstrap's shared resource owners, with a late diagnostics scope. */
+export function makeServerServices(options: {
+  diagnosticsScope: Scope.Closeable;
+  telemetry?: typeof launchTelemetry;
+  processStartClient?: ProcessStartWorkerClient;
+  utilityCompletion?: typeof UtilityCompletionLive;
+}) {
+  const serverServices = Layer.mergeAll(
+    SettingsLive,
+    WinstonLoggerLive,
+    ProcessStartWorkerClient.layer(options.processStartClient ?? sharedProcessStartWorkerClient()),
+    WindowsProcessScopeFactory.layer(hostRuntime),
+    ContainmentPolling.layer(),
+    (options.utilityCompletion ?? UtilityCompletionLive).pipe(Layer.provide(SettingsLive)),
+    serverDiagnosticsLayer(options.telemetry ?? launchTelemetry, options.diagnosticsScope),
+  );
+  return Layer.mergeAll(
+    serverServices,
+    MemoryPressureLive.pipe(Layer.provide(serverServices)),
+    EnvironmentLive.pipe(Layer.provide(serverServices)),
+    makeCodexLifecycleLayer(),
+  );
+}

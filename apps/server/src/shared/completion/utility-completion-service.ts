@@ -1,4 +1,5 @@
 import { injectable, inject } from "tsyringe";
+import { Context, Effect, Layer } from "effect";
 import { logger } from "@mcode/shared";
 import { isCompletionCapable } from "@mcode/contracts/providers/interfaces";
 import type { CompletionOptions, IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
@@ -41,20 +42,52 @@ export interface UtilityCompletion {
  */
 @injectable()
 export class UtilityCompletionService {
+  private readonly pending = new Set<Promise<UtilityCompletion>>();
+  private disposed = false;
+
   constructor(
     @inject(SettingsService)
-    private readonly settingsService: SettingsService,
+    private readonly settingsService: Pick<SettingsService, "get">,
     @inject("IProviderRegistry")
-    private readonly providerRegistry: IProviderRegistry,
+    private readonly providerRegistry: Pick<IProviderRegistry, "resolve">,
     @inject(ProviderAvailabilityService)
-    private readonly availability: ProviderAvailabilityService,
+    private readonly availability: Pick<ProviderAvailabilityService, "assertUsable">,
   ) {}
+
+  /** Owns admitted completions until their providers finish, without cancelling their cleanup. */
+  static layer(
+    settings: Pick<SettingsService, "get">,
+    providers: Pick<IProviderRegistry, "resolve">,
+    availability: Pick<ProviderAvailabilityService, "assertUsable">,
+  ) {
+    return Layer.effect(UtilityCompletionEffects)(Effect.acquireRelease(
+      Effect.sync(() => new UtilityCompletionService(settings, providers, availability)),
+      (service) => Effect.promise(() => service.dispose()),
+    ));
+  }
+
+  /** Stops admission and drains every accepted request, including failed completions. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await Promise.allSettled(this.pending);
+  }
 
   /**
    * Run a one-shot completion using the configured utility model.
    * Returns the generated text and the provider and model ID that produced it.
    */
   async complete(prompt: string, cwd: string, options: CompletionOptions = {}): Promise<UtilityCompletion> {
+    if (this.disposed) throw new Error("Utility completion service is stopped");
+    const completion = this.runCompletion(prompt, cwd, options);
+    this.pending.add(completion);
+    try {
+      return await completion;
+    } finally {
+      this.pending.delete(completion);
+    }
+  }
+
+  private async runCompletion(prompt: string, cwd: string, options: CompletionOptions): Promise<UtilityCompletion> {
     const settings = this.settingsService.get();
     const { provider: resolvedProvider, model: resolvedModel } =
       this.resolveProviderAndModel(settings);
@@ -105,3 +138,6 @@ export class UtilityCompletionService {
     return { provider, model };
   }
 }
+
+/** The shared utility completion facade owned by the server runtime. */
+export class UtilityCompletionEffects extends Context.Service<UtilityCompletionEffects, UtilityCompletionService>()("@mcode/server/UtilityCompletion") {}

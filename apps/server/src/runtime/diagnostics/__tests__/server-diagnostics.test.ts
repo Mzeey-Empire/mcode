@@ -6,6 +6,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { appendDailyLogSync, recordFatalError } from "../server-diagnostics.js";
 import { readRecordings } from "../reader/recordings.js";
+import { Exit, ManagedRuntime, Scope } from "effect";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -632,6 +634,46 @@ describe("asynchronous stall warnings", () => {
 });
 
 describe("appendDailyLogSync", () => {
+  it("keeps fatal capture through runtime disposal and releases listeners and flush timers at the late scope", async () => {
+    vi.useFakeTimers();
+    const events = ["uncaughtException", "unhandledRejection", "exit"] as const;
+    const listeners = events.map((event) => process.listeners(event));
+    const scope = Scope.makeUnsafe();
+    vi.resetModules();
+    const { serverDiagnosticsLayer, ServerDiagnosticsEffects } = await import("../server-diagnostics.js");
+    const runtime = ManagedRuntime.make(serverDiagnosticsLayer(undefined, scope));
+    const runner = makeBoundaryRunner(runtime);
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await runner.run(ServerDiagnosticsEffects);
+      const { diag } = await import("@mcode/shared/diagnostics");
+      diag.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
+      monotonic.mockReturnValue(1000);
+      vi.advanceTimersByTime(250);
+      await runtime.dispose();
+      expect(events.map((event) => process.listenerCount(event))).toEqual(listeners.map((value) => value.length + 1));
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await runBoundary(Scope.close(scope, Exit.void));
+      expect(events.map((event) => process.listeners(event))).toEqual(listeners);
+      expect(vi.getTimerCount()).toBe(0);
+      monotonic.mockClear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(monotonic).not.toHaveBeenCalled();
+      const folder = NodePath.join(dir, "diagnostics", "p");
+      const rows = NodeFS.readdirSync(folder).flatMap((file) => readJsonl(NodePath.join(folder, file)));
+      expect(rows.filter((row) => row.ch === "app.stall").map((row) => row.d)).toEqual([
+        expect.objectContaining({ intervalMs: 1000, lateMs: 750, phase: "startup" }),
+      ]);
+      expect(stallWarnings()).toEqual([expect.objectContaining({ intervalMs: 1000, lateMs: 750 })]);
+    } finally {
+      await runtime.dispose();
+      await runBoundary(Scope.close(scope, Exit.void));
+      monotonic.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("appends JSONL records to today's log file", () => {
     appendDailyLogSync({ level: "info", message: "one" });
     appendDailyLogSync({ level: "warn", message: "two" });

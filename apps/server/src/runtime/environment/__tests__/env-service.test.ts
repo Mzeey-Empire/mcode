@@ -1,8 +1,12 @@
 import "reflect-metadata";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { EnvService } from "../env-service.js";
+import { Effect, Exit, Layer, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { EnvironmentEffects, EnvService } from "../env-service.js";
 import type { ProtectedEnvStore } from "../protected-env-store.js";
-import type { ShellEnvResolver } from "../shell-env-resolver.js";
+import { ShellEnvResolver } from "../shell-env-resolver.js";
+import type { ProcessStartRunner } from "../../process/process-start.js";
 
 function makeResolver(
   envMap: Record<string, string> = { PATH: "/usr/bin", HOME: "/home/user" },
@@ -117,5 +121,49 @@ describe("EnvService", () => {
 
     const env = svc.getEnv();
     expect(env.MCODE_PORT).toBe("19400");
+  });
+
+  it("cancels a pending scoped refresh without a fallback spawn or remaining clock timer", async () => {
+    await runBoundary(Effect.scoped(Effect.gen(function* () {
+      const clockContext = yield* Effect.context();
+      let started = 0;
+      let completed = 0;
+      let aborted = false;
+      const runProcess: ProcessStartRunner = ({ signal }) => new Promise((resolve, reject) => {
+        started += 1;
+        const stop = startBoundary(Effect.sleep(60_000).pipe(
+          Effect.andThen(Effect.sync(() => {
+            completed += 1;
+            resolve({ stdout: "PATH=/fresh-shell\0", stderr: "" });
+          })),
+          Effect.provide(clockContext),
+        ));
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+          stop();
+          reject(new Error("process cancelled"));
+        }, { once: true });
+      });
+      const resolver = new ShellEnvResolver({ platform: "linux" }, runProcess);
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const context = yield* Layer.buildWithScope(EnvService.layer(resolver, makeStore()), scope);
+      const service = yield* Effect.provide(EnvironmentEffects, context);
+      const initial = service.getEnv();
+      yield* TestClock.adjust(1);
+      expect(started).toBe(1);
+      const pending = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps.length));
+      expect(pending).toBe(1);
+
+      yield* Scope.close(scope, Exit.void);
+      expect(aborted).toBe(true);
+      service.getEnv();
+      yield* TestClock.adjust(120_000);
+
+      expect(started).toBe(1);
+      expect(completed).toBe(0);
+      expect(service.getEnv().PATH).toBe(initial.PATH);
+      const remaining = yield* TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe().sleeps));
+      expect(remaining).toEqual([]);
+    })).pipe(Effect.provide(TestClock.layer())));
   });
 });

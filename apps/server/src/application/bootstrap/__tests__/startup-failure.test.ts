@@ -4,8 +4,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { container } from "tsyringe";
+import { Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
 import { STARTUP_DISK_FULL_EXIT_CODE, StartupFailureFileSchema } from "@mcode/contracts/startup-failure";
 import { logger } from "@mcode/shared";
+import { makeBoundaryRunner, runBoundary } from "@mcode/shared/effect";
+import { createLaunchTelemetry } from "../../../runtime/diagnostics/launch-telemetry.js";
+import { serverDiagnosticsLayer, ServerDiagnosticsEffects } from "../../../runtime/diagnostics/server-diagnostics.js";
 import { setupContainer } from "../../composition/container.js";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { DatabaseStartupRefusal } from "../../../runtime/persistence/sqlite/startup-refusal.js";
@@ -103,6 +107,59 @@ describe("runStartupOrExit", () => {
     expect(exit).toHaveBeenCalledWith(78);
     const file = StartupFailureFileSchema().parse(readFailureFile(dataDir));
     expect(file).toEqual({ version: 1, startupId: STARTUP_ID, unexpected: { message: "container wiring broke" } });
+  });
+
+  it("records a runtime layer acquisition defect as a startup failure", async () => {
+    const runtime = ManagedRuntime.make(Layer.effectDiscard(Effect.die(new Error("runtime acquisition failed"))));
+    const runner = makeBoundaryRunner(runtime);
+    try {
+      await expect(runStartupOrExit(() => runner.run(Effect.void), {
+        dataDir, startupId: STARTUP_ID, exit: fakeExit,
+      })).rejects.toMatchObject({ name: "ExitCalled", code: 78 });
+
+      expect(StartupFailureFileSchema().parse(readFailureFile(dataDir))).toEqual({
+        version: 1, startupId: STARTUP_ID, unexpected: { message: "runtime acquisition failed" },
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("releases acquired telemetry and diagnostics before a failed startup exits", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    const events = ["uncaughtException", "unhandledRejection", "exit"] as const;
+    const listeners = events.map((event) => process.listeners(event));
+    const telemetry = createLaunchTelemetry(STARTUP_ID, {
+      now: Date.now, setInterval, clearInterval, setTimeout, clearTimeout, rss: () => 4096,
+    });
+    const scope = Scope.makeUnsafe();
+    const runtime = ManagedRuntime.make(serverDiagnosticsLayer(telemetry, scope));
+    const runner = makeBoundaryRunner(runtime);
+    const release = async () => {
+      await runtime.dispose();
+      await runBoundary(Scope.close(scope, Exit.void));
+    };
+    try {
+      await expect(runStartupOrExit(async () => {
+        const diagnostics = await runner.run(ServerDiagnosticsEffects);
+        diagnostics.telemetry.listen();
+        expect(vi.getTimerCount()).toBe(4);
+        throw new Error("startup failed after diagnostics acquisition");
+      }, {
+        dataDir, startupId: STARTUP_ID, onFailure: release,
+        exit: (code) => {
+          expect(vi.getTimerCount()).toBe(0);
+          expect(events.map((event) => process.listeners(event))).toEqual(listeners);
+          return fakeExit(code);
+        },
+      })).rejects.toMatchObject({ name: "ExitCalled", code: 78 });
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(telemetry.phase).toBe("expired");
+    } finally {
+      await release();
+      vi.useRealTimers();
+    }
   });
 
   it("logs the stack of an unexpected failure, and only the message of a refusal", async () => {

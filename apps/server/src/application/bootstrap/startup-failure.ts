@@ -14,6 +14,8 @@ export interface StartupFailureTarget {
 /** What `runStartupOrExit` needs besides the work itself. `exit` is injectable so tests do not end the test process. */
 export interface StartupFailureOptions extends StartupFailureTarget {
   readonly exit?: (code: number) => never;
+  /** Releases acquired runtime resources after recording the failure and before exiting. */
+  readonly onFailure?: (error: unknown, exitCode: number) => Promise<void>;
 }
 
 /** The failure target for this process: the data directory, and the id the desktop gave this spawn, if any. */
@@ -77,10 +79,11 @@ export async function runStartupOrExit<T>(work: () => Promise<T>, options: Start
     return await work();
   } catch (error) {
     recordStartupFailure(error, options);
-    if (!options.startupId) throw error;
     const exitCode = findRefusal(error)?.refusal.kind === "disk-full"
       ? STARTUP_DISK_FULL_EXIT_CODE
       : STARTUP_FAILURE_EXIT_CODE;
+    await options.onFailure?.(error, options.startupId ? exitCode : 1);
+    if (!options.startupId) throw error;
     return (options.exit ?? process.exit)(exitCode);
   }
 }

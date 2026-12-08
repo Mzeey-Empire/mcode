@@ -64,15 +64,18 @@ export class ShellEnvResolver {
    * Refreshes overlay asynchronously (no `execFileSync`) and updates
    * {@link peekResolvedOverlay} on success.
    */
-  async resolveFreshAsync(): Promise<Record<string, string>> {
+  async resolveFreshAsync(signal?: AbortSignal): Promise<Record<string, string>> {
     try {
-      const resolved = await this.resolveCurrentPlatformAsync();
+      signal?.throwIfAborted();
+      const resolved = await this.resolveCurrentPlatformAsync(signal);
+      signal?.throwIfAborted();
       if (Object.keys(resolved).length === 0) {
         throw new Error("resolved env empty");
       }
       this.lastSuccess = resolved;
       return resolved;
     } catch (err) {
+      if (signal?.aborted) throw err;
       logger.warn("ShellEnvResolver: fresh resolution failed; using fallback env", {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -80,13 +83,13 @@ export class ShellEnvResolver {
     }
   }
 
-  private async resolveCurrentPlatformAsync(): Promise<Record<string, string>> {
-    if (this.platform === "win32") return this.resolveWindowsAsync();
-    if (this.platform === "darwin" || this.platform === "linux") return this.resolveUnixAsync();
+  private async resolveCurrentPlatformAsync(signal?: AbortSignal): Promise<Record<string, string>> {
+    if (this.platform === "win32") return this.resolveWindowsAsync(signal);
+    if (this.platform === "darwin" || this.platform === "linux") return this.resolveUnixAsync(signal);
     throw new Error(`Unsupported shell environment platform: ${this.platform}`);
   }
 
-  private async resolveUnixAsync(): Promise<Record<string, string>> {
+  private async resolveUnixAsync(signal?: AbortSignal): Promise<Record<string, string>> {
     const shell = this.unixLoginShell();
     try {
       const { stdout: buf } = await this.runProcess({
@@ -94,24 +97,28 @@ export class ShellEnvResolver {
         args: ["-ilc", "env -0"],
         timeout: RESOLVE_TIMEOUT_MS,
         maxBuffer: MAX_ENV_BUFFER_BYTES,
+        signal,
       });
       const buffer = Buffer.from(buf, "utf8");
       if (buffer.includes(0)) {
         return parseNullDelimitedEnv(buffer);
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw error;
       /* macOS/BSD often lack env -0 */
     }
+    signal?.throwIfAborted();
     const { stdout: text } = await this.runProcess({
       command: shell,
       args: ["-ilc", "env"],
       timeout: RESOLVE_TIMEOUT_MS,
       maxBuffer: MAX_ENV_BUFFER_BYTES,
+      signal,
     });
     return parseNewlineDelimitedEnv(text);
   }
 
-  private async resolveWindowsAsync(): Promise<Record<string, string>> {
+  private async resolveWindowsAsync(signal?: AbortSignal): Promise<Record<string, string>> {
     // Each element must be a complete PowerShell statement because they are
     // joined with "; ". Splitting if/else across elements would orphan the
     // "else" keyword after the semicolon statement-terminator.
@@ -132,6 +139,7 @@ export class ShellEnvResolver {
       args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
       timeout: RESOLVE_TIMEOUT_MS,
       maxBuffer: MAX_ENV_BUFFER_BYTES,
+      signal,
     });
     const buf = Buffer.from(out.trim(), "base64");
     return parseNullDelimitedEnv(buf);

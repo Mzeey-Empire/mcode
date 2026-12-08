@@ -5,8 +5,8 @@
  * mcode.log.* — the process only gets Bun's bare stderr dump. These handlers
  * synchronously append a JSONL record to today's log and to a dedicated
  * server-fatal.log before exiting, so every crash leaves a full stack trace
- * on disk. The module deliberately avoids project imports other than the pure data-dir
- * rule: the failure being recorded may live inside them.
+ * on disk. Fatal records use synchronous writes so they do not depend on the
+ * asynchronous logging and diagnostics sinks surviving the failure.
  */
 
 import * as NodeFS from "node:fs";
@@ -14,6 +14,9 @@ import * as NodePath from "node:path";
 import { getMcodeDir } from "@mcode/shared/paths";
 import { diag, type EventPayload } from "@mcode/shared/diagnostics";
 import { serverOperationTimeline } from "./server-operation-timeline.js";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
+import { launchTelemetry } from "./launch-telemetry.js";
 
 /** Dedicated crash log, beside the rotated server-stderr logs under the data dir. */
 const FATAL_LOG_NAME = "server-fatal.log";
@@ -183,7 +186,7 @@ export function startEventLoopLagWatch() {
   };
 }
 
-let installed = false;
+let installed: { dispose(): Promise<void>; recordExit(code: number): void } | undefined;
 let lagWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
 let drainingWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
 let getPhase = () => "not started";
@@ -225,7 +228,7 @@ export function disposeServerDiagnostics(): Promise<void> {
   lagWatch = undefined;
   watch?.dispose();
   if (watch) drainingWatch = watch;
-  return watch?.drainWarnings() ?? Promise.resolve();
+  return (watch ?? drainingWatch)?.drainWarnings() ?? Promise.resolve();
 }
 
 /**
@@ -233,25 +236,28 @@ export function disposeServerDiagnostics(): Promise<void> {
  * Handlers preserve Bun's fatal semantics — uncaught errors still exit 1 —
  * but the stack now lands on disk first.
  */
-export function installServerDiagnostics(): void {
-  if (installed) return;
-  installed = true;
+export function installServerDiagnostics() {
+  if (installed) return installed;
+  drainingWatch = undefined;
   let fatal: "uncaughtException" | "unhandledRejection" | undefined;
+  let exited = false;
 
-  process.on("uncaughtException", (error) => {
+  const onException = (error: Error) => {
     fatal = "uncaughtException";
     recordServerExitError(error);
     recordFatalError("uncaughtException", error);
     process.exit(1);
-  });
-  process.on("unhandledRejection", (reason) => {
+  };
+  const onRejection = (reason: unknown) => {
     fatal = "unhandledRejection";
     recordServerExitError(reason);
     recordFatalError("unhandledRejection", reason);
     process.exit(1);
-  });
-  process.on("exit", (code) => {
-    disposeServerDiagnostics();
+  };
+  const onExit = (code: number) => {
+    if (exited) return;
+    exited = true;
+    void disposeServerDiagnostics();
     const stallWarningLossCount = drainingWatch?.undeliveredWarningCount() ?? 0;
     diag.emit("app.exit", {}, () => ({
       code,
@@ -270,7 +276,55 @@ export function installServerDiagnostics(): void {
       stallWarningLossCount,
       uptimeSeconds: Math.round(process.uptime() * 100) / 100,
     });
-  });
+  };
 
+  process.on("uncaughtException", onException);
+  process.on("unhandledRejection", onRejection);
+  process.on("exit", onExit);
   lagWatch = startEventLoopLagWatch();
+  const diagnostics = {
+    recordExit: onExit,
+    async dispose() {
+      if (installed !== diagnostics) return;
+      await disposeServerDiagnostics();
+      process.off("uncaughtException", onException);
+      process.off("unhandledRejection", onRejection);
+      process.off("exit", onExit);
+      diag.configure({ enabled: false });
+      installed = undefined;
+    },
+  };
+  installed = diagnostics;
+  return diagnostics;
+}
+
+/** Diagnostics shared by the runtime and the late HTTP/process shutdown phase. */
+export class ServerDiagnosticsEffects extends Context.Service<ServerDiagnosticsEffects, {
+  readonly telemetry: typeof launchTelemetry;
+  readonly recordExit: (code: number) => void;
+  readonly closeTelemetry: () => Promise<void>;
+}>()("@mcode/server/ServerDiagnostics") {}
+
+/** Adopts early fatal listeners and owns telemetry, lag sampling and pending diagnostic flushes. */
+export function serverDiagnosticsLayer(telemetry = launchTelemetry, scope?: Scope.Closeable) {
+  const acquisition = Effect.gen(function* () {
+    const diagnostics = yield* Effect.acquireRelease(
+      Effect.sync(installServerDiagnostics),
+      (owned) => Effect.promise(() => owned.dispose()),
+    );
+    const telemetryScope = yield* Scope.fork(yield* Effect.scope);
+    yield* Effect.acquireRelease(
+      Effect.succeed(telemetry),
+      (owned) => Effect.sync(() => owned.dispose()),
+    ).pipe(Effect.provideService(Scope.Scope, telemetryScope));
+    return {
+      telemetry,
+      recordExit: diagnostics.recordExit,
+      closeTelemetry: () => runBoundary(Scope.close(telemetryScope, Exit.void)),
+    };
+  });
+  // The server runtime closes before HTTP drains; its diagnostics must survive that phase.
+  return Layer.effect(ServerDiagnosticsEffects)(scope
+    ? acquisition.pipe(Effect.provideService(Scope.Scope, scope))
+    : acquisition);
 }
