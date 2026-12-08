@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import { logger } from "@mcode/shared";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { StartupFixStartInputSchema, type StartupFix, type StartupFixListResult, type StartupFixStartInput } from "@mcode/contracts/startup-fix";
 import type { Thread } from "@mcode/contracts/models/thread";
@@ -9,6 +10,7 @@ import type { ThreadRepo } from "../thread-control/persistence/thread-repo.js";
 import type { ThreadStartupService } from "../thread-startup/thread-startup-service.js";
 import type { ProjectActionService } from "../projects/environment/project-action-service.js";
 import { isAutomaticSetupThread, type WorkspaceEnvironmentService } from "../projects/environment/workspace-environment-service.js";
+import { WorkspaceEnvironmentServiceError } from "../projects/environment/workspace-environment-errors.js";
 import type { CanonicalAgentBoundary } from "../agents/canonical/canonical-agent-boundary.js";
 import type { CreateAndSendCommand, CreateAndSendOptions } from "../agents/turns/thread-creation-coordinator.js";
 import { cancelThreadStartup, type CancelThreadStartupDeps } from "../thread-startup/cancel-thread-startup.js";
@@ -72,16 +74,25 @@ export class StartupFixService {
     if (fix?.state !== "completed" || fix.followUp !== "pending") return;
     const threadId = this.fixThreadId(fix);
     if (threadId && this.isRuntimeBusy(threadId)) return;
-    const parent = this.deps.threads.findById(fix.parentThreadId);
-    if (parent && !parent.deleted_at) {
-      if (fix.target.kind === "setup") {
-        await this.deps.environment.retryAutomaticSetup({ threadId: fix.parentThreadId }, { expectedAttemptId: fix.target.attemptId });
-      } else {
-        await this.deps.actions.restart({ threadId: parent.id, actionId: fix.target.actionId },
-          { trigger: "startup", expectedPreviousRunId: fix.target.runId });
-      }
+    try {
+      await this.restartFollowUpTarget(fix);
+    } catch (error) {
+      logger.error("Startup fix follow-up rejected", { fixId, parentThreadId: fix.parentThreadId, error });
+      if (!isFollowUpCapacityError(error)) await this.deps.store.finishFollowUp(fix.fixId);
+      throw error;
     }
     await this.deps.store.finishFollowUp(fix.fixId);
+  }
+
+  private async restartFollowUpTarget(fix: StartupFix): Promise<void> {
+    const parent = this.deps.threads.findById(fix.parentThreadId);
+    if (!parent || parent.deleted_at) return;
+    if (fix.target.kind === "setup") {
+      await this.deps.environment.retryAutomaticSetup({ threadId: parent.id }, { expectedAttemptId: fix.target.attemptId });
+    } else {
+      await this.deps.actions.restart({ threadId: parent.id, actionId: fix.target.actionId },
+        { trigger: "startup", expectedPreviousRunId: fix.target.runId });
+    }
   }
 
   private isRuntimeBusy(threadId: string): boolean {
@@ -262,6 +273,11 @@ export class StartupFixService {
       await this.deps.cancellation.agentService.stopSession(threadId, { by: "user" });
     }
   }
+}
+
+function isFollowUpCapacityError(error: unknown): boolean {
+  return error instanceof WorkspaceEnvironmentServiceError
+    && ["WORKSPACE_ENVIRONMENT_SETUP_CAPACITY", "WORKSPACE_ENVIRONMENT_TERMINAL_CAP"].includes(error.code);
 }
 
 function unavailable(): StartupFixServiceError {

@@ -267,6 +267,23 @@ describe("startup fix service", () => {
     expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1", state: "failed" } });
   });
 
+  it("finishes a pending Setup follow-up superseded by another active fix", async () => {
+    const h = await harness();
+    const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
+    environment.bindSetupRecoveryGuard((threadId) => h.service.requireInactive(threadId));
+    h.deps.environment = environment;
+    const fix = await h.service.start(h.input);
+    const completed = await h.store.settle(fix.fixId, "completed");
+    const successor = await h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() });
+
+    await expect(h.service.runFollowUp(completed.fix)).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+    await h.service.runFollowUp(completed.fix);
+
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+    expect(h.store.findActive(h.parent.id)?.fixId).toBe(successor.fixId);
+    expect(environment.getAutomaticSetup({ threadId: h.parent.id })).toMatchObject({ gate: "blocked", attempt: { id: "attempt-1" } });
+  });
+
   it("settles and contains the repair before deleting its parent", async () => {
     const h = await harness();
     const fix = await h.service.start(h.input);
@@ -343,11 +360,27 @@ async function actionHarness() {
     startedAt: previous.startedAt!, stoppedAt: previous.finishedAt!,
     causeLine: "web exited with code 1 ```", tail: "only this run\nerror: port in use", dismissedAt: null,
   });
-  return { ...h, actions, note, input: { threadId: h.parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "action", messageId: note.id } } as const,
+  return { ...h, actions, environment, note, input: { threadId: h.parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "action", messageId: note.id } } as const,
     acceptedRuns: () => sequence };
 }
 
 describe("action startup fixes", () => {
+  it("finishes a pending action follow-up when its action was removed", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    const completed = await h.store.settle(fix.fixId, "completed");
+    const current = await h.environment.read(h.parent.workspace_id);
+    await h.environment.save({ workspaceId: h.parent.workspace_id, sourceRevision: current.revision,
+      document: { version: "0.0.1", actions: [] } });
+
+    await expect(h.service.runFollowUp(completed.fix)).rejects.toMatchObject({ code: "WORKSPACE_ENVIRONMENT_ACTION_NOT_FOUND" });
+    await h.service.runFollowUp(completed.fix);
+
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+    expect(h.acceptedRuns()).toBe(0);
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("web-failed");
+  });
+
   it.each(["running", "finalizing"] as const)("rejects a parent Turn in phase %s", async (phase) => {
     const h = await actionHarness();
     h.deps.runtimePhase = () => phase;
