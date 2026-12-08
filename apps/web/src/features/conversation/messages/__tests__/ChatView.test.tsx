@@ -625,7 +625,7 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(screen.queryByTestId("chat-message-stage")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Environment setup")).toBeNull();
     await user.click(await screen.findByRole("button", { name: "Retry setup" }));
-    await user.click(screen.getByRole("button", { name: "Skip setup" }));
+    await user.click(screen.getByRole("button", { name: "Continue without setup" }));
     expect(chatViewTransportMock.retryAutomaticSetup).toHaveBeenCalledWith(thread.id);
     expect(chatViewTransportMock.continueAutomaticSetup).toHaveBeenCalledWith(thread.id);
   });

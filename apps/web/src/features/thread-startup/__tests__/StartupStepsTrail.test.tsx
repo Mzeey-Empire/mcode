@@ -1,7 +1,7 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
 import type { ThreadStartup, ThreadStartupAction, ThreadStartupStep } from "@mcode/contracts/thread-startup";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -108,6 +108,20 @@ function seedPendingTab(): void {
 
 function renderTrail(props: Parameters<typeof StartupStepsTrail>[0]) {
   return render(<TooltipProvider><StartupStepsTrail {...props} /></TooltipProvider>);
+}
+
+/** A run-before setup that failed with exit 1, stopped at the failed row with the cause line and the output transcript. */
+function blockedSetup(): ThreadStartup {
+  return startup({
+    state: "blocked",
+    steps: [
+      { phase: "thread", state: "completed" },
+      { ...setupStep("blocked", "failed", { endedAt: at(8) }), detail: { phase: "setup", actions: [installAction("failed")], exitCode: 1 } },
+      { phase: "agent", state: "pending" },
+    ],
+    transcript: [{ phase: "setup", content: "$ bun install\nbun install v1.3.4\nerror: lockfile had changes\n", createdAt: at(3) }],
+    block: { code: "SETUP_FAILED", message: "Project Setup did not complete successfully", actions: ["retry", "continue"], detail: "error: lockfile had changes" },
+  });
 }
 
 function rowLabels() {
@@ -240,13 +254,13 @@ describe("StartupStepsTrail", () => {
     });
 
     expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "failed");
-    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Setup failedexit 1 · 14s");
+    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Setup failedInstall · exit 1 · 14s");
     expect(screen.getByTestId("startup-detail")).toHaveTextContent("error: lockfile had changes");
     expect(screen.getByRole("button", { name: "Retry setup" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
-  it("offers Retry setup, Skip setup and Show output for a setup that failed, without Cancel", async () => {
+  it("offers Retry setup, Continue without setup and Show output for a setup that failed, without Cancel", async () => {
     seedRun("bun install", { status: "completed", exitCode: 1 });
     const onOpenTerminal = vi.fn();
     renderTrail({
@@ -265,7 +279,7 @@ describe("StartupStepsTrail", () => {
     });
 
     expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "failed");
-    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Setup failedexit 1 · 14s");
+    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Setup failedInstall · exit 1 · 14s");
     expect(screen.getByRole("alert")).toHaveTextContent("error: lockfile had changes");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Show output" }));
@@ -276,8 +290,61 @@ describe("StartupStepsTrail", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Retry setup" }));
     expect(startupTransport.retryAutomaticSetup).toHaveBeenCalledWith("thread-1");
-    await userEvent.click(screen.getByRole("button", { name: "Skip setup" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
     expect(startupTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
+  });
+
+  it("names the failed action, its exit code and its duration in words on the failed row", () => {
+    seedRun("bun install", { status: "completed", exitCode: 1 });
+    renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
+    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Setup failedInstall · exit 1 · 6s$/);
+  });
+
+  it("sets Show output directly under the cause line and opens the output below it without moving it", async () => {
+    seedRun("bun install", { status: "completed", exitCode: 1 });
+    renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
+    const cause = screen.getByTestId("startup-detail");
+    const toggle = screen.getByRole("button", { name: "Show output" });
+    expect(cause.nextElementSibling).toBe(toggle);
+
+    await userEvent.click(screen.getByRole("button", { name: "Show output" }));
+
+    const closeToggle = screen.getByRole("button", { name: "Hide output" });
+    expect(closeToggle).toBe(toggle);
+    expect(cause.nextElementSibling).toBe(toggle);
+    const box = screen.getByTestId("startup-setup-output");
+    expect(toggle.nextElementSibling).toContainElement(box);
+    expect(box.compareDocumentPosition(screen.getByTestId("startup-actions")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText("error: lockfile had changes")).toHaveLength(2);
+    expect(cause).toHaveTextContent(/^error: lockfile had changes$/);
+  });
+
+  it("offers Fix with agent, Continue without setup and Retry setup in that order, after Show output", () => {
+    renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
+    const names = within(screen.getByTestId("startup-trail")).getAllByRole("button").map((button) => button.textContent);
+    expect(names).toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
+  });
+
+  it("draws Fix with agent disabled until a fix is wired, and it starts nothing", async () => {
+    renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
+    const fix = screen.getByRole("button", { name: "Fix with agent" });
+    expect(fix).toBeDisabled();
+    await userEvent.click(fix);
+    expect(startupTransport.retryAutomaticSetup).not.toHaveBeenCalled();
+    expect(startupTransport.continueAutomaticSetup).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Continue without setup" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Retry setup" })).toBeEnabled();
+  });
+
+  it("marks a step that has not started with a hollow circle and a finished one with a check", () => {
+    renderTrail({ startup: startup(), kind: "managed-worktree" });
+    const pendingMark = screen.getByTestId("startup-step-agent").querySelector("svg");
+    expect(pendingMark).not.toBeNull();
+    expect(pendingMark?.querySelector("circle")).not.toBeNull();
+    expect(pendingMark?.getAttribute("fill")).toBe("none");
+    const doneMark = screen.getByTestId("startup-step-worktree").querySelector("svg");
+    expect(doneMark).not.toBeNull();
+    expect(doneMark?.querySelector("circle")).toBeNull();
   });
 
   it("lets the user skip a running setup that never exits, beside Cancel", async () => {
@@ -285,13 +352,13 @@ describe("StartupStepsTrail", () => {
     renderTrail({ startup: startup(), kind: "managed-worktree" });
 
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Skip setup" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
     expect(startupTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
   });
 
-  it("offers no Skip setup before setup starts", () => {
+  it("offers no Continue without setup before setup starts", () => {
     renderTrail({ startup: startup({ phase: "worktree", steps: [{ phase: "thread", state: "completed" }, { phase: "worktree", state: "running", startedAt: at(0) }, { phase: "setup", state: "pending" }, { phase: "agent", state: "pending" }] }), kind: "managed-worktree" });
-    expect(screen.queryByRole("button", { name: "Skip setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue without setup" })).toBeNull();
   });
 
   it("asks to run a shared setup with its command, then approves and starts the action", async () => {
@@ -323,7 +390,7 @@ describe("StartupStepsTrail", () => {
     await userEvent.click(screen.getByRole("button", { name: "Run setup" }));
     await waitFor(() => expect(startupTransport.startWorkspaceAction).toHaveBeenCalledWith("thread-1", "install", pending.runId));
     expect(startupTransport.approveWorkspaceEnvironmentCommand).toHaveBeenCalledWith("thread-1", approval.target, "fp-1");
-    await userEvent.click(screen.getByRole("button", { name: "Skip setup" }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
     expect(startupTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
   });
 
@@ -357,7 +424,7 @@ describe("StartupStepsTrail", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry setup" }));
     expect(screen.getByRole("button", { name: "Retry setup" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Retry setup" })).not.toBeDisabled();
-    expect(screen.getByRole("button", { name: "Skip setup" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Continue without setup" })).toBeDisabled();
   });
 
   it("disables Run setup until the pending action run has loaded, and says why", async () => {

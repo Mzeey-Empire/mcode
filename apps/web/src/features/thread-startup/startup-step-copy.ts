@@ -85,6 +85,8 @@ export interface StartupSetupView {
   readonly commands: readonly string[];
   /** The action run waiting for the user's approval, if any. */
   readonly pending: WorkspaceEnvironmentActionRun | undefined;
+  /** Name of the startup action that failed, which the failed row shows before its exit code. Unset until its run has loaded. */
+  readonly failedActionName: string | undefined;
   /** Terminal of the running action, else of the failed one, else of a released action still serving, for the card's Open terminal. */
   readonly terminalSessionId: string | null;
 }
@@ -102,6 +104,7 @@ export function startupSetupView(
     const run = runs[entry.actionId];
     return run && isLaunchedBySequence(entry, run) ? [{ entry, run }] : [];
   });
+  const failedEntry = actions.find((entry) => entry.outcome === "failed");
   const terminalOf = (outcome: ThreadStartupAction["outcome"]) =>
     launched.find(({ entry }) => entry.outcome === outcome)?.run.terminalSessionId ?? null;
   // A waitForExit:false action is "ready" while its process keeps running. A waited "ready" action has
@@ -115,6 +118,7 @@ export function startupSetupView(
       return [isLaunchedBySequence(entry, run) ? setupCommandLine(run.snapshot.script) ?? run.actionName : run.actionName];
     }),
     pending: launched.find(({ run }) => run.status === "awaiting-approval")?.run,
+    failedActionName: failedEntry ? runs[failedEntry.actionId]?.actionName : undefined,
     terminalSessionId: terminalOf("running") ?? terminalOf("failed") ?? releasedTerminal,
   };
 }
@@ -174,10 +178,12 @@ function skipReasonCopy(detail: SetupDetail | undefined): string | undefined {
   return reason && reason !== "user-skipped" ? SKIP_REASON_COPY[reason] : undefined;
 }
 
-function setupArgument(step: ThreadStartupStep, setupCommand: string | undefined): string | undefined {
+function setupArgument(step: ThreadStartupStep, setupCommand: string | undefined, failedAction: string | undefined): string | undefined {
   const detail = step.detail?.phase === "setup" ? step.detail : undefined;
   if (step.state === "skipped") return skipReasonCopy(detail);
-  if ((step.state === "failed" || step.state === "blocked") && detail?.exitCode !== undefined) return `exit ${detail.exitCode}`;
+  if ((step.state === "failed" || step.state === "blocked") && detail?.exitCode !== undefined) {
+    return [failedAction, `exit ${detail.exitCode}`].filter((part) => part !== undefined).join(" · ");
+  }
   return step.state === "pending" ? undefined : setupCommand;
 }
 
@@ -189,10 +195,10 @@ function fetchArgument(detail: FetchDetail): string {
   return [`#${detail.pullRequestNumber}`, detail.branch].filter((part) => part !== undefined).join(" · ");
 }
 
-function stepArgument(step: ThreadStartupStep, setupCommand: string | undefined): string | undefined {
+function stepArgument(step: ThreadStartupStep, setupCommand: string | undefined, failedAction: string | undefined): string | undefined {
   if (step.detail?.phase === "fetch") return fetchArgument(step.detail);
   if (step.detail?.phase === "worktree") return step.detail.folderName;
-  return step.phase === "setup" ? setupArgument(step, setupCommand) : undefined;
+  return step.phase === "setup" ? setupArgument(step, setupCommand, failedAction) : undefined;
 }
 
 /** Steps that do no timed work show no duration: pending, skipped and an opened worktree. */
@@ -218,20 +224,20 @@ function awaitsApproval(step: ThreadStartupStep, block: ThreadStartup["block"]):
 /** Builds the visible trail rows for one startup record at wall-clock time `now`. */
 export function startupTrailRows(
   startup: Pick<ThreadStartup, "kind" | "steps"> & Partial<Pick<ThreadStartup, "block">>,
-  { now, setupCommand }: { readonly now: number; readonly setupCommand?: string },
+  { now, setupCommand, failedAction }: { readonly now: number; readonly setupCommand?: string; readonly failedAction?: string },
 ): StartupTrailRow[] {
   return startup.steps.filter(isTrailStep).map((step) => {
     // Approval has not run anything yet, so the row carries no argument or duration; the command sits in the detail line.
     if (awaitsApproval(step, startup.block)) return { phase: step.phase, tone: "approval", label: "Setup needs approval", meta: [], expandable: false };
     const tone = TONE_BY_STATE[step.state];
-    const argument = stepArgument(step, setupCommand);
+    const argument = stepArgument(step, setupCommand, failedAction);
     const duration = stepDuration(startup.kind, step, now);
     const segments = [argument, duration].filter((part): part is string => part !== undefined);
     return {
       phase: step.phase,
       tone,
       label: startupStepLabel(startup.kind, step),
-      // Paper sets a failed row's argument and duration as one "exit 1 · 0:14" run.
+      // Paper sets a failed row's action, exit code and duration as one "install · exit 1 · 14s" run.
       meta: tone === "failed" && segments.length > 1 ? [segments.join(" · ")] : segments,
       title: step.detail?.phase === "worktree" ? step.detail.path : undefined,
       // A stopped setup offers Show output in its action row instead of the chevron.

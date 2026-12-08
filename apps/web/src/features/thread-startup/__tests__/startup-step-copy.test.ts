@@ -66,6 +66,13 @@ describe("startupTrailRows", () => {
     expect(setup).toMatchObject({ tone: "failed", label: "Setup failed", meta: ["exit 1 · 14s"] });
   });
 
+  it("leads a failed row's meta with the failed action's name, in one run with the exit code and duration", () => {
+    const [setup] = startupTrailRows(managed([
+      { phase: "setup", state: "blocked", startedAt: at(0), endedAt: at(75), detail: { phase: "setup", exitCode: 1 } },
+    ]), { now: 0, setupCommand: "bun install", failedAction: "install" });
+    expect(setup?.meta).toEqual(["install · exit 1 · 1m 15s"]);
+  });
+
   it("reads a setup step the server blocked on a failed command as failed, with its exit code", () => {
     const [setup] = startupTrailRows(managed([
       { phase: "setup", state: "blocked", startedAt: at(0), endedAt: at(14), detail: { phase: "setup", exitCode: 1 } },
@@ -201,7 +208,7 @@ bun other`, checkoutPath: "/repo", terminal: null, environmentNames: [] },
   it("names a replaced run by its action and keeps it out of approval and terminal selection", () => {
     const replaced = run("install", { runId: "manual-run", status: "awaiting-approval", actionName: "Install" });
     const view = startupSetupView([action("install", "running", "install-run")], { install: replaced });
-    expect(view).toEqual({ commands: ["Install"], pending: undefined, terminalSessionId: null });
+    expect(view).toEqual({ commands: ["Install"], pending: undefined, failedActionName: undefined, terminalSessionId: null });
   });
 
   it("exposes the run waiting for approval and points Open terminal at the failed action", () => {
@@ -240,6 +247,15 @@ bun other`, checkoutPath: "/repo", terminal: null, environmentNames: [] },
       { install: run("install", { status: "completed", exitCode: 0 }) },
     );
     expect(view.terminalSessionId).toBeNull();
+  });
+
+  it("names the failed action by its run's action name, not its id", () => {
+    const view = startupSetupView(
+      [action("install", "ready", "install-run"), action("migrate", "failed", "migrate-run")],
+      { install: run("install", { status: "completed", exitCode: 0, actionName: "Install" }), migrate: run("migrate", { status: "completed", exitCode: 1, actionName: "Migrate database" }) },
+    );
+    expect(view.failedActionName).toBe("Migrate database");
+    expect(startupSetupView([action("install", "running", "install-run")], { install: run("install") }).failedActionName).toBeUndefined();
   });
 
   it("falls back to the action name for a run without a script", () => {
