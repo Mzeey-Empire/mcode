@@ -73,7 +73,7 @@ The harness reads provider events from the `publication.recorded` payloads of `a
 
 ### Codex notice triggers and desktop proof
 
-Use [Electron live testing](../../../electorn-live-testing/SKILL.md) for the desktop chat, Composer, and reload. These notices come from Codex's app-server protocol; Mcode has no button that triggers them. The table states what the code expects, not completed live proof.
+Use [verify-mcode-desktop](../../../verify-mcode-desktop/SKILL.md) for the desktop chat, Composer, and reload. These notices come from Codex's app-server protocol; Mcode has no button that triggers them. The table states what the code expects, not completed live proof.
 
 | Native notification | Trigger evidence to capture | Expected desktop surface |
 | --- | --- | --- |

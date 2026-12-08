@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Mcode API"
+  short_description: "Prove server behavior through the public RPC"
+  default_prompt: "Use $verify-mcode-api to prove the changed server behavior through the public API."

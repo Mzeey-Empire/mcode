@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Mcode Desktop"
+  short_description: "Drive the Electron app in the background"
+  default_prompt: "Use $verify-mcode-desktop to prove the changed desktop behavior in the minimized Electron app."

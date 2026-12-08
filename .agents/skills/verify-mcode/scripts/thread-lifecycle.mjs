@@ -398,13 +398,13 @@ function sourceFilesUnder(directory) {
 function requirePlaywright(repoRoot) {
   const packageFile = NodePath.join(repoRoot, ".dev", "playwright-scratch", "package.json");
   if (!NodeFS.existsSync(packageFile)) {
-    throw new Error("Playwright is missing. Run the electorn-live-testing ensure-playwright helper, then retry.");
+    throw new Error("Playwright is missing. Run bun scripts/agent/drive/ensure-playwright.mjs, then retry.");
   }
   const scratchRequire = NodeModule.createRequire(packageFile);
   try {
     return scratchRequire("playwright");
   } catch {
-    throw new Error("Playwright is missing. Run the electorn-live-testing ensure-playwright helper, then retry.");
+    throw new Error("Playwright is missing. Run bun scripts/agent/drive/ensure-playwright.mjs, then retry.");
   }
 }
 

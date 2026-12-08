@@ -3,7 +3,7 @@
  * Live proof: a mermaid fence inside a still-streaming assistant response
  * renders as an SVG diagram before the turn completes.
  *
- * Drives the owned Electron session (electorn-live-testing start-electron.mjs)
+ * Drives the owned Electron session (scripts/agent/drive/start-electron.mjs)
  * and the controlled Codex-protocol fixture (transcript-provider-fixture.mjs,
  * "mermaid streaming" scenario) against .dev/fixture-repo only. Restores the
  * previous Codex CLI setting on every exit path.

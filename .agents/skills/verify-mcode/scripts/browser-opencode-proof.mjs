@@ -3,11 +3,11 @@
  * Browser proof for OpenCode turns through the owned Electron app.
  *
  * Follows the thread-lifecycle verifier pattern: an agent-owned Electron
- * session via the electorn-live-testing launcher, accessible locators,
+ * session via scripts/agent/drive/start-electron.mjs, accessible locators,
  * evidence screenshots, and desktop-socket cleanup of the created thread.
  *
  * Prerequisites: a healthy agent runtime, the Playwright scratch install
- * (electorn-live-testing ensure-playwright), and OpenCode enabled in
+ * (scripts/agent/drive/ensure-playwright.mjs), and OpenCode enabled in
  * Settings > Providers.
  */
 import * as NodeFS from "node:fs";

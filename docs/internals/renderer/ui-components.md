@@ -6,4 +6,4 @@ A fade mask also masks its element's fill, border, and shadow. Put those on a wr
 
 Layer roles live in [the theme tokens](../../../apps/web/src/index.css).
 
-For visible behavior, use [Electron live testing](../../../.agents/skills/electorn-live-testing/SKILL.md). A focused unit check can replace a live check only when the change has no rendering, focus, pointer, or lifecycle effect.
+For visible behavior, use the app skill that `bun run check:changed` names: [verify-mcode-web](../../../.agents/skills/verify-mcode-web/SKILL.md) or [verify-mcode-desktop](../../../.agents/skills/verify-mcode-desktop/SKILL.md). A focused unit check can replace a live check only when the change has no rendering, focus, pointer, or lifecycle effect.

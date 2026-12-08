@@ -32,7 +32,7 @@ Open and close the model picker, open a Terminal, switch tasks, and reload.
 Capture the settled controls and terminal output in a screenshot, record the
 visible state after reload, and remove only those Electron-owned tasks.
 Use [provider events and durability](provider-events-and-durability.md) for the
-final conversation check and [Electron live testing](../../../electorn-live-testing/SKILL.md)
+final conversation check and [verify-mcode-desktop](../../../verify-mcode-desktop/SKILL.md)
 for the desktop control and capture. Report any unavailable control or missing
 capture as a gap. A public RPC receipt alone does not prove the desktop path.
 
@@ -96,7 +96,7 @@ Use the approval-review journey in [Provider events and durability](provider-eve
 
 ## Codex protocol notices and reconnect
 
-1. Start an owned Codex thread from the Electron Composer with the [desktop live-testing skill](../../../electorn-live-testing/SKILL.md).
+1. Start an owned Codex thread from the Electron Composer with the [verify-mcode-desktop](../../../verify-mcode-desktop/SKILL.md).
 2. Trigger each available reroute, warning, configuration, deprecation, workspace-security, or authentication-recovery notice.
 3. Confirm the current warning above Composer before any history scroll. Expand its details, then type `/` and `@` in the real Composer. Each picker takes precedence. Escape restores the notice and preserves the draft.
 4. Close the notice, then confirm that Review notices does not show it. Treat reload as a separate observation because dismissal is local component state. Confirm that no duplicate toast or diagnostics entry appears.

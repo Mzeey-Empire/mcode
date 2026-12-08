@@ -41,7 +41,7 @@ Other agents and dev servers run on this machine.
 - Decide each surface: web (`apps/web`), Electron (`apps/desktop`), shared code, every provider adapter, and contracts.
 - Reverse states: a way in needs a way out and a way to see it.
 - The timeline's indicators, typing state, and turn footers transition cleanly.
-- UI pull requests embed before and after captures from the [Electron live-testing](.agents/skills/electorn-live-testing/SKILL.md) harness (`gh pr create --attach`). Local `.dev/` paths are not evidence.
+- UI pull requests embed before and after captures from the [verify-mcode-desktop](.agents/skills/verify-mcode-desktop/SKILL.md) harness (`gh pr create --attach`). Local `.dev/` paths are not evidence.
 
 ## Documentation
 
