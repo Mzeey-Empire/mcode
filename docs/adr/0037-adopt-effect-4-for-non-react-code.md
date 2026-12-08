@@ -95,10 +95,12 @@ reviewed allowlist.
   profile or app startup harness on its own merge-base and on its head, on the
   same machine in the same session, and compares that pair on the metrics the
   harness reports (startup p50 and p90, SQLite medians, heavy stream lag p50
-  and p95). Higher time is worse, and the head may be at most 5% slower. A
-  calibration step before any migration measures run-to-run variation and sets
-  each harness's run count to stay under 5%, or records the larger bound a
-  harness can support.
+  and p95). Higher time is worse. A calibration step before any migration measures
+  run-to-run variation and sets each harness's run count to stay under 5%, or
+  records a larger bound a harness can support. On each compared metric the
+  head may be at most 5% slower than the merge-base, unless calibration
+  recorded a larger bound for that harness, in which case that bound replaces
+  5% for that harness.
 - The migration is complete when the coverage check reports no unlisted
   effect owner.
 - During the migration the codebase has two styles and two dependency
