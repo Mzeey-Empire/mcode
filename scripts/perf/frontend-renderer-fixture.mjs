@@ -1070,7 +1070,11 @@ async function collectTimedSample(
 ) {
   const measured = await modeCollector.measure(
     () => operation(index),
-    getShikiTraceOptions(captureShiki, options.buildMode),
+    {
+      ...getShikiTraceOptions(captureShiki, options.buildMode),
+      // Profiling mode opens a CDP session only for traced samples, and the CPU profile needs that session.
+      ...(options.cpuProfileStem ? { trace: true, cpuProfileFile: `${options.cpuProfileStem}-${index}.cpuprofile` } : {}),
+    },
   );
   if (captureShiki) await addShikiAttribution(page, measured, index, options.buildMode);
   if (captureMessageListAttribution) measured.attribution.messageList = await drainMessageListAttribution(page);
@@ -1754,7 +1758,9 @@ async function runChatRendererMatrix(page, runtime, sampleCount, mode, options) 
         },
       };
     }, sample);
-    }, modeCollector));
+    }, modeCollector, options.cpuProfile === true && options.traceDirectory
+      ? { cpuProfileStem: `${options.traceDirectory}/${runtime}-${mode}-streaming` }
+      : {}));
 
   const messageListBehavior = await runSelectedWorkload(selectedWorkloads, "messageListBehavior", () =>
     timeFixture(page, sampleCount, async (sample) => {
