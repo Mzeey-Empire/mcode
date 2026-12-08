@@ -187,6 +187,15 @@ describe("subagent tile preview card", () => {
       await waitFor(() => expect(card()).toBeNull());
     });
 
+    it("closes a keyboard card on a scroll that follows an earlier scroll", async () => {
+      mount();
+      fireEvent.scroll(screen.getByTestId("scroller"));
+      await focusFirstTile();
+      await screen.findByRole("tooltip");
+      fireEvent.scroll(screen.getByTestId("scroller"));
+      await waitFor(() => expect(card()).toBeNull());
+    });
+
     it("closes when its tile is removed", async () => {
       seed([...seedEntries(), entry("three", { title: "Third agent", startedAt: "2026-10-10T10:00:20.000Z" })]);
       const view = render(<Harness calls={[agent("one"), agent("two"), agent("three")]} />);

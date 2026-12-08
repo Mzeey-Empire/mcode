@@ -18,7 +18,7 @@ export const SUBAGENT_PREVIEW_MAX_NARROW_PX = 560;
 /** The transcript's preview handle. Null outside a transcript, where tiles render without a card. */
 export const SubagentPreviewHandleContext = createContext<TooltipHandle<SubagentRosterEntry> | null>(null);
 
-// Only Running is coloured here: the tile keeps its own spinner neutral, and the card is where it reads blue.
+// Running reads blue here although the tile keeps its spinner neutral; Setting up and Stopped stay muted.
 const STATUS_WORD_CLASS: Record<SubagentStatus, string> = {
   "needs-you": STATUS_LABEL_TEXT_CLASS.attention,
   "setting-up": STATUS_LABEL_TEXT_CLASS.running,
