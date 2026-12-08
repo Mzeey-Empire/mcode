@@ -16,6 +16,8 @@ import { Effect, type ManagedRuntime } from "effect";
 export interface BoundaryRunner<R> {
   /** Runs `effect` on the runtime's services. Defects and interruptions still reject; typed failures cannot reach the Promise. */
   readonly run: <A>(effect: Effect.Effect<A, never, R>) => Promise<A>;
+  /** Starts immediately and returns an idempotent synchronous interruption request. */
+  readonly start: <A>(effect: Effect.Effect<A, never, R>) => () => void;
 }
 
 /**
@@ -30,6 +32,10 @@ export interface BoundaryRunner<R> {
 export function makeBoundaryRunner<R>(runtime: ManagedRuntime.ManagedRuntime<R, never>): BoundaryRunner<R> {
   return {
     run: (effect) => runtime.runPromise(effect),
+    start: (effect) => {
+      const fiber = runtime.runFork(effect);
+      return () => fiber.interruptUnsafe();
+    },
   };
 }
 
@@ -43,4 +49,10 @@ export function makeBoundaryRunner<R>(runtime: ManagedRuntime.ManagedRuntime<R, 
  */
 export function runBoundary<A>(effect: Effect.Effect<A, never, never>): Promise<A> {
   return Effect.runPromise(effect);
+}
+
+/** Starts service-free work immediately and returns a synchronous interruption request. */
+export function startBoundary<A>(effect: Effect.Effect<A, never, never>): () => void {
+  const fiber = Effect.runFork(effect);
+  return () => fiber.interruptUnsafe();
 }
