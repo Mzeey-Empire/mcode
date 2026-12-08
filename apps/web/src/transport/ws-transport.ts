@@ -668,7 +668,9 @@ export function createWsTransport(
     // A probe sent before the pause could not be answered to a paused client.
     // Inbound frames re-arm the silence grace above, so the probe needs its own
     // flag: otherwise a throttled renderer that sees a push between every tick
-    // would extend one unanswered probe forever.
+    // would extend one unanswered probe forever. A grace spent late in the
+    // probe's window leaves a later long sleep no grace; that costs one
+    // reconnect for a server already 45 s silent, which is accepted on purpose.
     if (probeInFlight && !probeGraceUsed && graceStart > probeSentAt) {
       probeGraceUsed = true;
       probeSentAt = graceStart;
