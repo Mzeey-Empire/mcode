@@ -548,22 +548,22 @@ function terminalDisplayOutcome(state: AgentDisplayState): TurnOutcome | undefin
 
 /**
  * Mirrors the source the fold renders from (see `foldChildren`): live rows, else loaded records, else summary
- * counts. Live rows win because records load in bounded windows. Records still count when live state shows
- * nothing, because a stopped turn can keep only a thought that repeats the answer while its tools were saved.
- * Hooks (shown in the actions row) produce no fold rows.
+ * counts. Live calls win because records load in bounded windows. Records still count when live state holds
+ * only thoughts, because a stopped turn can retain its thoughts after its tools were saved.
+ * Thoughts and hooks alone do not keep a settled fold.
  */
 function hasFoldableNarrative(message: Message, input: StableItemInput, summary: TurnSummary): boolean {
   const live = isCurrentResponse(message, input) ? input.currentTurnLiveNarrative : undefined;
-  if (live === "rows" || live === "thoughts") return true;
+  if (live === "rows") return true;
   const records = input.persistedNarrativeByMessage?.[message.id];
   if (records) return hasFoldRows(records, message.content);
   if (live === "empty") return false;
-  return summary.counts.steps > 0 || summary.counts.thoughts > 0;
+  return summary.counts.steps > 0;
 }
 
 function hasFoldRows(records: NonNullable<PersistedNarrativeRecords>, messageContent: string): boolean {
   return buildPersistedNarrativeItems({ ...records, messageContent })
-    .some((item) => item.type !== "hook" && item.type !== "delta");
+    .some((item) => item.type === "tool-group" || item.type === "subagent" || item.type === "active-tool");
 }
 
 function foldAttentionCalls(message: Message, input: StableItemInput): readonly AttentionCall[] {

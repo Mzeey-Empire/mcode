@@ -99,7 +99,7 @@ describe("one lifecycle for the current turn", () => {
       .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: "continuation-answer", steps: 0, subagents: 0, durationMs: 3_000 }]);
   });
 
-  it("names a continuation's wall time once when its thoughts already fold under that time", () => {
+  it("shows a thought-only continuation's wall time once without a fold", () => {
     const saved = { ...answer("continuation-answer", EXECUTION), outcome: "completed" as const };
     const records: PersistedNarrativeRecordsByMessage = { [saved.id]: { approvals: [], hooks: [], tools: [], thoughts: [{
       id: "thought", message_id: saved.id, text: "Checking the background result", started_at: NOW, ended_at: NOW, sort_order: 0,
@@ -107,7 +107,8 @@ describe("one lifecycle for the current turn", () => {
     const summaries = { [saved.id]: { counts: { steps: 0, thoughts: 1, subagents: 0 }, durationMs: 1_000, outcome: "completed" as const } };
     const rows = buildStableItems([saved], undefined, undefined, undefined, records, summaries, undefined, undefined, undefined,
       undefined, undefined, new Set([saved.id]));
-    expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line").map((row) => row.type)).toEqual(["work-fold"]);
+    expect(rows.filter((row) => row.type === "work-fold" || row.type === "turn-meta-line"))
+      .toEqual([{ key: "turn-meta-line:continuation-answer", type: "turn-meta-line", messageId: saved.id, steps: 0, subagents: 0, durationMs: 1_000 }]);
   });
 
   it.each<TurnRuntimePhase>(["running", "finalizing"])("keeps %s active despite a stale saved outcome", (phase) => {
@@ -344,8 +345,8 @@ describe("work fold presence", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Saved answer", 1)] } })).toEqual([]);
   });
 
-  it("keeps the fold when a thought precedes the answer", () => {
+  it("omits the fold when a thought precedes the answer without a tool call", () => {
     expect(foldKeys({ [settled.id]: { tools: [], approvals: [], hooks: [], thoughts: [thought("Checking the README first.", 0)] } }))
-      .toEqual(["work-fold:settled-answer"]);
+      .toEqual([]);
   });
 });

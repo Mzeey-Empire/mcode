@@ -6,6 +6,7 @@ import {
   buildVolatileItems,
   buildVirtualItems,
   createVolatileItemsBuilder,
+  createTranscriptItemProjector,
   createVirtualItemsBuilder,
   agentDisplayStateFromRuntimePhase,
   agentMessageItemKey,
@@ -1372,5 +1373,40 @@ describe("settled work fold attention", () => {
       a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
     });
     expect(items.map((item) => item.type)).toEqual(["message", "message"]);
+  });
+
+  it("shows no settled fold when the live turn has thoughts but no tool calls", () => {
+    const project = createTranscriptItemProjector();
+    const items = project({
+      messages,
+      currentTurn: { threadId: "thread-1", messageId: "a1" },
+      agentDisplayState: COMPLETED_AGENT,
+      toolCalls: [],
+      thoughtSegments: [{ text: "Let me consider the greeting", startedAt: 1000, endedAt: 2000 }],
+      agentStartTime: 1000,
+      streamingText: undefined,
+    });
+    expect(items.map((item) => item.type)).not.toContain("work-fold");
+  });
+
+  it("shows no settled fold after reloading thoughts without tool calls", () => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: {
+        tools: [],
+        thoughts: [{
+          id: "thought-1", message_id: "a1", text: "Let me consider the greeting",
+          started_at: "2026-01-01T00:00:00Z", ended_at: "2026-01-01T00:00:01Z", sort_order: 1,
+        }],
+        approvals: [], hooks: [],
+      },
+    });
+    expect(items.map((item) => item.type)).not.toContain("work-fold");
+  });
+
+  it.each(["Read", "Agent"])("keeps a settled fold with one %s call", (toolName) => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: { tools: [makeToolRecord({ tool_name: toolName })], thoughts: [], approvals: [], hooks: [] },
+    });
+    expect(items.map((item) => item.type)).toContain("work-fold");
   });
 });
