@@ -566,7 +566,7 @@ function hasFoldableNarrative(message: Message, input: StableItemInput, summary:
 
 function hasFoldRows(records: NonNullable<PersistedNarrativeRecords>, messageContent: string): boolean {
   return buildPersistedNarrativeItems({ ...records, messageContent })
-    .some((item) => item.type === "tool-group" || item.type === "subagent" || item.type === "active-tool");
+    .some((item) => item.type === "tool-group" || item.type === "subagent");
 }
 
 function foldAttentionCalls(message: Message, input: StableItemInput): readonly AttentionCall[] {
