@@ -86,7 +86,8 @@ export async function openWebSession({ playwright, ports, visible = false, execu
     await context.addCookies([{ name: ports.seedLogin.cookieName, value: ports.seedLogin.token, url: ports.appUrl }]);
     await beforeNavigate?.(context);
     const page = await context.newPage();
-    await page.goto(ports.appUrl, { waitUntil: "domcontentloaded" });
+    // A cold Vite optimizer bundles dependencies on the first request; that took about 50s on 2026-12-08.
+    await page.goto(ports.appUrl, { waitUntil: "domcontentloaded", timeout: 120_000 });
     await waitForShell(page);
     return { browser, context, page };
   } catch (error) {
