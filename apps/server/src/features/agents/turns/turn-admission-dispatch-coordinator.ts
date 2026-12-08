@@ -104,7 +104,7 @@ export type SendMessageCommand = Omit<SendMessageInput, "permissionMode" | "prov
   /** Request whose plan acceptance commits with canonical parent start. */
   planImplement?: { requestId: string };
   setupSkip?: {
-    reason: Extract<import("@mcode/contracts/thread-startup").ThreadStartupStepDetail, { phase: "setup" }>["skipReason"] & ("plan-implement" | "delegation");
+    reason: Extract<import("@mcode/contracts/thread-startup").ThreadStartupStepDetail, { phase: "setup" }>["skipReason"] & ("plan-implement" | "delegation" | "fixing-setup");
     sourceThreadId: string;
   };
   /** Resolves the authoritative first-turn handshake before provider I/O continues. */

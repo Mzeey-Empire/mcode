@@ -185,7 +185,7 @@ export class ThreadCreationCoordinator {
       || !source || source.deleted_at || !source.worktree_path
       || normalizeWorktreePath(source.worktree_path, hostRuntime.platform)
         !== normalizeWorktreePath(params.existingWorktreePath, hostRuntime.platform)) {
-      throw new Error("Plan implementation must attach to its source worktree");
+      throw new Error("Setup-skipping threads must attach to their source worktree");
     }
   }
 
