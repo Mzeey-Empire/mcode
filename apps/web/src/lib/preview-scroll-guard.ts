@@ -48,11 +48,10 @@ export class PreviewScrollGuard {
   }
 
   private readonly onScroll = (): void => {
-    if (!this.blocked) {
-      this.blocked = true;
-      for (const close of this.hoverOpenClosers) close();
-      this.hoverOpenClosers.clear();
-    }
+    // Close on every scroll, not only the first: a focus open is allowed while blocked and must still close.
+    this.blocked = true;
+    for (const close of this.hoverOpenClosers) close();
+    this.hoverOpenClosers.clear();
     this.settled = false;
     this.pointerAtScroll = this.pointer;
     clearTimeout(this.settleTimer);
