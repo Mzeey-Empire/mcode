@@ -1,36 +1,14 @@
-import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
-import { formatDuration } from "@/lib/time";
 import { Spinner } from "@/components/ui/spinner";
 import { StackedLayersIcon, stackedLayersIconClassName } from "@/components/ui/StackedLayersIcon";
 import type { RunStatus } from "./run-status";
 
-function elapsedSeconds(startTime: number | undefined): number {
-  return startTime ? Math.floor((Date.now() - startTime) / 1000) : 0;
-}
-
-function useElapsedSeconds(startTime: number | undefined): number {
-  const [, setElapsedTick] = useState(0);
-
-  useEffect(() => {
-    if (!startTime) return;
-    const interval = setInterval(() => {
-      setElapsedTick((tick) => tick + 1);
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [startTime]);
-
-  return elapsedSeconds(startTime);
-}
-
-/** Props for {@link NarrativeIndicator}: step count, run status, and turn start time. */
+/** Props for {@link NarrativeIndicator}: step count and run status. The turn's clock lives in its work fold. */
 interface NarrativeIndicatorProps {
   /** Total number of steps executed so far in this agent turn. */
   stepCount: number;
   /** Label and icon chosen by `deriveRunStatus`. */
   status: RunStatus;
-  /** Epoch ms when the agent turn started, used to compute elapsed time. */
-  startTime?: number;
 }
 
 function RunStatusIcon({ icon }: { icon: RunStatus["icon"] }) {
@@ -55,23 +33,21 @@ function RunStatusIcon({ icon }: { icon: RunStatus["icon"] }) {
 }
 
 /**
- * Bottom bar of the narrative flow: step count, run status label, and elapsed time.
+ * Bottom bar of the narrative flow: step count and run status label.
  *
  * Example outputs:
- *   6 steps · Thinking 22s
- *   5 steps · Running bun run lint 38s
- *   Stopping 1m 4s
+ *   6 steps · Thinking
+ *   5 steps · Running bun run lint
+ *   Stopping
  *
  * The transcript drops the turn's item in the same render that settles it.
- * Unfinished delegated tasks can keep a separate wait without steps or a clock.
+ * Unfinished delegated tasks can keep a separate wait without steps.
  */
 export function NarrativeIndicator({
   stepCount,
   status,
-  startTime,
 }: NarrativeIndicatorProps) {
-  const elapsed = useElapsedSeconds(startTime);
-  // The turn is held on the user, so its step count and clock are not what they need to see.
+  // The turn is held on the user, so its step count is not what they need to see.
   const waiting = status.icon === "dot";
 
   return (
@@ -86,9 +62,6 @@ export function NarrativeIndicator({
         </span>
       )}
       <span className={cn("min-w-0 text-fade", waiting ? "text-muted" : "font-medium text-ink")}>{status.label}</span>
-      {!waiting && startTime !== undefined && (
-        <span className="shrink-0 font-mono text-muted">{formatDuration(elapsed)}</span>
-      )}
     </div>
   );
 }

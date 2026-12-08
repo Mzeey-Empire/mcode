@@ -59,6 +59,24 @@ describe("virtual item render isolation", () => {
     expect(position(false)).toEqual(["message:prompt", "message:answer", "turn-end-notice"]);
   });
 
+  it("hands the live fold to the settled fold without moving the answer row", () => {
+    const projectTranscript = createTranscriptItemProjector();
+    const user = createMockMessage({ id: "prompt", role: "user", thread_id: "thread-1", sequence: 1 });
+    const answer = createMockMessage({ id: "answer", role: "assistant", thread_id: "thread-1", sequence: 2, content: "Done" });
+    const toolCalls = [makeToolCall({ id: "bad", isError: true }), makeToolCall({ id: "retry" })];
+    const currentTurn = { threadId: "thread-1", messageId: "answer", responseKey: "response" };
+    const base = { toolCalls, agentStartTime: 1000, streamingText: "Done", currentTurn };
+    const answerIndex = (items: readonly ChatVirtualItem[]) => items.findIndex((item) => item.type === "message" && item.message.role === "assistant");
+
+    const live = projectTranscript({ ...base, messages: [user], agentDisplayState: { phase: "streaming" } });
+    const settled = projectTranscript({ ...base, messages: [user, answer], agentDisplayState: { phase: "completed" } });
+
+    expect(live.map((item) => item.type)).toContain("live-work-fold");
+    expect(settled.map((item) => item.type)).not.toContain("live-work-fold");
+    expect(settled.find((item) => item.type === "work-fold")).toMatchObject({ attentionCalls: [{ id: "bad", failed: true }] });
+    expect(settled[answerIndex(settled)]?.key).toBe(live[answerIndex(live)]?.key);
+  });
+
   it("re-renders only the typing row when final-response text changes", () => {
     renderCounts.clear();
     const projectTranscript = createTranscriptItemProjector();
