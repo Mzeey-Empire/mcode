@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import { Clock, Duration, Effect, Exit, Scope } from "effect";
 import { logger } from "../logging/index.js";
 import {
   DIAG_CATALOG,
@@ -43,6 +44,7 @@ export class DiagRecorder {
   private failed = false;
   private dir?: string;
   private sink?: Sink;
+  private sinkScope?: Scope.Closeable;
   /** Names this process's recording files, so a reader attributes each record to its process. */
   readonly runId = NodeCrypto.randomUUID();
   private sequence = 0;
@@ -58,6 +60,8 @@ export class DiagRecorder {
     const requested = options.enabled ?? this.requested;
     if (this.enabled && !requested) {
       this.stop();
+    } else if (!requested) {
+      this.discardSink();
     }
     this.requested = requested;
 
@@ -189,18 +193,40 @@ export class DiagRecorder {
     this.writeMarker("off");
     this.flushSync();
     this.enabled = false;
+    this.discardSink();
   }
 
   private createSink(dir: string): Sink {
-    return new Sink({
+    this.sinkScope = Scope.makeUnsafe();
+    const options = {
       dir,
       runId: this.runId,
-      onFailure: (error) => this.fail(error),
-      onDropped: (count) => this.writeMarker("dropped", count),
-    });
+      onFailure: (error: unknown) => this.fail(error),
+      onDropped: (count: number) => this.writeMarker("dropped", count),
+    };
+    return Effect.runSync(Effect.gen(function* () {
+      const clock = yield* Clock.Clock;
+      // Effect's live sleep references its timer; pending diagnostics must not keep the process alive.
+      const flushClock: Clock.Clock = {
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+        currentTimeMillis: clock.currentTimeMillis,
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: (duration) => Effect.callback((resume) => {
+          const timer = setTimeout(() => resume(Effect.void), Duration.toMillis(duration));
+          timer.unref();
+          return Effect.sync(() => clearTimeout(timer));
+        }),
+      };
+      return yield* Effect.provideService(Sink.make(options), Clock.Clock, flushClock);
+    }).pipe(Effect.provideService(Scope.Scope, this.sinkScope)));
   }
 
   private discardSink(): void {
+    if (this.sinkScope) Effect.runFork(Scope.close(this.sinkScope, Exit.void));
+    this.sinkScope = undefined;
     this.sink = undefined;
     this.touchedThreads.clear();
   }
