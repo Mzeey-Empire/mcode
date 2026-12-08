@@ -1,4 +1,4 @@
-import { CirclePause } from "lucide-react";
+import { CirclePause, Wrench } from "lucide-react";
 import type { SubagentStatus } from "@mcode/contracts/models/subagent-roster";
 import { StatusMark } from "@/components/ui/status-mark";
 import { THREAD_STATUS_LOOK, type ThreadStatusLook } from "@/features/thread-attention/thread-row-presentation";
@@ -13,20 +13,31 @@ const LOOK: Record<Exclude<SubagentStatus, "stopped">, Pick<ThreadStatusLook, "s
   finished: THREAD_STATUS_LOOK.Finished,
 };
 
-/** A subagent's status icon. Its row or header says the status in words, so the icon is hidden from assistive tech. */
-export function SubagentStatusMark({ status }: { readonly status: SubagentStatus }) {
+/**
+ * A subagent's status icon. Its row or header says the status in words, so the icon is hidden from assistive tech.
+ * `badge` draws it for a 16px avatar badge: a 12px glyph, and a wrench for Setting up, which the thread rows draw as a spinner.
+ */
+export function SubagentStatusMark({ status, badge = false }: { readonly status: SubagentStatus; readonly badge?: boolean }) {
+  const glyph = badge ? 12 : 14;
   // A stopped subagent is settled and needs nothing, so it takes Interrupted's icon without Interrupted's attention colour.
   if (status === "stopped") {
     return (
       <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center">
-        <CirclePause size={14} className="text-muted" />
+        <CirclePause size={glyph} className="text-muted" />
+      </span>
+    );
+  }
+  if (badge && status === "setting-up") {
+    return (
+      <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center">
+        <Wrench size={glyph} className="text-ink" />
       </span>
     );
   }
   const look = LOOK[status];
   return (
     <span aria-hidden className="inline-flex shrink-0">
-      <StatusMark state={look.state} label={subagentStatusLabel(status)} icon={look.icon} />
+      <StatusMark state={look.state} label={subagentStatusLabel(status)} icon={look.icon} iconSize={glyph} />
     </span>
   );
 }
