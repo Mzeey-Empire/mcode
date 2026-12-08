@@ -19,11 +19,12 @@ export function registerStartupFix(input: {
   deletion: ThreadDeletionTeardownService;
   threads: ThreadService;
   publish: (fix: StartupFix) => void;
-  agentService: Pick<AgentService, "onRuntimeReleased">;
+  agentService: Pick<AgentService, "onRuntimeReleased" | "bindStartupFixGuard">;
 }) {
   const store = new StartupFixStore(input.database, input.writer);
   const service = new StartupFixService({ ...input.owners, store });
   const unsubscribe = store.subscribe(input.publish);
+  input.agentService.bindStartupFixGuard((threadId) => service.beforeParentSend(threadId));
   input.environment.bindSetupRecoveryGuard(
     (threadId) => service.requireInactive(threadId),
     (threadId) => service.stopForContinue(threadId),

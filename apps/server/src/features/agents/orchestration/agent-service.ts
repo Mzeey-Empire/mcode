@@ -15,6 +15,13 @@ export type { AgentRuntimeAccess } from "./turn-runtime-controller.js";
 /** Stable public facade for agent turn operations. */
 @injectable()
 export class AgentService {
+  private beforeSend?: (threadId: string) => Promise<void>;
+
+  /** Bind checkout containment before messages start another Turn. */
+  bindStartupFixGuard(guard: (threadId: string) => Promise<void>): void {
+    this.beforeSend = guard;
+  }
+
   constructor(
     @inject(TurnRuntimeController) private readonly runtime: TurnRuntimeController,
   ) {}
@@ -24,7 +31,10 @@ export class AgentService {
     return diag.run(
       "agent.send",
       { th: command.threadId },
-      () => this.runtime.sendMessage(command),
+      async () => {
+        await this.beforeSend?.(command.threadId);
+        await this.runtime.sendMessage(command);
+      },
       () => ({ provider: command.provider, mode: command.interactionMode }),
     );
   }

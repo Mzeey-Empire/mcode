@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { StartupFixStartInputSchema, type StartupFix, type StartupFixListResult, type StartupFixStartInput } from "@mcode/contracts/startup-fix";
 import type { Thread } from "@mcode/contracts/models/thread";
+import type { MessageRepo } from "../agents/conversation/persistence/message-repo.js";
 import type { ThreadStartup } from "@mcode/contracts/thread-startup";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import type { ThreadRepo } from "../thread-control/persistence/thread-repo.js";
@@ -12,13 +13,13 @@ import type { CanonicalAgentBoundary } from "../agents/canonical/canonical-agent
 import type { CreateAndSendCommand, CreateAndSendOptions } from "../agents/turns/thread-creation-coordinator.js";
 import { cancelThreadStartup, type CancelThreadStartupDeps } from "../thread-startup/cancel-thread-startup.js";
 import { StartupFixStore } from "./startup-fix-store.js";
-import { buildSetupFixHandoff } from "./handoff-message.js";
+import { buildActionFixHandoff, buildSetupFixHandoff } from "./handoff-message.js";
 import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
 import { startupFixStateFromTurnOutcome } from "./startup-fix-outcome-observer.js";
 
 /** Structured rejection for a repair that cannot be started. */
 export class StartupFixServiceError extends Error {
-  constructor(readonly code: "STARTUP_FIX_ACTIVE" | "STARTUP_FIX_UNAVAILABLE", message: string) {
+  constructor(readonly code: "STARTUP_FIX_ACTIVE" | "STARTUP_FIX_UNAVAILABLE" | "STARTUP_FIX_TURN_RUNNING", message: string) {
     super(message);
     this.name = "StartupFixServiceError";
   }
@@ -32,7 +33,8 @@ export interface StartupFixDeps {
   environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup" | "retryAutomaticSetup">;
   runtimePhase: (threadId: string) => TurnRuntimePhase | undefined;
   runtimeReleaseTimeoutMs?: number;
-  actions: Pick<ProjectActionService, "get">;
+  actions: Pick<ProjectActionService, "get" | "restart">;
+  messages: Pick<MessageRepo, "findByIdInThread">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
   commands: { createAndSend(command: CreateAndSendCommand, options: CreateAndSendOptions): Promise<Pick<Thread, "id">> };
   cancellation: CancelThreadStartupDeps;
@@ -67,12 +69,17 @@ export class StartupFixService {
 
   private async performFollowUp(fixId: string): Promise<void> {
     const fix = this.deps.store.get(fixId);
-    if (fix?.state !== "completed" || fix.followUp !== "pending" || fix.target.kind !== "setup") return;
+    if (fix?.state !== "completed" || fix.followUp !== "pending") return;
     const threadId = this.fixThreadId(fix);
     if (threadId && this.isRuntimeBusy(threadId)) return;
     const parent = this.deps.threads.findById(fix.parentThreadId);
     if (parent && !parent.deleted_at) {
-      await this.deps.environment.retryAutomaticSetup({ threadId: fix.parentThreadId }, { expectedAttemptId: fix.target.attemptId });
+      if (fix.target.kind === "setup") {
+        await this.deps.environment.retryAutomaticSetup({ threadId: fix.parentThreadId }, { expectedAttemptId: fix.target.attemptId });
+      } else {
+        await this.deps.actions.restart({ threadId: parent.id, actionId: fix.target.actionId },
+          { trigger: "startup", expectedPreviousRunId: fix.target.runId });
+      }
     }
     await this.deps.store.finishFollowUp(fix.fixId);
   }
@@ -131,14 +138,19 @@ export class StartupFixService {
     }
   }
 
+  /** Release an action repair's checkout before admitting a parent message. */
+  async beforeParentSend(parentThreadId: string): Promise<void> {
+    const fix = this.deps.store.findActive(parentThreadId) ?? this.deps.store.listAsParent(parentThreadId)[0];
+    if (fix?.target.kind === "action") await this.stopForContinue(parentThreadId);
+  }
+
   /** Start once per request and exclude any other running fix for the parent. */
   async start(input: StartupFixStartInput): Promise<StartupFix> {
     const parsed = StartupFixStartInputSchema().parse(input);
-    if (parsed.target.kind !== "setup") throw unavailable();
     const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
     if (replay) return replay;
     if (this.deps.store.findActive(parsed.threadId)) throw active();
-    const launch = this.prepareSetup(parsed);
+    const launch = parsed.target.kind === "setup" ? this.prepareSetup(parsed) : this.prepareAction(parsed.threadId, parsed.target.messageId);
     const claimed = await this.deps.store.insert(launch.fix, parsed.clientRequestId);
     if (!claimed.fix) throw active();
     if (!claimed.created) return claimed.fix;
@@ -190,6 +202,31 @@ export class StartupFixService {
     return { parent, attempt: { ...attempt, failedActionId: attempt.failedActionId } };
   }
 
+  private prepareAction(threadId: string, messageId: string) {
+    const { parent, marker } = this.requireStoppedAction(threadId, messageId);
+    if (this.isRuntimeBusy(threadId)) {
+      throw new StartupFixServiceError("STARTUP_FIX_TURN_RUNNING", "Wait for the current Turn to finish before fixing this action");
+    }
+    const fix: StartupFix = {
+      fixId: NodeCrypto.randomUUID(), parentThreadId: parent.id, fixThreadId: null,
+      target: { kind: "action", actionId: marker.actionId, runId: marker.runId },
+      state: "running", stopCause: null, followUp: null, createdAt: new Date().toISOString(), endedAt: null, revision: 0,
+    };
+    const command = this.fixCommand(parent, fix, `Fix run: ${marker.actionName}`,
+      buildActionFixHandoff({ parentThreadId: parent.id, parentTitle: parent.title, marker }));
+    const options: CreateAndSendOptions = { setupSkip: { reason: "fixing-setup", sourceThreadId: parent.id } };
+    return { fix, command, options };
+  }
+
+  private requireStoppedAction(threadId: string, messageId: string) {
+    const parent = this.deps.threads.findById(threadId);
+    const marker = this.deps.messages.findByIdInThread(threadId, messageId)?.actionStop;
+    if (!parent || parent.deleted_at || !parent.worktree_path || !marker || marker.dismissedAt) throw unavailable();
+    const run = this.deps.actions.get({ threadId, actionId: marker.actionId });
+    if (!run || run.runId !== marker.runId || run.status === "running") throw unavailable();
+    return { parent: { ...parent, worktree_path: parent.worktree_path }, marker };
+  }
+
   private requireFailedAction(threadId: string, actionId: string) {
     const startup = this.deps.startups.findByThreadId(threadId);
     const run = this.deps.actions.get({ threadId, actionId });
@@ -200,10 +237,14 @@ export class StartupFixService {
   }
 
   private setupCommand(parent: Thread & { worktree_path: string }, fix: StartupFix, startup: ThreadStartup, run: WorkspaceEnvironmentActionRun, exitCode: number | null): CreateAndSendCommand {
+    return this.fixCommand(parent, fix, `Fix setup: ${run.actionName}`,
+      buildSetupFixHandoff({ parentThreadId: parent.id, parentTitle: parent.title, actionName: run.actionName,
+        command: run.snapshot.script, exitCode, startup }));
+  }
+
+  private fixCommand(parent: Thread & { worktree_path: string }, fix: StartupFix, title: string, content: string): CreateAndSendCommand {
     return {
-      workspaceId: parent.workspace_id, startupId: fix.fixId, title: `Fix setup: ${run.actionName}`,
-      content: buildSetupFixHandoff({ parentThreadId: parent.id, parentTitle: parent.title, actionName: run.actionName,
-        command: run.snapshot.script, exitCode, startup }),
+      workspaceId: parent.workspace_id, startupId: fix.fixId, title, content,
       provider: ProviderIdSchema.parse(parent.provider), model: parent.model ?? undefined, permissionMode: parent.permission_mode ?? "default",
       reasoningLevel: parent.reasoning_level ?? undefined, interactionMode: "build", attachments: [],
       mode: "worktree", branch: parent.base_branch ?? parent.branch,

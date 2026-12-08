@@ -54,6 +54,7 @@ type ProjectActionStartOptions = {
   trigger: WorkspaceEnvironmentActionRun["trigger"];
   expectedScriptHash?: string;
   skipUnapproved?: boolean;
+  expectedPreviousRunId?: string;
 };
 
 /** Whether a run has already announced its preview, so each run opens at most one tab. */
@@ -235,8 +236,12 @@ export class ProjectActionService {
   }
 
   /** Creates a fresh run after the previous command settles, reusing its terminal. */
-  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions = { trigger: "manual" }): Promise<WorkspaceEnvironmentActionRun> {
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions & { expectedPreviousRunId: string }): Promise<WorkspaceEnvironmentActionRun | null>;
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options?: ProjectActionStartOptions): Promise<WorkspaceEnvironmentActionRun>;
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions = { trigger: "manual" }): Promise<WorkspaceEnvironmentActionRun | null> {
     const active = await this.activeForSlot(slotKey(input.threadId, input.actionId));
+    const current = this.get(input);
+    if (options.expectedPreviousRunId !== undefined && current?.runId !== options.expectedPreviousRunId) return current;
     if (active?.state === "pending-finalization") await this.retryFinalization(input, active);
     else if (active) await this.stopRunningAction(input, active, "replace");
     return await this.startNewRun(input, options);

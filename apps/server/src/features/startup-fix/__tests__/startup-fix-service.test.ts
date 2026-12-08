@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMockThreadStartup } from "@mcode/contracts/testing";
 import { openReadOnlyDatabase } from "../../../runtime/persistence/sqlite/read-only-database.js";
@@ -21,6 +23,10 @@ import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
 import { routeMessage, type RouterDeps } from "../../../application/transport/ws-router.js";
 import { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
 import { ThreadDeletionTeardownService } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
+import { MessageRepo } from "../../agents/conversation/persistence/message-repo.js";
+import { ProjectActionService } from "../../projects/environment/project-action-service.js";
+import { actionTerminalTestFixture } from "../../terminal/testing/action-terminal-test-fixture.js";
+import { InMemoryPtyHostAdapter } from "../../terminal/testing/in-memory-pty-host-adapter.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -84,10 +90,11 @@ async function harness() {
   const store = new StartupFixStore(reader, owned.writer);
   const automatic = new WorkspaceEnvironmentAutomaticStore(reader, () => "2026-12-08T10:03:00.000Z");
   const canonical = new CanonicalAgentStore(reader);
+  const messages = new MessageRepo(reader, owned.writer);
   const deps: StartupFixDeps = {
     store, threads, startups, runtimePhase: () => undefined,
     environment: { getAutomaticSetup: ({ threadId }) => automatic.snapshot(threadId), retryAutomaticSetup: async () => { throw new Error("Unexpected follow-up"); } },
-    actions: { get: ({ threadId, actionId }) => runs.get(threadId, actionId) }, canonical,
+    actions: { get: ({ threadId, actionId }) => runs.get(threadId, actionId), restart: async () => { throw new Error("Unexpected restart"); } }, messages, canonical,
     commands: { createAndSend: async (command, options) => {
       const result = await coordinator.createInitialTurn(command, options);
       admitted.push({ command, options });
@@ -99,7 +106,7 @@ async function harness() {
       agentService: { stopSession: async () => {} },
     },
   };
-  return { ...owned, threads, startups, store, deps, admitted, parent, parentStartup, service: new StartupFixService(deps),
+  return { ...owned, threads, workspaces, startups, store, deps, admitted, parent, parentStartup, runs, messages, service: new StartupFixService(deps),
     input: { threadId: parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "setup" } } as const };
 }
 
@@ -161,7 +168,7 @@ describe("startup fix service", () => {
     expect(h.store.listAsParent(h.parent.id)).toEqual([]);
   });
 
-  it("rejects an interrupted attempt and an action target", async () => {
+  it("rejects an interrupted attempt and an action target without a stop note", async () => {
     const h = await harness();
     h.db.prepare("UPDATE workspace_environment_automatic_setup_attempts SET state = 'interrupted', reason = 'setup_interrupted', failed_action_id = NULL WHERE id = 'attempt-1'").run();
     await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
@@ -311,5 +318,131 @@ describe("startup fix service", () => {
     expect(message).toContain("```untrusted\n" + "tail".repeat(500) + "\ndone\tkept\n```");
     expect(message).not.toContain("oldold");
     expect(message).not.toContain("SECOND COMMAND");
+  });
+});
+
+async function actionHarness() {
+  const h = await harness();
+  const root = NodePath.resolve("../../.dev/fixture-repo", `startup-fix-${crypto.randomUUID()}`);
+  await NodeFSPromises.mkdir(root, { recursive: true });
+  const terminal = actionTerminalTestFixture(new InMemoryPtyHostAdapter("1"), root, {
+    id: "certified:windows-powershell-7", name: "PowerShell", executable: "pwsh.exe", arguments: [], source: "certified", platform: "windows",
+  });
+  const environment = new WorkspaceEnvironmentService({ threads: h.threads, workspaces: h.workspaces, mcodeDir: root, platform: "windows" });
+  // An unsupported platform still accepts and retains a new run without spawning a process.
+  await environment.save({ workspaceId: h.parent.workspace_id, sourceRevision: null,
+    document: { version: "0.0.1", actions: [{ id: "web", name: "web", command: { linux: "bun run web" } }] } });
+  let sequence = 0;
+  const actions = new ProjectActionService(h.runs, environment, h.threads, terminal.backend, () => new Date(), () => `successor-${++sequence}`);
+  cleanups.unshift(async () => { await actions.dispose(); await terminal.terminals.shutdown(); await NodeFSPromises.rm(root, { recursive: true, force: true }); });
+  h.deps.actions = actions;
+  const previous = h.runs.get(h.parent.id, "install")!;
+  await h.runs.replace({ ...previous, actionId: "web", actionName: "web", runId: "web-failed" });
+  const note = await h.messages.createActionStop(h.parent.id, {
+    actionId: "web", actionName: "web", runId: "web-failed", exitCode: 1,
+    startedAt: previous.startedAt!, stoppedAt: previous.finishedAt!,
+    causeLine: "web exited with code 1 ```", tail: "only this run\nerror: port in use", dismissedAt: null,
+  });
+  return { ...h, actions, note, input: { threadId: h.parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "action", messageId: note.id } } as const,
+    acceptedRuns: () => sequence };
+}
+
+describe("action startup fixes", () => {
+  it.each(["running", "finalizing"] as const)("rejects a parent Turn in phase %s", async (phase) => {
+    const h = await actionHarness();
+    h.deps.runtimePhase = () => phase;
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_TURN_RUNNING" });
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+  });
+
+  it.each(["dismissed", "superseded", "running", "wrong-thread"] as const)("rejects a %s stop note", async (state) => {
+    const h = await actionHarness();
+    if (state === "dismissed") await h.messages.dismissActionStop(h.parent.id, h.note.id, new Date().toISOString());
+    if (state === "superseded") await h.actions.restart({ threadId: h.parent.id, actionId: "web" });
+    if (state === "running") await h.runs.replace({ ...h.actions.get({ threadId: h.parent.id, actionId: "web" })!,
+      status: "running", terminalSessionId: "terminal-web", finishedAt: null, exitCode: null });
+    const input = state === "wrong-thread" ? { ...h.input, threadId: (await h.threads.create(h.parent.workspace_id, "Other", "direct", "main")).id } : h.input;
+    await expect(h.service.start(input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+  });
+
+  it("creates Fix run: web with inherited settings and only the fenced stopped run", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    expect(fix.target).toEqual({ kind: "action", actionId: "web", runId: "web-failed" });
+    expect(h.threads.findById(fix.fixThreadId!)).toMatchObject({ title: "Fix run: web", worktree_path: "/fixture/worktree",
+      provider: "codex", model: "gpt-5", permission_mode: "supervised", reasoning_level: "high", interaction_mode: "build" });
+    expect(h.admitted[0].command.content).toContain("````untrusted\nweb exited with code 1 ```\nonly this run\nerror: port in use\n````");
+    expect(h.admitted[0].command.content).toMatch(/Fix it so web runs without exiting\. Do not work on the original task\.$/);
+    expect(h.admitted[0].command.content).not.toContain("current-");
+    await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID(), target: { kind: "setup" } })).rejects.toMatchObject({ code: "STARTUP_FIX_ACTIVE" });
+  });
+
+  it("defers completion until runtime release and accepts exactly one successor", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    const completed = await h.store.settle(fix.fixId, "completed");
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId ? "finalizing" : undefined;
+    await h.service.runFollowUp(completed.fix);
+    expect(h.acceptedRuns()).toBe(0);
+    h.deps.runtimePhase = () => undefined;
+    await Promise.all([h.service.onRuntimeReleased(fix.fixThreadId!), h.service.runFollowUp(completed.fix)]);
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("successor-1");
+    expect(h.acceptedRuns()).toBe(1);
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+  });
+
+  it.each(["failed", "stopped"] as const)("never restarts after a %s fix", async (state) => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    const settled = await h.store.settle(fix.fixId, state, state === "stopped" ? "user" : null);
+    await h.service.runFollowUp(settled.fix);
+    await h.service.reconcileAtStartup();
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("web-failed");
+    expect(h.acceptedRuns()).toBe(0);
+  });
+
+  it.each(["manual", "crash"] as const)("does not replay an accepted restart after %s", async (scenario) => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    if (scenario === "crash") await h.store.settle(fix.fixId, "completed");
+    if (scenario === "manual") await h.actions.restart({ threadId: h.parent.id, actionId: "web" });
+    else await h.actions.restart({ threadId: h.parent.id, actionId: "web" }, { trigger: "startup", expectedPreviousRunId: "web-failed" });
+    if (scenario === "manual") await h.store.settle(fix.fixId, "completed");
+    await new StartupFixService(h.deps).reconcileAtStartup();
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("successor-1");
+    expect(h.acceptedRuns()).toBe(1);
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+  });
+
+  it("stops the fix with cause continued and waits for release before the parent proceeds", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.startups.complete(fix.fixId);
+    let busy = true;
+    let stopped!: () => void;
+    const stopping = new Promise<void>((resolve) => { stopped = resolve; });
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "running" : undefined;
+    h.deps.cancellation.agentService.stopSession = async () => { stopped(); };
+    let proceeded = false;
+    const send = h.service.beforeParentSend(h.parent.id).then(() => { proceeded = true; });
+    await stopping;
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
+    expect(proceeded).toBe(false);
+    busy = false;
+    await send;
+    expect(proceeded).toBe(true);
+    expect(h.acceptedRuns()).toBe(0);
+  });
+
+  it("leaves messages in the fix thread alone and blocks parent sends if release times out", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.service.beforeParentSend(fix.fixThreadId!);
+    expect(h.store.get(fix.fixId)?.state).toBe("running");
+    h.deps.runtimeReleaseTimeoutMs = 0;
+    h.deps.runtimePhase = () => "running";
+    await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
   });
 });
