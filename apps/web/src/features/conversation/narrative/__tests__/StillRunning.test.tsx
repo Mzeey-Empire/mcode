@@ -1,0 +1,275 @@
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockBackgroundCommand, createMockMessage } from "@mcode/contracts/testing";
+import type { ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
+import { useBackgroundCommandStore } from "@/features/background-commands/backgroundCommandStore";
+import { useOutlivedWork, type OutlivedWorkInput } from "../../messages/useOutlivedWork";
+import { SubagentRow } from "../SubagentRow";
+import { StillRunning } from "../StillRunning";
+import { stillRunningAgentIds, type StillRunningMember } from "../outlived-work";
+import { StillRunningAgentsProvider } from "../still-running-agents";
+import { SubagentProviderScope } from "../subagent-provider";
+import { agent, entry, seed } from "./subagent-fixtures";
+
+const NOW = new Date("2026-10-10T10:00:48.000Z");
+const finished = { status: "finished", endedAt: "2026-10-10T10:00:40.000Z" } as const;
+const START = "2026-10-10T10:00:00.000Z";
+
+const member = (id: string, extra: Partial<StillRunningMember> = {}): StillRunningMember => ({ kind: "agent", id: `call:${id}`, startedAt: START, ...extra });
+const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
+const tileOf = (title: string) => tileButton(title)?.closest<HTMLElement>("[data-tile]");
+const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+function mountStill(members: readonly StillRunningMember[], extra: { header?: boolean } = {}) {
+  const ui = (list: readonly StillRunningMember[]) => (
+    <SubagentProviderScope threadId="parent">
+      {extra.header && <button data-turn-id="answer">Worked</button>}
+      <StillRunning members={list} turnId="answer" />
+    </SubagentProviderScope>
+  );
+  const view = render(ui(members));
+  return { rerender: (list: readonly StillRunningMember[]) => view.rerender(ui(list)) };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  seed([]);
+  useBackgroundCommandStore.setState({ loads: new Map([["parent", { kind: "ready", commands: [] }]]) });
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+describe("StillRunning", () => {
+  const three = () => seed([entry("a", { title: "Alpha" }), entry("b", { title: "Beta" }), entry("c", { title: "Gamma" })]);
+
+  it("labels the group and draws a tile per member in the order given", () => {
+    three();
+    mountStill([member("a"), member("b"), member("c")]);
+    const section = screen.getByRole("region", { name: "Still running" });
+    expect(within(section).getAllByRole("button").map((button) => button.getAttribute("aria-label")?.split(",")[0])).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect(within(section).getByText("Still running")).toBeInTheDocument();
+  });
+
+  it("shows three tiles and a \"+N working\" tile past four members", () => {
+    seed(["a", "b", "c", "d", "e"].map((id) => entry(id, { title: id.toUpperCase() })));
+    mountStill(["a", "b", "c", "d", "e"].map((id) => member(id)));
+    expect(["A", "B", "C"].every((title) => tileButton(title))).toBe(true);
+    expect(tileButton("D")).toBeNull();
+    expect(screen.getByText("+2 working")).toBeInTheDocument();
+  });
+
+  it("draws a command as a tile that is not a button, and reads it Finished once it ended", () => {
+    const command: StillRunningMember = { kind: "command", id: "build", startedAt: START, label: "bun run build" };
+    const { rerender } = mountStill([command]);
+    expect(screen.getByRole("group", { name: /^bun run build, Running, / })).toBeInTheDocument();
+    rerender([{ ...command, finishedAt: NOW.getTime() }]);
+    expect(screen.getByRole("group", { name: /^bun run build, Finished, / })).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("reads a finished agent Finished", () => {
+    seed([entry("a", { title: "Alpha", ...finished })]);
+    mountStill([member("a", { finishedAt: NOW.getTime() })]);
+    expect(screen.getByRole("status")).toHaveTextContent("Finished");
+  });
+
+  it("closes the section when the last tile leaves, then renders nothing once the owner drops it", () => {
+    three();
+    const { rerender } = mountStill([member("a")]);
+    rerender([member("a", { exit: "fade" })]);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "fade");
+    expect(screen.getByRole("region", { name: "Still running", hidden: true })).toHaveClass("mt-5");
+    rerender([member("a", { exit: "close" })]);
+    expect(screen.getByRole("region", { name: "Still running", hidden: true })).toHaveClass("mt-0");
+    rerender([]);
+    expect(screen.queryByRole("region", { hidden: true })).toBeNull();
+  });
+
+  it("keeps the section open while another tile stays", () => {
+    three();
+    mountStill([member("a", { exit: "close" }), member("b")]);
+    expect(screen.getByRole("region", { name: "Still running" })).toHaveClass("mt-5");
+  });
+
+  describe("focus on a leaving tile", () => {
+    const focusButton = (title: string) => act(() => { tileButton(title)?.focus(); });
+
+    it("moves to the next tile", () => {
+      three();
+      const { rerender } = mountStill([member("a"), member("b"), member("c")], { header: true });
+      focusButton("Beta");
+      rerender([member("a"), member("b", { exit: "fade" }), member("c")]);
+      expect(tileButton("Gamma")).toHaveFocus();
+      expect(tileOf("Beta")?.inert).toBe(true);
+    });
+
+    it("moves to the previous tile when none follows", () => {
+      three();
+      const { rerender } = mountStill([member("a"), member("b")], { header: true });
+      focusButton("Beta");
+      rerender([member("a"), member("b", { exit: "fade" })]);
+      expect(tileButton("Alpha")).toHaveFocus();
+    });
+
+    it("skips a neighbour that is leaving too", () => {
+      three();
+      const { rerender } = mountStill([member("a"), member("b"), member("c")], { header: true });
+      focusButton("Beta");
+      rerender([member("a"), member("b", { exit: "fade" }), member("c", { exit: "fade" })]);
+      expect(tileButton("Alpha")).toHaveFocus();
+    });
+
+    it("moves to the fold header when it was the only tile", () => {
+      three();
+      const { rerender } = mountStill([member("a")], { header: true });
+      focusButton("Alpha");
+      rerender([member("a", { exit: "fade" })]);
+      expect(screen.getByRole("button", { name: "Worked" })).toHaveFocus();
+    });
+
+    it("leaves focus alone when it was elsewhere", () => {
+      three();
+      const { rerender } = mountStill([member("a"), member("b")], { header: true });
+      act(() => { screen.getByRole("button", { name: "Worked" }).focus(); });
+      rerender([member("a"), member("b", { exit: "fade" })]);
+      expect(screen.getByRole("button", { name: "Worked" })).toHaveFocus();
+    });
+  });
+
+  describe("under reduced motion", () => {
+    beforeEach(() => {
+      const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+      vi.spyOn(window, "matchMedia").mockReturnValue({ ...media, matches: true });
+    });
+
+    it("removes the tile at the start of its exit, with no fade or transition", () => {
+      three();
+      const { rerender } = mountStill([member("a"), member("b")]);
+      rerender([member("a", { exit: "fade" }), member("b")]);
+      const row = tileOf("Alpha");
+      expect(row).toHaveClass("grid-rows-[0fr]");
+      expect(row?.className).not.toMatch(/transition-|duration-/);
+    });
+
+    it("closes the section at once when the last tile starts leaving", () => {
+      three();
+      const { rerender } = mountStill([member("a")]);
+      rerender([member("a", { exit: "fade" })]);
+      expect(screen.getByRole("region", { name: "Still running", hidden: true })).toHaveClass("mt-0");
+    });
+  });
+});
+
+const input = (messages: ReturnType<typeof answer>[]): OutlivedWorkInput => ({
+  threadId: "parent", messages, runningTurnMessageId: undefined, persistedNarrativeByMessage: {}, currentTurn: undefined,
+});
+
+function answer(id: string) {
+  return createMockMessage({ id, role: "assistant", thread_id: "parent", content: "Done" });
+}
+
+/** The real hook, Still running and the log group in one tree, the way the transcript wires them. */
+function Transcript({ messages, calls }: { readonly messages: ReturnType<typeof answer>[]; readonly calls: ReturnType<typeof agent>[] }) {
+  const outlived = useOutlivedWork(input(messages));
+  return (
+    <SubagentProviderScope threadId="parent">
+      <StillRunningAgentsProvider ids={stillRunningAgentIds(outlived)}>
+        <button data-turn-id="message">Worked</button>
+        {Object.entries(outlived).map(([messageId, members]) => <StillRunning key={messageId} members={members} turnId={messageId} />)}
+        <div data-testid="log"><SubagentRow participants={calls} /></div>
+      </StillRunningAgentsProvider>
+    </SubagentProviderScope>
+  );
+}
+
+describe("Still running with the log's Subagents group", () => {
+  const mountTranscript = (messages = [answer("message")], calls = [agent("a")]) => render(<Transcript messages={messages} calls={calls} />);
+  const inLog = (title: string) => within(screen.getByTestId("log")).queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
+
+  beforeEach(() => { seed([entry("a", { title: "Alpha" })]); });
+
+  it("shows an agent that outlived its answer under Still running and not in the log", () => {
+    mountTranscript();
+    expect(within(screen.getByRole("region", { name: "Still running" })).getByRole("button", { name: /^Alpha/ })).toBeInTheDocument();
+    expect(inLog("Alpha")).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
+  });
+
+  it("holds a finished agent for 1.5s, fades it, closes the row, and only then hands it to the log", () => {
+    mountTranscript();
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    expect(screen.getByRole("status")).toHaveTextContent("Finished");
+    advance(1499);
+    expect(tileOf("Alpha")).not.toHaveAttribute("data-exit");
+    advance(1);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "fade");
+    expect(inLog("Alpha")).toBeNull();
+    advance(180);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "close");
+    advance(200);
+    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(inLog("Alpha")).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
+  });
+
+  it("handles a finish that arrives long after the answer", () => {
+    mountTranscript();
+    advance(10 * 60_000);
+    expect(tileButton("Alpha")).not.toBeNull();
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    advance(1500 + 180 + 200);
+    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(inLog("Alpha")).not.toBeNull();
+  });
+
+  it("keeps one group per turn", () => {
+    seed([
+      entry("a", { title: "Alpha", sourceMessageId: "first" }),
+      entry("b", { title: "Beta", sourceMessageId: "second" }),
+    ]);
+    mountTranscript([answer("first"), answer("second")], [agent("a"), agent("b")]);
+    const groups = screen.getAllByRole("region", { name: "Still running" });
+    expect(groups).toHaveLength(2);
+    expect(within(groups[0]!).getByRole("button", { name: /^Alpha/ })).toBeInTheDocument();
+    expect(within(groups[1]!).getByRole("button", { name: /^Beta/ })).toBeInTheDocument();
+  });
+
+  it("neither duplicates nor drops the tile when a reconnect reloads the roster during the hold", () => {
+    mountTranscript();
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    advance(600);
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 1, "reconnected"); });
+    expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
+    expect(inLog("Alpha")).toBeNull();
+    advance(900);
+    expect(tileOf("Alpha")).toHaveAttribute("data-exit", "fade");
+    advance(380);
+    expect(screen.queryByRole("region", { name: "Still running", hidden: true })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Alpha/ })).toHaveLength(1);
+  });
+
+  it("moves focus from the leaving tile to the fold header", () => {
+    mountTranscript();
+    act(() => { tileButton("Alpha")?.focus(); });
+    act(() => { seed([entry("a", { title: "Alpha", ...finished })], 2); });
+    advance(1500);
+    expect(screen.getByRole("button", { name: "Worked" })).toHaveFocus();
+  });
+
+  it("lists a command that outlived the turn beside the agents, and drops it after its hold", () => {
+    const tool = { id: "build" } as ToolCallRecord;
+    const messages = [answer("message")];
+    const withCommand = { ...input(messages), persistedNarrativeByMessage: { message: { tools: [tool], thoughts: [], hooks: [], approvals: [] } } };
+    useBackgroundCommandStore.setState({ loads: new Map([["parent", { kind: "ready", commands: [createMockBackgroundCommand({ toolCallId: "build", label: "bun run build" })] }]]) });
+    function WithCommand() {
+      const outlived = useOutlivedWork(withCommand);
+      return <SubagentProviderScope threadId="parent">{outlived["message"] && <StillRunning members={outlived["message"]} turnId="message" />}</SubagentProviderScope>;
+    }
+    render(<WithCommand />);
+    expect(screen.getByRole("group", { name: /^bun run build, Running/ })).toBeInTheDocument();
+    act(() => { useBackgroundCommandStore.setState({ loads: new Map([["parent", { kind: "ready", commands: [] }]]) }); });
+    expect(screen.getByRole("group", { name: /^bun run build, Finished/ })).toBeInTheDocument();
+    advance(1500 + 180 + 200);
+    expect(screen.queryByRole("group", { hidden: true })).toBeNull();
+  });
+});

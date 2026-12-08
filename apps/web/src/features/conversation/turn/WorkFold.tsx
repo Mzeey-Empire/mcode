@@ -42,6 +42,8 @@ export interface WorkFoldProps {
   attention?: TurnAttention;
   /** A live block keeps its failure count visible when its steps open. */
   alwaysShowAttention?: boolean;
+  /** The assistant message the fold belongs to, so a tile leaving Still running can hand focus back to its header. */
+  turnId?: string;
 }
 
 function AttentionWords({ attention }: { attention: TurnAttention }) {
@@ -67,7 +69,7 @@ function WorkClock({ startTime }: { startTime: number | undefined }) {
 }
 
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention }: WorkFoldProps) {
+export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention, turnId }: WorkFoldProps) {
   return (
     <button
       type="button"
@@ -76,6 +78,7 @@ export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysSh
       aria-expanded={clock ? undefined : expanded}
       className="flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
       data-testid="work-fold"
+      data-turn-id={turnId}
     >
       <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
       <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
