@@ -1,4 +1,4 @@
-import { runBoundary } from "@mcode/shared/effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import sdkMetadata from "../../node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
 import {
   AgentEventRoutingSchema,
@@ -618,7 +618,7 @@ function createFakeHost(sink: DeterministicCanonicalSink, calls: string[]): Prov
   return {
     occupancy: { read: () => ({ held: false, lastActivityAt: null, lastUserTurnAt: null }), openSession: () => 1, closeSession: () => {}, nativeChanged: () => {} },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
-    effect: { runner: { run: runBoundary } },
+    effect: { runner: { run: runBoundary, start: startBoundary } },
     environment: { snapshot: () => ({}) },
     processes: {
       open: () => { throw new Error("harness.ts fixture does not support process sessions"); }, run: async ({ args }) => { if (args?.[0] === "--version") return { stdout: `${sdkMetadata.claudeCodeVersion} (Claude Code)`, stderr: "" }; throw new Error("harness.ts fixture does not support process runs"); },

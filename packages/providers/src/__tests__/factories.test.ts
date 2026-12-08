@@ -1,4 +1,4 @@
-import { runBoundary } from "@mcode/shared/effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { describe, expect, it, vi } from "vitest";
 import { getDefaultSettings, type Settings } from "@mcode/contracts/models/settings";
 import {
@@ -16,7 +16,7 @@ function createHostPorts(): ProviderHostPorts {
   return {
     occupancy: { read: vi.fn(() => ({ held: false, lastActivityAt: null, lastUserTurnAt: null })), openSession: vi.fn(() => 1), closeSession: vi.fn(), nativeChanged: vi.fn() },
     runtime: { platform: "linux", architecture: "x64", nodeAbi: "127" },
-    effect: { runner: { run: vi.fn(runBoundary) } },
+    effect: { runner: { run: vi.fn(runBoundary), start: startBoundary } },
     environment: { snapshot: vi.fn(() => ({})) },
     processes: {
       run: vi.fn(async () => { throw new Error("factories.test.ts fixture does not support process runs"); }),

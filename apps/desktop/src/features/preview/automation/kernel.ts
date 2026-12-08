@@ -3,6 +3,8 @@
 
 import { BrowserWindow, nativeImage, type IpcMainInvokeEvent, type WebContents } from "electron";
 import * as NodeCrypto from "node:crypto";
+import { Effect } from "effect";
+import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { createBrowserThreadControl, reduceBrowserControl, type BrowserThreadControl, type BrowserControlEvent } from "@mcode/shared/browser-control";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_AX_NODES, BROWSER_AUTOMATION_MAX_DIAGNOSTIC_ENTRIES, BROWSER_AUTOMATION_MAX_ELEMENTS, BROWSER_AUTOMATION_MAX_EXPRESSION_BYTES, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, BROWSER_AUTOMATION_MAX_RESULT_BYTES, BROWSER_AUTOMATION_MAX_VISIBLE_TEXT_CHARS, BrowserAutomationResponseSchema, BrowserAutomationHostDispatchSchema, type BrowserAutomationRequestOperation, type BrowserAutomationErrorCode, type BrowserAutomationRequest, type BrowserAutomationResponse, type BrowserAutomationResult, type BrowserAutomationTarget, type BrowserAutomationHostDispatchTarget, type BrowserAutomationHostDispatch, type BrowserAutomationControllerState, type BrowserAutomationPointerEvent } from "@mcode/contracts/models/browser-automation";
 import { findAdoptedWebContentsForWindow } from "../surfaces/registry.js";
@@ -592,9 +594,15 @@ export function selectAllModifierMask(platform: NodeJS.Platform): number {
 
 /** Executes bounded, serial browser operations against exact visible Electron webviews. */
 export class BrowserAutomationKernel {
-  constructor(private readonly platform: NodeJS.Platform) {}
+  constructor(
+    private readonly platform: NodeJS.Platform,
+    private readonly runner: Pick<BoundaryRunner<never>, "start"> = { start: startBoundary },
+  ) {
+    this.scheduler = new BrowserAutomationScheduler(5, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, runner);
+  }
 
-  private readonly scheduler = new BrowserAutomationScheduler(5, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS);
+  private readonly scheduler: BrowserAutomationScheduler;
+  private readonly windowScopes = new Map<number, () => void>();
   private readonly targets = new Map<string, TargetState>();
   private readonly threadControls = new Map<string, BrowserThreadControl>();
   private readonly targetGenerations = new Map<string, number>();
@@ -620,8 +628,10 @@ export class BrowserAutomationKernel {
       const target = this.resolveTarget(event, parsedInput.request.threadId, parsedInput.target);
       resolved = target;
       this.validateControlAdmission(target.state, request);
+      const progress: { effect: KernelErrorEffect } = { effect: "none" };
       const scheduled = this.scheduler.enqueue(target.state.key, (signal) =>
-        this.runOperation(target, parsedInput.request, signal),
+        this.runOperation(target, parsedInput.request, signal, progress),
+        (reason) => this.withEffect(reason, progress.effect),
       );
       cancellation = { cancel: scheduled.cancel };
       this.cancellations.set(request.requestId, cancellation);
@@ -953,6 +963,7 @@ export class BrowserAutomationKernel {
 
   /** Subscribes a renderer window to controller changes without exposing debugger access. */
   subscribe(windowId: number, callback: (state: unknown) => void): () => void {
+    this.ensureWindowScope(windowId);
     const listeners = this.subscribers.get(windowId) ?? new Set();
     listeners.add(callback);
     this.subscribers.set(windowId, listeners);
@@ -964,6 +975,7 @@ export class BrowserAutomationKernel {
 
   /** Subscribes a renderer window to agent cursor points, reported before each pointer action. */
   subscribePointer(windowId: number, callback: (event: BrowserAutomationPointerEvent) => void): () => void {
+    this.ensureWindowScope(windowId);
     const listeners = this.pointerSubscribers.get(windowId) ?? new Set();
     listeners.add(callback);
     this.pointerSubscribers.set(windowId, listeners);
@@ -1004,6 +1016,28 @@ export class BrowserAutomationKernel {
 
   /** Releases target listeners, debugger sessions, queues, and buffers for one window. */
   disposeWindow(windowId: number): void {
+    this.windowScopes.get(windowId)?.();
+  }
+
+  /** Closes every window scope when automation registration is released. */
+  dispose(): void {
+    this.scheduler.dispose();
+    for (const stop of this.windowScopes.values()) stop();
+  }
+
+  private ensureWindowScope(windowId: number): void {
+    if (this.windowScopes.has(windowId)) return;
+    const stop = this.runner.start(Effect.scoped(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => {
+        this.windowScopes.delete(windowId);
+        this.releaseWindow(windowId);
+      }));
+      yield* Effect.never;
+    })));
+    this.windowScopes.set(windowId, stop);
+  }
+
+  private releaseWindow(windowId: number): void {
     for (const [key, state] of this.targets) {
       if (state.windowId !== windowId) continue;
       this.scheduler.cancelTarget(key);
@@ -1124,6 +1158,7 @@ export class BrowserAutomationKernel {
     webContents: WebContents,
     generation: number,
   ): TargetState {
+    this.ensureWindowScope(windowId);
     const control = this.threadControls.get(JSON.stringify([windowId, threadId]));
     const controlEpoch = control?.epochByTab.get(tabId) ?? 0;
     const state: TargetState = {
@@ -1319,22 +1354,26 @@ export class BrowserAutomationKernel {
     for (const listener of this.subscribers.get(state.windowId) ?? []) listener(payload);
   }
 
-  private async runOperation(resolved: ResolvedTarget, request: BrowserAutomationRequest, signal: AbortSignal): Promise<unknown> {
+  private async runOperation(
+    resolved: ResolvedTarget,
+    request: BrowserAutomationRequest,
+    signal: AbortSignal,
+    progress: { effect: KernelErrorEffect },
+  ): Promise<unknown> {
     const { state, webContents } = resolved;
     this.validateOperationStart(webContents, request);
     state.actions.push({ timestamp: Date.now(), operation: request.operation, outcome: "started" });
     if (request.operation !== "status" && request.operation !== "inspect") this.admitAgentEffect(state, request);
     updateBrowserAutomationAgentOperationDepth(webContents, 1);
-    let effect: KernelErrorEffect = "none";
     const markEffect = () => {
-      if (effect === "none") effect = "preserved";
+      if (progress.effect === "none") progress.effect = "preserved";
     };
     try {
       const result = await this.executeDispatchedOperation(resolved, request, signal, markEffect);
       state.actions.push({ timestamp: Date.now(), operation: request.operation, outcome: "succeeded" });
       return result;
     } catch (cause) {
-      throw this.recordOperationFailure(state, request, cause, effect);
+      throw this.recordOperationFailure(state, request, cause, progress.effect);
     } finally {
       updateBrowserAutomationAgentOperationDepth(webContents, -1);
       await this.releaseSyntheticInput(state);

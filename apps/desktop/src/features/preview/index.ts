@@ -6,6 +6,7 @@
 export type { PreviewPictureReferenceResult } from "./capture/handlers.js";
 
 import { ipcMain } from "electron";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { registerNavigationHandlers } from "./navigation/handlers.js";
 import { registerCaptureHandlers } from "./capture/handlers.js";
 import { registerOverlayHandlers } from "./capture/overlay.js";
@@ -36,7 +37,7 @@ export function disposePreviewForWindow(win: import("electron").BrowserWindow): 
 }
 
 /** Registers all preview:* IPC handlers. Call once at app startup. */
-export function registerPreviewBrowserHandlers(platform: NodeJS.Platform): void {
+export function registerPreviewBrowserHandlers(platform: NodeJS.Platform, runner?: BoundaryRunner<never>): void {
   registerBrowserProfileHandlers();
   browserProfiles.certificates.register();
 
@@ -47,7 +48,7 @@ export function registerPreviewBrowserHandlers(platform: NodeJS.Platform): void 
   registerTabHandlers();
   registerPreviewSurfaceHandlers();
   registerDesignModeHandlers();
-  registerBrowserAutomationHandlers(platform);
+  registerBrowserAutomationHandlers(platform, runner);
   ipcMain.handle("preview:get-perf-counters", () => getPerfCounters());
 }
 
