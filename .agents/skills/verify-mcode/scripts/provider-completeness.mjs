@@ -9,6 +9,7 @@ import * as NodeChildProcess from "node:child_process";
 import { getRuntimePaths, readPortsFile, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
 import { assertRuntimeFreshness, deleteLiveWorkspace, openRuntimeVerificationSocket, openVerificationSocketUrl } from "./runtime.mjs";
 import { resolveUpstreamOpenCode } from "./opencode-serve.mjs";
+import { openWebSession } from "../../../../scripts/agent/drive/session.mjs";
 
 const MODEL = "gpt-5.6-terra";
 // Codex must use the Terra model the Codex journeys were tuned for; OpenCode prefers its free model so an account without paid access still runs.
@@ -2065,7 +2066,16 @@ async function assertWorkspace(page, workspace, socket) {
 }
 
 export function assertSeparateClients(web, desktop) { if (!web?.browser || !desktop?.session?.browser || web.browser === desktop.session.browser || web.context === desktop.session.context) throw new Error("Condition: web and Electron must use separate browser clients."); }
-async function openWeb(playwright, ports, executablePath) { const browser = await playwright.chromium.launch({ headless: true, executablePath }); const context = await browser.newContext(); const disconnect = await installWebSocketDisconnect(context, `ws://127.0.0.1:${ports.serverPort}`); await context.addCookies([{ name: ports.seedLogin.cookieName, value: ports.seedLogin.token, url: ports.appUrl }]); const page = await context.newPage(); await page.goto(ports.appUrl, { waitUntil: "domcontentloaded" }); return { browser, context, page, disconnect }; }
+async function openWeb(playwright, ports, executablePath) {
+  let disconnect;
+  const client = await openWebSession({
+    playwright, ports, executablePath,
+    beforeNavigate: async (context) => {
+      disconnect = await installWebSocketDisconnect(context, `ws://127.0.0.1:${ports.serverPort}`);
+    },
+  });
+  return { ...client, disconnect };
+}
 export async function openDesktop(repoRoot, playwright, ports, dependencies = {}) {
   const root = NodePath.join(repoRoot, "scripts", "agent", "drive");
   const { startElectron } = dependencies.startElectron ? dependencies : await import(NodeURL.pathToFileURL(NodePath.join(root, "start-electron.mjs")).href);
