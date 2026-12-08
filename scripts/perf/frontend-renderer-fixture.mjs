@@ -1730,7 +1730,8 @@ async function runChatRendererMatrix(page, runtime, sampleCount, mode, options) 
         for (let frame = 0; frame < 60; frame += 1) {
           if (list instanceof HTMLElement
             && list.scrollTop <= awayTop + 2
-            && document.querySelector('button[aria-label="New messages below"]') !== null) {
+            // #2042 removed the "New messages below" variant; the Jump to latest pill is the away-from-tail affordance now.
+            && [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Jump to latest")) {
             return true;
           }
           await nextFrame();
