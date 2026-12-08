@@ -189,6 +189,11 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
   expansion?: RowExpansion;
 }) {
   const { open, onToggle } = useRowExpansion(expansion);
+  const [instant, setInstant] = useState(false);
+  const toggle = (keyboard?: boolean) => {
+    setInstant(keyboard === true);
+    onToggle(keyboard);
+  };
   const panelId = useId();
   const names = mergedNames(calls);
   const { verb, noun } = MERGED_LABELS[callKind];
@@ -200,14 +205,14 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
         icon={Icon}
         label={verb}
         child
-        disclosure={inline ? undefined : { open, onToggle, controlsId: open ? panelId : undefined }}
+        disclosure={inline ? undefined : { open, onToggle: toggle, controlsId: open ? panelId : undefined }}
       >
         {inline
           ? names.map((name) => <MergedName key={name} name={name} callKind={callKind} />)
           : <span className="whitespace-nowrap text-sm text-ink">{`${names.length} ${noun[1]}`}</span>}
       </NarrativeToolRow>
       {inline ? null : (
-        <AnimatedCollapsible open={open}>
+        <AnimatedCollapsible open={open} instant={instant}>
           <div id={panelId} className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 px-2 pb-1 pl-8 font-mono text-code text-ink">
             {names.map((name) => <span key={name} className="break-all">{name}</span>)}
           </div>
