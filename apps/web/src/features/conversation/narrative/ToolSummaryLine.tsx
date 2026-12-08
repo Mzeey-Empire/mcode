@@ -73,8 +73,7 @@ function ApprovalReviewRow({ toolCall, child }: { toolCall: ToolCall; child: boo
   );
 }
 
-/** A failed call's output is the only thing worth disclosing for a non-shell row. */
-function FailedToolCallOutput({ toolCall, panelId }: { toolCall: ToolCall; panelId: string }) {
+function ToolCallOutput({ toolCall, panelId }: { toolCall: ToolCall; panelId: string }) {
   return (
     <section
       id={panelId}
@@ -115,10 +114,9 @@ function toolCallObject(toolCall: ToolCall, detail: string | undefined, child: b
 function GenericToolCallRow({ toolCall, expansion, child }: { toolCall: ToolCall; expansion?: RowExpansion; child: boolean }) {
   const { open, onToggle } = useRowExpansion(expansion);
   const panelId = useId();
-  const outcome = toolCallOutcome(toolCall);
   const canonicalName = resolveToolName(toolCall.toolName);
   const Icon = TOOL_ICONS[canonicalName] ?? DEFAULT_ICON;
-  const hasFailureOutput = outcome === "failed" && Boolean(toolCall.output);
+  const hasOutput = Boolean(toolCall.output);
   const isTaskCall = TASK_ID_TOOLS.has(canonicalName);
   const detail = genericToolDetail(toolCall, isTaskCall, useDelegatedTaskTitle(toolCall, isTaskCall));
   const meta = settledMeta(toolCall);
@@ -130,14 +128,14 @@ function GenericToolCallRow({ toolCall, expansion, child }: { toolCall: ToolCall
         label={toolCallVerb(toolCall)}
         child={child}
         trailing={child ? meta : undefined}
-        disclosure={hasFailureOutput
+        disclosure={hasOutput
           ? { open, onToggle, controlsId: open ? panelId : undefined }
           : undefined}
       >
         {toolCallObject(toolCall, detail, child)}
         {child ? null : meta}
       </NarrativeToolRow>
-      {hasFailureOutput && open ? <FailedToolCallOutput toolCall={toolCall} panelId={panelId} /> : null}
+      {hasOutput && open ? <ToolCallOutput toolCall={toolCall} panelId={panelId} /> : null}
     </div>
   );
 }
