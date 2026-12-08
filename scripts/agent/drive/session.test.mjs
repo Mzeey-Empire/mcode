@@ -2,12 +2,26 @@ import { afterEach, expect, test } from "bun:test";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { buildPortsContract } from "../runtime-contract.mjs";
 import { openSession } from "./session.mjs";
 
 const tempRoots = [];
 afterEach(() => {
   for (const root of tempRoots.splice(0)) NodeFS.rmSync(root, { recursive: true, force: true });
+});
+
+test("transcript seeding checks the managed runtime by default", () => {
+  const repoRoot = runtime("desktop");
+  NodeChildProcess.execFileSync("git", ["init", "--quiet", repoRoot], { windowsHide: true });
+  NodeFS.writeFileSync(NodePath.join(repoRoot, ".dev", "server.lock"), JSON.stringify({ port: 0 }));
+  const script = new URL("../../../.agents/skills/verify-mcode/scripts/transcript-seed.mjs", import.meta.url);
+  const result = NodeChildProcess.spawnSync(process.execPath, [fileURLToPath(script), "seed", "1"], {
+    cwd: repoRoot, encoding: "utf8", windowsHide: true,
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr.trim()).toBe("Invalid owned runtime port");
 });
 
 function runtime(mode, serverPort = 1) {

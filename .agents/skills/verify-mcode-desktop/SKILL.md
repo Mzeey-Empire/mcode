@@ -45,7 +45,7 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 
 ### Hand-launched Electron
 
-`bun scripts/agent/drive/start-electron.mjs` starts a separate Electron with its own user data under `.dev/electron-live-testing` and records it in `.dev/electron-live-testing.json`. Use it only when a proof needs an Electron that `agent:up --desktop` does not own, such as a verifier that names it. `connectElectronSession` from [electron-session.mjs](../../../scripts/agent/drive/electron-session.mjs) and `node scripts/agent/drive/capture.mjs` attach to that hand-launched session, not to the managed one.
+`bun scripts/agent/drive/start-electron.mjs` starts a separate Electron with its own user data directory, named after its session record, under `.dev/`. Use it only when a proof needs an Electron that `agent:up --desktop` does not own, such as a verifier that names it. `connectElectronSession` from [electron-session.mjs](../../../scripts/agent/drive/electron-session.mjs) and `node scripts/agent/drive/capture.mjs` prefer the managed session when its record exists, otherwise they attach to the hand-launched session.
 
 ## Evidence
 
