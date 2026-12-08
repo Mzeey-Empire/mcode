@@ -1115,6 +1115,7 @@ export function createWsTransport(
       ),
     deleteThread: (threadId, cleanupWorktree) =>
       rpc<boolean>("thread.delete", { threadId, cleanupWorktree }),
+    dismissActionStop: (threadId, messageId) => rpc<void>("thread.actionStop.dismiss", { threadId, messageId }),
     completeThread: (threadId, holdMs) => rpc<ThreadCompletionResult>("thread.complete", holdMs === undefined ? { threadId } : { threadId, holdMs }),
     reopenThread: (threadId) => rpc<Thread>("thread.reopen", { threadId }),
     countBlockedThreadCleanupCandidates: () =>

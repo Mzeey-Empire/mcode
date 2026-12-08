@@ -1,5 +1,7 @@
 /** Startup steps trail shown under a thread's first message and in startup dialogs. */
 export { StartupStepsTrail, type StartupStepsTrailProps } from "./StartupStepsTrail";
+/** The timeline note for a released startup action that stopped after the thread started. */
+export { ActionStopNote } from "./ActionStopNote";
 /** Setup recovery shortcuts shared by the trail's hosts. */
 export { editStartupSetupScript, openStartupSetupTerminal } from "./useStartupActions";
 /** Composer starting state and the Retry for a startup whose agent failed. */
