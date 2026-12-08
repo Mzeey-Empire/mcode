@@ -69,13 +69,11 @@ function protectedEnv(): PtyHostCreate["protectedEnv"] {
   });
 }
 
-function listeningTerminalIo(): TerminalIoWorker {
-  const terminalIo = new TerminalIoWorker();
-  terminalIo.listen({
+function createTestTerminalIo(): TerminalIoWorker {
+  return new TerminalIoWorker({
     authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
     hostname: "127.0.0.1", port: 0,
   });
-  return terminalIo;
 }
 
 /** Resolves true when the socket opens and false when the server refuses it. */
@@ -110,8 +108,16 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     NodeFS.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("accepts an authenticated data client when terminal settings start the worker first", async () => {
+    const terminalIo = createTestTerminalIo();
+    expect(terminalIo.dataChannel()).toBeNull();
+    terminalIo.updateSettings({ scrollback: 1024, highBytes: 512, lowBytes: 256 });
+    const { port } = await terminalIo.dataChannelReady();
+    await expect(socketOpens(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`)).resolves.toBe(true);
+  }, 20_000);
+
   it("relays the handshake so the supervisor reaches a healthy host", async () => {
-    const terminalIo = new TerminalIoWorker();
+    const terminalIo = createTestTerminalIo();
     const supervisor = new PtyHostSupervisor({
       platform: TEST_PLATFORM,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -127,7 +133,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
   }, 30_000);
 
   it("stamps a resize in flight, two writes and a close with consecutive sequences the host accepts", async () => {
-    const terminalIo = new TerminalIoWorker();
+    const terminalIo = createTestTerminalIo();
     const supervisor = new PtyHostSupervisor({
       platform: TEST_PLATFORM,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -169,7 +175,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
   }, 40_000);
 
   it("reports one exit after the host's queued messages when the host is killed", async () => {
-    const child = new TerminalIoWorker().spawnHost(hostOptions(), "1");
+    const child = createTestTerminalIo().spawnHost(hostOptions(), "1");
     const events: string[] = [];
     child.on("message", (message) => {
       events.push((message as { kind?: string }).kind ?? "unknown");
@@ -195,7 +201,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
   }, 30_000);
 
   it("echoes typed input over the data socket while the main thread is blocked", async () => {
-    const terminalIo = listeningTerminalIo();
+    const terminalIo = createTestTerminalIo();
     const supervisor = new PtyHostSupervisor({
       platform: TEST_PLATFORM,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -242,8 +248,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
   }, 40_000);
 
   it("refuses a data socket with a missing or wrong token", async () => {
-    const terminalIo = listeningTerminalIo();
-    // The worker starts with the listener, so no host is needed to reach the socket.
+    const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();
 
     await expect(socketOpens(`ws://127.0.0.1:${port}/`)).resolves.toBe(false);

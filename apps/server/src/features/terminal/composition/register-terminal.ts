@@ -15,8 +15,9 @@ import {
   resolvePtyHostExecutable,
 } from "../host/pty-host-child.js";
 import { TerminalIoWorker } from "../io/worker-pty-host-child.js";
+import type { TerminalDataChannelConfig } from "../io/terminal-io-protocol.js";
 
-/** Dependency-injection token for the one terminal I/O worker; bootstrap starts its data socket. */
+/** Dependency-injection token for the one terminal I/O worker and its data socket. */
 export const TERMINAL_IO_WORKER_TOKEN = "TerminalIoWorker";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../backends/terminal-backend.js";
 import { LegacyTerminalBackend } from "../backends/legacy/legacy-terminal-backend.js";
@@ -29,7 +30,7 @@ import { WorkspaceTerminalPreferencesService } from "../preferences/workspace-te
 import { terminalPlatform } from "../terminal-platform.js";
 
 /** Register the terminal backend and diagnostics. */
-export function registerTerminalBackends(container: DependencyContainer): void {
+export function registerTerminalBackends(container: DependencyContainer, dataChannelConfig: TerminalDataChannelConfig): void {
   let terminalCommandService: TerminalCommandService | undefined;
   container.register(TerminalCommandService, {
     useFactory: (c) => {
@@ -62,7 +63,7 @@ export function registerTerminalBackends(container: DependencyContainer): void {
   let terminalIo: TerminalIoWorker | undefined;
   container.register(TERMINAL_IO_WORKER_TOKEN, {
     // One worker per server process; it serves every host generation and the data socket.
-    useFactory: () => (terminalIo ??= new TerminalIoWorker()),
+    useFactory: () => (terminalIo ??= new TerminalIoWorker(dataChannelConfig)),
   } as never);
   let ptyHost: PtyHostSupervisor | undefined;
   container.register("PtyHost", {

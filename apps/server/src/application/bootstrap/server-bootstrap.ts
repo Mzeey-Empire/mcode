@@ -125,8 +125,6 @@ import { CodexCatalogService } from "../../features/providers/catalog/codex-cata
 import { DevinCatalogService } from "../../features/providers/catalog/devin-catalog-service.js";
 import { ProviderCatalogService } from "../../features/providers/catalog/provider-catalog-service.js";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../features/terminal/backends/terminal-backend.js";
-import { TERMINAL_IO_WORKER_TOKEN } from "../../features/terminal/composition/register-terminal.js";
-import type { TerminalIoWorker } from "../../features/terminal/io/worker-pty-host-child.js";
 import { TerminalProfileService } from "../../features/terminal/profiles/terminal-profile-service.js";
 import { WorkspaceTerminalPreferencesService } from "../../features/terminal/preferences/workspace-terminal-preferences-service.js";
 import { TerminalDiagnosticsService } from "../../features/terminal/diagnostics/terminal-diagnostics-service.js";
@@ -367,7 +365,14 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const container = await runStartupOrExit(() => setupContainer(getMcodeDir()), startupFailureTarget(getMcodeDir()));
+const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
+  authToken: AUTH_TOKEN,
+  singleInstance: SINGLE_INSTANCE,
+  instanceToken: INSTANCE_TOKEN,
+  worktreeIdentity: WORKTREE_IDENTITY,
+  hostname: HOST,
+  port: resolveTerminalDataPort(process.env),
+}), startupFailureTarget(getMcodeDir()));
 // Before anything spawns, so Windows puts each child in the job when it creates it.
 container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
@@ -492,16 +497,6 @@ const skillService = container.resolve(SkillService);
 const codexCatalogService = container.resolve(CodexCatalogService);
 const devinCatalogService = container.resolve(DevinCatalogService);
 const providerCatalogService = container.resolve(ProviderCatalogService);
-// The terminal data socket admits the same clients as the main socket. It
-// starts before the Terminal service so the worker it starts serves it.
-container.resolve<TerminalIoWorker>(TERMINAL_IO_WORKER_TOKEN).listen({
-  authToken: AUTH_TOKEN,
-  singleInstance: SINGLE_INSTANCE,
-  instanceToken: INSTANCE_TOKEN,
-  worktreeIdentity: WORKTREE_IDENTITY,
-  hostname: HOST,
-  port: resolveTerminalDataPort(process.env),
-});
 const terminalService = container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN);
 const terminalProfileService = container.resolve(TerminalProfileService);
 const workspaceTerminalPreferencesService = container.resolve(WorkspaceTerminalPreferencesService);

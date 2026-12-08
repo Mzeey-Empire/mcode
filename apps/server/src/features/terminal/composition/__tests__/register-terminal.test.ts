@@ -29,7 +29,10 @@ describe("registerTerminalBackends", () => {
     terminalContainer.register("HostRuntime", { useValue: hostRuntime });
 
     try {
-      registerTerminalBackends(terminalContainer);
+      registerTerminalBackends(terminalContainer, {
+        authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+        hostname: "127.0.0.1", port: 0,
+      });
 
       expect(terminalContainer.resolve(TerminalCommandService)).toBe(
         terminalContainer.resolve(TerminalCommandService),

@@ -69,7 +69,10 @@ describe("planned restart runtime", () => {
   async function boot(): Promise<void> {
     container.reset();
     dispatched.clear();
-    await setupContainer(directory);
+    await setupContainer(directory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     opened = true;
     const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },

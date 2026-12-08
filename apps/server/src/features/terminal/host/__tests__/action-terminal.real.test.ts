@@ -25,8 +25,7 @@ async function createRealHost(root: string): Promise<{ host: PtyHostSupervisor; 
     banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
     define: { "import.meta.url": "__importMetaUrl" },
   });
-  const terminalIo = new TerminalIoWorker();
-  terminalIo.listen({
+  const terminalIo = new TerminalIoWorker({
     authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
     hostname: "127.0.0.1", port: 0,
   });

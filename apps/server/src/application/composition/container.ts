@@ -79,6 +79,7 @@ import {
 import { registerPullRequestDraftService, registerPullRequestServices } from "../../features/pull-requests/composition/register-pull-requests.js";
 import { registerPullRequestRepositories } from "../../features/pull-requests/composition/register-pull-request-repositories.js";
 import { registerSettingsService } from "../../features/settings/composition/register-settings.js";
+import type { TerminalDataChannelConfig } from "../../features/terminal/io/terminal-io-protocol.js";
 import {
   registerTerminalBackends,
   registerTerminalPreferences,
@@ -91,7 +92,11 @@ import {
 } from "../../features/thread-control/composition/register-thread-repositories.js";
 
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
-export async function setupContainer(mcodeDir: string, options: { createDatabaseWriterWorker?: () => DatabaseWriterWorker } = {}): Promise<typeof container> {
+export async function setupContainer(
+  mcodeDir: string,
+  terminalDataChannel: TerminalDataChannelConfig,
+  options: { createDatabaseWriterWorker?: () => DatabaseWriterWorker } = {},
+): Promise<typeof container> {
   container.register<HostRuntime>("HostRuntime", { useValue: hostRuntime });
   container.register("McodeDir", { useValue: mcodeDir });
   container.register("ProcessStartRunner", { useValue: sharedProcessStartWorkerClient().run });
@@ -198,7 +203,7 @@ export async function setupContainer(mcodeDir: string, options: { createDatabase
     { lifecycle: Lifecycle.Singleton },
   );
   registerProviderCatalogServices(container);
-  registerTerminalBackends(container);
+  registerTerminalBackends(container, terminalDataChannel);
   container.register(
     SnapshotService,
     { useClass: SnapshotService },

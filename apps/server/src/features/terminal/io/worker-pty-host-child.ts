@@ -178,7 +178,6 @@ export class WorkerPtyHostChild extends NodeEvents.EventEmitter implements PtyHo
  */
 export class TerminalIoWorker implements PtyHostCommandChannel {
   private worker: Worker | null = null;
-  private dataChannelConfig: TerminalDataChannelConfig | null = null;
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
   private readonly listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
@@ -188,20 +187,14 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private readonly pendingRequests = new Map<number, PendingRequest>();
   private readonly dataListeners = new Set<(event: TerminalDataEvent) => void>();
 
-  constructor(private readonly createWorker: TerminalIoWorkerFactory = createTerminalIoWorker) {}
-
-  /**
-   * Starts the worker with its data socket. Call it before anything else
-   * starts the worker: a worker started without it serves no socket.
-   */
-  listen(config: TerminalDataChannelConfig): void {
-    if (this.worker) throw new Error("The terminal I/O worker already started without its data socket");
-    this.dataChannelConfig = config;
-    this.start();
-  }
+  constructor(
+    private readonly dataChannelConfig: TerminalDataChannelConfig,
+    private readonly createWorker: TerminalIoWorkerFactory = createTerminalIoWorker,
+  ) {}
 
   /** Resolves with the data socket's port once it listens. */
   async dataChannelReady(): Promise<{ readonly port: number }> {
+    this.worker ?? this.start();
     return { port: await this.listening };
   }
 
