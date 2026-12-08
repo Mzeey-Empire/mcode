@@ -67,6 +67,24 @@ describe("a settled step's children", () => {
     fireEvent.click(screen.getByRole("button", { name: /^(Read|Searched|Ran|Edited)/ }), { detail: 1 });
   }
 
+  it.each([2, 4])("discloses each merged call's recorded output in a group of %s reads", (count) => {
+    const reads = Array.from({ length: count }, (_, index) => read(`output-${index}.ts`, {
+      output: index === 0 ? "Recorded merged file content" : null,
+    }));
+    open({ calls: reads });
+
+    const stepList = screen.getByRole("list");
+    const mergedRow = within(stepList).getByRole("button", {
+      name: count === 2 ? /^Read.*output-0\.ts.*output-1\.ts$/ : /^Read ?4 files$/,
+    });
+    fireEvent.click(mergedRow);
+    const mergedCalls = within(stepList).getByRole("list");
+    expect(screen.queryByRole("region", { name: "Tool output" })).toBeNull();
+    fireEvent.click(within(mergedCalls).getByRole("button", { name: /^Read.*output-0\.ts$/ }));
+    expect(screen.getByRole("region", { name: "Tool output" })).toHaveTextContent("Recorded merged file content");
+    expect(within(mergedCalls).queryByRole("button", { name: /^Read.*output-1\.ts$/ })).toBeNull();
+  });
+
   it("coalesces 27 reads and searches into two rows and wraps the names on request", () => {
     const reads = Array.from({ length: 19 }, (_, index) => read(`file-${index}.ts`));
     const searches = Array.from({ length: 8 }, (_, index) => grep(`pattern-${index}`));
@@ -75,22 +93,21 @@ describe("a settled step's children", () => {
     const readRow = screen.getByRole("button", { name: /^Read ?19 files$/ });
     const searchRow = screen.getByRole("button", { name: /^Searched ?8 patterns$/ });
     expect(readRow).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("src/file-3.ts").closest("[inert]")).not.toBeNull();
+    expect(screen.getByText("file-3.ts").closest("[inert]")).not.toBeNull();
 
     fireEvent.click(readRow, { detail: 1 });
     expect(readRow).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("src/file-3.ts").closest("[inert]")).toBeNull();
-    expect(screen.getByText("src/file-18.ts")).toBeVisible();
+    expect(screen.getByText("file-3.ts").closest("[inert]")).toBeNull();
+    expect(screen.getByText("file-18.ts")).toBeVisible();
     expect(searchRow).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("lists up to three names inline with nothing to open", () => {
-    open({ calls: [read("a.ts"), read("b.ts"), read("a.ts"), grep("TODO")] });
+  it("keeps up to three names inline in the closed disclosure", () => {
+    open({ calls: [read("a.ts"), read("b.ts"), read("a.ts", { id: "read-a-again" }), grep("TODO")] });
 
-    const row = screen.getByText("a.ts").closest("div.h-6");
+    const row = screen.getByRole("button", { name: /^Read.*a\.ts.*b\.ts$/ });
     expect(row).toHaveTextContent(/^Readsrc\/a\.tssrc\/b\.ts$/);
-    expect(row?.tagName).toBe("DIV");
-    expect(within(row as HTMLElement).queryByRole("button")).toBeNull();
+    expect(row).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText('"TODO"')).toBeVisible();
   });
 
