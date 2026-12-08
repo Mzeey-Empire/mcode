@@ -234,26 +234,59 @@ describe("interactive RPC timeout recovery", () => {
     return replacement;
   }
 
-  it("keeps the socket open while push frames arrive and the probe is never answered", async () => {
-    socket.respondToHeartbeats = false;
+  /** Advances in one second steps, delivering a server push after each. */
+  async function advanceWithPushes(ms: number): Promise<void> {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      socket.push();
+    }
+  }
 
-    for (let elapsed = 0; elapsed < 130_000; elapsed += 3_000) {
+  it("closes the socket when the probe stays unanswered for 60 seconds while push frames keep arriving", async () => {
+    socket.respondToHeartbeats = false;
+    // The first probe goes out at the 5 s tick.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+
+    for (let elapsed = 3_000; elapsed <= 57_000; elapsed += 3_000) {
       await vi.advanceTimersByTimeAsync(3_000);
       socket.push();
     }
+    // The probe is now 59.999 s old.
+    await vi.advanceTimersByTimeAsync(2_999);
 
     expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.readyState).toBe(3);
     expect(TimeoutSocket.instances).toHaveLength(1);
+  });
+
+  it("keeps the socket open past two minutes while push frames flow and probes are answered", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+    await advanceWithPushes(50_000);
+
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    socket.respondToHeartbeats = true;
+    await advanceWithPushes(70_000);
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    expect(probeCount(socket)).toBeGreaterThan(1);
   });
 
   it("counts a binary frame as proof the server is alive", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     socket.respondToHeartbeats = false;
 
-    for (let elapsed = 0; elapsed < 130_000; elapsed += 3_000) {
+    // Frames stop being the only evidence at 60 s of silence, so binary frames
+    // that are not counted would close the socket there, before the probe's
+    // own 65 s limit.
+    for (let elapsed = 0; elapsed < 63_000; elapsed += 3_000) {
       await vi.advanceTimersByTimeAsync(3_000);
       socket.onmessage?.({ data: new Uint8Array([0xff]).buffer });
     }
+    await vi.advanceTimersByTimeAsync(1_999);
 
     expect(socket.readyState).toBe(TimeoutSocket.OPEN);
   });
@@ -309,6 +342,36 @@ describe("interactive RPC timeout recovery", () => {
     expect(socket.readyState).toBe(3);
   });
 
+  it("gives a probe sent before a client gap only the wake grace window to be answered", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeCount(socket)).toBe(1);
+    skipClientClock(70_000);
+    // The gap tick finds the probe 65 s old, but the client could not hear the
+    // reply while paused.
+    await advanceWithPushes(5_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+
+    await advanceWithPushes(14_000);
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+    await advanceWithPushes(1_000);
+    expect(socket.readyState).toBe(3);
+  });
+
+  it("keeps the socket open when a probe reply arrives inside the wake grace window", async () => {
+    socket.respondToHeartbeats = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    skipClientClock(70_000);
+    await advanceWithPushes(5_000);
+    await advanceWithPushes(5_000);
+
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    socket.respondToHeartbeats = true;
+    await advanceWithPushes(70_000);
+
+    expect(socket.readyState).toBe(TimeoutSocket.OPEN);
+  });
+
   it("keeps the socket open when a frame arrives inside the wake grace window", async () => {
     socket.respondToHeartbeats = false;
     await vi.advanceTimersByTimeAsync(5_000);
@@ -316,6 +379,10 @@ describe("interactive RPC timeout recovery", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.advanceTimersByTimeAsync(2_000);
     socket.push();
+    // The probe is answered too: a probe left open would close the socket at
+    // the end of its own grace window, whatever frames arrive.
+    socket.respond(latestRequest(socket, "app.version"), "0.0.1");
+    socket.respondToHeartbeats = true;
 
     // Without the frame the grace window would have closed the socket at 25 s.
     await vi.advanceTimersByTimeAsync(48_000);

@@ -385,6 +385,7 @@ export function createWsTransport(
   let lastInboundAt = 0;
   let lastTickAt = 0;
   let probeInFlight = false;
+  let probeSentAt = 0;
   // Set once a client gap has been forgiven; only real inbound traffic clears
   // it, so repeated pauses cannot keep a dead socket alive.
   let wakeGraceUsed = false;
@@ -653,10 +654,11 @@ export function createWsTransport(
 
   // A slow server is not a dead one: a loaded host can stall its event loop for
   // seconds while push frames keep flowing. Any inbound frame proves the socket
-  // carries traffic; the probe only makes an idle server send something. The
-  // silence limit catches a hung server or a half-open socket, which never
-  // fires `close`, by closing locally so onclose drives recovery. A reply no
-  // longer proves RPC responsiveness; each RPC's own deadline owns that.
+  // carries traffic, so silence alone catches a hung server or a half-open
+  // socket, which never fires `close`. Frames do not prove requests are being
+  // answered, though, and many RPCs have no deadline of their own. A probe left
+  // unanswered for the same limit means the request path is broken, so close
+  // locally and let onclose reject pending calls and reconnect.
   function heartbeatTick(): void {
     if (closed || ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
@@ -666,14 +668,22 @@ export function createWsTransport(
     // the server either, so grant the server one short window to be heard.
     if (gap > 2 * HEARTBEAT_INTERVAL_MS && !wakeGraceUsed) {
       wakeGraceUsed = true;
-      lastInboundAt = Math.max(lastInboundAt, now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS));
+      const graceStart = now - (SERVER_SILENCE_LIMIT_MS - WAKE_GRACE_MS);
+      lastInboundAt = Math.max(lastInboundAt, graceStart);
+      // A probe sent before the pause could not be answered to a paused client.
+      if (probeInFlight) probeSentAt = Math.max(probeSentAt, graceStart);
     }
     if (now - lastInboundAt >= SERVER_SILENCE_LIMIT_MS) {
       ws.close();
       return;
     }
+    if (probeInFlight && now - probeSentAt >= SERVER_SILENCE_LIMIT_MS) {
+      ws.close();
+      return;
+    }
     if (probeInFlight) return;
     probeInFlight = true;
+    probeSentAt = now;
     const socket = ws;
     const generation = heartbeatGeneration;
     const clearProbe = () => {
@@ -682,7 +692,9 @@ export function createWsTransport(
       if (ws !== socket || generation !== heartbeatGeneration) return;
       probeInFlight = false;
     };
-    void rpc<string>("app.version", {}, { timeoutMs: SERVER_SILENCE_LIMIT_MS }).then(clearProbe, clearProbe);
+    // No RPC deadline: a timeout would free the probe slot before the age check
+    // above could close the socket. Closing rejects the call instead.
+    void rpc<string>("app.version", {}).then(clearProbe, clearProbe);
   }
 
   function startHeartbeat(): void {
@@ -700,6 +712,7 @@ export function createWsTransport(
     }
     heartbeatGeneration++;
     probeInFlight = false;
+    probeSentAt = 0;
     wakeGraceUsed = false;
   }
 
