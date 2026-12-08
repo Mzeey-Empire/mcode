@@ -79,6 +79,23 @@ export function isTranscriptGroupOpen(row: TranscriptNarrativeItem | TranscriptT
     || transcriptGroupCallKeys(row).some((key) => open.has(key));
 }
 
+/**
+ * Open-state keys of a subagent row. The user's choice for the group is recorded as an open key or a
+ * closed key, never a flip, so it still wins after the group's own default changes when its agents settle.
+ */
+export function subagentDisclosureKeys(rowKey: string) {
+  return { open: `${rowKey}:group-open`, closed: `${rowKey}:group-closed`, more: `${rowKey}:more` } as const;
+}
+
+/** Props carrying what the transcript's open keys say about a subagent row; empty for any other row. */
+export function subagentDisclosureProps(
+  row: TranscriptNarrativeItem | TranscriptToolItem, open: ReadonlySet<string>,
+): { subagentGroupOpen?: boolean; subagentMoreOpen?: boolean } {
+  if (row.type !== "narrative-row" || row.item.type !== "subagent") return {};
+  const keys = subagentDisclosureKeys(row.key);
+  return { subagentGroupOpen: open.has(keys.open) ? true : open.has(keys.closed) ? false : undefined, subagentMoreOpen: open.has(keys.more) };
+}
+
 /** A step with parallel calls: where it stands and the disclosure keys of its calls. */
 export interface ParallelGroupEntry {
   readonly phase: ParallelPhase;

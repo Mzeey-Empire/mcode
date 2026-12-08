@@ -1,11 +1,16 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { createSubagentPresentation } from "@mcode/contracts/models/tool-call-record";
+import { createMockSubagentRosterEntry } from "@mcode/contracts/testing";
 import type { ToolCall } from "@/transport/types";
+import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
+import { SubagentProviderScope } from "../../narrative/subagent-provider";
 import type { NarrativeItem } from "../../narrative/types";
 import { TranscriptNarrativeRow } from "../TranscriptNarrativeRow";
 import {
   expandTranscriptToolGroups,
   isTranscriptGroupOpen,
+  subagentDisclosureProps,
   toolCallDisclosureKey,
   type TranscriptNarrativeItem,
   type TranscriptToolItem,
@@ -55,6 +60,7 @@ function Transcript({ items }: { items: readonly TranscriptNarrativeItem[] }) {
             threadId={null}
             expanded={isTranscriptGroupOpen(row, expanded)}
             callExpanded={callKey !== undefined && expanded.has(callKey)}
+            {...subagentDisclosureProps(row, expanded)}
             onToggle={toggle}
           />
         );
@@ -111,5 +117,54 @@ describe("TranscriptNarrativeRow call disclosure", () => {
     expect(summary).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(summary);
     expect(screen.getByRole("button", { name: /Read 1 file, ran 1 command/ })).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("TranscriptNarrativeRow subagent disclosure", () => {
+  const ids = ["one", "two", "three", "four", "five", "six", "seven"];
+  const stamp = (second: number) => `2026-10-10T10:00:${String(second).padStart(2, "0")}.000Z`;
+  const calls = ids.map((id): ToolCall => ({
+    id, toolName: "Agent", toolInput: {}, output: null, isError: false, isComplete: false,
+    subagentPresentation: createSubagentPresentation({ description: id }, id),
+  }));
+
+  function seedRoster(settled: boolean, revision: number): void {
+    const entries = ids.map((id, index) => createMockSubagentRosterEntry({
+      id: `call:${id}`, title: `Agent ${index + 1}`, sourceToolCallId: id, startedAt: stamp(index),
+      ...(settled ? { status: "finished", endedAt: stamp(30) } : {}),
+    }));
+    useSubagentRosterStore.setState({ loads: new Map([["parent", { kind: "ready", roster: {
+      owningParentThreadId: "parent", epoch: "transcript", revision, entries, truncated: false,
+    } }]]) });
+  }
+
+  const row = narrativeRow({
+    type: "subagent", lifecycle: "started", toolCall: calls[0]!, participants: [calls[0]!], children: [], hooks: [],
+    activities: calls.map((call) => ({ toolCall: call, participants: [call], lifecycle: "started", children: [], hooks: [] })),
+  }, "one");
+  const mount = (items: readonly TranscriptNarrativeItem[]) => (
+    <SubagentProviderScope threadId="parent"><Transcript items={items} /></SubagentProviderScope>
+  );
+  const header = () => screen.getByRole("button", { name: /^Subagents,/ });
+
+  it("keeps the plus tile expanded when the row unmounts out of the virtual window and returns", () => {
+    seedRoster(false, 1);
+    const { rerender } = render(mount([row]));
+    fireEvent.click(screen.getByRole("button", { name: "+2 working" }));
+    rerender(mount([]));
+    rerender(mount([row]));
+    expect(screen.getByRole("button", { name: "Show fewer" })).toBeInTheDocument();
+  });
+
+  it("keeps the user's group choice across a remount and over the group's later default", () => {
+    seedRoster(false, 1);
+    const { rerender } = render(mount([row]));
+    fireEvent.click(header());
+    rerender(mount([]));
+    rerender(mount([row]));
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(header());
+    act(() => seedRoster(true, 2));
+    expect(header()).toHaveAttribute("aria-expanded", "true");
   });
 });

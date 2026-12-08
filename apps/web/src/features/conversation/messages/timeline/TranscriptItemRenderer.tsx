@@ -27,8 +27,6 @@ export interface TranscriptItemRendererProps {
   onBranch?: (message: Message) => void;
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's subagent roster. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
   /** Scrolls to the referenced message. */
   onScrollToMessage?: (messageId: string) => void;
   /** Current persisted assistant message id for each displayed thread. */
@@ -96,7 +94,7 @@ function TurnChangesTranscriptItemRenderer({ item, threadId, turnExpandRef }: Tr
 }
 
 /** Renders the live narrative flow. */
-function NarrativeFlowTranscriptItemRenderer({ item, onSubagentSelect, onOpenSubagents }: TranscriptItemRendererProps) {
+function NarrativeFlowTranscriptItemRenderer({ item, onSubagentSelect }: TranscriptItemRendererProps) {
   const flow = item as Extract<ChatVirtualItem, { type: "narrative-flow" }>;
   return (
     <NarrativeFlow
@@ -109,7 +107,6 @@ function NarrativeFlowTranscriptItemRenderer({ item, onSubagentSelect, onOpenSub
       startTime={flow.startTime}
       committedAssistantBody={flow.committedAssistantBody}
       onSubagentSelect={onSubagentSelect}
-      onOpenSubagents={onOpenSubagents}
     />
   );
 }
@@ -211,7 +208,6 @@ function sameTranscriptItemHandlers(
   return previous.onBranch === next.onBranch
     && previous.onToggleGroup === next.onToggleGroup
     && previous.onSubagentSelect === next.onSubagentSelect
-    && previous.onOpenSubagents === next.onOpenSubagents
     && previous.onScrollToMessage === next.onScrollToMessage;
 }
 
@@ -234,7 +230,6 @@ export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
   turnExpandRef,
   onBranch,
   onSubagentSelect,
-  onOpenSubagents,
   onScrollToMessage,
   currentTurnMessageIdByThread,
   threadId,
@@ -249,7 +244,6 @@ export const TranscriptItemRenderer = memo(function TranscriptItemRenderer({
       turnExpandRef={turnExpandRef}
       onBranch={onBranch}
       onSubagentSelect={onSubagentSelect}
-      onOpenSubagents={onOpenSubagents}
       onScrollToMessage={onScrollToMessage}
       currentTurnMessageIdByThread={currentTurnMessageIdByThread}
       threadId={threadId}
