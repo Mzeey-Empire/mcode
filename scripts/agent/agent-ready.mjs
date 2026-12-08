@@ -11,7 +11,8 @@ import { MANAGED_DESKTOP_SESSION_FILE } from "./managed-desktop.mjs";
 import { waitForDesktopPage, waitForHttpOk } from "./agent-up.mjs";
 import { getRuntimePaths, readPortsFile, resolveRepoRoot, waitForServerContract } from "./runtime-contract.mjs";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+// A measured cold server start took 73,041 ms, and cold Vite optimization took about 50 s.
+const DEFAULT_TIMEOUT_MS = 180_000;
 
 /** Waits for the endpoints required by the recorded runtime mode. */
 export async function agentReady(

@@ -3,6 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { assertRuntimeDirectorySafe } from "../agent/runtime-contract.mjs";
 
+// A measured cold server start took 73,041 ms, and cold Vite optimization took about 50 s.
+const HTTP_STARTUP_TIMEOUT_MS = 180_000;
+
 /** Resolve the local Electron executable for the workspace. */
 export function resolveElectronBinary(rootDir) {
   try {
@@ -39,7 +42,7 @@ export function prepareRuntimeDirectories(paths) {
 export async function waitForHttpOk(
   url,
   label,
-  timeoutMs = 30_000,
+  timeoutMs = HTTP_STARTUP_TIMEOUT_MS,
   { fetchImpl = globalThis.fetch, intervalMs = 300, probeTimeoutMs = 1_000 } = {},
 ) {
   const deadline = Date.now() + timeoutMs;

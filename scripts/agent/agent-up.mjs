@@ -477,7 +477,7 @@ function writePid(paths, name, pid) {
  * @param {string} label
  * @param {number} [timeoutMs]
  */
-export async function waitForHttpOk(url, label, timeoutMs = 30_000, options) {
+export async function waitForHttpOk(url, label, timeoutMs, options) {
   return waitForSharedHttpOk(url, label, timeoutMs, options);
 }
 

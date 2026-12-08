@@ -883,7 +883,7 @@ NodeTest.test("agentUp --desktop stops the web process without launching Electro
     stopPid: async (pid) => { stopped.push(pid); },
   });
   globalThis.fetch = async () => {
-    Date.now = () => originalNow() + 30_000;
+    Date.now = () => originalNow() + 180_000;
     return new Response(null, { status: 503 });
   };
   try {
