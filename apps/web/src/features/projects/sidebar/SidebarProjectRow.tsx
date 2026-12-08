@@ -172,7 +172,7 @@ function ProjectEmptyNote({ item, scope }: { item: ProjectItem; scope: SidebarSc
   const hasDrafts = useThreadDraftStore((state) => Object.values(state.drafts).some((draft) => draft.workspaceId === item.workspaceId));
   if (item.collapsed || item.count > 0 || item.section !== "recent" || (scope === "active" && hasDrafts)) return null;
   return (
-    <p data-testid={`project-empty-${item.workspaceId}`} className="px-9 py-1 font-mono text-xs text-muted/70">
+    <p data-testid={`project-empty-${item.workspaceId}`} className="px-9 py-1 font-mono text-sm text-muted/70">
       {scope === "completed" ? "No closed threads" : "No open threads"}
     </p>
   );
@@ -247,7 +247,7 @@ function ProjectWorkspaceRow({
       data-testid={`project-row-${workspace.id}`}
       onClick={actions.toggle}
       className={cn(
-        "group/ws relative flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-2 pl-1 text-label text-muted touch-none outline-none focus-visible:ring-2 focus-visible:ring-focus/70 has-[[data-project-title]:focus-visible]:ring-2 has-[[data-project-title]:focus-visible]:ring-focus/70",
+        "group/ws relative flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-2 pl-1 text-body font-medium text-muted touch-none outline-none focus-visible:ring-2 focus-visible:ring-focus/70 has-[[data-project-title]:focus-visible]:ring-2 has-[[data-project-title]:focus-visible]:ring-focus/70",
         isProjectDragging && "cursor-grabbing",
         moveTarget && "bg-selected inset-ring-[1.5px] inset-ring-primary",
       )}
@@ -273,7 +273,7 @@ function ProjectWorkspaceRow({
 }
 
 function MoveDropHint() {
-  return <span className="shrink-0 pr-1 text-caption whitespace-nowrap text-muted">Move to project…</span>;
+  return <span className="shrink-0 pr-1 text-body-small whitespace-nowrap text-muted">Move to project…</span>;
 }
 
 // Counts the same threads as the visible number: those this section lists for the project.
@@ -308,15 +308,15 @@ const WorkspaceCiRollupChip = memo(function WorkspaceCiRollupChip({
           <span
             aria-label={rollup.label}
             className={cn(
-              "shrink-0 inline-flex items-center gap-0.5 px-1 h-4 rounded-[3px] border group-hover/ws:hidden group-focus-within/ws:hidden",
-              "text-caption font-medium tabular-nums",
+              "shrink-0 inline-flex items-center gap-0.5 px-1 h-5 rounded-[3px] border group-hover/ws:hidden group-focus-within/ws:hidden",
+              "text-body-small font-medium tabular-nums",
               chromeClass,
             )}
           >
             {Icon === null ? (
-              <Spinner size={12} className="text-current" />
+              <Spinner size={14} className="text-current" />
             ) : (
-              <Icon size={9} className="shrink-0" />
+              <Icon size={11} className="shrink-0" />
             )}
             <span>{rollup.count}</span>
           </span>
@@ -382,7 +382,7 @@ function ProjectTitle({ workspace, onClick }: { workspace: Workspace; onClick: (
 
 function ProjectGitStatus({ isGitRepository }: { isGitRepository: boolean }) {
   if (isGitRepository) return null;
-  return <Tooltip><TooltipTrigger render={<GitBranchMinus size={12} className="shrink-0 text-muted/45" aria-label="Not a git repository" />} /><TooltipContent side="right" className="text-xs">Not a git repository</TooltipContent></Tooltip>;
+  return <Tooltip><TooltipTrigger render={<GitBranchMinus size={14} className="shrink-0 text-muted/45" aria-label="Not a git repository" />} /><TooltipContent side="right" className="text-xs">Not a git repository</TooltipContent></Tooltip>;
 }
 
 function ProjectCollapsedStatus({ status }: { status: ThreadRowState }) {
@@ -392,7 +392,7 @@ function ProjectCollapsedStatus({ status }: { status: ThreadRowState }) {
   return (
     // Under the pointer or focus the label gives way to the actions and the icon stays, named in the
     // shared tooltip, so the roll-up keeps its meaning. Hidden parts take no width; nothing crossfades.
-    <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 text-caption whitespace-nowrap">
+    <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 text-body-small whitespace-nowrap">
       <IconOnlyStatus look={look} />
       {!narrow && <span aria-hidden className={cn("font-medium group-hover/ws:hidden group-focus-within/ws:hidden", STATUS_LABEL_TEXT_CLASS[look.state])}>{look.label}</span>}
     </span>
@@ -402,7 +402,7 @@ function ProjectCollapsedStatus({ status }: { status: ThreadRowState }) {
 function ProjectDisclosure({ name, isExpanded, onToggle }: { name: string; isExpanded: boolean; onToggle: () => void }) {
   return (
     <Button type="button" variant="ghost" size="icon-compact" aria-label={`Toggle threads for ${name}`} aria-expanded={isExpanded} onKeyDown={stopDragStartKeys} onClick={(event) => { event.stopPropagation(); onToggle(); }} className="mr-1 size-3.5 shrink-0 text-muted hover:bg-transparent hover:text-ink active:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent">
-      <ChevronRight aria-hidden className={cn("size-3.5 transition-transform duration-150 motion-reduce:transition-none", isExpanded && "rotate-90")} />
+      <ChevronRight aria-hidden className={cn("size-4 transition-transform duration-150 motion-reduce:transition-none", isExpanded && "rotate-90")} />
     </Button>
   );
 }
@@ -420,12 +420,12 @@ function ProjectRowActions({
     <div data-testid={`project-row-actions-${workspace.id}`} className="hidden shrink-0 items-center justify-end gap-1 group-hover/ws:flex group-focus-within/ws:flex has-data-popup-open:flex">
       <Tooltip>
         <TooltipTrigger
-          render={<Button variant="ghost" size="icon-compact" aria-label={`New thread in ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={onCreateThread} className={PROJECT_ACTION_CLASS}><SquarePen aria-hidden className="size-3.5" /></Button>}
+          render={<Button variant="ghost" size="icon-compact" aria-label={`New thread in ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={onCreateThread} className={PROJECT_ACTION_CLASS}><SquarePen aria-hidden className="size-4" /></Button>}
         />
         <TooltipContent>{`New thread in ${workspace.name}`}</TooltipContent>
       </Tooltip>
       <DropdownMenu>
-        <DropdownMenuTrigger aria-label={`Project options for ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={(event) => event.stopPropagation()} className={PROJECT_ACTION_CLASS}><MoreIcon aria-hidden size={14} /></DropdownMenuTrigger>
+        <DropdownMenuTrigger aria-label={`Project options for ${workspace.name}`} onKeyDown={stopDragStartKeys} onClick={(event) => event.stopPropagation()} className={PROJECT_ACTION_CLASS}><MoreIcon aria-hidden size={16} /></DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
           <DropdownMenuItem label="Open in Explorer" onClick={onOpenInExplorer} />
           <DropdownMenuItem label="Rename project" onClick={onRename} />
@@ -460,7 +460,7 @@ export const NoProjectHeader = memo(function NoProjectHeader({ item, ctx }: { it
       aria-label={`${NO_PROJECT_NAME}, ${item.count} ${item.count === 1 ? "thread" : "threads"}`}
       data-testid="no-project-row"
       onClick={toggle}
-      className="group/ws relative flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-2 pl-1 text-label text-muted outline-none"
+      className="group/ws relative flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-2 pl-1 text-body font-medium text-muted outline-none"
     >
       <ProjectDisclosure name={NO_PROJECT_NAME} isExpanded={!item.collapsed} onToggle={toggle} />
       <NoProjectMark size={16} />
@@ -468,7 +468,7 @@ export const NoProjectHeader = memo(function NoProjectHeader({ item, ctx }: { it
       <ProjectCollapsedStatus status={collapsedStatus} />
       <div className="hidden shrink-0 items-center justify-end gap-1 group-hover/ws:flex group-focus-within/ws:flex has-data-popup-open:flex">
         <SidebarLabelTrigger label="New thread without a project">
-          <Button variant="ghost" size="icon-compact" aria-label="New thread without a project" onClick={createThread} className={PROJECT_ACTION_CLASS}><Plus aria-hidden className="size-3.5" /></Button>
+          <Button variant="ghost" size="icon-compact" aria-label="New thread without a project" onClick={createThread} className={PROJECT_ACTION_CLASS}><Plus aria-hidden className="size-4" /></Button>
         </SidebarLabelTrigger>
       </div>
     </div>

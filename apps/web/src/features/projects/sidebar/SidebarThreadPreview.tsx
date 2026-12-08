@@ -117,9 +117,9 @@ function SidebarThreadPreview({ workspaceName, noProject, thread }: { workspaceN
   const ranked = isPrable(thread) ? rankPullRequests(thread.pull_requests) : [];
   return (
     <div data-testid={`thread-preview-${thread.id}`} className="-mx-2 flex min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto px-2 text-ink">
-      <div className="min-w-0 shrink-0 text-label font-semibold [overflow-wrap:anywhere]">{thread.title}</div>
-      <div className="grid shrink-0 gap-1.5 text-xs text-muted">
-        <PreviewFact label={`Project, ${workspaceName}`} icon={<ProjectIcon workspaceId={thread.workspace_id} name={workspaceName} size={14} noProject={noProject} />}>
+      <div className="min-w-0 shrink-0 text-body font-semibold [overflow-wrap:anywhere]">{thread.title}</div>
+      <div className="grid shrink-0 gap-1.5 text-sm text-muted">
+        <PreviewFact label={`Project, ${workspaceName}`} icon={<ProjectIcon workspaceId={thread.workspace_id} name={workspaceName} size={16}noProject={noProject} />}>
           {workspaceName}
         </PreviewFact>
         {noProject ? null : <ThreadPreviewBranch thread={thread} />}
@@ -134,7 +134,7 @@ function SidebarThreadPreview({ workspaceName, noProject, thread }: { workspaceN
 function PreviewFact({ label, icon, mono, children }: { label: string; icon: React.ReactNode; mono?: boolean; children: React.ReactNode }) {
   return (
     <div aria-label={label} className="flex min-w-0 items-center gap-2">
-      <span className="flex size-3.5 shrink-0 items-center justify-center">{icon}</span>
+      <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
       <span className={cn("min-w-0 [overflow-wrap:anywhere]", mono && "font-mono")}>{children}</span>
     </div>
   );
@@ -144,7 +144,7 @@ function ThreadPreviewBranch({ thread }: { thread: WorkspaceThread }) {
   const checkoutLabel = resolveThreadCheckoutLabel(thread);
   return (
     // The same checkout glyph the row leads its branch line with, so card and row read alike.
-    <PreviewFact label={`Branch, ${checkoutLabel}`} mono icon={thread.mode === "worktree" ? <WorktreeModeIcon size={12} aria-hidden /> : <Laptop size={12} aria-hidden />}>
+    <PreviewFact label={`Branch, ${checkoutLabel}`} mono icon={thread.mode === "worktree" ? <WorktreeModeIcon size={14} aria-hidden /> : <Laptop size={14} aria-hidden />}>
       {checkoutLabel}
     </PreviewFact>
   );
@@ -154,7 +154,7 @@ function ThreadPreviewModel({ thread }: { thread: WorkspaceThread }) {
   if (!thread.model) return null;
   const label = resolveModelDisplayLabel(thread.model);
   return (
-    <PreviewFact label={`Model, ${label}`} icon={<ProviderIcon provider={thread.provider} size={14} />}>
+    <PreviewFact label={`Model, ${label}`} icon={<ProviderIcon provider={thread.provider} size={16} />}>
       {label}
     </PreviewFact>
   );
@@ -164,7 +164,7 @@ function ClosedThreadLifecycle({ thread, completedAt }: { thread: WorkspaceThrea
   const closed = `Closed ${formatLifecycleDate(completedAt)}`;
   const cleanup = closedThreadCleanupText(thread);
   return (
-    <PreviewFact label={`${closed} · ${cleanup}`} icon={<Archive size={14} aria-hidden />}>
+    <PreviewFact label={`${closed} · ${cleanup}`} icon={<Archive size={16} aria-hidden />}>
       {closed} · <span className={cn(thread.cleanup_state === "blocked" && "text-destructive")}>{cleanup}</span>
     </PreviewFact>
   );

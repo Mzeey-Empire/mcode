@@ -381,7 +381,7 @@ function FlatThreadRowBody(props: ThreadRowBodyProps) {
   const narrow = useSidebarNarrow();
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <div data-testid="thread-line-project" className="flex h-4 min-w-0 items-center gap-1 text-caption text-muted">
+      <div data-testid="thread-line-project" className="flex h-5 min-w-0 items-center gap-1 text-body-small text-muted">
         <ProjectIcon
           workspaceId={thread.workspace_id}
           name={props.workspaceName}
@@ -423,7 +423,7 @@ function ThreadRowMetaLine({ thread, presentation, noProject, chip, trailing }: 
   return (
     // A scaffold row dims its content but never its status, so the dim skips the trailing slot.
     // The PR chip sits before the status so every row's status and actions end at the provider mark.
-    <div data-testid="thread-line-branch" className="mt-0.5 flex h-4 min-w-0 items-center gap-1 text-caption text-muted">
+    <div data-testid="thread-line-branch" className="mt-0.5 flex h-5 min-w-0 items-center gap-1 text-body-small text-muted">
       <div className={cn("flex min-w-0 flex-1 items-center gap-1", presentation.scaffoldDim)}>
         {noProject ? null : <ThreadModeIcon thread={thread} stale={presentation.isStaleWorktree} />}
         {noProject ? null : <ThreadRowBranch thread={thread} stale={presentation.isStaleWorktree} />}
@@ -446,7 +446,7 @@ function ClosedThreadRowBody(props: ThreadRowBodyProps) {
       {props.isEditing
         ? <ThreadRowTitleInput {...props} />
         : (
-          <ThreadTitleText title={thread.title} struck={false} className={cn("flex-1 text-label font-normal", props.isActive ? "text-ink" : "text-muted")} />
+          <ThreadTitleText title={thread.title} struck={false} className={cn("flex-1 text-body", props.isActive ? "text-ink" : "text-muted")} />
         )}
       {!props.isEditing && (
         <div className="relative flex shrink-0 items-center gap-1">
@@ -476,8 +476,8 @@ const RECEDED_TITLE_CLASS = "text-ink/70 group-hover/row:text-ink group-focus-wi
 const RECEDED_BADGE_CLASS = "opacity-55 group-hover/row:opacity-100 group-focus-within/row:opacity-100 group-data-menu-open/row:opacity-100";
 
 const SURFACE_CLASS: Record<ThreadRowVariant, string> = {
-  flat: "h-[78px] flex-col justify-center p-2",
-  grouped: "h-[54px] flex-col justify-center py-2 pr-2",
+  flat: "h-[90px] flex-col justify-center p-2",
+  grouped: "h-[62px] flex-col justify-center py-2 pr-2",
   closed: "h-8 items-center gap-2 pr-2",
 };
 
@@ -659,7 +659,7 @@ function ThreadRowProviderSlot({ provider, providersUsed, className }: { provide
     : `Provider, ${providerLabel(provider)}`;
   return (
     <div aria-label={label} className={cn("flex h-5 w-4 shrink-0 items-center justify-center", className)}>
-      {previous ? <ProviderIconStack current={provider} previous={previous} /> : <ProviderIcon provider={provider} size={12} />}
+      {previous ? <ProviderIconStack current={provider} previous={previous} /> : <ProviderIcon provider={provider} size={14} />}
     </div>
   );
 }
@@ -704,7 +704,7 @@ function ThreadRowTitleLine({
 }: ThreadRowTitleProps & { className?: string; children?: React.ReactNode; iconOnlyDraft?: boolean }) {
   const { presentation, thread } = props;
   return (
-    <div data-title-line data-testid="thread-line-title" className={cn("flex h-5 min-w-0 items-center gap-2", className)}>
+    <div data-title-line data-testid="thread-line-title" className={cn("flex h-6 min-w-0 items-center gap-2", className)}>
       {/* A scaffold row dims what it is, never its status: the status is the part that is live. */}
       <div className={cn("flex min-w-0 flex-1 items-center gap-2", presentation.scaffoldDim)}>
         {props.hasDraft && !props.isEditing && <DraftTag iconOnly={iconOnlyDraft} />}
@@ -715,7 +715,7 @@ function ThreadRowTitleLine({
             title={thread.title}
             struck={presentation.completing}
             className={cn(
-              "flex-1 text-label",
+              "flex-1 text-body font-medium",
               // A closing row lingers while hovered or focused, so the receded hover ink must not cover its fade.
               presentation.completing ? "text-muted/55" : presentation.titleTone === "prominent" ? "text-ink" : RECEDED_TITLE_CLASS,
             )}
@@ -739,7 +739,7 @@ function ThreadRowTitleInput({ inlineEdit, onInlineEditChange, onInlineEditCommi
       autoFocus
       onFocus={(event) => event.currentTarget.select()}
       onClick={(event) => event.stopPropagation()}
-      className="-mx-1 h-5 flex-1 rounded-sm px-1 text-label border-focus hover:border-focus focus-visible:outline-0"
+      className="-mx-1 h-6 flex-1 rounded-sm px-1 text-body border-focus hover:border-focus focus-visible:outline-0"
     />
   );
 }
@@ -769,7 +769,7 @@ function ThreadRowBranch({ thread, stale }: { thread: WorkspaceThread; stale: bo
 function ThreadRowTime({ thread }: { thread: WorkspaceThread }) {
   const age = useRelativeTime(threadActivityAt(thread));
   if (reactProfilingEnabled) window.__mcodeReactPerformanceSink?.recordRowRender(`sidebar-age:${thread.id}`);
-  return <div className="text-caption tabular-nums text-muted">{age}</div>;
+  return <div className="text-body-small tabular-nums text-muted">{age}</div>;
 }
 
 // A completed row ages from its completion; an open one from its last turn, not from metadata writes.
@@ -787,9 +787,9 @@ function ThreadModeIcon({ thread, stale }: { thread: WorkspaceThread; stale: boo
         <div
           aria-label={`${label} mode`}
           data-testid={isWorktree ? `thread-worktree-indicator-${thread.id}` : undefined}
-          className={cn("flex h-4 w-4 shrink-0 items-center justify-center", stale && "text-status-label-error")}
+          className={cn("flex size-4 shrink-0 items-center justify-center", stale && "text-status-label-error")}
         >
-          {isWorktree ? <WorktreeModeIcon size={12} aria-hidden /> : <Laptop size={12} aria-hidden />}
+          {isWorktree ? <WorktreeModeIcon size={14} aria-hidden /> : <Laptop size={14} aria-hidden />}
         </div>
       } />
       <TooltipContent side="right" className="text-xs">{stale ? "Worktree directory no longer exists" : label}</TooltipContent>
@@ -884,7 +884,7 @@ function ThreadRowStandingCaption({ thread, presentation, lifecycle }: Pick<Thre
 function CleanupRetryCaption({ lifecycle }: Pick<ThreadRowVisualProps, "lifecycle">) {
   return (
     <ThreadRowCaption role="status" className={lifecycle.cleanupRetryFailed ? "text-status-label-error" : "text-muted"}>
-      {lifecycle.cleanupRetryFailed ? null : <Spinner size={12} />}
+      {lifecycle.cleanupRetryFailed ? null : <Spinner size={14} />}
       <span className="text-fade min-w-0">{lifecycle.cleanupStatusLabel}</span>
     </ThreadRowCaption>
   );
@@ -892,7 +892,7 @@ function CleanupRetryCaption({ lifecycle }: Pick<ThreadRowVisualProps, "lifecycl
 
 function ThreadRowCaption({ className, children, ...props }: ComponentPropsWithoutRef<"div">) {
   return (
-    <div {...props} className={cn("text-fade flex min-w-0 items-center gap-1.5 whitespace-nowrap text-caption", className)}>
+    <div {...props} className={cn("text-fade flex min-w-0 items-center gap-1.5 whitespace-nowrap text-body-small", className)}>
       {children}
     </div>
   );
@@ -927,7 +927,7 @@ function ThreadRowOptions({ thread, threadMenuActions, workspacePath }: Pick<Thr
           onDoubleClick={(event) => event.stopPropagation()}
           className={THREAD_ROW_ACTION_CLASS}
         >
-          <MoreIcon size={14} />
+          <MoreIcon size={16} />
         </Button>
       }
     />
@@ -962,7 +962,7 @@ function ThreadLifecycleAction({ thread, presentation, lifecycle, iconOnly = fal
         event.stopPropagation();
         void lifecycle.handleLifecycleClick(event);
       }}
-      className={cn("shrink-0 gap-1 rounded-md text-caption font-medium text-ink shadow-none disabled:cursor-not-allowed", iconOnly ? "size-5 p-0" : "h-6 px-1")}
+      className={cn("shrink-0 gap-1 rounded-md text-body-small font-medium text-ink shadow-none disabled:cursor-not-allowed", iconOnly ? "size-5 p-0" : "h-6 px-1")}
     >
       <ThreadLifecycleIcon isPending={lifecycle.isLifecyclePending} kind={kind} />
       {iconOnly ? null : LIFECYCLE_ACTION[kind].text}
@@ -972,11 +972,11 @@ function ThreadLifecycleAction({ thread, presentation, lifecycle, iconOnly = fal
 }
 
 function ThreadLifecycleIcon({ isPending, kind }: { isPending: boolean; kind: ThreadLifecycleKind }) {
-  if (isPending) return <Spinner size={12} />;
-  if (kind === "retry") return <RefreshCw size={13} aria-hidden />;
-  if (kind === "complete") return <Archive size={14} aria-hidden />;
-  if (kind === "reopen") return <ArchiveRestore size={14} aria-hidden />;
-  return <Undo2 size={14} aria-hidden />;
+  if (isPending) return <Spinner size={14} />;
+  if (kind === "retry") return <RefreshCw size={15} aria-hidden />;
+  if (kind === "complete") return <Archive size={16} aria-hidden />;
+  if (kind === "reopen") return <ArchiveRestore size={16} aria-hidden />;
+  return <Undo2 size={16} aria-hidden />;
 }
 
 function ThreadCleanupRetry({ thread, lifecycle }: Pick<ThreadRowVisualProps, "thread" | "lifecycle">) {
@@ -987,7 +987,7 @@ function ThreadCleanupRetry({ thread, lifecycle }: Pick<ThreadRowVisualProps, "t
       disabled={lifecycle.isCleanupRetryPending}
       onClick={lifecycle.handleCleanupRetry}
     >
-      {lifecycle.isCleanupRetryPending ? <Spinner size={12} /> : <RefreshCw size={13} aria-hidden />}
+      {lifecycle.isCleanupRetryPending ? <Spinner size={14} /> : <RefreshCw size={15} aria-hidden />}
     </ThreadRowAction>
   );
 }

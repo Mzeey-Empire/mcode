@@ -54,8 +54,8 @@ export function SidebarLabelTrigger({ label, children }: { label: string; childr
  */
 export function DraftTag({ iconOnly = false }: { iconOnly?: boolean }) {
   const tag = (
-    <span data-testid="draft-tag" className="flex shrink-0 items-center gap-1 text-caption font-medium text-draft">
-      <Pencil size={14} aria-hidden />
+    <span data-testid="draft-tag" className="flex shrink-0 items-center gap-1 text-body-small font-medium text-draft">
+      <Pencil size={16} aria-hidden />
       <span className={cn(iconOnly && "sr-only")}>Draft</span>
     </span>
   );

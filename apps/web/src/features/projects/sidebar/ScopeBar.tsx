@@ -16,7 +16,7 @@ const SCOPE_OPTIONS: readonly SegmentedOption[] = [
 ];
 
 const SELECTED_LIFT =
-  "[&_[role=radio][aria-checked=true]]:bg-segment-on [&_[role=radio][aria-checked=true]]:ring-1 [&_[role=radio][aria-checked=true]]:ring-segment-edge";
+  "[&_[role=radio]]:text-body [&_[role=radio][aria-checked=true]]:bg-segment-on [&_[role=radio][aria-checked=true]]:ring-1 [&_[role=radio][aria-checked=true]]:ring-segment-edge";
 
 /** The Open / Closed pill. It carries no count, so it reads the same whether or not anything is closed. */
 export function ScopeBar({ scope, className }: { readonly scope: SidebarScope; readonly className?: string }) {
