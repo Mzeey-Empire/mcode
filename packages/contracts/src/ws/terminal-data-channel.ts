@@ -36,7 +36,8 @@ export type TerminalReattachResult = z.infer<ReturnType<typeof TerminalReattachR
 /** Client to server frames on the terminal data socket. */
 export const TerminalDataClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("t", [
-    z.object({ t: z.literal("write"), ptyId, data: z.string().max(65_536) }).strict(),
+    // Continuations are held until a write with more omitted or false arrives.
+    z.object({ t: z.literal("write"), ptyId, data: z.string().max(65_536), more: z.boolean().optional() }).strict(),
     z.object({ t: z.literal("resize"), ptyId, cols: z.number().int().positive(), rows: z.number().int().positive() }).strict(),
     z.object({ t: z.literal("pause"), ptyId }).strict(),
     z.object({ t: z.literal("resume"), ptyId }).strict(),

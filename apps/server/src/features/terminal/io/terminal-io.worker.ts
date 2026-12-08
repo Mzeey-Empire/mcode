@@ -71,11 +71,17 @@ interface Route {
   inputRejected: boolean;
 }
 
+interface PartialInput {
+  readonly chunks: string[];
+  bytes: number;
+}
+
 const hosts = new Map<number, NodeChildProcess.ChildProcess>();
 const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
 const sockets = new Set<Bun.ServerWebSocket<unknown>>();
+const partialInput = new WeakMap<Bun.ServerWebSocket<unknown>, { inputs: Map<string, PartialInput>; bytes: number }>();
 
 const dataPlane = new TerminalDataPlane({
   output: (ptyId, seq, bytes) => {
@@ -309,7 +315,19 @@ function receiveFlowFrame(frame: Extract<TerminalDataClientFrame, { t: "pause" |
 }
 
 function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "write" | "resize" }>): void {
+  if (frame.t === "resize") {
+    if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return;
+    sendCommand({ kind: "resize", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows }, (error) => {
+      if (error === undefined) post({ kind: "resized", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows });
+    });
+    return;
+  }
   const reject = () => {
+    const held = partialInput.get(socket);
+    if (held) {
+      held.bytes -= held.inputs.get(frame.ptyId)?.bytes ?? 0;
+      held.inputs.delete(frame.ptyId);
+    }
     const route = routes.get(frame.ptyId);
     if (route) route.inputRejected = true;
     const notice = JSON.stringify({ t: "inputRejected", ptyId: frame.ptyId } satisfies TerminalDataServerFrame);
@@ -318,14 +336,38 @@ function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<
     else sendFrame(socket, notice);
   };
   if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return reject();
-  if (frame.t === "resize") {
-    sendCommand({ kind: "resize", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows }, (error) => {
-      if (error === undefined) post({ kind: "resized", ptyId: frame.ptyId, cols: frame.cols, rows: frame.rows });
-      else reject();
-    });
-  } else {
-    sendCommand({ kind: "input", ptyId: frame.ptyId, data: frame.data }, (error) => {
-      if (error !== undefined) reject();
+  const held = partialInput.get(socket) ?? { inputs: new Map<string, PartialInput>(), bytes: 0 };
+  const partial = held.inputs.get(frame.ptyId) ?? { chunks: [], bytes: 0 };
+  // Count frame overhead too, so even empty continuation frames have a bound.
+  const bytes = NodeBuffer.Buffer.byteLength(JSON.stringify(frame), "utf8");
+  if (held.bytes + bytes > MAX_COMMAND_QUEUE_BYTES) return reject();
+  partial.chunks.push(frame.data);
+  if (frame.more) {
+    partial.bytes += bytes;
+    held.inputs.set(frame.ptyId, partial);
+    held.bytes += bytes;
+    partialInput.set(socket, held);
+    return;
+  }
+  held.inputs.delete(frame.ptyId);
+  held.bytes -= partial.bytes;
+  const target = commandTarget({ kind: "input", ptyId: frame.ptyId, data: "" });
+  if (typeof target === "string") return reject();
+  const commandBytesNeeded = partial.chunks.reduce((total, data, index) => {
+    const command = hostCommand({ kind: "input", ptyId: frame.ptyId, data }, target.route, (target.route.commandSeq + BigInt(index) + 1n).toString());
+    return total + NodeBuffer.Buffer.byteLength(JSON.stringify(command), "utf8");
+  }, 0);
+  if ((commandBytes.get(target.hostId) ?? 0) + commandBytesNeeded > MAX_COMMAND_QUEUE_BYTES) return reject();
+  // The host still needs bounded frames. Release them together only after the
+  // whole paste arrived and the pipe has room, so a dropped socket sends none.
+  let failed = false;
+  for (const data of partial.chunks) {
+    if (failed) break;
+    sendCommand({ kind: "input", ptyId: frame.ptyId, data }, (error) => {
+      if (error !== undefined) {
+        failed = true;
+        reject();
+      }
     });
   }
 }
@@ -378,6 +420,7 @@ function listen(config: TerminalDataChannelConfig): void {
       message: receiveClientFrame,
       close: (socket: Bun.ServerWebSocket<unknown>) => {
         sockets.delete(socket);
+        partialInput.delete(socket);
       },
     },
   });

@@ -139,6 +139,77 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     }
   }, 20_000);
 
+  it("discards a disconnected paste prefix before accepting input from a new socket", async () => {
+    const terminalIo = createTestTerminalIo();
+    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
+    const received: string[] = [];
+    let ready = false;
+    child.on("message", (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("kind" in message)) return;
+      if (message.kind === "ready") ready = true;
+      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const url = `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`;
+    const socket = new WebSocket(url);
+    let replacement: WebSocket | undefined;
+    try {
+      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
+      terminalIo.open("terminal");
+      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      const barrier = new Promise<void>((resolve) => {
+        socket.onmessage = (event) => { if (typeof event.data === "string" && JSON.parse(event.data).t === "reattached") resolve(); };
+      });
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous-prefix", more: true }));
+      socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
+      await barrier;
+      await new Promise<void>((resolve) => { socket.onclose = () => resolve(); socket.close(); });
+      replacement = new WebSocket(url);
+      await new Promise<void>((resolve, reject) => { replacement!.onopen = () => resolve(); replacement!.onerror = reject; });
+      replacement.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "safe\r" }));
+      await vi.waitFor(() => expect(received).toEqual(["safe\r"]));
+    } finally {
+      socket.close();
+      replacement?.close();
+      child.kill("SIGKILL");
+      child.disposeContainment?.();
+    }
+  }, 20_000);
+
+  it("accepts shell input after a pending approval mount resize and later approval", async () => {
+    const terminalIo = createTestTerminalIo();
+    const supervisor = new PtyHostSupervisor({
+      platform: TEST_PLATFORM, cleanupLedger: new InMemoryPtyHostCleanupLedger(),
+      startupTimeoutMs: 20_000, operationTimeoutMs: 20_000, commands: terminalIo,
+      spawnHost: (hostGeneration) => terminalIo.spawnHost(hostOptions(), hostGeneration),
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const client = new TerminalDataSocket({ resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) });
+    let reader: DataSocketReader | undefined;
+    try {
+      await supervisor.start();
+      terminalIo.open("terminal");
+      await client.resize("terminal", 100, 30);
+      await client.reattach("terminal", -1);
+      // Approval creates and routes the process after the terminal view mounted.
+      await supervisor.create({
+        sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
+        protectedEnv: protectedEnv(), cols: 100, rows: 30,
+      });
+      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      const output: string[] = [];
+      const decoder = new TextDecoder();
+      reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(decoder.decode(bytes)));
+      reader.resume("terminal");
+      client.write("terminal", "echo pending-approved\r");
+      await vi.waitFor(() => expect(output.join("")).toContain("pending-approved"), { timeout: 5_000 });
+    } finally {
+      reader?.close();
+      client.dispose();
+      await supervisor.shutdown();
+    }
+  }, 40_000);
+
   it("reports stalled host IPC exhaustion and refuses later suffixes after the pipe drains", async () => {
     const terminalIo = createTestTerminalIo();
     const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");

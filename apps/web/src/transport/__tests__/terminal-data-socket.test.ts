@@ -25,6 +25,7 @@ class FakeSocket {
   binaryType = "blob";
   readyState = 0;
   readonly sent: string[] = [];
+  dropAfterWrites: number | null = null;
 
   constructor(readonly url: string) {
     FakeSocket.instances.push(this);
@@ -33,6 +34,10 @@ class FakeSocket {
   send(raw: string | ArrayBuffer): void {
     if (typeof raw !== "string") return;
     this.sent.push(raw);
+    if (JSON.parse(raw).t === "write" && this.dropAfterWrites !== null) {
+      this.dropAfterWrites -= 1;
+      if (this.dropAfterWrites === 0) this.serverClose();
+    }
     // The main socket's watchdog probes with app.version; a silent socket would be closed.
     const frame = JSON.parse(raw) as { id?: string; method?: string };
     if (frame.method === "app.version") queueMicrotask(() => this.reply(frame.id ?? "", "0.0.1"));
@@ -203,6 +208,50 @@ describe("terminal data socket", () => {
     const paste = "a".repeat(65_536) + "\ufeffé\r";
     transport.terminalData.write("pty-a", paste);
     expect(data.frames().map((frame) => frame.data).join("")).toBe(paste);
+  });
+
+  it.each([false, true])("rejects Enter after a paste loses its suffix, queued=%s", async (queued) => {
+    const data = dataSockets()[0]!;
+    let rejected = false;
+    const unsubscribe = onPtyInputRejected("pty-a", () => { rejected = true; });
+    data.dropAfterWrites = 1;
+    if (!queued) data.open();
+    transport.terminalData.write("pty-a", "x".repeat(131_072));
+    if (queued) data.open();
+    transport.terminalData.write("pty-a", "\r");
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(rejected).toBe(true);
+    expect(data.frames().filter((frame) => frame.t === "write")).toEqual([
+      { t: "write", ptyId: "pty-a", data: "x".repeat(65_536), more: true },
+    ]);
+    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([]);
+    unsubscribe();
+  });
+
+  it("delivers final reconnect output before exit when the reattach reply arrives last", async () => {
+    const seen: string[] = [];
+    transport.terminalSubscribe("pty-a", {
+      onData: (event) => seen.push(new TextDecoder().decode(event.payload)),
+      onExit: () => seen.push("exit"),
+    });
+    dataSockets()[0]!.open();
+    dataSockets()[0]!.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    const request = replacement.frames().find((frame) => frame.t === "reattach");
+    replacement.deliver(binaryFrame("pty-a", 0, "final output"));
+    replacement.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", code: 0 }));
+    expect(seen).toEqual([]);
+    replacement.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta" } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(["final output", "exit"]);
   });
 
   it("stops sending input after the worker reports rejection", () => {
