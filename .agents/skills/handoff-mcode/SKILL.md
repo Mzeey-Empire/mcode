@@ -104,4 +104,4 @@ Leave the runtime running: the user drives it next. Each card's Reset and Stop l
 
 - `scripts/agent/drive/open-for-user.mjs`: opens the visible window for the user. Web stays alive until the window closes; Electron restores the managed window and disconnects.
 - `scripts/agent/drive/session.mjs`: `openSession` attaches headless clients for seeding through the UI.
-- `.agents/skills/verify-mcode/scripts/verify-mcode.mjs --help`: lists the fixture and seed commands the feature files name.
+- `.agents/skills/verify-mcode/scripts/verify-mcode.mjs`: run with `--help` to list the fixture and seed commands the feature files name.
