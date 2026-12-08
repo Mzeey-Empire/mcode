@@ -41,6 +41,7 @@ function createTestDb(): Database {
       ,pull_request_wake TEXT
       ,system_notice TEXT
       ,visual TEXT
+      ,action_stop TEXT
     );
     CREATE TABLE tool_call_records (
       id TEXT PRIMARY KEY,
