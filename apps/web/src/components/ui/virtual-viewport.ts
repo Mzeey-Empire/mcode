@@ -353,7 +353,11 @@ export class VirtualViewport {
 
   private reconcileRows(rows: readonly VirtualRow[]): void {
     const previous = new Map(this.rows.map((row) => [row.id, row]));
-    this.rows = rows.map((row) => previous.get(row.id) ?? row);
+    // A descriptor is reused only while its estimate still holds; a changed estimate must reach the size cache.
+    this.rows = rows.map((row) => {
+      const kept = previous.get(row.id);
+      return kept?.height === row.height ? kept : row;
+    });
     this.rowIndexes.clear();
     this.rows.forEach((row, index) => this.rowIndexes.set(row.id, index));
     // A row that leaves keeps its measured height: history windows trim and page back in, and a

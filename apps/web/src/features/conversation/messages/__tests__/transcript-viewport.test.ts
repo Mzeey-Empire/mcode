@@ -129,6 +129,13 @@ describe("transcript viewport", () => {
     });
   });
 
+  it("sizes a row from its new estimate when the estimate changes before it is measured", () => {
+    expect(view.viewport.scrollTop).toBe(1800);
+    view.setRows(rows.map((row) => row.id === "19" ? { ...row, height: 300 } : row));
+    expect(view.viewport.scrollTop).toBe(2000);
+    expect(position).toEqual({ kind: "end" });
+  });
+
   it("supports a non-chat list without initial or automatic end following", () => {
     view.destroy();
     const container = document.createElement("div");

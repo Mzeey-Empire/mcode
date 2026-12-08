@@ -27,7 +27,7 @@ import { isTranscriptGroupOpen, toolCallDisclosureKey, type TranscriptNarrativeI
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
 import { TranscriptViewport, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
-import type { ViewportInsets } from "@/components/ui/virtual-viewport";
+import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewport";
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
@@ -357,6 +357,19 @@ function savedTranscriptPosition(threadId: string | null | undefined, items: rea
     : { kind: "offset", top: saved.scrollTop };
 }
 
+function shouldRestoreTranscriptPosition(restored: boolean, loading: boolean, items: readonly MessageListItem[]): boolean {
+  // An empty loading window leaves restoration pending, so the saved position waits for rows to land on.
+  return !restored && !(loading && items.length === 0);
+}
+
+function rowsMatchItems(rows: readonly VirtualRow[], items: readonly MessageListItem[]): boolean {
+  if (rows.length !== items.length) return false;
+  for (let index = 0; index < items.length; index += 1) {
+    if (rows[index].id !== items[index].key || rows[index].height !== estimateMessageListItemHeight(items[index])) return false;
+  }
+  return true;
+}
+
 /**
  * Top-up pages already spent on the loaded window. The record cache trims a kept-alive thread back to its
  * tail page while it is not selected, so a window that now starts at a later message gets a fresh budget.
@@ -495,6 +508,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   latest.current = { data, items, userRows, expandedGroups };
   const paginationDirection = useRef<"older" | "newer" | null>(null);
   const restored = useRef(false);
+  // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
+  // identity or estimate, so the viewport is left alone until one of those moves.
+  const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
     positionRef.current = position;
@@ -542,9 +558,11 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   useLayoutEffect(() => {
     const view = controllerRef.current;
     if (!view) return;
-    // An empty loading window leaves restoration pending, so the saved position waits for rows to land on.
-    const firstInstall = !restored.current && !(data.loading && items.length === 0);
+    const firstInstall = shouldRestoreTranscriptPosition(restored.current, data.loading, items);
+    const installed = installedRows.current;
+    if (!firstInstall && installed?.view === view && rowsMatchItems(installed.rows, items)) return;
     const rows = items.map((item) => ({ id: item.key, height: estimateMessageListItemHeight(item) }));
+    installedRows.current = { view, rows };
     // Set before the install so the position it reports is the first one saved.
     if (firstInstall) restored.current = true;
     measureMessageListPerformance("vlistRows", () => {
