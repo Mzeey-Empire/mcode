@@ -10,6 +10,7 @@ import { diag, parseDiagLine, threadRecordingFileId } from "@mcode/shared/diagno
 import type { WebSocket } from "ws";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { logger } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
 import { TurnAdmissionError } from "@mcode/shared/turn-admission";
 import { mapRouteError, routeMessage, type RouterDeps } from "../ws-router.js";
 import { GitPushError } from "../../../features/projects/git/git-push-service.js";
@@ -151,6 +152,95 @@ describe("routeMessage result validation seam", () => {
       response.result,
       expect.anything(),
     );
+  });
+});
+
+describe("routeMessage wire errors", () => {
+  const deps = { effectRunner: { run: runBoundary } } as RouterDeps;
+
+  it("maps malformed JSON to PARSE_ERROR", async () => {
+    expect(await routeMessage("{", deps)).toEqual({
+      id: "unknown", error: { code: "PARSE_ERROR", message: "Invalid JSON" },
+    });
+  });
+
+  it("maps an invalid envelope to INVALID_REQUEST with its request id", async () => {
+    expect(await routeMessage(JSON.stringify({ id: "envelope", method: 7, params: {} }), deps)).toEqual({
+      id: "envelope",
+      error: {
+        code: "INVALID_REQUEST",
+        message: JSON.stringify([{
+          code: "invalid_type", expected: "string", received: "number",
+          path: ["method"], message: "Expected string, received number",
+        }], null, 2),
+      },
+    });
+  });
+
+  it("maps an unknown method to METHOD_NOT_FOUND", async () => {
+    expect(await routeMessage(JSON.stringify({ id: "method", method: "missing.method", params: {} }), deps)).toEqual({
+      id: "method", error: { code: "METHOD_NOT_FOUND", message: "Unknown method: missing.method" },
+    });
+  });
+
+  it("maps invalid params to INVALID_PARAMS", async () => {
+    expect(await routeMessage(JSON.stringify({
+      id: "params", method: "push.subscribeThread", params: { threadId: 7 },
+    }), deps)).toEqual({
+      id: "params",
+      error: {
+        code: "INVALID_PARAMS",
+        message: JSON.stringify([{
+          code: "invalid_type", expected: "string", received: "number",
+          path: ["threadId"], message: "Expected string, received number",
+        }], null, 2),
+      },
+    });
+  });
+
+  it("retains workspace environment validation issue data", async () => {
+    expect(await routeMessage(JSON.stringify({
+      id: "environment", method: "workspace.environment.read", params: { workspaceId: 7 },
+    }), deps)).toEqual({
+      id: "environment",
+      error: {
+        code: "WORKSPACE_ENVIRONMENT_VALIDATION",
+        message: "Workspace environment request failed validation",
+        data: { issues: [{
+          path: ["workspaceId"], code: "INVALID_TYPE", reason: "invalid_value",
+          message: "Expected string, received number",
+        }] },
+      },
+    });
+  });
+
+  it("retains unsupported workspace environment version issue data", async () => {
+    expect(await routeMessage(JSON.stringify({
+      id: "version", method: "workspace.environment.save",
+      params: { workspaceId: "workspace-1", sourceRevision: null, document: { version: "0.2.0", actions: [] } },
+    }), deps)).toEqual({
+      id: "version",
+      error: {
+        code: "WORKSPACE_ENVIRONMENT_UNSUPPORTED_VERSION",
+        message: "Workspace environment version is not supported",
+        data: { issues: [{
+          path: ["document", "version"], code: "UNSUPPORTED_VERSION", reason: "unsupported_version",
+          message: "Unsupported workspace environment version: 0.2.0",
+        }] },
+      },
+    });
+  });
+
+  it("rejects an invalid terminal diagnostics result with INTERNAL_ERROR", async () => {
+    const invalidDiagnostics = {
+      ...deps, terminalDiagnosticsService: { getBundle: () => ({}) },
+    } as RouterDeps;
+    expect(await routeMessage(JSON.stringify({
+      id: "diagnostics", method: "terminal.diagnostics.getBundle", params: {},
+    }), invalidDiagnostics)).toEqual({
+      id: "diagnostics",
+      error: { code: "INTERNAL_ERROR", message: "Terminal diagnostics result violated its contract" },
+    });
   });
 });
 
