@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { workspacePatterns } from "../check-changed.mjs";
 import { BUN_OPTIONAL_INSPECT_OPTIONS, BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_OPTIONAL_REF_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "../bun-test-options.mjs";
 
 const root = process.cwd();
@@ -20,8 +21,8 @@ describe("Bun test guard", () => {
     expect(run(["./scripts/agent/__tests__/guard-agent-command.test.mjs"]).stderr).not.toContain(message);
   }, 30_000);
   it("loads the guard in every workspace", () => {
-    const { workspaces } = JSON.parse(NodeFS.readFileSync("package.json", "utf8"));
-    for (const pattern of workspaces) {
+    const manifest = JSON.parse(NodeFS.readFileSync("package.json", "utf8"));
+    for (const pattern of workspacePatterns(manifest)) {
       const folders = pattern.endsWith("/*")
         ? NodeFS.readdirSync(pattern.slice(0, -2)).map((name) => `${pattern.slice(0, -1)}${name}`)
         : [pattern];

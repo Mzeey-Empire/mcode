@@ -18,6 +18,7 @@ import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
 import { IpcPushServer, generateIpcPath } from "../transport/ipc-push-server.js";
 import { logger, getMcodeDir } from "@mcode/shared";
+import { runBoundary, runEffectProbe } from "@mcode/shared/effect";
 import { diag } from "@mcode/shared/diagnostics";
 import { recordServerExitError, setServerDiagnosticsPhaseReader } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { ShutdownTrigger } from "../../runtime/lifecycle/shutdown-coordinator.js";
@@ -1164,6 +1165,11 @@ function listen(port: number): void {
       externalThreadControlMcpRuntime.setPort(listeningPort);
       logger.info(`Mcode server started on ${HOST}:${listeningPort}`);
       recordStartupCheckpoint("HTTP listener opened");
+      // Proves Effect runs in the compiled server; #2828 replaces this with the server runtime.
+      void runBoundary(runEffectProbe("server")).then(
+        (result) => logger.info(result),
+        (error: unknown) => logger.warn("Effect probe failed", { error: String(error) }),
+      );
       startPlannedRestartContinuations();
 
       const browserMcpHost = HOST === "::1" ? "[::1]" : "127.0.0.1";

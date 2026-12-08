@@ -31,6 +31,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { appendLogSync, getLogPath, getMcodeDir, getRecentLogs, logger } from "@mcode/shared";
+import { runBoundary, runEffectProbe } from "@mcode/shared/effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { appDisplayName, resolveBuildStage } from "@mcode/contracts/build-stage";
 
@@ -625,6 +626,11 @@ app.whenReady().then(async () => {
       `[perf] V8 snapshot: ${globalThis.__v8Snapshot ? "loaded" : "not available"}`,
     );
     console.log(`Mcode v${app.getVersion()} starting`);
+    // Proves Effect runs in the main bundle; #2848 replaces this with the main-process runtime.
+    void runBoundary(runEffectProbe("electron-main")).then(
+      (result) => logger.info(result),
+      (error: unknown) => logger.warn("Effect probe failed", { error: String(error) }),
+    );
     if (hostRuntime.platform === "darwin") {
       app.dock?.setIcon(getWindowIconPath(hostRuntime.platform));
     }

@@ -24,6 +24,7 @@
     "@mcode/thread-orchestration": "workspace:*",
     "@modelcontextprotocol/sdk": "1.29.0",
     "drizzle-orm": "^0.45.2",
+    "effect": "catalog:",
     "koffi": "^2.16.1",
     "node-pty": "^1.0.0",
     "reflect-metadata": "^0.2.2",

@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { agentTestFiles, gitChangedFiles, parseCheckArgs, planChecks, summarize } from "../check-changed.mjs";
+import { agentTestFiles, gitChangedFiles, parseCheckArgs, planChecks, summarize, workspacePatterns } from "../check-changed.mjs";
 
 const WORKSPACES = [
   { dir: "packages/shared", name: "@mcode/shared", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
@@ -274,4 +274,13 @@ NodeTest.test("change detection reads staged, unstaged, untracked, and with --si
   } finally {
     NodeFS.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+NodeTest.test("workspace patterns come from the array form and from the object form that carries a catalog", () => {
+  NodeAssertStrict.deepEqual(workspacePatterns({ workspaces: ["packages/*", "apps/web"] }), ["packages/*", "apps/web"]);
+  NodeAssertStrict.deepEqual(
+    workspacePatterns({ workspaces: { packages: ["packages/*", "apps/web"], catalog: { effect: "~4.2.1" } } }),
+    ["packages/*", "apps/web"],
+  );
+  NodeAssertStrict.deepEqual(workspacePatterns({}), []);
 });

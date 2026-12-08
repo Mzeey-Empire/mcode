@@ -2,12 +2,17 @@
   "name": "mcode",
   "version": "0.14.0",
   "private": true,
-  "workspaces": [
-    "packages/*",
-    "apps/desktop",
-    "apps/web",
-    "apps/server"
-  ],
+  "workspaces": {
+    "packages": [
+      "packages/*",
+      "apps/desktop",
+      "apps/web",
+      "apps/server"
+    ],
+    "catalog": {
+      "effect": "~4.2.1"
+    }
+  },
   "scripts": {
     "diag": "bun apps/server/src/runtime/diagnostics/reader/cli.ts",
     "deps:ensure": "bun scripts/agent/ensure-dependencies.mjs",

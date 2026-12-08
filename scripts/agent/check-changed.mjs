@@ -68,6 +68,12 @@ export function gitChangedFiles(root, since) {
   return [...new Set([...committed, ...staged, ...unstaged])].sort();
 }
 
+/** The workspace patterns of a root manifest, whether "workspaces" is an array or the object form that carries a catalog. */
+export function workspacePatterns(manifest) {
+  const workspaces = manifest.workspaces ?? [];
+  return Array.isArray(workspaces) ? workspaces : (workspaces.packages ?? []);
+}
+
 function workspaceDirectories(root, patterns) {
   return patterns.flatMap((pattern) => {
     if (!pattern.endsWith("/*")) return [pattern];
@@ -81,7 +87,7 @@ function workspaceDirectories(root, patterns) {
 /** Every workspace with its package name, scripts, and the workspace packages it depends on. */
 export function readWorkspaces(root) {
   const rootManifest = JSON.parse(NodeFS.readFileSync(NodePath.join(root, "package.json"), "utf8"));
-  return workspaceDirectories(root, rootManifest.workspaces ?? [])
+  return workspaceDirectories(root, workspacePatterns(rootManifest))
     .filter((dir) => NodeFS.existsSync(NodePath.join(root, dir, "package.json")))
     .map((dir) => {
       const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(root, dir, "package.json"), "utf8"));
