@@ -36,7 +36,7 @@ import { SidebarThreadRow } from "./SidebarThreadRow";
 import { isThreadDrag, sidebarDragData, threadDropOnProject } from "./thread-move-drag";
 import { freezeOrder, selectClosedScope, useSidebarUiStore } from "./sidebar-ui-store";
 import { OLDER_BAR_KEY, OlderBar } from "./OlderBar";
-import { PreviewScrollGuard } from "./preview-scroll-guard";
+import { PreviewScrollGuard } from "@/lib/preview-scroll-guard";
 import { HOVER_ROW_PROPS, HoverGlide } from "./hover-glide";
 import { ThreadPreviewHandleContext, ThreadPreviewTooltip, type ThreadPreviewPayload } from "./SidebarThreadPreview";
 import { createPullRequestListHandle, PullRequestListHandleContext, PullRequestListMenu } from "./PullRequestChip";
