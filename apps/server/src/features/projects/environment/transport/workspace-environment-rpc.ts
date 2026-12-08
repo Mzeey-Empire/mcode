@@ -1,5 +1,6 @@
 import type { WorkspaceEnvironmentActionListInput, WorkspaceEnvironmentActionSlotInput, WorkspaceEnvironmentActionStartInput, WorkspaceEnvironmentAutomaticSetupContinueInput, WorkspaceEnvironmentAutomaticSetupRetryInput, WorkspaceEnvironmentCommandForgetInput, WorkspaceEnvironmentCommandApproveInput, WorkspaceEnvironmentReadInput, WorkspaceEnvironmentSaveInput, WorkspaceEnvironmentStorageSetInput } from "@mcode/contracts/models/workspace-environment";
 import type { WsMethodName } from "@mcode/contracts/ws/methods";
+import type { WorkspaceEnvironmentActionRestartInput } from "@mcode/contracts/models/workspace-environment";
 import type { WorkspaceService } from "../../lifecycle/workspace-service.js";
 import type { ProjectActionService } from "../project-action-service.js";
 import { WorkspaceEnvironmentServiceError } from "../workspace-environment-errors.js";
@@ -22,7 +23,7 @@ type WorkspaceEnvironmentParamsByMethod = {
   "workspace.environment.action.get": WorkspaceEnvironmentActionSlotInput;
   "workspace.environment.action.start": WorkspaceEnvironmentActionStartInput;
   "workspace.environment.action.stop": WorkspaceEnvironmentActionSlotInput;
-  "workspace.environment.action.restart": WorkspaceEnvironmentActionSlotInput;
+  "workspace.environment.action.restart": WorkspaceEnvironmentActionRestartInput;
 };
 
 /** Defines the services required to route validated Workspace Environment RPC calls. */
@@ -74,7 +75,9 @@ const workspaceEnvironmentHandlers: WorkspaceEnvironmentHandlerMap = {
     run: await deps.projectActionService.stop(params),
   }),
   "workspace.environment.action.restart": (deps, params) =>
-    deps.projectActionService.restart(params),
+    params.expectedRunId === undefined
+      ? deps.projectActionService.restart(params)
+      : deps.projectActionService.restart(params, { trigger: "manual", expectedPreviousRunId: params.expectedRunId }),
 };
 
 /** Checks whether a WebSocket method belongs to the Workspace Environment RPC family. */

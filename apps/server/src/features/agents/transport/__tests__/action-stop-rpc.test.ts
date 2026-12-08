@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import * as NodeFSPromises from "node:fs/promises";
+import * as NodePath from "node:path";
 import { expect, it, vi } from "vitest";
 import { MessageSchema, type ActionStopMarker } from "@mcode/contracts/models/message";
 import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canonical-agent-progress";
@@ -12,6 +14,59 @@ import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary
 import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writer-client.js";
 import { CanonicalExecutionWriterPort } from "../../canonical/canonical-execution-writer-port.js";
 import { ExecutionWorkerHandler } from "../../execution/execution-worker-handler.js";
+import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
+import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../../../projects/environment/project-action-service.js";
+import { ProjectActionRunRepo } from "../../../projects/environment/persistence/project-action-run-repo.js";
+import { routeWorkspaceEnvironment } from "../../../projects/environment/transport/workspace-environment-rpc.js";
+import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
+import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
+import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
+
+it("serializes note restarts and leaves a running successor untouched for stale run ids", async () => {
+  const root = NodePath.resolve("../../.dev/fixture-repo", `note-restart-${crypto.randomUUID()}`);
+  await NodeFSPromises.mkdir(root, { recursive: true });
+  const runtime = createThreadPersistenceTestRuntime();
+  runtime.database.query("INSERT INTO workspaces (id, name, path) VALUES (?, 'Fixture', ?)").run(ACTION_TEST_WORKSPACE, root);
+  runtime.database.query("INSERT INTO threads (id, workspace_id, title, branch) VALUES (?, ?, 'Feature', 'main')").run(ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE);
+  const host = new InMemoryPtyHostAdapter("1");
+  const fixture = actionTerminalTestFixture(host, root, {
+    id: "certified:windows-powershell-7", name: "PowerShell", executable: "pwsh.exe", arguments: [], source: "certified", platform: "windows",
+  });
+  const environment = new WorkspaceEnvironmentService({ threads: fixture.threads, workspaces: fixture.workspaces,
+    terminalCommands: fixture.commands, mcodeDir: NodePath.join(root, "data"), platform: "windows" });
+  fixture.scope.registerInstance(ProjectActionRunRepo, new ProjectActionRunRepo(runtime.reader, runtime.writer));
+  fixture.scope.registerInstance(WorkspaceEnvironmentService, environment);
+  fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
+  fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date());
+  let runSequence = 0;
+  fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => `note-run-${++runSequence}`);
+  const actions = fixture.scope.resolve(ProjectActionService);
+  const creates = vi.spyOn(host, "create");
+  try {
+    await environment.save({ workspaceId: ACTION_TEST_WORKSPACE, sourceRevision: null,
+      document: { version: "0.0.1", actions: [{ id: "web", name: "Web", command: { default: "bun run web" } }] } });
+    const slot = { threadId: ACTION_TEST_THREAD, actionId: "web" };
+    const original = await actions.start(slot);
+    const command = creates.mock.calls[0]?.[0];
+    if (!command) throw new Error("Missing initial command");
+    host.emitExit(command.sessionId, 1);
+    await vi.waitFor(() => expect(actions.get(slot)?.status).toBe("failed"));
+    const params = { ...slot, expectedRunId: original.runId };
+    const deps = { projectActionService: actions, workspaceEnvironmentService: environment,
+      workspaceService: new WorkspaceRepo(runtime.reader, runtime.writer) };
+    const restart = () => routeWorkspaceEnvironment("workspace.environment.action.restart", params, deps);
+    const [first, concurrent] = await Promise.all([restart(), restart()]);
+    expect(first).toMatchObject({ runId: "note-run-2", status: "running" });
+    expect(concurrent).toEqual(first);
+    expect(await restart()).toEqual(first);
+    expect(actions.get(slot)).toEqual(first);
+    expect(fixture.backend.listActiveSessions()).toHaveLength(1);
+  } finally {
+    await actions.dispose();
+    await fixture.terminals.shutdown();
+    await NodeFSPromises.rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 const pushes = vi.hoisted(() => ({ frames: [] as unknown[] }));
 vi.mock("../../../../application/transport/push.js", () => ({

@@ -85,6 +85,35 @@ it("persists and publishes one released-run note with decoded evidence from that
   expect(h.published).toEqual(notes);
 }, 30_000);
 
+it.each(["startup", "manual"] as const)("records successor failures after a %s restart of a released run", async (trigger) => {
+  const h = await harness();
+  h.update(h.run);
+  const successor = { ...h.run, runId: "run-3", trigger, startedAt: "2026-12-08T10:00:01.500Z", finishedAt: "2026-12-08T10:06:00.000Z" };
+  h.output(successor, "Successor failed\n");
+  h.update(successor);
+  h.update(successor);
+  await h.recorder.stop();
+  expect(h.notes().map((note) => note.id)).toEqual(["action-stop:run-2", "action-stop:run-3"]);
+  expect(h.notes()[1]?.actionStop).toMatchObject({ runId: "run-3", causeLine: "Successor failed", tail: "Successor failed\n" });
+  expect(h.published).toEqual(h.notes());
+});
+
+it("does not release a successor of a run that never passed the release gate", async () => {
+  const h = await harness("running");
+  h.update({ ...h.run, runId: "run-3", startedAt: "2026-12-08T10:05:00.000Z", finishedAt: "2026-12-08T10:06:00.000Z" });
+  await h.recorder.stop();
+  expect(h.notes()).toEqual([]);
+  expect(h.published).toEqual([]);
+});
+
+it("does not record an earlier run of an action that was released later", async () => {
+  const h = await harness();
+  h.update({ ...h.run, runId: "run-1" });
+  await h.recorder.stop();
+  expect(h.notes()).toEqual([]);
+  expect(h.published).toEqual([]);
+});
+
 it.each([
   { name: "exit zero", status: "completed", exitCode: 0, outcome: "ready", firstTurn: true, trigger: "startup" },
   { name: "user or app stop", status: "interrupted", exitCode: null, outcome: "ready", firstTurn: true, trigger: "startup" },

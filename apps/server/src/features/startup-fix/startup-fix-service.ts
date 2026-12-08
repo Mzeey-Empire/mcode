@@ -335,10 +335,11 @@ export class StartupFixService {
     const marker = this.deps.messages.findByIdInThread(threadId, messageId)?.actionStop;
     if (!parent || parent.deleted_at || !parent.worktree_path || !marker || marker.dismissedAt) throw unavailable();
     const run = this.deps.actions.get({ threadId, actionId: marker.actionId });
-    if (!run || run.status === "running") throw unavailable();
+    if (!run) throw unavailable();
     if (run.runId !== marker.runId) {
-      throw new StartupFixServiceError("STARTUP_FIX_UNAVAILABLE", "This action run was superseded; use its latest stop note");
+      throw new StartupFixServiceError("STARTUP_FIX_UNAVAILABLE", "This action run was superseded by a newer run; use its latest stop note");
     }
+    if (run.status === "running") throw unavailable();
     return { parent: { ...parent, worktree_path: parent.worktree_path }, marker };
   }
 

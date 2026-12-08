@@ -526,6 +526,16 @@ async function actionHarness() {
 }
 
 describe("action startup fixes", () => {
+  it("explains that a healthy successor superseded the requested stop note", async () => {
+    const h = await actionHarness();
+    const previous = h.actions.get({ threadId: h.parent.id, actionId: "web" })!;
+    await h.runs.replace({ ...previous, runId: "healthy-successor", status: "running", finishedAt: null, exitCode: null });
+    await expect(h.service.start(h.input)).rejects.toMatchObject({
+      code: "STARTUP_FIX_UNAVAILABLE", message: expect.stringContaining("superseded by a newer run"),
+    });
+    expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+  });
+
   it("contains a fix claimed before a parent admission can reserve its runtime", async () => {
     const h = await actionHarness();
     const claiming = deferred();

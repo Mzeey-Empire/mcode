@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMockMessage } from "../testing.js";
 import { ActionStopMarkerSchema, MessageSchema } from "../models/message.js";
+import { WS_METHODS } from "../ws/methods.js";
 
 const marker = {
   actionId: "web",
@@ -15,6 +16,15 @@ const marker = {
 };
 
 describe("action stop evidence", () => {
+  it("accepts bounded expected run ids only for Restart", () => {
+    const params = { threadId: "parent", actionId: "web", expectedRunId: "r".repeat(256) };
+    expect(WS_METHODS()["workspace.environment.action.restart"].params.parse(params)).toEqual(params);
+    for (const expectedRunId of ["", "r".repeat(257)]) {
+      expect(WS_METHODS()["workspace.environment.action.restart"].params.safeParse({ ...params, expectedRunId }).success).toBe(false);
+    }
+    expect(WS_METHODS()["workspace.environment.action.stop"].params.safeParse(params).success).toBe(false);
+  });
+
   it("retains the run timing and evidence on a system message", () => {
     const message = MessageSchema().parse({
       ...createMockMessage({ role: "system", content: "Web stopped" }),
