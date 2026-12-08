@@ -182,9 +182,13 @@ export function projectPersistedNarrativeItems(
 ): NarrativeItem[] {
   const items: NarrativeItem[] = [];
   const step = createPendingStep();
+  const subagentEvents = preparation.timeline.filter(
+    (event): event is Extract<PersistedTimelineEvent, { kind: "subagent" }> => event.kind === "subagent" && !event.call.parentToolCallId,
+  );
 
   for (let index = 0; index < preparation.timeline.length; index += 1) {
     const event = preparation.timeline[index]!;
+    if (event.kind === "subagent" && !event.call.parentToolCallId && event !== subagentEvents[0]) continue;
     switch (event.kind) {
       case "thought":
         if (isReasoningSegment(event.segment)) {
@@ -208,7 +212,9 @@ export function projectPersistedNarrativeItems(
         break;
       case "subagent": {
         flushStep(items, step);
-        const groupedEvents = collectSiblingSubagentEvents(preparation.timeline, index);
+        const groupedEvents = event.call.parentToolCallId
+          ? collectSiblingSubagentEvents(preparation.timeline, index, event)
+          : { events: subagentEvents, lastIndex: index };
         items.push(createSubagentItem(createPersistedSubagentActivities(
           groupedEvents.events,
           preparation.childrenByParent,
@@ -449,13 +455,13 @@ function createPersistedHookEvents(
 function collectSiblingSubagentEvents(
   timeline: readonly PersistedTimelineEvent[],
   startIndex: number,
+  firstEvent: Extract<PersistedTimelineEvent, { kind: "subagent" }>,
 ): { events: Extract<PersistedTimelineEvent, { kind: "subagent" }>[]; lastIndex: number } {
-  const firstEvent = timeline[startIndex]! as Extract<PersistedTimelineEvent, { kind: "subagent" }>;
   const events = [firstEvent];
   let lastIndex = startIndex;
   while (lastIndex + 1 < timeline.length) {
     const nextEvent = timeline[lastIndex + 1];
-    if (nextEvent?.kind !== "subagent" || !sameSubagentParent(firstEvent.call, nextEvent.call)) break;
+    if (nextEvent?.kind !== "subagent" || nextEvent.call.parentToolCallId !== firstEvent.call.parentToolCallId) break;
     events.push(nextEvent);
     lastIndex += 1;
   }
@@ -480,13 +486,3 @@ function createPersistedSubagentActivities(
     hooks: hooks.filter((hook) => hook.toolName === NATIVE_AGENT_TOOL_NAME),
   }));
 }
-
-function sameSubagentParent(left: ToolCall, right: ToolCall): boolean {
-  return normalizedParentId(left) === normalizedParentId(right);
-}
-
-function normalizedParentId(toolCall: ToolCall): string | null {
-  const parentId = toolCall.parentToolCallId;
-  return typeof parentId === "string" && parentId.length > 0 ? parentId : null;
-}
-
