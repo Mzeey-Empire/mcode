@@ -124,7 +124,8 @@ async function ensureRuntime(repoRoot) {
   if (await isRuntimeReady(repoRoot)) return false;
   await runCommand(
     process.execPath,
-    ["scripts/agent/agent-up.mjs", "--quiet"],
+    // agent-up returns once the processes spawn; only --wait blocks until health and the app serve.
+    ["scripts/agent/agent-up.mjs", "--quiet", "--wait"],
     {
       cwd: repoRoot,
       env: { ...process.env, BUN_BE_BUN: "1" },
