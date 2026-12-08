@@ -34,6 +34,11 @@ export class MessageRepo {
     return this.writer.execute(messageWriteOperations.createSystemNotice, [threadId, content, sequence, systemNotice]);
   }
 
+  /** Commit one timeline note per stopped run. */
+  createActionStop(...input: Parameters<MessageStore["createActionStop"]>): Promise<ReturnType<MessageStore["createActionStop"]>> {
+    return this.writer.execute(messageWriteOperations.createActionStop, input);
+  }
+
   /** Replace the notices under one key with a single notice after the thread's latest message. */
   replaceKeyedSystemNotice(...input: Parameters<MessageStore["replaceKeyedSystemNotice"]>): Promise<ReturnType<MessageStore["replaceKeyedSystemNotice"]>> {
     return this.writer.execute(messageWriteOperations.replaceKeyedSystemNotice, input);

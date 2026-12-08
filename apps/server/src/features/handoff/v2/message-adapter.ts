@@ -13,6 +13,7 @@ export function loadHandoffMessages(input: {
   readonly afterSequence?: number;
 }): HandoffMessageInput[] {
   const selected = input.messageRepo.listIncludingInternal(input.threadId)
+    .filter((row) => !row.actionStop)
     .filter((row) => input.afterSequence === undefined || row.sequence > input.afterSequence);
   const toolsByMessage = input.toolCallRecordRepo.listByMessages(selected.map((row) => row.id));
   return selected.map((row) => ({

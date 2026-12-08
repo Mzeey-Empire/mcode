@@ -18,7 +18,7 @@ import type { StoredAttachment } from "@mcode/contracts/models/attachment";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import { HtmlVisualSchema } from "@mcode/contracts/models/html-visual";
 import { PreviewAnnotationBundleSchema } from "@mcode/contracts/models/browser-preview";
-import { ProviderSwitchMarkerSchema, ThreadMoveMarkerSchema, LegacyMessageProvenanceSchema, ParentAgentMessageProvenanceSchema, SystemNoticeMetadataSchema, PullRequestWakeSchema, type PullRequestWake } from "@mcode/contracts/models/message";
+import { ActionStopMarkerSchema, ProviderSwitchMarkerSchema, ThreadMoveMarkerSchema, LegacyMessageProvenanceSchema, ParentAgentMessageProvenanceSchema, SystemNoticeMetadataSchema, PullRequestWakeSchema, type PullRequestWake, type ActionStopMarker } from "@mcode/contracts/models/message";
 import { SelectedTextCommentsSchema } from "@mcode/contracts/models/selected-text-comment";
 import { THREAD_GET_TRANSCRIPT_MAX_BYTES } from "@mcode/contracts/thread-control";
 import { messages, threads, toolCallRecords, turnSteers } from "../../../../runtime/persistence/sqlite/schema.js";
@@ -114,6 +114,10 @@ function readThreadMove(value: string | null): Pick<Message, "threadMove"> {
   return value === null ? {} : { threadMove: ThreadMoveMarkerSchema().parse(parseJsonField(value)) };
 }
 
+function readActionStop(value: string | null): ActionStopMarker | null {
+  return value == null ? null : ActionStopMarkerSchema().parse(parseJsonField(value));
+}
+
 function rowToMessage(row: MessageRow): Message {
   const msg: Message = {
     id: row.id,
@@ -142,6 +146,7 @@ function rowToMessage(row: MessageRow): Message {
     providerSwitch: row.providerSwitch === null ? null : ProviderSwitchMarkerSchema().parse(parseJsonField(row.providerSwitch)),
     ...readThreadMove(row.threadMove),
     pullRequestWake: parsePullRequestWake(row.pullRequestWake),
+    actionStop: readActionStop(row.actionStop),
     visual: parseVisual(row.visual),
     is_internal: row.isInternal === 1,
     ...(row.parentAgentProvenance
@@ -374,6 +379,22 @@ export class MessageStore {
       timestamp, threadMove: JSON.stringify(threadMove),
     }).returning().get();
     return rowToMessage(row);
+  }
+
+  /** Insert one timeline note per stopped run without replacing an existing dismissal. */
+  createActionStop(threadId: string, marker: ActionStopMarker): Message {
+    const actionStop = ActionStopMarkerSchema().parse(marker);
+    const id = `action-stop:${actionStop.runId}`;
+    return this.db.transaction(() => {
+      this.orm.insert(messages).values({
+        id, threadId, role: "system", content: `${actionStop.actionName} stopped`,
+        sequence: this.getLatestSequenceIncludingInternal(threadId) + 1,
+        timestamp: actionStop.stoppedAt, actionStop: JSON.stringify(actionStop),
+      }).onConflictDoNothing({ target: messages.id }).run();
+      const message = this.findByIdInThread(threadId, id);
+      if (!message) throw new Error("Action stop message belongs to another thread");
+      return message;
+    })();
   }
 
   /** Create a visible system message carrying bounded provider notice metadata. */
