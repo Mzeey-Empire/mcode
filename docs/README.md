@@ -62,6 +62,7 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 ### Persistence and settings
 
 - [Database migrations](internals/persistence/db-migrations.md)
+- [Settings schema conventions](internals/persistence/settings-schema.md)
 - [Settings schema](../packages/contracts/src/models/settings.ts)
 
 ## Architecture decision records

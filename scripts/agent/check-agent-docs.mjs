@@ -4,7 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
 const excludedFiles = new Set(["AGENTS.md", "CLAUDE.md", "DESIGN.md", "PRODUCT.md", "CHANGELOG.md",
-  "docs/internals/persistence/settings-schema.md", "docs/settings/reference.md",
+  "docs/settings/reference.md",
   "docs/internals/renderer/shiki-worker.md", "docs/internals/conversation/composer-overlays.md"]);
 const excludedFolders = ["docs/plans/", "docs/research/", "docs/performance/", "docs/prototypes/", "docs/design/", "outputs/"];
 const duplicateBaseline = {

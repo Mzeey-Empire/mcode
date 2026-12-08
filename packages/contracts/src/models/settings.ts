@@ -144,7 +144,8 @@ const OpenCodeServeUrlSchema = z
  *
  * Categories group related preferences. Nest shared qualifiers rather than repeating
  * prefixes, even for a single qualified setting, so siblings can be added coherently.
- * Missing settings use defaults so older settings files remain valid.
+ * Missing settings use defaults so older settings files remain valid. Read
+ * docs/internals/persistence/settings-schema.md before adding a setting.
  */
 export const SettingsSchema = lazySchema(() =>
   z.object({
