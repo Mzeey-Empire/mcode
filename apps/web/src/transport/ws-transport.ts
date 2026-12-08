@@ -40,6 +40,7 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { TerminalErrorCodeSchema } from "@mcode/contracts/models/terminal";
 import type { CreateAndSendResult, SendMessageInput, CreateAndSendInput } from "@mcode/contracts/ws/methods";
 import type { ThreadStartup, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
+import type { StartupFix, StartupFixListResult } from "@mcode/contracts/startup-fix";
 import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestSetFileViewedRequest, PullRequestSetFileViewedResult, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestListRequest, PullRequestListResult, PullRequestGetRequest, PullRequestGetResult, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestFilesRequest, PullRequestFilesResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestCancelRequest, PullRequestCancelResult, PullRequestCreateReviewTaskRequest, PullRequestCreateReviewTaskResult, PullRequestReviewLinkRequest, PullRequestReviewLinkResult, PullRequestPostCommentRequest, PullRequestPostCommentResult, PullRequestSubmitReviewRequest, PullRequestSubmitReviewResult, PullRequestSetReadinessRequest, PullRequestSetReadinessResult, PullRequestCloseRequest, PullRequestCloseResult, PullRequestReopenRequest, PullRequestReopenResult, PullRequestSetThreadResolvedRequest, PullRequestSetThreadResolvedResult, PullRequestReplyToThreadRequest, PullRequestReplyToThreadResult, PullRequestResolveRequest, PullRequestResolveResult, PullRequestMergeRequest, PullRequestMergeResult, PullRequestEnableAutoMergeRequest, PullRequestEnableAutoMergeResult, PullRequestDisableAutoMergeRequest, PullRequestDisableAutoMergeResult, PullRequestCandidatesRequest, PullRequestReviewerCandidatesResult, PullRequestLabelCandidatesResult, PullRequestRequestReviewRequest, PullRequestRequestReviewResult, PullRequestRemoveReviewRequestRequest, PullRequestRemoveReviewRequestResult, PullRequestAddLabelRequest, PullRequestAddLabelResult, PullRequestRemoveLabelRequest, PullRequestRemoveLabelResult, PullRequestMergeStackRequest, PullRequestMergeStackResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
 import type { PullRequestStageAttachmentRequest, PullRequestStageAttachmentResult } from "@mcode/contracts/pull-request-attachments";
 import type { BrowserAutomationHostRegistration, BrowserAutomationHostDispatchTarget, BrowserAutomationResponse } from "@mcode/contracts/models/browser-automation";
@@ -1213,6 +1214,9 @@ export function createWsTransport(
       rpc<ThreadStartup>("thread.startup.retryAgent", { startupId }),
     acknowledgeStartupFailure: (startupId, revision) =>
       rpc<ThreadStartup | null>("thread.startup.acknowledgeFailure", { startupId, revision }),
+    startStartupFix: (input) => rpc<StartupFix>("startupFix.start", input),
+    stopStartupFix: (threadId) => rpc<StartupFix | null>("startupFix.stop", { threadId }),
+    listStartupFixes: (threadId) => rpc<StartupFixListResult>("startupFix.list", { threadId }),
     createAndSendMessage: (input: CreateAndSendInput) => {
       return input.startupId
         ? createAndSendWithReconnect(input)

@@ -33,6 +33,9 @@ const buttonVariants = cva(
         // rests at the halfway fill and reaches control-border only under the pointer.
         subtle:
           "bg-selected text-ink hover:bg-[color-mix(in_oklch,var(--color-selected),var(--color-control-border))] aria-expanded:bg-control-border aria-pressed:bg-[color-mix(in_oklch,var(--color-selected),var(--color-control-border))] aria-pressed:hover:bg-control-border dark:aria-pressed:bg-control-border active:inset-ring-2 active:inset-ring-ink",
+        // Recovery from a failure: error text on a faint error tint; the press shows a 2px inset error ring. Never amber or solid red.
+        recovery:
+          "bg-[color-mix(in_oklch,var(--color-error)_14%,transparent)] text-error hover:bg-[color-mix(in_oklch,var(--color-error)_22%,transparent)] active:bg-[color-mix(in_oklch,var(--color-error)_22%,transparent)] active:inset-ring-2 active:inset-ring-error",
         // Composer Stop: neutral by rule, never amber or red.
         ink: "bg-ink text-background hover:bg-ink/90 active:inset-ring-2 active:inset-ring-background",
       },

@@ -12,6 +12,10 @@ export { startupDecision, startupTrailVisible, type StartupDecision } from "./st
 export { editStartupMessage } from "./edit-startup-message";
 /** Keeps the unsent first messages of a No project workspace the server expired. */
 export { keepExpiredNoProjectSends } from "./edit-startup-message";
+/** Fix-thread relationships: the store, its loader, and the From link a fix thread shows. */
+export { useStartupFixStore } from "./state/startup-fix-store";
+export { useLoadStartupFixes } from "./useStartupFix";
+export { StartupFixParentLink } from "./StartupFixLinks";
 /** Authoritative startup record state and recovery hook. */
 export { useThreadStartup, useThreadStartupStore } from "./state/thread-startup-store";
 /** The 04g first-send motion: the start column records, the docked surface and the sidebar play. */

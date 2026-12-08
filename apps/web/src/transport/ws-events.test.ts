@@ -25,6 +25,7 @@ import { pushEmitter } from "./ws-transport";
 import { openActionPreview } from "@/features/preview/navigation/open-url-in-preview";
 import { startPushListeners, stopPushListeners } from "./ws-events";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useStartupFixStore } from "@/features/thread-startup";
 import { useCompletionStore } from "@/features/projects/sidebar/completion-store";
 import { useProviderCatalogStore } from "@/stores/providerCatalogStore";
 import { useDiffStore } from "@/stores/diffStore";
@@ -409,6 +410,36 @@ describe("ws-events thread.startup.updated", () => {
       revision: 2,
       state: "running",
     });
+  });
+});
+
+describe("ws-events startupFix.updated", () => {
+  const running = {
+    fixId: "00000000-0000-4000-8000-0000000000f1",
+    parentThreadId: "thread-1",
+    fixThreadId: "fix-1",
+    target: { kind: "setup" as const, actionId: "install", attemptId: "attempt-1" },
+    state: "running" as const,
+    stopCause: null,
+    followUp: null,
+    createdAt: "2026-09-02T12:00:00.000Z",
+    endedAt: null,
+    revision: 2,
+  };
+
+  afterEach(() => {
+    stopPushListeners();
+    useStartupFixStore.setState({ fixesById: {} });
+  });
+
+  it("ignores a lower revision that arrives after a newer one", () => {
+    startPushListeners();
+    pushEmitter.emit("startupFix.updated", running);
+    pushEmitter.emit("startupFix.updated", { ...running, revision: 1, state: "stopped", stopCause: "user", endedAt: "2026-09-02T12:00:05.000Z" });
+    expect(useStartupFixStore.getState().fixesById[running.fixId]).toMatchObject({ revision: 2, state: "running" });
+
+    pushEmitter.emit("startupFix.updated", { ...running, revision: 3, state: "completed", endedAt: "2026-09-02T12:00:09.000Z" });
+    expect(useStartupFixStore.getState().fixesById[running.fixId]).toMatchObject({ revision: 3, state: "completed" });
   });
 });
 

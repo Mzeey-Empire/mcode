@@ -42,6 +42,7 @@ import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderStatus } from "@mcode/contracts/providers/provider-status";
 import type { ApprovalResponse, ApprovalRespondResult, ApprovalRequest } from "@mcode/contracts/models/approval";
 import type { ThreadStartup, ThreadStartupResolveInput, ThreadStartupListResult } from "@mcode/contracts/thread-startup";
+import type { StartupFix, StartupFixListResult, StartupFixStartInput } from "@mcode/contracts/startup-fix";
 import type { ConversationPage } from "@mcode/contracts/models/conversation-page";
 import type { ConversationNewerPage, ConversationNewerPageRequest } from "@mcode/contracts/models/conversation-newer-page";
 import type { ConversationOlderPage, ConversationOlderPageRequest } from "@mcode/contracts/models/conversation-older-page";
@@ -379,6 +380,12 @@ export interface McodeTransport {
   retryThreadStartupAgent(startupId: string): Promise<ThreadStartup>;
   /** Records that the user saw one revision of a failed or interrupted startup. */
   acknowledgeStartupFailure(startupId: string, revision: number): Promise<ThreadStartup | null>;
+  /** Starts a linked fix thread for the thread's failed Setup; a repeated `clientRequestId` returns the same fix. */
+  startStartupFix(input: StartupFixStartInput): Promise<StartupFix>;
+  /** Stops the parent thread's active fix; resolves null when none is running. */
+  stopStartupFix(threadId: string): Promise<StartupFix | null>;
+  /** Reads a thread's fixes as a parent and its provenance as a fix thread. */
+  listStartupFixes(threadId: string): Promise<StartupFixListResult>;
   createAndSendMessage(input: CreateAndSendInput): Promise<CreateAndSendResult>;
   stopAgent(threadId: string): Promise<AgentStopResult>;
   /** Retry retained saving work without starting another provider execution. */

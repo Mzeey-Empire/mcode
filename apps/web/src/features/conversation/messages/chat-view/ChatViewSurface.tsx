@@ -26,7 +26,7 @@ import { OverviewLayer } from "@/features/thread-overview/overview-layer";
 import { startingThreadOverviewScope, threadOverviewScope, useCanvasOverview } from "@/features/thread-overview/overview-presentation";
 import type { ViewportInsets } from "@/components/ui/virtual-viewport";
 import { OVERVIEW_CANVAS_RESERVE_CSS } from "@/lib/composer-layout";
-import { StartupStepsTrail, editStartupMessage, editStartupSetupScript, openStartupSetupTerminal, startupDecision, startupTrailVisible, useAcknowledgeStartupFailure, useFirstSendMotion, useStartingThread, useStartupAgentRetry, useThreadStartup } from "@/features/thread-startup";
+import { StartupFixParentLink, StartupStepsTrail, editStartupMessage, editStartupSetupScript, openStartupSetupTerminal, startupDecision, startupTrailVisible, useAcknowledgeStartupFailure, useFirstSendMotion, useLoadStartupFixes, useStartingThread, useStartupAgentRetry, useThreadStartup } from "@/features/thread-startup";
 import { useThreadStartupLookup, useThreadStartupStore } from "@/features/thread-startup/state/thread-startup-store";
 import { type WorkspaceThread, type ClientPreparingContext } from "@/lib/workspace-thread";
 import type { PendingStartup } from "@/features/projects/state/workspaceStore";
@@ -347,6 +347,7 @@ function ThreadHeader({ state, rename, forkPoint, paneWidth, actions }: { state:
             <TooltipContent side="bottom" className="text-xs">Go to parent thread</TooltipContent>
           </Tooltip>
         )}
+        <StartupFixParentLink threadId={thread.id} />
       </div>
       {paneWidth !== undefined ? <HeaderActions thread={thread} threadPaneWidth={paneWidth} /> : actions}
     </CanvasHeader>
@@ -718,6 +719,7 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const chromeInsets = useChromeInsets(topChromeRef, bottomChromeRef);
   const [forkPoint, setForkPoint] = useState<ThreadForkPoint | null>(null);
+  useLoadStartupFixes(thread.id);
   return (
     // The docked card's reserve takes the right gutter's room, so rows and the composer use 24px
     // gutters while docked. That keeps the composer at 520 or wider down to OVERVIEW_DOCK_MIN_CANVAS.

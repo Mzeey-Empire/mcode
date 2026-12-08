@@ -28,7 +28,7 @@ import { usePlanStore } from "@/stores/planStore";
 import { clearFileListCache } from "@/components/chat/useFileAutocomplete";
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";
 import { applyActionRun } from "@/features/terminal/state/applyActionRun";
-import { keepExpiredNoProjectSends, useThreadStartupStore } from "@/features/thread-startup";
+import { keepExpiredNoProjectSends, useStartupFixStore, useThreadStartupStore } from "@/features/thread-startup";
 import { invalidateBranchTargets } from "@/features/conversation/composer/execution/targets/useBranchTargets";
 import { invalidateReviewOperandLists } from "@/components/diff/review-operand-lists";
 import { acceptTurnRevert } from "@/features/conversation/turn-revert/useTurnRevert";
@@ -171,6 +171,14 @@ export function startPushListeners(): void {
       const parsed = WS_CHANNELS["thread.startup.updated"].safeParse(data);
       if (!parsed.success) return;
       useThreadStartupStore.getState().apply(parsed.data);
+    }),
+  );
+
+  unsubs.push(
+    pushEmitter.on("startupFix.updated", (data) => {
+      const parsed = WS_CHANNELS["startupFix.updated"].safeParse(data);
+      if (!parsed.success) return;
+      useStartupFixStore.getState().apply(parsed.data);
     }),
   );
 

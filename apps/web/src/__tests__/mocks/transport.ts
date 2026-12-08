@@ -78,6 +78,9 @@ const transportDefaults: Partial<McodeTransport> = {
   getThreadStartup: vi.fn().mockResolvedValue(null),
   listThreadStartups: vi.fn().mockResolvedValue({ records: [] }),
   acknowledgeStartupFailure: vi.fn<McodeTransport["acknowledgeStartupFailure"]>().mockResolvedValue(null),
+  startStartupFix: vi.fn<McodeTransport["startStartupFix"]>(),
+  stopStartupFix: vi.fn<McodeTransport["stopStartupFix"]>().mockResolvedValue(null),
+  listStartupFixes: vi.fn<McodeTransport["listStartupFixes"]>().mockResolvedValue({ asParent: [], asFix: null }),
   stopAgent: vi.fn().mockImplementation((threadId: string) => Promise.resolve({
     threadId,
     turnExecutionId: null,
