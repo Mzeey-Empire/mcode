@@ -4,6 +4,7 @@ Electron + TypeScript desktop app that orchestrates multi-provider agent session
 
 ## Start here
 
+- [docs/agents/runtime.md](docs/agents/runtime.md): starting the app, environment variables, and where runtime files live.
 - [DESIGN.md](DESIGN.md) before changing UI.
 - Subsystem traps: [narrative pipeline](docs/internals/conversation/narrative-pipeline.md), [providers](docs/internals/providers/provider-architecture.md), [database migrations](docs/internals/persistence/db-migrations.md).
 
@@ -37,7 +38,7 @@ Other agents and dev servers run on this machine.
 - Decide each surface: web (`apps/web`), Electron (`apps/desktop`), shared code, every provider adapter, and contracts.
 - Reverse states: a way in needs a way out and a way to see it.
 - The timeline's indicators, typing state, and turn footers transition cleanly.
-- UI pull requests embed before and after captures from `.agents/skills/electorn-live-testing/scripts/capture.mjs` (`gh pr create --attach`). Local `.dev/` paths are not evidence.
+- UI pull requests embed before and after captures from the [Electron live-testing](.agents/skills/electorn-live-testing/SKILL.md) harness (`gh pr create --attach`). Local `.dev/` paths are not evidence.
 
 ## Documentation
 

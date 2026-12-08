@@ -60,6 +60,10 @@ CONTEXT.md, ARCHITECTURE.md, PRODUCT.md, DESIGN.md, docs/README.md, pull-request
 4. SC2 hit the 75-minute timeout after its result event reported success; its diff was graded.
 5. PREREGISTRATION.md names `docs/internals/projects/pull-request-mutations.md`; the file lives at `docs/internals/review/pull-request-mutations.md`.
 
+## Restored after review
+
+The electorn-live-testing and verify-mcode skills and docs/agents/runtime.md, which the skills link to, were restored. Neither task needed a live proof or a running app, so no run could have used them, and the prune rule did not require in-scope files to be relevant to a task.
+
 ## Limits
 
 Two tasks cannot show the value of text written for other work, such as live Electron proofs, provider adapters or release steps. Probes saturated (every run passed every probe), so differences come from lint and the judge.
