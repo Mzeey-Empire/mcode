@@ -203,6 +203,16 @@ function validationError(error: ZodError): WorkspaceEnvironmentServiceError {
 
 /** Persists one private, system-local environment document per workspace. */
 export class WorkspaceEnvironmentService {
+  private setupRecoveryGuard: ((threadId: string) => void) | undefined;
+
+  /** Compose checkout ownership checks without making Setup depend on repair orchestration. */
+  bindSetupRecoveryGuard(guard: (threadId: string) => void): void {
+    this.setupRecoveryGuard = guard;
+  }
+
+  private requireSetupRecoveryAvailable(threadId: string): void {
+    this.setupRecoveryGuard?.(threadId);
+  }
   private readonly mcodeDir: string;
   private readonly saveTails = new Map<string, Promise<void>>();
   private readonly deletingThreadCounts = new Map<string, number>();
@@ -297,6 +307,7 @@ export class WorkspaceEnvironmentService {
 
   /** Release queued Turns without rerunning Setup, then claim them for post-commit dispatch. */
   async continueAutomaticSetup(input: { readonly threadId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
+    this.requireSetupRecoveryAvailable(input.threadId);
     this.requireAutomaticSetupThread(input.threadId);
     const repository = this.requireAutomaticRepository();
     const current = repository.snapshot(input.threadId);
@@ -359,6 +370,7 @@ export class WorkspaceEnvironmentService {
 
   /** Re-resolve the current Project environment and start one new automatic Setup attempt. */
   async retryAutomaticSetup(input: WorkspaceEnvironmentAutomaticSetupRetryInput): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
+    this.requireSetupRecoveryAvailable(input.threadId);
     const stopGeneration = this.automaticStopGenerations.get(input.threadId) ?? 0;
     return await this.runAutomaticRecoveryOperation(input.threadId, async () => {
       this.requireAutomaticSetupThread(input.threadId);

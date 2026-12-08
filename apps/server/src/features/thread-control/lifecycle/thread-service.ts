@@ -26,6 +26,16 @@ export interface ThreadCreateLifecycle {
 /** Handles thread creation, deletion, worktree provisioning, and lifecycle. */
 @injectable()
 export class ThreadService {
+  private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
+
+  /** Compose repair containment before admission to immediate or deferred deletion. */
+  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>): void {
+    this.stopStartupFix = stop;
+  }
+
+  private async containStartupFix(threadId: string): Promise<void> {
+    await this.stopStartupFix?.(threadId);
+  }
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
     "discardThreads" | "finishThreadDeletion" | "assertThreadDeletionSupported"> | undefined;
 
@@ -125,6 +135,7 @@ export class ThreadService {
     const thread = this.threadRepo.findById(threadId);
     if (!thread || thread.deleted_at !== null) return false;
     this.acceptedProgress?.assertThreadDeletionSupported(threadId);
+    await this.containStartupFix(threadId);
     await this.deleteDelegatedChildren(thread, cleanupWorktree);
 
     if (cleanupWorktree && thread.worktree_path) {

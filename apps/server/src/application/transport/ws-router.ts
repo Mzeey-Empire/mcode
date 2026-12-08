@@ -98,6 +98,8 @@ import {
   routeThreadControlRpc,
 } from "../../features/thread-control/transport/thread-control-rpc.js";
 import type { ThreadStartupService } from "../../features/thread-startup/thread-startup-service.js";
+import { StartupFixServiceError, type StartupFixService } from "../../features/startup-fix/startup-fix-service.js";
+import { isStartupFixRpcMethod, routeStartupFixRpc } from "../../features/startup-fix/transport/startup-fix-rpc.js";
 import { ThreadStartupFetchDecisions, ThreadStartupResolveError } from "../../features/thread-startup/thread-startup-fetch-decisions.js";
 import {
   isThreadStartupRpcMethod,
@@ -269,6 +271,7 @@ export interface RouterDeps {
   threadControlService: ThreadControlService;
   /** Owns server-authoritative thread startup lifecycle state. */
   threadStartupService: ThreadStartupService;
+  startupFixService: StartupFixService;
   threadStartupFetchDecisions: ThreadStartupFetchDecisions;
   gitComparison: GitComparisonService;
   gitRepository: GitRepositoryService;
@@ -511,6 +514,7 @@ function validateRpcParameters(
 }
 
 const CODED_ROUTE_ERRORS = [
+  StartupFixServiceError,
   ThreadStartupResolveError,
   WorkspaceFileNotFoundError,
   ProjectIconError,
@@ -719,6 +723,8 @@ const ROUTE_FAMILIES = [
     routeThreadControlRpc(method, params, deps)),
   createRouteFamily(isThreadStartupRpcMethod, (method, params, deps) =>
     routeThreadStartupRpc(method, params, deps)),
+  createRouteFamily(isStartupFixRpcMethod, (method, params, deps) =>
+    routeStartupFixRpc(method, params, deps)),
   createRouteFamily(isPushSubscriptionRpcMethod, (method, params, deps, context) =>
     routePushSubscriptionRpc(method, params, deps, context.client)),
   createRouteFamily(isHandoffRpcMethod, (method, params, deps) => routeHandoffRpc(method, params, deps)),
