@@ -5,6 +5,7 @@
  */
 
 import { injectable } from "tsyringe";
+import { Context, Data, Effect, Layer } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -27,6 +28,21 @@ export class SettingsWriteBlockedError extends Error {
     this.name = "SettingsWriteBlockedError";
   }
 }
+
+/** A settings update failed schema validation. */
+export class InvalidSettings extends Data.TaggedError("InvalidSettings")<{ readonly message: string }> {}
+
+/** An update would leave the server without an enabled provider. */
+export class EveryProviderDisabled extends Data.TaggedError("EveryProviderDisabled")<{ readonly message: string }> {}
+
+/** An atomic settings write failed. */
+export class SettingsWriteFailed extends Data.TaggedError("SettingsWriteFailed")<{ readonly message: string }> {}
+
+/** A damaged settings document must be repaired before it can be updated. */
+export class SettingsWritesBlocked extends Data.TaggedError("SettingsWritesBlocked")<{ readonly message: string }> {}
+
+/** Expected failures of a settings update at the RPC boundary. */
+export type SettingsUpdateError = InvalidSettings | EveryProviderDisabled | SettingsWriteFailed | SettingsWritesBlocked;
 
 /**
  * Deep-merge two plain objects. Primitive values and arrays in `source`
@@ -194,11 +210,12 @@ function getSettingsDefaults(): Settings {
  * Provides get/update operations with Zod validation and broadcasts
  * changes to all connected WebSocket clients.
  */
-@injectable()
-export class SettingsService {
+class SettingsState {
   private readonly filePath: string;
   private watcher: NodeFS.FSWatcher | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private selfWriteTimer: ReturnType<typeof setTimeout> | null = null;
+  private watching = false;
 
   /** Whether the last write originated from this process (used to skip self-triggered watch events). */
   private selfWrite = false;
@@ -227,7 +244,6 @@ export class SettingsService {
 
   constructor() {
     this.filePath = NodePath.join(getMcodeDir(), "settings.json");
-    this.startWatching();
   }
 
   /**
@@ -261,17 +277,23 @@ export class SettingsService {
     );
 
     // Validate and strip unknown keys before writing to disk
-    const validated = SettingsSchema().parse(merged);
+    const result = SettingsSchema().safeParse(merged);
+    if (!result.success) throw new InvalidSettings({ message: result.error.message });
+    const validated = result.data;
 
     // Refuse updates that would disable every provider, which would render the app
     // unusable (every sendMessage would throw ProviderDisabledError). The UI enforces
     // this too, but a direct RPC call would otherwise bypass it.
     const anyEnabled = Object.values(validated.provider.enabled).some(Boolean);
     if (!anyEnabled) {
-      throw new Error("At least one provider must remain enabled");
+      throw new EveryProviderDisabled({ message: "At least one provider must remain enabled" });
     }
 
-    this.writeAtomically(validated);
+    try {
+      this.writeAtomically(validated);
+    } catch (cause) {
+      throw new SettingsWriteFailed({ message: cause instanceof Error ? cause.message : String(cause) });
+    }
 
     // Update cache directly from the validated result — no need for another disk read
     this.cache = validated;
@@ -479,7 +501,7 @@ export class SettingsService {
       // If the directory didn't exist at startup, startWatching() will have
       // failed and left this.watcher null. Now that the directory exists,
       // arm the watcher so future external edits are observed.
-      if (this.watcher === null) {
+      if (this.watching && this.watcher === null) {
         this.startWatching();
       }
     }
@@ -491,7 +513,8 @@ export class SettingsService {
       NodeFS.writeFileSync(tmpPath, JSON.stringify(document, null, 2), "utf-8");
       NodeFS.renameSync(tmpPath, this.filePath);
       // Safety: clear selfWrite after a window in case fs.watch never fires.
-      setTimeout(() => { this.selfWrite = false; }, 500);
+      if (this.selfWriteTimer) clearTimeout(this.selfWriteTimer);
+      this.selfWriteTimer = setTimeout(() => { this.selfWrite = false; this.selfWriteTimer = null; }, 500);
     } catch (err) {
       // Ensure selfWrite is always cleared and temp file cleaned up on failure.
       this.selfWrite = false;
@@ -525,8 +548,24 @@ export class SettingsService {
     }
   }
 
-  /** Stop watching the settings file and clean up timers. */
-  dispose(): void {
+  /** Acquires file observation for the owning Effect scope. */
+  start(): void {
+    this.watching = true;
+    this.startWatching();
+  }
+
+  /** Releases file observation when the owning Effect scope closes. */
+  stop(): void {
+    this.watching = false;
+    this.changeListeners = [];
+    if (this.selfWriteTimer) {
+      clearTimeout(this.selfWriteTimer);
+      this.selfWriteTimer = null;
+    }
+    this.stopWatching();
+  }
+
+  private stopWatching(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -549,6 +588,7 @@ export class SettingsService {
 
     try {
       this.watcher = NodeFS.watch(watchTarget, (_eventType, filename) => {
+        if (!this.watching) return;
         // When watching the directory, only react to the settings file.
         // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
         // treat null as "unknown file" and let it through rather than silently dropping.
@@ -575,7 +615,7 @@ export class SettingsService {
           // (e.g. the user deleted or replaced it), fall back to watching
           // the parent directory so we can recover when it reappears.
           if (watchTarget === this.filePath && !NodeFS.existsSync(this.filePath)) {
-            this.dispose();
+            this.stopWatching();
             this.startWatching();
             return;
           }
@@ -589,7 +629,7 @@ export class SettingsService {
           // If we started watching the directory and the file now exists,
           // switch to watching the file directly for more precise events.
           if (watchTarget !== this.filePath && NodeFS.existsSync(this.filePath)) {
-            this.dispose();
+            this.stopWatching();
             this.startWatching();
           }
         }, 100);
@@ -601,6 +641,85 @@ export class SettingsService {
     }
   }
 }
+
+/** Synchronous compatibility facade over the settings instance owned by the server layer. */
+@injectable()
+export class SettingsService {
+  constructor(private readonly state = new SettingsState()) {}
+
+  /** Reads the current validated snapshot. */
+  get(): Settings {
+    return this.state.get();
+  }
+  /** Merges, validates and persists a settings update. */
+  update(partial: PartialSettings): Settings {
+    return this.state.update(partial);
+  }
+  /** Reads the Terminal migration state. */
+  getTerminalMigrationStatus() {
+    return this.state.getTerminalMigrationStatus();
+  }
+  /** Reads recovery information for a blocked Terminal document. */
+  getTerminalRecoveryState() {
+    return this.state.getTerminalRecoveryState();
+  }
+  /** Replaces the Terminal settings subtree. */
+  replaceTerminalSettings(terminal: TerminalSettings) {
+    return this.state.replaceTerminalSettings(terminal);
+  }
+  /** Updates Terminal preferences. */
+  updateTerminalPreferences(update: TerminalPreferencesUpdate) {
+    return this.state.updateTerminalPreferences(update);
+  }
+  /** Restores the default Terminal preferences. */
+  resetTerminalPreferences() {
+    return this.state.resetTerminalPreferences();
+  }
+  /** Subscribes to the same snapshot used by Effect operations. */
+  on(event: "change", cb: (next: Settings) => void) {
+    return this.state.on(event, cb);
+  }
+  /** Watcher disposal belongs to the server runtime's scope. */
+  dispose(): void {}
+
+  /** Reads settings inside the server runtime. */
+  readonly getEffect = Effect.sync(() => this.get());
+
+  /** Preserves expected update failures in the Effect error channel. */
+  updateEffect(partial: PartialSettings): Effect.Effect<Settings, SettingsUpdateError> {
+    return Effect.suspend(() => {
+      try {
+        return Effect.succeed(this.update(partial));
+      } catch (error) {
+        if (error instanceof SettingsWriteBlockedError) {
+          return Effect.fail(new SettingsWritesBlocked({ message: error.message }));
+        }
+        if (error instanceof InvalidSettings || error instanceof EveryProviderDisabled || error instanceof SettingsWriteFailed) {
+          return Effect.fail<SettingsUpdateError>(error);
+        }
+        return Effect.die(error);
+      }
+    });
+  }
+}
+
+/** Settings and their scoped file observation, shared with synchronous consumers. */
+export class SettingsEffects extends Context.Service<SettingsEffects, SettingsService>()("@mcode/server/Settings") {}
+
+/** Builds the server's settings instance and owns its watcher until runtime disposal. */
+export const SettingsLive = Layer.effect(SettingsEffects)(Effect.gen(function* () {
+  const state = yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const state = new SettingsState();
+      state.start();
+      return state;
+    }),
+    (state) => Effect.sync(() => state.stop()),
+  );
+  const service = new SettingsService(state);
+  service.get();
+  return service;
+}));
 
 function parseBlockedTerminalProfiles(value: unknown): readonly TerminalCustomProfile[] {
   if (!isRecord(value) || !isRecord(value.terminal)) return [];

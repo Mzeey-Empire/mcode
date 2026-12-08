@@ -1,5 +1,6 @@
 import { Lifecycle, type DependencyContainer } from "tsyringe";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 
 import { ProviderRegistry } from "./provider-registry.js";
@@ -18,7 +19,7 @@ import {
 } from "./provider-event-ingress.js";
 
 /** Register provider adapters, the provider registry, and provider host ports. */
-export function registerProviderAdapters(container: DependencyContainer): void {
+export function registerProviderAdapters(container: DependencyContainer, effectRunner: BoundaryRunner<never>): void {
   container.registerInstance(SessionOccupancyRegistry, new SessionOccupancyRegistry({ now: Date.now }));
   container.register(
     ProviderEventIngress,
@@ -39,6 +40,7 @@ export function registerProviderAdapters(container: DependencyContainer): void {
   });
   container.register("ProviderHostPorts", {
     useFactory: (c) => createProviderHostPorts({
+      effect: { runner: effectRunner },
       occupancy: c.resolve(SessionOccupancyRegistry),
       runtime: hostRuntime,
       envService: c.resolve(EnvService),

@@ -322,6 +322,7 @@ export interface RouterDeps {
   turnRevertService: TurnRevertService;
   turnRevertStore: TurnRevertStore;
   settingsService: SettingsService;
+  effectRunner: import("@mcode/shared/effect").BoundaryRunner<never>;
   /** Watcher service for tracking per-workspace HEAD file changes. */
   gitWatcherService: GitWatcherService;
   /** Manages lifecycle-aware memory pressure (idle timers, SQLite cache, GC). */

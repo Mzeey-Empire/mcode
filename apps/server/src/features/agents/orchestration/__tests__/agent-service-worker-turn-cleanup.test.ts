@@ -30,6 +30,9 @@ import { AgentEventPublicationRegistry } from "../agent-event-publication-regist
 import { TurnRuntimeController } from "../turn-runtime-controller.js";
 import { appendPreviewAnnotations, sendRecoveryAttempt } from "../../transport/turn-message-dispatch.js";
 import { openWorkerServiceFixture } from "./worker-turn-fixture.js";
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { makeBoundaryRunner } from "@mcode/shared/effect";
+import { createShutdownCoordinator } from "../../../../runtime/lifecycle/shutdown-coordinator.js";
 
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast: vi.fn(), subscribedThreadIds: () => new Set<string>() }));
 
@@ -607,6 +610,63 @@ describe("AgentService cleanup through production worker composition", { timeout
     const restarted = await restart(fixture);
     expect(await container.resolve(TurnRecoveryService).reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
     expect(restarted.assistant()).toMatchObject({ content: "partial answer before shutdown", outcome: "interrupted" });
+  });
+
+  it("saves accepted output at the persistence deadline when an Effect finalizer hangs, before the watchdog exits", async () => {
+    const fixture = await openFixture();
+    const turn = await sendTurn(fixture);
+    await fixture.emit({ type: "message", threadId: fixture.thread.id, turnExecutionId: turn.turnExecutionId,
+      content: "accepted answer before Effect shutdown", tokens: null });
+    class HungService extends Context.Service<HungService, object>()("test/HungService") {}
+    let finalizing = false;
+    const runtime = ManagedRuntime.make(Layer.effect(HungService)(Effect.acquireRelease(
+      Effect.succeed({}),
+      () => Effect.sync(() => { finalizing = true; }).pipe(Effect.andThen(Effect.never)),
+    )));
+    await makeBoundaryRunner(runtime).run(HungService);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const sequence: string[] = [];
+    const exits: number[] = [];
+    const coordinator = createShutdownCoordinator({
+      shutdown: async () => {
+        await runShutdownPhases({
+          stopServices: () => runtime.dispose(),
+          persist: async (attemptsUntil) => {
+            sequence.push("persistence started");
+            await fixture.workers.close({ attemptsUntil });
+            sequence.push("output saved");
+          },
+          onServicesOverrun: () => undefined,
+        });
+        // Exercise the real watchdog when the remaining exit sequence never finishes.
+        await new Promise<void>(() => undefined);
+      },
+      exit: (code) => {
+        exits.push(code);
+        sequence.push(`exit ${code}`);
+        throw new Error("test process exit");
+      },
+    });
+    try {
+      coordinator.requestShutdown({ trigger: "idle" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finalizing).toBe(true);
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_PERSISTENCE_START_MS - 1);
+      expect(sequence).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sequence[0]).toBe("persistence started");
+      await vi.waitFor(() => expect(sequence).toEqual(["persistence started", "output saved"]));
+      expect(exits).toEqual([]);
+      await expect(vi.advanceTimersByTimeAsync(SERVER_SHUTDOWN_DEADLINE_MS - SHUTDOWN_PERSISTENCE_START_MS))
+        .rejects.toThrow("test process exit");
+      expect(exits).toEqual([1]);
+      expect(sequence).toEqual(["persistence started", "output saved", "exit 1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+    const restarted = await restart(fixture);
+    expect(await container.resolve(TurnRecoveryService).reconcileOnStartup()).toEqual({ interrupted: [turn.turnExecutionId] });
+    expect(restarted.assistant()).toMatchObject({ content: "accepted answer before Effect shutdown", outcome: "interrupted" });
   });
 
   it("settles a turn a previous process left Running when the server starts again", async () => {
