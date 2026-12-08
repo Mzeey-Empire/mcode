@@ -23,6 +23,8 @@ export function sanitizeThreadTitle(text: string): string | null {
 /** Generates first-message titles and mirrors persisted titles to native sessions. */
 @injectable()
 export class ThreadTitleService {
+  private readonly deliveries = new Map<string, Promise<void>>();
+
   constructor(
     @inject(ThreadRepo) private readonly threads: Pick<ThreadRepo, "findById" | "replaceTitleIfUnchanged">,
     @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
@@ -44,7 +46,7 @@ export class ThreadTitleService {
       const title = sanitizeThreadTitle(result.text);
       if (!title || title === input.seed) return;
       if (await this.threads.replaceTitleIfUnchanged(input.threadId, input.seed, title)) {
-        await this.applyToProvider(input.threadId, title);
+        await this.applyToProvider(input.threadId);
       }
     } catch (error) {
       logger.warn("Thread title generation failed", { threadId: input.threadId, error: String(error) });
@@ -53,8 +55,22 @@ export class ThreadTitleService {
     }
   }
 
-  /** Best-effort delivery to a known provider session. */
-  async applyToProvider(threadId: string, title: string): Promise<void> {
+  /**
+   * Best-effort delivery of the thread's current title to its provider session. Deliveries for one thread run in
+   * order, and each reads the row when it runs, so a slow older delivery cannot leave the provider with an older title.
+   */
+  applyToProvider(threadId: string): Promise<void> {
+    const previous = this.deliveries.get(threadId) ?? Promise.resolve();
+    const delivery = previous.then(() => this.deliver(threadId));
+    this.deliveries.set(threadId, delivery);
+    void delivery.finally(() => {
+      if (this.deliveries.get(threadId) === delivery) this.deliveries.delete(threadId);
+    });
+    return delivery;
+  }
+
+  /** Never rejects, so a failed delivery does not break the chain behind it. */
+  private async deliver(threadId: string): Promise<void> {
     try {
       const thread = this.threads.findById(threadId);
       if (!thread) return;
@@ -62,7 +78,7 @@ export class ThreadTitleService {
       if (!isThreadTitleCapable(provider)) return;
       // The row persists the native id and directory, so a provider can rename a session whose runtime is not loaded.
       const cwd = thread.worktree_path || this.workspaces.findById(thread.workspace_id)?.path || process.cwd();
-      await provider.setSessionTitle({ sessionId: `mcode-${threadId}`, nativeSessionId: thread.sdk_session_id, cwd }, title);
+      await provider.setSessionTitle({ sessionId: `mcode-${threadId}`, nativeSessionId: thread.sdk_session_id, cwd }, thread.title);
     } catch (error) {
       logger.warn("Provider session title update failed", { threadId, error: String(error) });
     }

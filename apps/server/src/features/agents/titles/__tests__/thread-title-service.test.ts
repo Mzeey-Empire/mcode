@@ -4,6 +4,7 @@ import { openMemoryDatabase } from "../../../../runtime/persistence/sqlite/datab
 import { WorkspaceStore } from "../../../projects/persistence/workspace-store.js";
 import { ThreadStore } from "../../../thread-control/persistence/thread-store.js";
 import { sanitizeThreadTitle, ThreadTitleService } from "../thread-title-service.js";
+import type { IThreadTitleCapable } from "@mcode/contracts/providers/interfaces";
 import type { UtilityCompletion } from "../../../../shared/completion/utility-completion-service.js";
 
 afterEach(() => vi.useRealTimers());
@@ -94,5 +95,62 @@ describe("ThreadTitleService.generateInitialTitle", () => {
     answer("Late generated title");
     await vi.runAllTimersAsync();
     expect(threads.findById(threadId)?.title).toBe(SEED);
+  });
+
+  describe("applyToProvider", () => {
+    type Target = Parameters<IThreadTitleCapable["setSessionTitle"]>[0];
+
+    /** A provider whose first delivery stays open until the test releases it, and which records titles as they land. */
+    function slowFirstProvider() {
+      const landed: Array<{ target: Target; title: string }> = [];
+      let releaseFirst: () => void = () => {};
+      let calls = 0;
+      const provider = {
+        setSessionTitle: async (target: Target, title: string): Promise<void> => {
+          if (++calls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+          landed.push({ target, title });
+        },
+      };
+      return { provider, landed, started: () => calls, releaseFirst: () => releaseFirst() };
+    }
+
+    function deliveringService(provider: object) {
+      return new ThreadTitleService({
+        findById: (id) => threads.findById(id),
+        replaceTitleIfUnchanged: async (...args) => threads.replaceTitleIfUnchanged(...args),
+      }, { complete: () => Promise.reject(new Error("unused")) }, { resolve: () => provider as never },
+      { findById: () => ({ path: "/fixture" }) as never });
+    }
+
+    it("leaves the provider with the renamed title when an older delivery finishes last", async () => {
+      const { provider, landed, started, releaseFirst } = slowFirstProvider();
+      const service = deliveringService(provider);
+      const thread = threads.create(workspaceId, SEED, "direct", "main");
+      threads.updateTitle(thread.id, "Generated title");
+
+      const older = service.applyToProvider(thread.id);
+      await vi.waitFor(() => expect(started()).toBe(1));
+      threads.updateTitle(thread.id, "My chosen title");
+      const newer = service.applyToProvider(thread.id);
+      releaseFirst();
+      await Promise.all([older, newer]);
+
+      expect(landed.at(-1)?.title).toBe("My chosen title");
+    });
+
+    it("targets the thread row's native session and directory", async () => {
+      const { provider, landed, started, releaseFirst } = slowFirstProvider();
+      const service = deliveringService(provider);
+      const thread = threads.create(workspaceId, SEED, "direct", "main");
+      threads.updateSdkSessionId(thread.id, "claude", "sdk-persisted");
+      threads.updateWorktreePath(thread.id, "/fixture-wt");
+
+      const delivery = service.applyToProvider(thread.id);
+      await vi.waitFor(() => expect(started()).toBe(1));
+      releaseFirst();
+      await delivery;
+
+      expect(landed).toEqual([{ target: { sessionId: `mcode-${thread.id}`, nativeSessionId: "sdk-persisted", cwd: "/fixture-wt" }, title: SEED }]);
+    });
   });
 });

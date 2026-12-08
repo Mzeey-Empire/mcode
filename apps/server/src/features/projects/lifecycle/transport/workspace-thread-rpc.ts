@@ -119,7 +119,7 @@ const workspaceThreadHandlers = {
   "thread.retryCleanup": (deps, params) => retryThreadCleanup(deps, params.threadId),
   "thread.updateTitle": async (deps, params) => {
     const changed = await deps.threadService.updateTitle(params.threadId, params.title);
-    if (changed) void deps.threadTitleService.applyToProvider(params.threadId, params.title);
+    if (changed) void deps.threadTitleService.applyToProvider(params.threadId);
     return changed;
   },
   "thread.updateSettings": updateThreadSettings,
