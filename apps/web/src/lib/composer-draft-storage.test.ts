@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_ATTACHMENTS } from "@mcode/contracts/models/file-types";
 import { type DraftBrowserNotePage, type DraftDiffComment, type DraftFileComment } from "@mcode/contracts/models/next-message-draft";
 import { type McodeBrowserCapture } from "@mcode/contracts/models/browser-preview";
 import { type MessageMention } from "@mcode/contracts/models/mention";
 import { draftHasNoSendableContent, useComposerDraftStore, type ComposerDraft } from "@/stores/composerDraftStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import type { PendingAttachment } from "@/components/chat/AttachmentPreview";
 import {
   composerDraftStorage,
@@ -363,5 +364,108 @@ describe("composer draft write failures", () => {
     expect(setItem).toHaveBeenCalledTimes(2);
     expect(useDraftWriteFailureStore.getState().failure).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("durable composer draft writes", () => {
+  const KEY = "mcode-composer-drafts";
+  const writes = (setItem: { mock: { calls: unknown[][] } }) => setItem.mock.calls.filter(([key]) => key === KEY);
+  const storedInput = (threadId: string): string | undefined =>
+    (JSON.parse(localStorage.getItem(KEY) ?? "{}") as { state?: { drafts?: Record<string, { input: string }> } }).state?.drafts?.[threadId]?.input;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    useComposerDraftStore.setState({ drafts: {} });
+  });
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("persists continuous typing at least every second without falling over a second behind", () => {
+    flushPendingDraftWrites();
+    const setItem = vi.spyOn(localStorage, "setItem");
+    let lastWriteAt = 0;
+    let writeCount = 0;
+    for (let elapsed = 100; elapsed <= 2500; elapsed += 100) {
+      vi.advanceTimersByTime(100);
+      useComposerDraftStore.getState().saveDraft("thread-a", { ...baseDraft, input: "x".repeat(elapsed / 100) });
+      const count = writes(setItem).length;
+      if (count > writeCount) {
+        lastWriteAt = elapsed;
+        writeCount = count;
+      }
+      expect(elapsed - lastWriteAt).toBeLessThanOrEqual(1000);
+      expect(elapsed - (storedInput("thread-a")?.length ?? 0) * 100).toBeLessThanOrEqual(1000);
+    }
+    expect(writeCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it("removes an already persisted draft immediately when cleared", () => {
+    useComposerDraftStore.getState().saveDraft("thread-a", baseDraft);
+    flushPendingDraftWrites();
+
+    useComposerDraftStore.getState().clearDraft("thread-a");
+
+    expect(storedInput("thread-a")).toBeUndefined();
+  });
+
+  it("keeps typing in memory at once and writes the latest text once after the pause", () => {
+    const setItem = vi.spyOn(localStorage, "setItem");
+    for (const input of ["h", "he", "hel", "hell"]) {
+      useComposerDraftStore.getState().saveDraft("thread-a", { ...baseDraft, input });
+      vi.advanceTimersByTime(100);
+    }
+    useComposerDraftStore.getState().saveDraft("thread-a", { ...baseDraft, input: "hello" });
+
+    expect(useComposerDraftStore.getState().getDraft("thread-a")?.input).toBe("hello");
+    vi.advanceTimersByTime(299);
+    expect(writes(setItem)).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(writes(setItem)).toHaveLength(1);
+    expect(storedInput("thread-a")).toBe("hello");
+  });
+
+  it("builds and serializes the stored drafts when it writes, not while typing", () => {
+    const stringify = vi.spyOn(JSON, "stringify");
+    for (const input of ["a", "ab", "abc"]) useComposerDraftStore.getState().saveDraft("thread-a", { ...baseDraft, input });
+    expect(stringify).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(300);
+    expect(storedInput("thread-a")).toBe("abc");
+  });
+
+  it("writes pending text when the page hides", () => {
+    const setItem = vi.spyOn(localStorage, "setItem");
+    useComposerDraftStore.getState().saveDraft("thread-a", baseDraft);
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedInput("thread-a")).toBe("hello");
+    vi.advanceTimersByTime(300);
+    expect(writes(setItem)).toHaveLength(1);
+  });
+
+  it("never brings cleared text back when a send clears the draft before the write", () => {
+    const setItem = vi.spyOn(localStorage, "setItem");
+    useComposerDraftStore.getState().saveDraft("thread-a", baseDraft);
+    useComposerDraftStore.getState().clearDraft("thread-a");
+    vi.advanceTimersByTime(300);
+
+    expect(storedInput("thread-a")).toBeUndefined();
+    expect(writes(setItem).every(([, value]) => !String(value).includes("hello"))).toBe(true);
+  });
+
+  it("writes a restored draft after a rolled-back clear", () => {
+    useComposerDraftStore.getState().saveDraft("thread-a", baseDraft);
+    vi.advanceTimersByTime(300);
+    useComposerDraftStore.getState().clearDraft("thread-a");
+    useComposerDraftStore.getState().saveDraft("thread-a", baseDraft);
+    vi.advanceTimersByTime(300);
+
+    expect(storedInput("thread-a")).toBe("hello");
   });
 });

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 import type { PendingAttachment } from "@/components/chat/AttachmentPreview";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { DevinMode } from "@mcode/contracts/models/enums";
@@ -15,10 +15,10 @@ import {
 } from "@/features/preview/capture/browser-capture-spill";
 import {
   canPersistComposerDraft,
-  composerDraftStorage,
   parseStoredComposerDraft,
   serializeComposerDraft,
 } from "@/lib/composer-draft-storage";
+import { createDebouncedDraftStorage, flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 
 /** Restorable open-editor state for one selected-text comment in a ComposerDraft. */
 export interface SelectedTextCommentEditorDraft {
@@ -322,6 +322,7 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
           if (!existing) return;
           releaseComposerAttachmentResources(existing.attachments);
           set({ drafts: removeDraft(get().drafts, threadId) });
+          flushPendingDraftWrites();
           return;
         }
         // Revoke blob URLs from the previous draft that are not reused in the new one
@@ -338,11 +339,13 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
         if (!draft) return;
         releaseComposerAttachmentResources(draft.attachments);
         set({ drafts: removeDraft(get().drafts, threadId) });
+        flushPendingDraftWrites();
       },
 
       removeDraftAfterAttachmentTransfer: (threadId) => {
         if (!get().drafts[threadId]) return;
         set({ drafts: removeDraft(get().drafts, threadId) });
+        flushPendingDraftWrites();
       },
 
       clearSentComposerFields: (threadId, { releaseAttachments }) => {
@@ -355,6 +358,7 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
             ? removeDraft(get().drafts, threadId)
             : { ...get().drafts, [threadId]: remaining },
         });
+        flushPendingDraftWrites();
       },
 
       updateNextMessage: (threadId, update) => {
@@ -391,17 +395,15 @@ export const useComposerDraftStore = create<ComposerDraftState>()(
       version: 2,
       // v2 only adds optional next-message fields, so v1 drafts load unchanged.
       migrate: (persisted) => persisted as { drafts: Record<string, ComposerDraft> },
-      storage: createJSONStorage(() => composerDraftStorage),
-      partialize: (state) => ({
+      // Persist calls partialize on every change, so it only hands over the live reference; the projection runs once per write.
+      partialize: (state) => ({ drafts: state.drafts }),
+      storage: createDebouncedDraftStorage(({ drafts }: { drafts: Record<string, ComposerDraft> }) => ({
         drafts: Object.fromEntries(
-          Object.entries(state.drafts)
+          Object.entries(drafts)
             .filter(([, draft]) => canPersistComposerDraft(draft))
-            .map(([threadId, draft]) => [
-              threadId,
-              serializeComposerDraft(draft),
-            ]),
+            .map(([threadId, draft]) => [threadId, serializeComposerDraft(draft)]),
         ),
-      }),
+      })),
       merge: (persisted, current) => ({
         ...current,
         drafts: parseStoredDrafts(

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INTERACTION_MODES, PERMISSION_MODES } from "@/transport";
 import { ORCHESTRATION_MODES } from "@mcode/contracts/models/enums";
 import type { ComposerDraft } from "@/stores/composerDraftStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import {
   useThreadDraftStore,
   type ThreadDraftPayload,
@@ -60,11 +61,17 @@ describe("threadDraftStore", () => {
     expect(entity.updatedAt).toBeGreaterThanOrEqual(entity.createdAt);
   });
 
-  it("persists entities to localStorage", () => {
-    const id = useThreadDraftStore.getState().saveDraft(payload());
-    const stored = JSON.parse(localStorage.getItem("mcode-thread-drafts") ?? "{}");
-    expect(stored.state.drafts[id!].draft.input).toBe("unsent message");
-    expect(stored.state.drafts[id!].workspaceId).toBe("ws-1");
+  it("persists entities to localStorage once typing pauses", () => {
+    vi.useFakeTimers();
+    try {
+      const id = useThreadDraftStore.getState().saveDraft(payload());
+      vi.advanceTimersByTime(300);
+      const stored = JSON.parse(localStorage.getItem("mcode-thread-drafts") ?? "{}");
+      expect(stored.state.drafts[id!].draft.input).toBe("unsent message");
+      expect(stored.state.drafts[id!].workspaceId).toBe("ws-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("restores legacy Copilot drafts while discarding the retired agent selection", async () => {
@@ -96,6 +103,7 @@ describe("threadDraftStore", () => {
       ...restored,
       draft: { ...restored.draft, input: "continue the saved draft" },
     });
+    window.dispatchEvent(new Event("pagehide"));
     const persisted = JSON.parse(localStorage.getItem("mcode-thread-drafts") ?? "{}");
     expect(persisted.state.drafts[legacyDraft.id].selection).toEqual({ ...selection, thinking: true });
     expect(persisted.state.drafts[legacyDraft.id].draft.input).toBe("continue the saved draft");
@@ -243,5 +251,80 @@ describe("threadDraftStore", () => {
     expect(useThreadDraftStore.getState().drafts[id]).toBeUndefined();
     useThreadDraftStore.getState().restoreDraft(entity);
     expect(useThreadDraftStore.getState().drafts[id]).toBe(entity);
+  });
+});
+
+describe("threadDraftStore durable writes", () => {
+  const KEY = "mcode-thread-drafts";
+  const stored = (): Record<string, { draft: { input: string } }> | undefined =>
+    (JSON.parse(localStorage.getItem(KEY) ?? "{}") as { state?: { drafts?: Record<string, { draft: { input: string } }> } }).state?.drafts;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    useThreadDraftStore.setState({ drafts: {} });
+  });
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("keeps edits in memory at once, serializes nothing while typing, and writes the latest once after the pause", () => {
+    const id = useThreadDraftStore.getState().saveDraft(payload())!;
+    vi.advanceTimersByTime(300);
+    const setItem = vi.spyOn(localStorage, "setItem");
+    const stringify = vi.spyOn(JSON, "stringify");
+
+    for (const input of ["one", "one two", "one two three"]) {
+      useThreadDraftStore.getState().saveDraft(payload({ id, draft: { ...composerDraft, input } }));
+      vi.advanceTimersByTime(100);
+    }
+
+    expect(useThreadDraftStore.getState().drafts[id].draft.input).toBe("one two three");
+    expect(stringify).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(stored()?.[id].draft.input).toBe("one two three");
+  });
+
+  it("writes pending text when the page hides", () => {
+    const id = useThreadDraftStore.getState().saveDraft(payload())!;
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(stored()?.[id].draft.input).toBe("unsent message");
+  });
+
+  it("removes an already persisted draft immediately when deleted", () => {
+    const id = useThreadDraftStore.getState().saveDraft(payload())!;
+    flushPendingDraftWrites();
+
+    useThreadDraftStore.getState().removeDraft(id);
+
+    expect(stored()).toEqual({});
+  });
+
+  it("never writes a draft that was removed before the write", () => {
+    const setItem = vi.spyOn(localStorage, "setItem");
+    const id = useThreadDraftStore.getState().saveDraft(payload())!;
+    useThreadDraftStore.getState().removeDraft(id);
+    vi.advanceTimersByTime(300);
+
+    expect(stored()).toEqual({});
+    expect(setItem.mock.calls.every(([, value]) => !String(value).includes("unsent message"))).toBe(true);
+  });
+
+  it("writes the restored draft when a dispatch rolls back before the timer", () => {
+    const id = useThreadDraftStore.getState().saveDraft(payload())!;
+    vi.advanceTimersByTime(300);
+    const entity = useThreadDraftStore.getState().drafts[id];
+    useThreadDraftStore.getState().removeDraftAfterAttachmentTransfer(id);
+    useThreadDraftStore.getState().restoreDraft(entity);
+    vi.advanceTimersByTime(300);
+
+    expect(stored()?.[id].draft.input).toBe("unsent message");
   });
 });

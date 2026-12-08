@@ -33,6 +33,7 @@ import {
   type ThreadDraftSelection,
   type ThreadDraftTarget,
 } from "@/stores/threadDraftStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useThreadRecord } from "@/features/conversation/state";
 import { useThreadStore } from "@/stores/threadStore";
@@ -549,8 +550,15 @@ export function useComposerFormController({
       submittedDraftClear.submission.selectedTextComments,
       submittedDraftClear.submission.selectedTextCommentEditor,
     );
+    persistOwnerDraft(submittedDraftClear.ownerKey, {
+      ...snapshotComposerDraft(draftRef.current),
+      input: submittedDraftClear.submission.rawInput,
+      mentions: submittedDraftClear.submission.mentions,
+      attachments: submittedDraftClear.attachments,
+    });
+    flushPendingDraftWrites();
     focus();
-  }, [focus, releaseAttachments, replaceAttachments, replaceDraft, setSelectedTextCommentDraft]);
+  }, [focus, persistOwnerDraft, releaseAttachments, replaceAttachments, replaceDraft, setSelectedTextCommentDraft]);
 
   const confirmSubmittedDispatch = useCallback((): boolean => {
     const submittedDraftClear = submittedDraftClearRef.current;
@@ -717,6 +725,8 @@ export function useComposerFormController({
       saveDraft: (key, draft) =>
         persistOwnerDraft(key, draft, { detached: true, preserveTarget: true }),
     });
+    // The owner we left must be on disk before the next owner's text starts changing the store.
+    flushPendingDraftWrites();
     const session = resolveComposerSessionForOwner({
       owner: ownerRef.current,
       getDraft,
@@ -761,6 +771,9 @@ export function useComposerFormController({
     setRestoredOwnerKey(ownerKey);
     previousOwnerKeyRef.current = ownerKey;
   }, [getDraft, isNewThread, ownerKey, persistOwnerDraft, replaceAttachments, setSelection, threadId]);
+
+  // Closing the composer must not strand the last keystrokes behind the write delay.
+  useEffect(() => flushPendingDraftWrites, []);
 
   useEffect(() => {
     // Declared after the defaults and owner-restore effects so the announced model wins over both.

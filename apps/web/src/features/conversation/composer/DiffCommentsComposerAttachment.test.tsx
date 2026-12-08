@@ -115,6 +115,7 @@ describe("DiffCommentsComposerAttachment", () => {
 
   it("restores saved comments in the chip after a reload", async () => {
     seedComments(2);
+    window.dispatchEvent(new Event("pagehide"));
     const stored = localStorage.getItem("mcode-composer-drafts");
     useComposerDraftStore.setState({ drafts: {} });
     localStorage.setItem("mcode-composer-drafts", stored!);

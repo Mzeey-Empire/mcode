@@ -1,5 +1,6 @@
 import { getTransport } from "@/transport";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import {
   freezeDraftSubmission,
   type FrozenDraftContent,
@@ -38,6 +39,7 @@ function settle(threadId: string, messageId: string, outcome: "success" | "failu
     threadId,
     (draft) => settleDraftSubmission(draft, messageId, outcome),
   );
+  flushPendingDraftWrites();
 }
 
 /**
@@ -78,6 +80,7 @@ export function beginDraftSubmission(
     threadId,
     (draft) => freezeDraftSubmission(draft, messageId, content).draft,
   );
+  flushPendingDraftWrites();
   return {
     messageId,
     succeeded: () => settle(threadId, messageId, "success"),
@@ -114,6 +117,7 @@ export async function reconcileOrphanedDraftSubmissions(threadId: string, attemp
     (messageId) => !orphaned.includes(messageId),
     (messageId) => found.has(messageId),
   ));
+  flushPendingDraftWrites();
 }
 
 function retryReconcileLater(threadId: string, attempt: number): void {
