@@ -13,6 +13,7 @@
     "correctness": "warn"
   },
   "rules": {
+    "typescript/ban-ts-comment": "error",
     "complexity": ["error", { "max": 10 }],
     "max-depth": ["warn", 4],
     "no-control-regex": "off",
@@ -37,6 +38,7 @@
     "no-restricted-imports": [
       "error",
       {
+        "patterns": [{ "group": ["react-icons", "react-icons/**", "@heroicons/react", "@heroicons/react/**", "@tabler/icons-react", "@radix-ui/react-icons"], "message": "Product icons are Lucide. Import from @/components/ui/icon-map or lucide-react." }],
         "paths": [
           {
             "name": "@phosphor-icons/react",
@@ -51,11 +53,25 @@
   "overrides": [
     {
       "files": ["**/*.ts", "**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/__tests__/**",
+        "apps/server/src/features/handoff/transport/handoff-rpc.ts",
+        "apps/server/src/features/settings/transport/settings-rpc.ts",
+        "apps/server/src/features/browser-automation/transport/browser-automation-rpc.ts",
+        "apps/server/src/application/transport/push-subscription-rpc.ts",
+        "apps/server/src/features/thread-control/transport/thread-control-rpc.ts",
+        "apps/server/src/features/terminal/transport/terminal-rpc.ts"
+      ],
+      "rules": { "typescript/no-explicit-any": "error" }
+    },
+    {
+      "files": ["**/*.ts", "**/*.tsx"],
       "excludeFiles": ["apps/server/src/features/pull-requests/links/pull-request-link-funnel.ts"],
       "rules": {
         "no-restricted-imports": ["error", {
           "paths": [{ "name": "@phosphor-icons/react", "message": "Product icons are Lucide." }],
           "patterns": [
+            { "group": ["react-icons", "react-icons/**", "@heroicons/react", "@heroicons/react/**", "@tabler/icons-react", "@radix-ui/react-icons"], "message": "Product icons are Lucide. Import from @/components/ui/icon-map or lucide-react." },
             { "group": ["**/thread-pull-request-write-operations*"], "message": "Only PullRequestLinkFunnel admits PR link writes." },
             { "group": ["**/sqlite/schema*"], "importNames": ["threadPullRequests"], "message": "Only PullRequestLinkFunnel owns the PR link table." }
           ]

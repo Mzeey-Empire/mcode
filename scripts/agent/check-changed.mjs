@@ -13,7 +13,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const LINTABLE_FILE = /\.(?:[cm]?[jt]sx?)$/;
+/** Files oxlint checks. */
+export const LINTABLE_FILE = /\.(?:[cm]?[jt]sx?)$/;
 const TEST_FILE = /\.test\.(?:ts|tsx|mts|cts|js|mjs)$/;
 // Match literal specifiers and skip comments and strings outside an import, re-export, or mock.
 const IMPORT_PREFIXES = [
@@ -231,7 +232,8 @@ function directTestJobs(dir, tests) {
   return jobs;
 }
 
-function lintJob(lintFiles) {
+/** Lints the given files, or the whole repository when their paths would overflow the Windows command line. */
+export function lintJob(lintFiles) {
   const scoped = lintFiles.join(" ").length <= MAX_LINT_ARGUMENT_CHARS;
   return {
     label: scoped ? `lint ${lintFiles.length} file${lintFiles.length === 1 ? "" : "s"}` : "lint (whole repository)",
@@ -314,7 +316,7 @@ function newestModifiedTime(dir) {
 }
 
 /** The lint rules load from the plugin's built bundle, so rebuild it only when its source is newer. */
-function ensureLintPluginBuilt(root) {
+export function ensureLintPluginBuilt(root) {
   const bundle = NodePath.join(root, OXLINT_PLUGIN_DIR, "dist", "index.mjs");
   const source = NodePath.join(root, OXLINT_PLUGIN_DIR, "src");
   if (NodeFS.existsSync(bundle) && NodeFS.statSync(bundle).mtimeMs >= newestModifiedTime(source)) return;

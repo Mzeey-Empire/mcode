@@ -14,6 +14,8 @@ const FLOATING_GAP_PX = 4;
 /**
  * Docks attached overlays on the composer's top edge. The host sits outside layout flow so an
  * opening tray overlays the content above instead of moving the composer.
+ * Content sizes the rail naturally; removing content releases its space. Floating
+ * slash-command popups bypass this host, and standalone previews retain their popover.
  */
 export function ComposerOverlayLayout({ children, className }: {
   readonly children: ReactNode;

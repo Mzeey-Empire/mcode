@@ -21,6 +21,19 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
+  agent-docs:
+    name: Agent docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/agent/check-agent-docs.mjs
+
   # A workflow-level paths filter never starts the run, so Markdown-only PRs had
   # no Test or Typecheck to satisfy branch protection. This job decides instead,
   # and the heavy jobs skip, which counts as passing, only when every changed

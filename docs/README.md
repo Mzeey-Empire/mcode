@@ -1,10 +1,5 @@
 # Mcode docs
 
-Start with [AGENTS.md](../AGENTS.md), [CONTEXT.md](../CONTEXT.md), and [ARCHITECTURE.md](../ARCHITECTURE.md).
-
-Most code changes do not need a documentation update. Follow the
-[documentation rules](../AGENTS.md#documentation) before adding or updating a page.
-
 ## Internals
 
 Architectural decisions and their reasons, cross-component constraints, and
@@ -14,25 +9,25 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 
 ### Conversation
 
-- [Narrative pipeline](internals/conversation/narrative-pipeline.md): timeline derivation and event traps
+- [Narrative pipeline](internals/conversation/narrative-pipeline.md)
 - [Chat fork handoff](internals/conversation/chat-fork-handoff.md)
-- [Composer drafts](internals/conversation/composer-drafts.md): draft ownership, attachment transfer, and dispatch restoration
-- [Composer overlays](internals/conversation/composer-overlays.md)
-- [Plan records](internals/conversation/plan-records.md): writer ownership and durable versions
+- [Composer drafts](internals/conversation/composer-drafts.md)
+- [Composer overlays](../apps/web/src/components/chat/ComposerOverlaySurface.tsx)
+- [Plan records](internals/conversation/plan-records.md)
 
 ### Providers
 
-- [Provider architecture](internals/providers/provider-architecture.md): adapter contract and SessionRuntime convention
-- [Codex app-server trace](internals/providers/codex-app-server-trace.md): observed Codex protocol evidence
-- [Codex narrative spec](internals/providers/codex-narrative-spec.md): Codex event-to-narrative mapping
-- [Cursor SDK migration handoff](internals/providers/cursor-sdk-migration.md): deferred migration context
+- [Provider architecture](internals/providers/provider-architecture.md)
+- [Codex app-server trace](research/codex-app-server-trace.md)
+- [Codex narrative spec](internals/providers/codex-narrative-spec.md)
+- [Cursor SDK migration handoff](research/cursor-sdk-migration.md)
 - [Mcode runtime agent instructions](internals/providers/mcode-agent-instructions.md)
 
 ### Projects
 
-- [Project environments](internals/projects/environment.md): Setup admission, command approval, and Action lifecycle
+- [Project environments](internals/projects/environment.md)
 - [Completed-thread worktree cleanup](internals/projects/thread-cleanup.md)
-- [Sidebar threads](internals/projects/sidebar-threads.md): activity time, linked PRs, held completion, auto-complete, and the client-derived model
+- [Sidebar threads](internals/projects/sidebar-threads.md)
 
 ### Review
 
@@ -43,14 +38,13 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 
 ### Renderer
 
-- [UI component registry](internals/renderer/ui-components.md): component rules and live verification
-- [Shiki in the web worker](internals/renderer/shiki-worker.md)
+- [UI component registry](internals/renderer/ui-components.md)
+- [Shiki dependency check](../apps/web/src/__tests__/shiki-optimize-deps.test.ts)
 
 ### Runtime
 
-- [Terminal lifecycle](internals/runtime/terminal-lifecycle.md): shell ownership, host recovery, and packaged runtime constraints
-- [Browser v2 operations](internals/runtime/browser-v2-rollout.md): automation lifecycle and guest security boundaries
-- [Agent workflow](internals/runtime/agent-workflow.md): implementation and focused-check workflow
+- [Terminal lifecycle](internals/runtime/terminal-lifecycle.md)
+- [Browser v2 operations](internals/runtime/browser-v2-rollout.md)
 
 ### Performance
 
@@ -60,21 +54,21 @@ Internal guides are grouped in topic subfolders. Use this index to find a guide.
 
 ### CI
 
-- [Pull request CI](internals/ci/pull-request-ci.md): runner choice, serial tests, and cache and sandbox traps
+- [Pull request CI](internals/ci/pull-request-ci.md)
 
 ### Testing
 
-- [Writing tests](internals/testing/writing-tests.md): what a test must catch, banned patterns, and per-file cost
+- [Writing tests](internals/testing/writing-tests.md)
 
 ### Persistence and settings
 
 - [Database migrations](internals/persistence/db-migrations.md)
 - [Settings schema conventions](internals/persistence/settings-schema.md)
+- [Settings schema](../packages/contracts/src/models/settings.ts)
 
 ## Architecture decision records
 
-Point-in-time decisions. New ADRs take the next free number below. Numbers
-0018 and 0020 are each used twice historically; start new ADRs at 0029.
+Point-in-time decisions. For a new ADR, use the next free number.
 
 - [0001: Provider CLI discovery is per-provider; version policy is the one provider-blind seam](adr/0001-per-provider-cli-discovery-shared-version-policy.md)
 - [0002: Preview tab discard policy](adr/0002-preview-tab-discard-policy.md)
@@ -119,12 +113,12 @@ Point-in-time decisions. New ADRs take the next free number below. Numbers
 
 Procedures for agents operating this repository.
 
-- [Runtime](agents/runtime.md): startup commands, environment variables, artifacts, write boundaries
-- [Domain](agents/domain.md): domain docs for agent consumption
-- [Issue tracker](agents/issue-tracker.md): GitHub issue workflows
+- [Runtime](agents/runtime.md)
+- [Domain](agents/domain.md)
+- [Issue tracker](agents/issue-tracker.md)
 - [Triage labels](agents/triage-labels.md)
-- [CI failures](agents/ci-failures.md): find the failing test in a CI job without downloading its whole log
-- [Diagnostics](agents/diagnostics.md): read a stuck thread's recording with `bun run diag` instead of reproducing it
+- [CI failures](agents/ci-failures.md)
+- [Diagnostics](agents/diagnostics.md)
 
 ## User docs
 
@@ -134,7 +128,7 @@ adding pages.
 
 ## References and working material
 
-- [Settings reference](settings/reference.md): per-setting reference for `settings.json`
+- [Settings schema](../packages/contracts/src/models/settings.ts)
 - `design/`, `performance/`, `plans/`, `research/`, and
   `security/` hold point-in-time working material. They are not maintained
   documentation; move durable knowledge into `docs/internals/` or an ADR.
