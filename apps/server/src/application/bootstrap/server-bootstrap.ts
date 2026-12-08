@@ -87,6 +87,7 @@ import {
 } from "../../features/thread-control";
 import { StartupAgentPhaseObserver, ThreadStartupService } from "../../features/thread-startup";
 import { registerStartupFix } from "../../features/startup-fix/composition/register-startup-fix.js";
+import { ActionStopNoteRecorder } from "../../features/projects/environment/action-stop-note-recorder.js";
 import { ThreadStartupFetchDecisions } from "../../features/thread-startup/thread-startup-fetch-decisions.js";
 import {
   ApprovalService,
@@ -745,6 +746,11 @@ const gitPush = container.resolve(GitPushService);
 const gitCommit = container.resolve(GitCommitService);
 const commitMessages = container.resolve(CommitMessageGenerator);
 const threadDeletionTeardownService = container.resolve(ThreadDeletionTeardownService);
+const actionStopNoteRecorder = workerOwnedTurnRuntime.progress ? new ActionStopNoteRecorder({
+  database: db,
+  actions: projectActionService, startups: threadStartupService,
+  messages: messageRepo, progress: workerOwnedTurnRuntime.progress,
+}) : null;
 const startupFix = registerStartupFix({
   database: db, writer: databaseWriter,
   agentService,
@@ -1484,6 +1490,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => backgroundTools.noteStoppedCommandsAtShutdown(backgroundCommands));
       // Turns are drained, so no further turn facts arrive; finish startup writes before the writer closes.
       await captureCleanupFailure(() => startupAgentPhaseObserver.stop());
+      await captureCleanupFailure(() => actionStopNoteRecorder?.stop());
       await captureCleanupFailure(() => startupFix.stop());
       await captureCleanupFailure(() => planImplementStartupObserver.stop());
       stopObservingSubagentRosters();
