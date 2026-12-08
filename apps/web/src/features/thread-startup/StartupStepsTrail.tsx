@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, Minus, Wrench } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, Minus, Pause, Wrench } from "lucide-react";
 import type { ThreadStartup, ThreadStartupKind } from "@mcode/contracts/thread-startup";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
@@ -10,7 +10,9 @@ import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { OriginFetchActions } from "./OriginFetchActions";
 import { ThreadLink } from "./StartupFixLinks";
-import { useRunningSetupFix, useStartFix, useStopFix } from "./useStartupFix";
+import type { EndedStartupFix } from "./state/startup-fix-store";
+import { setupFixTrailView } from "./startup-fix-outcome";
+import { useEndedSetupFix, useRunningSetupFix, useStartFix, useStopFix } from "./useStartupFix";
 import { StartupSetupOutput } from "./StartupSetupOutput";
 import { useStartupCancel, useStartupFetchDecision, useStartupSetupDecision, useStartupSetupView, type SetupDecisionAction } from "./useStartupActions";
 import {
@@ -272,8 +274,33 @@ function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: numbe
   );
 }
 
-function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision, fixing }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
+const OUTCOME_ROW: Record<EndedStartupFix["state"], { readonly label: string; readonly mark: ReactNode; readonly labelClass: string }> = {
+  completed: { label: "Fixed setup", mark: <Check size={12} className="text-muted" />, labelClass: "text-muted" },
+  // Ink, not error: only the Setup failed row below stays in the error colour.
+  failed: { label: "Fix failed", mark: <CircleAlert size={14} className="text-ink" />, labelClass: "font-medium text-ink" },
+  stopped: { label: "Fix stopped", mark: <Pause size={14} className="text-muted" />, labelClass: "text-muted" },
+};
+
+/** What the fix did, above the Setup step: Fixed setup, Fix failed or Fix stopped, with the fix thread as the link and how long it ran. */
+function FixOutcomeRow({ fix }: { readonly fix: EndedStartupFix }) {
+  const fixThread = useWorkspaceStore((state) => fix.fixThreadId ? state.threads.find((thread) => thread.id === fix.fixThreadId) : undefined);
+  const row = OUTCOME_ROW[fix.state];
+  return (
+    <div data-testid="startup-fix-outcome" data-state={fix.state} className="flex h-6 items-center gap-2 text-caption">
+      <MarkSlot>{row.mark}</MarkSlot>
+      <span className={cn("shrink-0", row.labelClass)}>
+        {row.label}
+        {fixThread ? <> in <ThreadLink threadId={fixThread.id} className="font-normal">{fixThread.title}</ThreadLink></> : null}
+      </span>
+      <MetaText>{formatStartupDuration(Date.parse(fix.endedAt) - Date.parse(fix.createdAt))}</MetaText>
+    </div>
+  );
+}
+
+function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision, fixing, outcome }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
   readonly fixing: StartupFix | undefined;
+  /** The ended fix reported above the Setup row. */
+  readonly outcome: EndedStartupFix | undefined;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
   readonly onToggleOutput: () => void;
@@ -286,6 +313,7 @@ function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCar
   const rows = startup ? startupTrailRows(startup, { now, setupCommand: view.commands.at(-1), failedAction: view.failedActionName }) : placeholderTrailRows(kind);
   return rows.map((row) => (
     <div key={row.phase} className="flex flex-col gap-0.5">
+      {outcome && row.phase === "setup" && !fixing ? <FixOutcomeRow fix={outcome} /> : null}
       {fixing && row.phase === "setup" ? <FixingRow fix={fixing} now={now} /> : <TrailRow row={row} expanded={outputOpen} onToggle={onToggleOutput} />}
       {row.phase === "setup" ? outputCard : null}
       {row.phase === stopPhase ? decision : null}
@@ -350,6 +378,11 @@ function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outpu
 }
 
 /** Paper sets a decision right under the step it stopped at, so pending steps stay below it. */
+function trailAnnouncement(fixing: StartupFix | undefined, override: string | undefined, startup: ThreadStartup | undefined): string {
+  if (fixing) return "Fixing setup";
+  return override ?? startupTrailAnnouncement(startup);
+}
+
 function decisionStopPhase(startup: ThreadStartup | undefined): TrailPhase | undefined {
   return startup && startupDecision(startup) ? latestStartedStep(startup)?.phase : undefined;
 }
@@ -360,13 +393,16 @@ function decisionStopPhase(startup: ThreadStartup | undefined): TrailPhase | und
  * A completed startup stays visible when setup was skipped, so returning readers can see it never ran.
  * A stopped startup shows the Paper 04f decision for its state, and none of them offers Cancel.
  */
-export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTerminal, onEditScript }: StartupStepsTrailProps) {
-  const view = useStartupSetupView(startup);
-  const cancel = useStartupCancel(startup, startupId);
+export function StartupStepsTrail({ startup: recorded, startupId, kind, actions, onOpenTerminal, onEditScript }: StartupStepsTrailProps) {
+  const view = useStartupSetupView(recorded);
+  const cancel = useStartupCancel(recorded, startupId);
   const [outputOpen, setOutputOpen] = useState(false);
   const toggleOutput = () => setOutputOpen((open) => !open);
+  const parentId = recorded?.threadId;
+  const runningFix = useRunningSetupFix(parentId);
+  const fixView = setupFixTrailView(recorded, useEndedSetupFix(parentId));
+  const startup = fixView.shown;
   const stopPhase = decisionStopPhase(startup);
-  const runningFix = useRunningSetupFix(startup?.threadId);
   const fixing = startupDecision(startup) === "setup-failed" ? runningFix : undefined;
   const outputCard = <SetupOutputCard startup={startup} view={view} open={outputOpen} onOpenTerminal={onOpenTerminal} onEditScript={onEditScript} />;
   const decision = (
@@ -378,14 +414,14 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
       outputCard={outputCard}
       fixing={fixing !== undefined}
       actions={actions}
-      onCancel={startup?.state === "blocked" ? undefined : cancel}
+      onCancel={recorded?.state === "blocked" ? undefined : cancel}
     />
   );
-  if (startup && !startupTrailVisible(startup)) return null;
+  if (recorded && !startupTrailVisible(recorded)) return null;
   return (
     <section aria-label="Thread startup" data-testid="startup-trail" className="flex flex-col gap-0.5 pl-2">
-      <p role="status" className="sr-only">{fixing ? "Fixing setup" : startupTrailAnnouncement(startup)}</p>
-      <TrailSteps startup={startup} kind={kind} view={view} fixing={fixing} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
+      <p role="status" className="sr-only">{trailAnnouncement(fixing, fixView.announcement, startup)}</p>
+      <TrailSteps startup={startup} kind={kind} view={view} fixing={fixing} outcome={fixView.outcome} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
       {stopPhase ? null : decision}
     </section>
   );

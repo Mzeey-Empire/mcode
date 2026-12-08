@@ -37,6 +37,24 @@ export function runningSetupFix(fixesById: Readonly<Record<string, StartupFix>>,
   return latest;
 }
 
+/** A fix with a recorded outcome, so its duration is known. */
+export type EndedStartupFix = StartupFix & { readonly state: "completed" | "failed" | "stopped"; readonly endedAt: string };
+
+/**
+ * The Setup fix whose outcome the parent's trail reports: the newest one, unless it is still running.
+ * A fix record does not carry which Setup failure it answered (a rerun that fails again has a new attempt),
+ * so the trail cannot match them and instead reports the newest outcome for as long as the trail shows.
+ */
+export function endedSetupFix(fixesById: Readonly<Record<string, StartupFix>>, parentThreadId: string | undefined): EndedStartupFix | undefined {
+  if (!parentThreadId) return undefined;
+  let latest: StartupFix | undefined;
+  for (const fix of Object.values(fixesById)) {
+    if (fix.parentThreadId !== parentThreadId || fix.target.kind !== "setup") continue;
+    if (!latest || fix.createdAt > latest.createdAt) latest = fix;
+  }
+  return latest && latest.state !== "running" && latest.endedAt !== null ? (latest as EndedStartupFix) : undefined;
+}
+
 /** The fix that made this thread, when it is a fix thread. */
 export function fixForThread(fixesById: Readonly<Record<string, StartupFix>>, fixThreadId: string): StartupFix | undefined {
   return Object.values(fixesById).find((fix) => fix.fixThreadId === fixThreadId);

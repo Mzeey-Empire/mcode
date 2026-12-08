@@ -3,7 +3,7 @@ import type { StartupFix } from "@mcode/contracts/startup-fix";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToastStore } from "@/stores/toastStore";
 import { getTransport } from "@/transport";
-import { fixForThread, runningSetupFix, useStartupFixStore } from "./state/startup-fix-store";
+import { endedSetupFix, fixForThread, runningSetupFix, useStartupFixStore, type EndedStartupFix } from "./state/startup-fix-store";
 
 /** Loads a thread's fix relationships on mount and after a reconnect, since a push missed offline is not replayed. */
 export function useLoadStartupFixes(threadId: string | undefined): void {
@@ -17,6 +17,11 @@ export function useLoadStartupFixes(threadId: string | undefined): void {
 /** The running Setup fix of a parent thread, if any. */
 export function useRunningSetupFix(parentThreadId: string | undefined): StartupFix | undefined {
   return useStartupFixStore((state) => runningSetupFix(state.fixesById, parentThreadId));
+}
+
+/** The newest Setup fix of a parent thread once it has an outcome. */
+export function useEndedSetupFix(parentThreadId: string | undefined): EndedStartupFix | undefined {
+  return useStartupFixStore((state) => endedSetupFix(state.fixesById, parentThreadId));
 }
 
 /** The fix that created this thread, when it is a fix thread. */
