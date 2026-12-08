@@ -33,6 +33,8 @@
         "*.ts"
       ],
       "ignoreDependencies": [
+        // Pinned through the root catalog for the Effect tickets (#2823); code reaches it through @mcode/shared/effect until then.
+        "effect",
         // Existing dependency or hoisted import; audit ownership before removal.
         "@radix-ui/react-dropdown-menu",
         // Existing dependency or hoisted import; audit ownership before removal.
@@ -56,6 +58,8 @@
         "*.ts"
       ],
       "ignoreDependencies": [
+        // Pinned through the root catalog for the Effect tickets (#2823); code reaches it through @mcode/shared/effect until then.
+        "effect",
         // Existing dependency or hoisted import; audit ownership before removal.
         "@types/uuid",
         // Existing dependency or hoisted import; audit ownership before removal.
@@ -84,6 +88,8 @@
         "*.ts"
       ],
       "ignoreDependencies": [
+        // Pinned through the root catalog for the Effect tickets (#2823); code reaches it through @mcode/shared/effect until then.
+        "effect",
         // Existing dependency or hoisted import; audit ownership before removal.
         "@anthropic-ai/claude-agent-sdk",
         // Existing dependency or hoisted import; audit ownership before removal.
@@ -113,6 +119,11 @@
     "packages/contracts": {
       "entry": [
         "src/**/*.type-test.ts"
+      ]
+    },
+    "packages/shared": {
+      "entry": [
+        "src/**/*.typetest.ts"
       ]
     },
     "packages/browser-conformance": {
