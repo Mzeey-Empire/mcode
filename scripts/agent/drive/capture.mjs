@@ -62,7 +62,6 @@ function parsePixels(name, text) {
   return value;
 }
 
-// A capture that shows invented usage must not pass for a live one.
 function markUsageFixture(outPath, usesFixture) {
   if (!usesFixture || outPath.toLowerCase().endsWith(`${USAGE_CAPTURE_FIXTURE_SUFFIX}.png`)) return outPath;
   return `${outPath.slice(0, -".png".length)}${USAGE_CAPTURE_FIXTURE_SUFFIX}.png`;
@@ -87,7 +86,6 @@ export async function capture(page, { outPath, size, hover, usageFixtureProvider
   }
 }
 
-// Hover backgrounds and tooltips fade in. Infinite animations, such as spinners, never finish.
 async function waitForFiniteAnimations(page) {
   await page.evaluate(async (timeoutMs) => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

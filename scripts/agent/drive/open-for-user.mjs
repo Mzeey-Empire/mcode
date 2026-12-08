@@ -1,9 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Opens the running worktree app for the user to drive after an agent hands off a change.
- *
- * Usage: bun scripts/agent/drive/open-for-user.mjs --host web|electron [--path /route]
- */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -52,7 +47,6 @@ function readFlagValues(argv) {
 }
 
 function assertAppPath(path) {
-  // A path that names a scheme or another host would point the user's window away from this worktree's app.
   if (!path.startsWith("/") || path.includes("://") || /^\/[/\\]/.test(path)) {
     throw new Error(`--path must be an app route starting with one '/', got '${path}'.`);
   }
