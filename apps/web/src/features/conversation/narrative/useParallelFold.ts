@@ -52,7 +52,7 @@ export function useParallelFold(phases: ReadonlyMap<string, ParallelPhase>, owne
     ownerRef.current = owner;
   });
 
-  // Runs after every render: it only reads a small map and is safe to repeat.
+  // Runs after every render; `seen` and `timers` make each group open once and schedule its fold once, so a repeat changes nothing.
   useEffect(() => {
     const state = stateRef.current;
     for (const [key, phase] of phases) {
