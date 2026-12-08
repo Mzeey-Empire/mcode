@@ -2,8 +2,10 @@ import type { Message, ToolCall } from "@/transport/types";
 import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import type { NarrativeItem } from "../narrative/types";
+import { parallelPhase, type ParallelPhase } from "../narrative/parallel-calls";
 import { stepChildren, type StepChild } from "../narrative/step-children";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
+import type { MessageListItem } from "./message-list-virtualization";
 import type { ToolCallTransition } from "./useToolCallTransitions";
 import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
@@ -75,6 +77,25 @@ export function transcriptGroupCallKeys(row: TranscriptNarrativeItem | Transcrip
 export function isTranscriptGroupOpen(row: TranscriptNarrativeItem | TranscriptToolItem, open: ReadonlySet<string>): boolean {
   return open.has(row.type === "tool-row" ? row.groupKey : row.key)
     || transcriptGroupCallKeys(row).some((key) => open.has(key));
+}
+
+/** A step with parallel calls: where it stands and the disclosure keys of its calls. */
+export interface ParallelGroupEntry {
+  readonly phase: ParallelPhase;
+  readonly callKeys: readonly string[];
+}
+
+/** The steps with parallel calls among the rows, by row key, so the transcript can open and fold them. */
+export function parallelGroupEntries(
+  items: readonly MessageListItem[],
+): ReadonlyMap<string, ParallelGroupEntry> {
+  const entries = new Map<string, ParallelGroupEntry>();
+  for (const row of items) {
+    if (row.type !== "narrative-row" || row.item.type !== "tool-group") continue;
+    const phase = parallelPhase(row.item.group.calls);
+    if (phase) entries.set(row.key, { phase, callKeys: transcriptGroupCallKeys(row) });
+  }
+  return entries;
 }
 
 /** Inserts open group children into the existing viewport, without another scroll owner. */
