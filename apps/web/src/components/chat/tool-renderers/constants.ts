@@ -145,7 +145,7 @@ export const TOOL_OUTCOME_VERBS: Record<string, string> = {
 export const TOOL_SUMMARY_VERBS: Record<string, [string, string]> = {
   Read: ["Read %d file", "Read %d files"],
   Glob: ["Listed %d directory", "Listed %d directories"],
-  Grep: ["%d search", "%d searches"],
+  Grep: ["Searched %d pattern", "Searched %d patterns"],
   Edit: ["Edited %d file", "Edited %d files"],
   Write: ["Created %d file", "Created %d files"],
   Bash: ["Ran %d command", "Ran %d commands"],
@@ -185,5 +185,6 @@ export function buildToolSummaryText(calls: readonly { toolName: string }[]): st
       parts.push(`${count} ${name} ${count === 1 ? "call" : "calls"}`);
     }
   }
-  return parts.join(", ");
+  // "Read 2 files, searched 1 pattern": only the first part opens the sentence.
+  return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
 }
