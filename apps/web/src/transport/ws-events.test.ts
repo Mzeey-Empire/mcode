@@ -156,6 +156,16 @@ describe("ws-events thread.lifecycleChanged", () => {
     expect(paths()).toEqual([null, null]);
   });
 
+  it("shows a title the server saved after the thread arrived", () => {
+    useWorkspaceStore.setState({ threads: [makeThread({ title: "fix the login thing" }), makeThread({ id: "thread-2", title: "Other" })] });
+    startPushListeners();
+
+    pushEmitter.emit("thread.titleChanged", { threadId: "thread-1", title: "Keep sessions across refresh" });
+    pushEmitter.emit("thread.titleChanged", { threadId: "thread-2" });
+
+    expect(useWorkspaceStore.getState().threads.map((thread) => thread.title)).toEqual(["Keep sessions across refresh", "Other"]);
+  });
+
   it("loads the workspace list once when threads arrive in a workspace this client has not heard of", async () => {
     const hidden = createMockWorkspace({ id: "ws-hidden", kind: "no_project", is_git_repo: false });
     useWorkspaceStore.setState({ threads: [], workspaces: [createMockWorkspace({ id: "ws-known" })], activeWorkspaceId: null });
