@@ -1,11 +1,13 @@
 # Builds all desktop targets through the shared target-package workflow and
-# publishes one complete staged evidence set as a rolling prerelease.
+# publishes one complete staged evidence set as a rolling prerelease. Runs every
+# 3 hours and publishes only when main has moved past the last published nightly.
 
 name: Nightly Desktop
 
 on:
   schedule:
-    - cron: "0 6 * * *"
+    # Off the top of the hour, where GitHub delays and drops scheduled runs most.
+    - cron: "23 */3 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -50,6 +52,16 @@ jobs:
           if [ "$last_sha" = "$(git rev-parse HEAD)" ]; then
             assets=$(gh release view "$last_tag" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')
             if grep -Fxq "nightly.yml" <<< "$assets" && grep -Fxq "nightly-linux.yml" <<< "$assets" && grep -Fxq "nightly-mac.yml" <<< "$assets" && grep -Fxq "terminal-release-manifest.json" <<< "$assets"; then
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            # A failed build leaves its draft behind. Two failed drafts at HEAD
+            # mean the commit is broken, not flaky, so scheduled runs stop
+            # retrying it every 3 hours; a new commit or a manual run retries.
+            failed=$(HEAD_SHA=$(git rev-parse HEAD) gh api "repos/${{ github.repository }}/releases?per_page=50" --jq '[.[] | select(.draft and (.tag_name | contains("-nightly.")) and .target_commitish == env.HEAD_SHA)] | length')
+            if [ "$failed" -ge 2 ]; then
               echo "should_build=false" >> "$GITHUB_OUTPUT"
             else
               echo "should_build=true" >> "$GITHUB_OUTPUT"
