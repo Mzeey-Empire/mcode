@@ -31,7 +31,8 @@ describe("a step's live row", () => {
     act(() => { vi.advanceTimersByTime(2_000); });
     expect(live).toHaveTextContent("6s");
 
-    const next = grep("TODO");
+    // The search starts after the read it follows, as a real run does.
+    const next = { ...grep("TODO"), startedAt: NOW };
     view.rerender(<ToolSummaryLine group={{ calls: [first, { ...running, isComplete: true }, { ...next, isComplete: false }] }} live={{ ...next, isComplete: false, startedAt: NOW }} />);
     expect(screen.getByRole("button", { name: /Searching the codebase/ })).toBe(live);
 
@@ -125,5 +126,103 @@ describe("a settled step's children", () => {
 
     expect(screen.getByText("12s")).toBeVisible();
     expect(screen.getAllByText(/^\d+s$/)).toHaveLength(1);
+  });
+});
+
+describe("parallel calls", () => {
+  const at = (name: string, startedAt: number, over: Partial<ToolCall> = {}) =>
+    read(name, { startedAt, isComplete: false, output: null, ...over });
+  const runningBatch = () => [at("a.ts", NOW - 5_000), at("b.ts", NOW - 4_000), at("c.ts", NOW - 3_000)];
+  const settledBatch = () => runningBatch().map((entry) => ({ ...entry, isComplete: true, output: "ok", durationMs: 2_000 }));
+  const FOLD_BEAT_MS = 1_200;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("shows three overlapping reads under one Running 3 at once row, each with its own spinner and clock", () => {
+    const calls = runningBatch();
+    render(<ToolSummaryLine group={{ calls }} live={calls[2]} />);
+
+    const row = screen.getByRole("button", { name: /Running 3 at once/ });
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(row.querySelector("[data-slot='spinner']")).not.toBeNull();
+    const children = screen.getAllByRole("listitem");
+    expect(children).toHaveLength(3);
+    expect(children.map((child) => child.querySelector("[data-slot='spinner']") !== null)).toEqual([true, true, true]);
+    expect(children[0]).toHaveTextContent("5s");
+    expect(children[2]).toHaveTextContent("3s");
+  });
+
+  it("goes muted in place as each child settles, with the row still reading Running 3 at once", () => {
+    const [first, second, third] = runningBatch();
+    const calls = [{ ...first!, isComplete: true, output: "ok", durationMs: 2_500 }, second!, third!];
+    render(<ToolSummaryLine group={{ calls }} live={third} />);
+
+    expect(screen.getByRole("button", { name: /Running 3 at once/ })).toBeInTheDocument();
+    const children = screen.getAllByRole("listitem");
+    expect(children[0]?.querySelector("[data-slot='spinner']")).toBeNull();
+    expect(children[1]?.querySelector("[data-slot='spinner']")).not.toBeNull();
+  });
+
+  it("keeps two sequential reads as an ordinary summary", () => {
+    const first = read("a.ts", { startedAt: NOW - 5_000, durationMs: 1_000 });
+    const second = read("b.ts", { startedAt: NOW - 3_000, durationMs: 1_000 });
+    render(<ToolSummaryLine group={{ calls: [first, second] }} />);
+
+    expect(screen.queryByText(/at once/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Read 2 files$/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("becomes the summary row and folds 1.2s after the last child settles, keeping its children", () => {
+    const running = runningBatch();
+    const view = render(<ToolSummaryLine group={{ calls: running }} live={running[2]} />);
+    const row = screen.getByRole("button", { name: /Running 3 at once/ });
+
+    view.rerender(<ToolSummaryLine group={{ calls: settledBatch() }} />);
+    expect(screen.getByRole("button", { name: /^Read 3 files$/ })).toBe(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    act(() => { vi.advanceTimersByTime(FOLD_BEAT_MS - 1); });
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(row, { detail: 1 });
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: /^Read 3 files$/ })).toBe(row);
+  });
+
+  it("does not fold a group the user closed first", () => {
+    const running = runningBatch();
+    const view = render(<ToolSummaryLine group={{ calls: running }} live={running[2]} />);
+    const row = screen.getByRole("button", { name: /Running 3 at once/ });
+    fireEvent.click(row, { detail: 1 });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+
+    view.rerender(<ToolSummaryLine group={{ calls: settledBatch() }} />);
+    act(() => { vi.advanceTimersByTime(FOLD_BEAT_MS * 3); });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("does not fold a group the user toggled during the beat", () => {
+    const running = runningBatch();
+    const view = render(<ToolSummaryLine group={{ calls: running }} live={running[2]} />);
+    view.rerender(<ToolSummaryLine group={{ calls: settledBatch() }} />);
+    const row = screen.getByRole("button", { name: /^Read 3 files$/ });
+
+    act(() => { vi.advanceTimersByTime(500); });
+    fireEvent.click(row, { detail: 1 });
+    fireEvent.click(row, { detail: 1 });
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    act(() => { vi.advanceTimersByTime(FOLD_BEAT_MS * 3); });
+    expect(row).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("stays closed for a group that was already settled when it mounted", () => {
+    render(<ToolSummaryLine group={{ calls: settledBatch() }} />);
+
+    expect(screen.getByRole("button", { name: /^Read 3 files$/ })).toHaveAttribute("aria-expanded", "false");
   });
 });
