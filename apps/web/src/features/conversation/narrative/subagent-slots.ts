@@ -28,7 +28,6 @@ function needsAttention(slot: SubagentSlot): boolean {
   return status === "needs-you" || status === "failed";
 }
 
-/** Start order: earliest first, roster order on a tie, and an agent the roster has not reported yet last. */
 function compareStart(left: SubagentSlot, right: SubagentSlot): number {
   const a = entryOf(left);
   const b = entryOf(right);
@@ -44,7 +43,7 @@ export function sortByStart(slots: readonly SubagentSlot[]): SubagentSlot[] {
 /**
  * Chooses which tiles stay visible. Up to {@link MAX_SUBAGENT_TILES} all show. Past that, five show
  * and a "+N" tile holds the rest, except that a hidden agent that needs the user or failed takes the
- * slot of the latest-started ordinary tile, since those two must never hide behind a count.
+ * slot of the latest-started ordinary tile, so they hide behind a count only when every visible tile needs attention too.
  */
 export function layoutSubagentSlots(slots: readonly SubagentSlot[]): SubagentSlotLayout {
   const ordered = sortByStart(slots);

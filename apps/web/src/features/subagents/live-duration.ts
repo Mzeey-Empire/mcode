@@ -17,7 +17,7 @@ export function useNow(live: boolean): number {
 
 /**
  * A group's clock: wall time from its first agent's start to now while any agent is live, otherwise to the
- * last end. Longer than any one agent's clock whenever the first agent finished before the others.
+ * last end, so it can read longer than any one agent's clock when the agents did not run side by side.
  */
 export function groupElapsed(entries: readonly SubagentRosterEntry[], now: number): string | null {
   if (entries.length === 0) return null;
