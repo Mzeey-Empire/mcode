@@ -188,7 +188,7 @@ export function projectPersistedNarrativeItems(
 
   for (let index = 0; index < preparation.timeline.length; index += 1) {
     const event = preparation.timeline[index]!;
-    if (event.kind === "subagent" && !event.call.parentToolCallId && event !== subagentEvents[0]) continue;
+    if (isAlreadyGroupedSubagentEvent(event, subagentEvents[0])) continue;
     switch (event.kind) {
       case "thought":
         if (isReasoningSegment(event.segment)) {
@@ -212,9 +212,7 @@ export function projectPersistedNarrativeItems(
         break;
       case "subagent": {
         flushStep(items, step);
-        const groupedEvents = event.call.parentToolCallId
-          ? collectSiblingSubagentEvents(preparation.timeline, index, event)
-          : { events: subagentEvents, lastIndex: index };
+        const groupedEvents = collectSubagentEvents(preparation.timeline, index, event, subagentEvents);
         items.push(createSubagentItem(createPersistedSubagentActivities(
           groupedEvents.events,
           preparation.childrenByParent,
@@ -231,6 +229,13 @@ export function projectPersistedNarrativeItems(
   }
   flushStep(items, step);
   return items;
+}
+
+function isAlreadyGroupedSubagentEvent(
+  event: PersistedTimelineEvent,
+  firstSubagentEvent: Extract<PersistedTimelineEvent, { kind: "subagent" }> | undefined,
+): boolean {
+  return event.kind === "subagent" && !event.call.parentToolCallId && event !== firstSubagentEvent;
 }
 
 function isoToMs(value: string | null | undefined): number {
@@ -452,11 +457,13 @@ function createPersistedHookEvents(
     : [{ kind: "hook" as const, hook: recordToHookExecution(hook), sortOrder: hook.sort_order }]);
 }
 
-function collectSiblingSubagentEvents(
+function collectSubagentEvents(
   timeline: readonly PersistedTimelineEvent[],
   startIndex: number,
   firstEvent: Extract<PersistedTimelineEvent, { kind: "subagent" }>,
+  topLevelEvents: Extract<PersistedTimelineEvent, { kind: "subagent" }>[],
 ): { events: Extract<PersistedTimelineEvent, { kind: "subagent" }>[]; lastIndex: number } {
+  if (!firstEvent.call.parentToolCallId) return { events: topLevelEvents, lastIndex: startIndex };
   const events = [firstEvent];
   let lastIndex = startIndex;
   while (lastIndex + 1 < timeline.length) {
