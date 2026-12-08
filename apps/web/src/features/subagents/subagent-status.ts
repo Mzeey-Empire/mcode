@@ -4,19 +4,10 @@ const LIST_WORDS: Record<SubagentStatus, string> = {
   "needs-you": "Needs you", "setting-up": "Setting up", running: "Running",
   failed: "Failed", stopped: "Stopped", finished: "Finished",
 };
-const CHIP_WORDS: Record<SubagentStatus, string> = {
-  "needs-you": "needs you", "setting-up": "setting up", running: "working",
-  failed: "failed", stopped: "stopped", finished: "finished",
-};
 
 /** Shared list and rail status copy. */
 export function subagentStatusLabel(status: SubagentStatus): string {
   return LIST_WORDS[status];
-}
-
-/** Shared chat chip status copy. */
-export function subagentChipStatus(status: SubagentStatus): string {
-  return CHIP_WORDS[status];
 }
 
 /** Overview counts by thread-row group; failures stay apart so they are not read as finished work. */

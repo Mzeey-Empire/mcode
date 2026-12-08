@@ -1,18 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { SubagentRosterEntrySchema } from "@mcode/contracts/models/subagent-roster";
-import { formatLiveDuration, subagentChipStatus, subagentOverviewCounts, subagentStatusLabel } from "../subagent-status";
+import { formatLiveDuration, subagentOverviewCounts, subagentStatusLabel } from "../subagent-status";
 
 describe("shared subagent surface words", () => {
   it.each([
-    ["needs-you", "Needs you", "needs you"],
-    ["setting-up", "Setting up", "setting up"],
-    ["running", "Running", "working"],
-    ["failed", "Failed", "failed"],
-    ["stopped", "Stopped", "stopped"],
-    ["finished", "Finished", "finished"],
-  ] as const)("maps %s without deriving another lifecycle", (status, list, chip) => {
+    ["needs-you", "Needs you"],
+    ["setting-up", "Setting up"],
+    ["running", "Running"],
+    ["failed", "Failed"],
+    ["stopped", "Stopped"],
+    ["finished", "Finished"],
+  ] as const)("maps %s without deriving another lifecycle", (status, list) => {
     expect(subagentStatusLabel(status)).toBe(list);
-    expect(subagentChipStatus(status)).toBe(chip);
   });
 
   it("counts setting up as running, stopped as finished, and failed apart", () => {
