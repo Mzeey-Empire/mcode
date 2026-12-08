@@ -1,11 +1,11 @@
 import * as NodeBuffer from "node:buffer";
-import { TerminalU64Schema, type TerminalPlatform } from "@mcode/contracts/models/terminal";
+import type { TerminalPlatform } from "@mcode/contracts/models/terminal";
 import type {
   PtyHostAdapter,
   PtyHostClose,
-  PtyHostCommand,
   PtyHostCreate,
   PtyHostHealth,
+  PtyHostRoute,
   PtyHostRunning,
 } from "../host/pty-host-adapter.js";
 import {
@@ -20,12 +20,11 @@ interface InMemorySession {
   hasChildren: boolean;
 }
 
-const u64 = TerminalU64Schema();
-
 /** Deterministic PTY host adapter for later session-runtime tests. */
 export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   private readonly protocol: InMemoryPtyHostProtocol;
   private readonly sessions = new Map<string, InMemorySession>();
+  protected readonly routes = new Map<string, PtyHostRoute>();
   private readonly listeners = new Set<(event: PtyHostEvent) => void>();
   private started = false;
 
@@ -105,22 +104,40 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
     return { sessionId: input.sessionId, hostGeneration: this.hostGeneration, state: "running", containment };
   }
 
-  /** Applies one validated command and emits its cumulative acknowledgement. */
-  async send(command: PtyHostCommand): Promise<void> {
-    const session = this.requireSession(command.sessionId);
-    const commandSeq = u64.safeParse(command.commandSeq);
-    if (!commandSeq.success) {
-      throw new Error(`PTY command sequence is not a u64: ${command.commandSeq}`);
-    }
-    const next = session.commandSeq + 1n;
-    if (BigInt(commandSeq.data) !== next) throw new Error("PTY command sequence is out of order");
-    if (command.kind === "input") {
-      this.protocol.sendToHost({ contractVersion: 1, kind: "command.input", sessionId: command.sessionId, hostGeneration: command.hostGeneration, attachmentEpoch: command.attachmentEpoch, commandSeq: command.commandSeq, dataBase64: NodeBuffer.Buffer.from(command.data).toString("base64") });
-    } else {
-      this.protocol.sendToHost({ contractVersion: 1, kind: "command.resize", sessionId: command.sessionId, hostGeneration: command.hostGeneration, attachmentEpoch: command.attachmentEpoch, commandSeq: command.commandSeq, cols: command.data.cols, rows: command.data.rows });
-    }
-    session.commandSeq = next;
-    this.publish({ contractVersion: 1, kind: "commandAck", sessionId: command.sessionId, hostGeneration: this.hostGeneration, attachmentEpoch: command.attachmentEpoch, appliedCommandSeq: command.commandSeq, appliedOutputSeq: session.outputSeq.toString() });
+  /** Routes a terminal's commands to one deterministic session. */
+  route(route: PtyHostRoute): void {
+    this.routes.set(route.ptyId, route);
+  }
+
+  /** Drops a terminal's route when it still names the session. */
+  unroute(ptyId: string, hostSessionId: string): void {
+    if (this.routes.get(ptyId)?.hostSessionId === hostSessionId) this.routes.delete(ptyId);
+  }
+
+  /** Stamps and applies input, then emits its cumulative acknowledgement. */
+  async write(ptyId: string, data: string): Promise<void> {
+    const { route, session, commandSeq } = this.nextCommand(ptyId);
+    this.protocol.sendToHost({ contractVersion: 1, kind: "command.input", sessionId: route.hostSessionId, hostGeneration: route.hostGeneration, attachmentEpoch: "0", commandSeq, dataBase64: NodeBuffer.Buffer.from(data, "utf8").toString("base64") });
+    this.acknowledge(route, session, commandSeq);
+  }
+
+  /** Stamps and applies a resize, then emits its cumulative acknowledgement. */
+  async resize(ptyId: string, cols: number, rows: number): Promise<void> {
+    const { route, session, commandSeq } = this.nextCommand(ptyId);
+    this.protocol.sendToHost({ contractVersion: 1, kind: "command.resize", sessionId: route.hostSessionId, hostGeneration: route.hostGeneration, attachmentEpoch: "0", commandSeq, cols, rows });
+    this.acknowledge(route, session, commandSeq);
+  }
+
+  private nextCommand(ptyId: string): { route: PtyHostRoute; session: InMemorySession; commandSeq: string } {
+    const route = this.routes.get(ptyId);
+    if (!route) throw new Error(`PTY not found: ${ptyId}`);
+    const session = this.requireSession(route.hostSessionId);
+    return { route, session, commandSeq: (session.commandSeq + 1n).toString() };
+  }
+
+  private acknowledge(route: PtyHostRoute, session: InMemorySession, commandSeq: string): void {
+    session.commandSeq = BigInt(commandSeq);
+    this.publish({ contractVersion: 1, kind: "commandAck", sessionId: route.hostSessionId, hostGeneration: this.hostGeneration, attachmentEpoch: "0", appliedCommandSeq: commandSeq, appliedOutputSeq: session.outputSeq.toString() });
   }
 
   /** Validates generation and returns deterministic child state. */
@@ -133,7 +150,10 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   /** Applies a close barrier and emits a final exit event. */
   async close(input: PtyHostClose): Promise<void> {
     const session = this.requireSession(input.sessionId);
-    this.protocol.sendToHost({ contractVersion: 1, kind: "close", ...input });
+    this.protocol.sendToHost({
+      contractVersion: 1, kind: "close", sessionId: input.sessionId, hostGeneration: input.hostGeneration,
+      closeSeq: (session.commandSeq + 1n).toString(), reason: input.reason,
+    });
     this.publish({ contractVersion: 1, kind: "exit", sessionId: input.sessionId, hostGeneration: this.hostGeneration, finalOutputSeq: session.outputSeq.toString(), code: 0, signal: null, reason: "user-close" });
     this.sessions.delete(input.sessionId);
   }

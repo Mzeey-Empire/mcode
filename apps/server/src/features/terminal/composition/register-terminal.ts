@@ -66,13 +66,14 @@ export function registerTerminalBackends(container: DependencyContainer): void {
       ptyHost = new PtyHostSupervisor({
         platform: terminalPlatform(hostRuntime.platform),
         cleanupLedger: c.resolve(PtyHostCleanupLedger),
-        spawnHost: () => terminalIo.spawnHost({
+        commands: terminalIo,
+        spawnHost: (hostGeneration) => terminalIo.spawnHost({
           platform: hostRuntime.platform,
           architecture: hostRuntime.architecture,
           entryPath: resolvePtyHostEntryPath(process.argv[1] ?? process.cwd(), process.env),
           executablePath: resolvePtyHostExecutable(process.env),
           env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-        }),
+        }, hostGeneration),
       });
       return ptyHost;
     },

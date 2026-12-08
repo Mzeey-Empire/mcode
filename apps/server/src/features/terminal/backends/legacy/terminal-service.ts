@@ -16,7 +16,7 @@ import { type Settings } from "@mcode/contracts/models/settings";
 import { type WorkspaceEnvironmentActionLaunchSnapshot } from "@mcode/contracts/models/workspace-environment";
 import { TerminalFlowControl } from "./terminal-flow-control.js";
 import { TerminalReplayBuffer, replayCapBytesForScrollback } from "./terminal-replay-buffer.js";
-import type { PtyHostAdapter, PtyHostCommand } from "../../host/pty-host-adapter.js";
+import type { PtyHostAdapter } from "../../host/pty-host-adapter.js";
 import type { PtyHostEvent } from "../../host/pty-host-protocol.js";
 import type { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import type { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -42,8 +42,6 @@ interface PtyProcess {
   readonly outputOffset: number;
   status: "creating" | "running";
   creation: Promise<boolean>;
-  commandSequence: bigint;
-  commandTail: Promise<void>;
   readonly exited: Promise<void>;
   resolveExit(): void;
   afterExit: "shell" | "retain" | "replace";
@@ -222,7 +220,7 @@ export class TerminalService {
     const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
     const process: PtyProcess = {
       id: hostId, hostGeneration, outputOffset: session.sequence, status: "creating",
-      creation: Promise.resolve(false), commandSequence: 0n, commandTail: Promise.resolve(),
+      creation: Promise.resolve(false),
       exited, resolveExit, afterExit: kind === "command" ? "shell" : "retain",
     };
     session.phase = { kind, process };
@@ -232,6 +230,10 @@ export class TerminalService {
     try {
       await creation;
       process.status = "running";
+      // An exit that raced ahead of this continuation already ended the phase; routing it would resurrect it.
+      if (currentProcess(session) === process) {
+        this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind });
+      }
     } catch (error) {
       this.hostSessions.delete(hostId);
       if (currentProcess(session) === process) {
@@ -405,12 +407,9 @@ export class TerminalService {
   }
 
   private async closeProcess(session: PtySession, process: PtyProcess, reason: "user" | "app-shutdown"): Promise<void> {
-    await process.commandTail.catch(() => undefined);
     if (currentProcess(session) !== process) return;
-    await this.host.close({
-      sessionId: process.id, hostGeneration: process.hostGeneration,
-      closeSeq: (process.commandSequence + 1n).toString(), reason,
-    });
+    // The host adapter sequences the close behind every write and resize already sent.
+    await this.host.close({ ptyId: session.id, sessionId: process.id, hostGeneration: process.hostGeneration, reason });
     // Some adapters acknowledge close without an exit event.
     if (currentProcess(session) === process) this.processExited(session, process, null);
   }
@@ -450,24 +449,18 @@ export class TerminalService {
     }
   }
 
-  /** Writes to the currently attached process, never an earlier phase. */
+  /** Writes to the currently routed process, never an earlier phase. */
   write(ptyId: string, data: string): Promise<void> {
-    const process = this.requireRunningProcess(ptyId);
-    return this.sendCommand(process, (commandSeq) => ({
-      sessionId: process.id, hostGeneration: process.hostGeneration, attachmentEpoch: "0",
-      commandSeq, kind: "input", data: Buffer.from(data, "utf8"),
-    }));
+    this.requireRunningProcess(ptyId);
+    return this.host.write(ptyId, data);
   }
 
   /** Resizes the current process and retains dimensions for the following phase. */
   resize(ptyId: string, cols: number, rows: number): Promise<void> {
-    const process = this.requireRunningProcess(ptyId);
+    this.requireRunningProcess(ptyId);
     const session = this.sessions.get(ptyId);
     if (session) { session.cols = cols; session.rows = rows; }
-    return this.sendCommand(process, (commandSeq) => ({
-      sessionId: process.id, hostGeneration: process.hostGeneration, attachmentEpoch: "0",
-      commandSeq, kind: "resize", data: { cols, rows },
-    }));
+    return this.host.resize(ptyId, cols, rows);
   }
 
   private requireRunningProcess(ptyId: string): PtyProcess {
@@ -476,16 +469,6 @@ export class TerminalService {
     if (!process) throw new Error(`PTY not found: ${ptyId}`);
     if (session.closePromise || process.status !== "running") throw new Error("PTY is not running");
     return process;
-  }
-
-  private sendCommand(session: PtyProcess, makeCommand: (commandSeq: string) => PtyHostCommand): Promise<void> {
-    const send = async (): Promise<void> => {
-      const commandSeq = session.commandSequence + 1n;
-      await this.host.send(makeCommand(commandSeq.toString()));
-      session.commandSequence = commandSeq;
-    };
-    session.commandTail = session.commandTail.then(send, send);
-    return session.commandTail;
   }
 
   /** Closes a retained record, interrupting an active command without starting a shell. */
@@ -523,16 +506,14 @@ export class TerminalService {
     await Promise.all(ids.map((id) => this.kill(id)));
   }
 
-  /** Stops the host after in-flight creations and commands settle. */
+  /** Stops the host after in-flight creations settle; its shutdown follows every command already sent. */
   async shutdown(): Promise<void> {
     this.unsubscribeSettings();
     this.unsubscribeHost();
     const sessions = [...this.sessions.values()];
     await Promise.allSettled(sessions.map(async (session) => {
       await session.transition;
-      const process = currentProcess(session);
-      await process?.creation;
-      await process?.commandTail;
+      await currentProcess(session)?.creation;
     }));
     await this.host.shutdown();
     for (const session of sessions) this.removePty(session.id);
@@ -698,6 +679,7 @@ export class TerminalService {
   private processExited(session: PtySession, process: PtyProcess, exitCode: number | null): void {
     const wasCommand = session.phase.kind === "command";
     this.hostSessions.delete(process.id);
+    this.host.unroute(session.id, process.id);
     session.phase = { kind: "exited", exitCode };
     if (wasCommand) session.action?.events.emitExit(session.closePromise ? 130 : exitCode);
     if (process.afterExit === "shell" && !session.closePromise && session.action) {
@@ -731,7 +713,10 @@ export class TerminalService {
     if (!session) return;
     this.sessions.delete(ptyId);
     const process = currentProcess(session);
-    if (process) this.hostSessions.delete(process.id);
+    if (process) {
+      this.hostSessions.delete(process.id);
+      this.host.unroute(ptyId, process.id);
+    }
     const index = this.threadIndex.get(session.threadId);
     index?.delete(ptyId);
     if (index?.size === 0) this.threadIndex.delete(session.threadId);

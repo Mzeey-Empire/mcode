@@ -13,7 +13,6 @@ import { ThreadStartupRepo } from "../../../thread-startup/persistence/thread-st
 import { ThreadStartupService } from "../../../thread-startup/thread-startup-service.js";
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
-import type { PtyHostCommand } from "../../../terminal/host/pty-host-adapter.js";
 import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
 import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../project-action-service.js";
 import { ProjectActionRunRepo } from "../persistence/project-action-run-repo.js";
@@ -27,11 +26,10 @@ const slot = { threadId: ACTION_TEST_THREAD, actionId: "install" };
 const eventually = (assertion: () => void) => vi.waitFor(assertion, { timeout: 2000, interval: 5 });
 
 class StartupHost extends InMemoryPtyHostAdapter {
-  override async send(command: PtyHostCommand): Promise<void> {
-    await super.send(command);
-    if (command.kind === "input" && Buffer.from(command.data).toString() === "\u0003") {
-      this.emitExit(command.sessionId, 130);
-    }
+  override async write(ptyId: string, data: string): Promise<void> {
+    const sessionId = this.routes.get(ptyId)?.hostSessionId;
+    await super.write(ptyId, data);
+    if (sessionId !== undefined && data === "\u0003") this.emitExit(sessionId, 130);
   }
 }
 

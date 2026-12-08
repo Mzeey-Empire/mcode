@@ -37,30 +37,19 @@ export interface PtyHostRunning {
   readonly containment: "job-object" | "process-group";
 }
 
-/** Ordered input or latest-wins resize command. */
-export type PtyHostCommand =
-  | {
-      readonly sessionId: string;
-      readonly hostGeneration: string;
-      readonly attachmentEpoch: string;
-      readonly commandSeq: string;
-      readonly kind: "input";
-      readonly data: Uint8Array;
-    }
-  | {
-      readonly sessionId: string;
-      readonly hostGeneration: string;
-      readonly attachmentEpoch: string;
-      readonly commandSeq: string;
-      readonly kind: "resize";
-      readonly data: { readonly cols: number; readonly rows: number };
-    };
+/** Binds a terminal id to the running host session its input, resize and close reach. */
+export interface PtyHostRoute {
+  readonly ptyId: string;
+  readonly hostSessionId: string;
+  readonly hostGeneration: string;
+  readonly phase: "command" | "shell";
+}
 
-/** Ordered attachment-independent PTY close barrier. */
+/** Attachment-independent PTY close barrier, sequenced after the terminal's earlier commands. */
 export interface PtyHostClose {
+  readonly ptyId: string;
   readonly sessionId: string;
   readonly hostGeneration: string;
-  readonly closeSeq: string;
   readonly reason: "user" | "scope-reset" | "workspace-delete" | "app-shutdown";
 }
 
@@ -70,7 +59,14 @@ export interface PtyHostAdapter {
   /** Returns the latest host measurements without session content. */
   diagnostics?(): PtyHostDiagnostics;
   create(input: PtyHostCreate): Promise<PtyHostRunning>;
-  send(command: PtyHostCommand): Promise<void>;
+  /** Routes a terminal's commands to a host session that is running. */
+  route(route: PtyHostRoute): void;
+  /** Stops routing to a host session; a later phase's route is left alone. */
+  unroute(ptyId: string, hostSessionId: string): void;
+  /** Sends input after every command already sent to the routed session. */
+  write(ptyId: string, data: string): Promise<void>;
+  /** Sends a resize after every command already sent to the routed session. */
+  resize(ptyId: string, cols: number, rows: number): Promise<void>;
   inspectChildren(
     sessionId: string,
     hostGeneration: string,

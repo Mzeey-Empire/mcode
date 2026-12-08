@@ -16,7 +16,6 @@ import { WorkspaceEnvironmentService } from "../workspace-environment-service.js
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
 import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
-import type { PtyHostCommand } from "../../../terminal/host/pty-host-adapter.js";
 
 class Runs {
   private readonly values = new Map<string, WorkspaceEnvironmentActionRun>();
@@ -102,10 +101,14 @@ class ActionTestHost extends InMemoryPtyHostAdapter {
     if (input.launch.arguments.length > 0) this.commands.add(input.sessionId);
     return super.create(input);
   }
-  override async send(command: PtyHostCommand): Promise<void> {
-    await super.send(command);
-    if (this.interruptOnInput && this.commands.has(command.sessionId) && command.kind === "input" && Buffer.from(command.data).toString() === "\u0003") {
-      this.emitExit(command.sessionId, 130);
+  /** Input in send order, with the host session each write was routed to. */
+  readonly inputs: Array<{ readonly sessionId: string | undefined; readonly data: string }> = [];
+  override async write(ptyId: string, data: string): Promise<void> {
+    const sessionId = this.routes.get(ptyId)?.hostSessionId;
+    this.inputs.push({ sessionId, data });
+    await super.write(ptyId, data);
+    if (this.interruptOnInput && sessionId !== undefined && this.commands.has(sessionId) && data === "\u0003") {
+      this.emitExit(sessionId, 130);
     }
   }
 }
@@ -382,13 +385,12 @@ describe("ProjectActionService with the in-memory PTY host", () => {
 
   it("stops with Ctrl C then kills at five seconds and keeps the shell", async () => {
     const f = await actionFixture();
-    const send = vi.spyOn(f.host, "send");
     const close = vi.spyOn(f.host, "close");
     const run = await f.actions.start(actionSlot);
     vi.useFakeTimers();
     const stopping = f.actions.stop(actionSlot);
     await vi.advanceTimersByTimeAsync(0);
-    expect(send.mock.calls.map(([command]) => command.kind === "input" ? Buffer.from(command.data).toString() : "")).toEqual(["\u0003"]);
+    expect(f.host.inputs.map(({ data }) => data)).toEqual(["\u0003"]);
     await vi.advanceTimersByTimeAsync(4999);
     expect(close.mock.calls).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
@@ -414,14 +416,13 @@ describe("ProjectActionService with the in-memory PTY host", () => {
   it("restarts commands and runs again from shells without waiting five seconds", async () => {
     const f = await actionFixture();
     f.host.interruptOnInput = true;
-    const send = vi.spyOn(f.host, "send");
     const close = vi.spyOn(f.host, "close");
     const run = await f.actions.start(actionSlot);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const restart = f.actions.restart(actionSlot);
     expect(await restart).toMatchObject({ runId: "run-2", terminalSessionId: run.terminalSessionId, status: "running" });
     expect(f.creates).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls.map(([command]) => ({ sessionId: command.sessionId, data: command.kind === "input" ? Buffer.from(command.data).toString() : null }))).toEqual([
+    expect(f.host.inputs).toEqual([
       { sessionId: f.creates.mock.calls[0][0].sessionId, data: "\u0003" },
     ]);
     const command = f.creates.mock.calls.at(-1)?.[0];
@@ -431,14 +432,13 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     const again = f.actions.restart(actionSlot);
     expect(await again).toMatchObject({ runId: "run-3", terminalSessionId: run.terminalSessionId, status: "running" });
     expect(f.creates).toHaveBeenCalledTimes(4);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(f.host.inputs).toHaveLength(1);
     expect(close.mock.calls.map(([process]) => process.sessionId)).toEqual([f.creates.mock.calls[2][0].sessionId]);
     expect(f.backend.listActiveSessions()).toHaveLength(1);
   });
 
   it("leaves a live shell untouched when Stop has no command to interrupt", async () => {
     const f = await actionFixture();
-    const send = vi.spyOn(f.host, "send");
     const close = vi.spyOn(f.host, "close");
     await f.actions.start(actionSlot);
     f.host.emitExit(f.creates.mock.calls[0][0].sessionId, 0);
@@ -446,7 +446,7 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     const retained = f.actions.get(actionSlot);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     expect(await f.actions.stop(actionSlot)).toEqual(retained);
-    expect(send.mock.calls).toEqual([]);
+    expect(f.host.inputs).toEqual([]);
     expect(close.mock.calls).toEqual([]);
     expect(f.creates).toHaveBeenCalledTimes(2);
     expect(f.backend.listActiveSessions()[0].state).toBe("running");

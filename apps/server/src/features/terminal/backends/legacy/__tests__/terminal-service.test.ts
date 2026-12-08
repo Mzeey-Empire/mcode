@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   PtyHostAdapter,
   PtyHostClose,
-  PtyHostCommand,
   PtyHostCreate,
   PtyHostDiagnostics,
   PtyHostHealth,
+  PtyHostRoute,
   PtyHostRunning,
 } from "../../../host/pty-host-adapter.js";
 import {
@@ -19,7 +19,9 @@ import { TerminalService } from "../terminal-service.js";
 
 class FakeHost implements PtyHostAdapter {
   readonly creates: PtyHostCreate[] = [];
-  readonly commands: PtyHostCommand[] = [];
+  readonly routes = new Map<string, PtyHostRoute>();
+  /** Writes, resizes and closes in the order the service sent them. */
+  readonly sent: string[] = [];
   readonly closes: PtyHostClose[] = [];
   closeError: Error | undefined;
   shutdownError: Error | undefined;
@@ -48,8 +50,21 @@ class FakeHost implements PtyHostAdapter {
     };
   }
 
-  async send(command: PtyHostCommand): Promise<void> {
-    this.commands.push(command);
+  route(route: PtyHostRoute): void {
+    this.routes.set(route.ptyId, route);
+  }
+
+  unroute(ptyId: string, hostSessionId: string): void {
+    if (this.routes.get(ptyId)?.hostSessionId === hostSessionId) this.routes.delete(ptyId);
+  }
+
+  async write(ptyId: string, data: string): Promise<void> {
+    this.sent.push(`input:${this.routes.get(ptyId)?.hostSessionId}:${data}`);
+    await this.sendGate;
+  }
+
+  async resize(ptyId: string, cols: number, rows: number): Promise<void> {
+    this.sent.push(`resize:${this.routes.get(ptyId)?.hostSessionId}:${cols}x${rows}`);
     await this.sendGate;
   }
 
@@ -59,6 +74,7 @@ class FakeHost implements PtyHostAdapter {
 
   async close(input: PtyHostClose): Promise<void> {
     this.closes.push(input);
+    this.sent.push(`close:${this.routes.get(input.ptyId)?.hostSessionId}`);
     await this.closeGate;
     if (this.closeError) throw this.closeError;
   }
@@ -456,42 +472,40 @@ describe("TerminalService host ownership", () => {
     expect(host.creates).toHaveLength(0);
   });
 
-  it("serializes input before resize with host command sequences", async () => {
+  it("routes a running shell's input and resize to its host session in call order", async () => {
     const { service, host, launch } = createService();
     const created = await service.create("thread", launch);
+    const hostSessionId = host.creates[0]?.sessionId;
 
     await Promise.all([
       service.write(created.ptyId, "input"),
       service.resize(created.ptyId, 120, 30),
     ]);
 
-    expect(host.commands.map(({ kind, commandSeq }) => [kind, commandSeq])).toEqual([
-      ["input", "1"],
-      ["resize", "2"],
-    ]);
+    expect(host.routes.get(created.ptyId)).toEqual({ ptyId: created.ptyId, hostSessionId, hostGeneration: "1", phase: "shell" });
+    expect(host.sent).toEqual([`input:${hostSessionId}:input`, `resize:${hostSessionId}:120x30`]);
   });
 
-  it("closes after accepted commands and rejects commands admitted after close", async () => {
+  it("sends close behind in-flight input, rejects commands admitted after close, and unroutes", async () => {
     const { service, host, launch } = createService();
     const created = await service.create("thread", launch);
+    const hostSessionId = host.creates[0]?.sessionId;
     let releaseSend!: () => void;
     host.sendGate = new Promise<void>((resolve) => {
       releaseSend = resolve;
     });
 
     const input = service.write(created.ptyId, "input");
-    await Promise.resolve();
     const close = service.kill(created.ptyId);
 
-    expect(() => service.write(created.ptyId, "late")).toThrow(Error);
-    expect(() => service.resize(created.ptyId, 120, 30)).toThrow(Error);
-    expect(host.closes).toHaveLength(0);
+    expect(() => service.write(created.ptyId, "late")).toThrow("PTY is not running");
+    expect(() => service.resize(created.ptyId, 120, 30)).toThrow("PTY is not running");
+    // The sequencer orders close behind the input, so the service does not wait for the input to finish.
+    await vi.waitFor(() => expect(host.sent).toEqual([`input:${hostSessionId}:input`, `close:${hostSessionId}`]));
 
     releaseSend();
     await Promise.all([input, close]);
-
-    expect(host.commands).toMatchObject([{ kind: "input", commandSeq: "1" }]);
-    expect(host.closes).toMatchObject([{ closeSeq: "2" }]);
+    expect(host.routes.has(created.ptyId)).toBe(false);
   });
 
   it("shares one host close attempt across concurrent close requests", async () => {

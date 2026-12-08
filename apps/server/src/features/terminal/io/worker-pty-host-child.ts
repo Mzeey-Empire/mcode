@@ -7,8 +7,9 @@
 import * as NodeEvents from "node:events";
 import { serverModuleUrl } from "../../../runtime/environment/server-module-url.js";
 import { createHostContainment, type SpawnPtyHostChildOptions } from "../host/pty-host-child.js";
+import type { PtyHostClose, PtyHostRoute } from "../host/pty-host-adapter.js";
 import type { PtyHostServerMessage } from "../host/pty-host-protocol.js";
-import type { PtyHostChild } from "../host/pty-host-supervisor.js";
+import type { PtyHostChild, PtyHostCommandChannel } from "../host/pty-host-supervisor.js";
 import {
   parseIoToMainMessage,
   type IoToMainMessage,
@@ -23,6 +24,11 @@ interface QueuedSend {
 }
 
 type HostPhase = "spawning" | "contained" | "exited";
+
+interface PendingCommand {
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+}
 
 /** Creates the worker thread that owns PTY host processes. */
 export type TerminalIoWorkerFactory = () => Worker;
@@ -161,16 +167,47 @@ export class WorkerPtyHostChild extends NodeEvents.EventEmitter implements PtyHo
   }
 }
 
-/** Owns the one terminal I/O worker and routes each host's reports to it. */
-export class TerminalIoWorker {
+/**
+ * Owns the one terminal I/O worker, routes each host's reports to it, and
+ * forwards terminal commands for the worker to sequence. One supervisor uses
+ * a worker, because the worker finds a host by its supervisor generation.
+ */
+export class TerminalIoWorker implements PtyHostCommandChannel {
   private worker: Worker | null = null;
   private nextHostId = 1;
+  private nextCommandId = 1;
   private readonly hosts = new Map<number, WorkerPtyHostChild>();
+  private readonly pendingCommands = new Map<number, PendingCommand>();
 
   constructor(private readonly createWorker: TerminalIoWorkerFactory = createTerminalIoWorker) {}
 
+  /** Routes a running host session's commands; postMessage order keeps it ahead of them. */
+  route(route: PtyHostRoute): void {
+    this.worker?.postMessage({ kind: "route", ...route } satisfies MainToIoMessage);
+  }
+
+  /** Stops routing to one host session. */
+  unroute(ptyId: string, hostSessionId: string): void {
+    this.worker?.postMessage({ kind: "unroute", ptyId, hostSessionId } satisfies MainToIoMessage);
+  }
+
+  /** Sends input for the worker to stamp and send after earlier commands. */
+  input(ptyId: string, data: string): Promise<void> {
+    return this.command((id) => ({ kind: "input", id, ptyId, data }));
+  }
+
+  /** Sends a resize for the worker to stamp and send after earlier commands. */
+  resize(ptyId: string, cols: number, rows: number): Promise<void> {
+    return this.command((id) => ({ kind: "resize", id, ptyId, cols, rows }));
+  }
+
+  /** Sends a close for the worker to stamp one past the session's last command. */
+  close(input: PtyHostClose): Promise<void> {
+    return this.command((id) => ({ kind: "close", id, ptyId: input.ptyId, hostSessionId: input.sessionId, reason: input.reason }));
+  }
+
   /** Spawns one PTY host on the worker, starting the worker on first use. */
-  spawnHost(options: SpawnPtyHostChildOptions): PtyHostChild {
+  spawnHost(options: SpawnPtyHostChildOptions, hostGeneration: string): PtyHostChild {
     if (!options.executablePath) {
       throw new Error("PTY host executable path is required.");
     }
@@ -181,6 +218,7 @@ export class TerminalIoWorker {
     worker.postMessage({
       kind: "spawnHost",
       hostId,
+      hostGeneration,
       platform: options.platform,
       executablePath: options.executablePath,
       entryPath: options.entryPath,
@@ -195,19 +233,36 @@ export class TerminalIoWorker {
     // An idle worker must not keep a stopping server alive. Bun's Worker has
     // unref; the DOM Worker type the server compiles against omits it.
     if ("unref" in worker && typeof worker.unref === "function") worker.unref();
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => this.route(worker, event.data));
+    worker.addEventListener("message", (event: MessageEvent<unknown>) => this.receive(worker, event.data));
     worker.addEventListener("error", (event) => this.fail(worker, new Error(`Terminal I/O worker failed: ${event.message}`)));
     worker.addEventListener("close", () => this.fail(worker, new Error("Terminal I/O worker exited")));
     this.worker = worker;
     return worker;
   }
 
-  private route(worker: Worker, data: unknown): void {
+  private command(build: (id: number) => MainToIoMessage): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return Promise.reject(new Error("PTY host channel is unavailable"));
+    const id = this.nextCommandId++;
+    return new Promise<void>((resolve, reject) => {
+      this.pendingCommands.set(id, { resolve, reject });
+      worker.postMessage(build(id));
+    });
+  }
+
+  private receive(worker: Worker, data: unknown): void {
     let message: IoToMainMessage;
     try {
       message = parseIoToMainMessage(data);
     } catch (error) {
       this.fail(worker, new Error(`Terminal I/O worker sent an invalid message: ${String(error)}`));
+      return;
+    }
+    if (message.kind === "commandResult") {
+      const pending = this.pendingCommands.get(message.id);
+      this.pendingCommands.delete(message.id);
+      if (message.error === undefined) pending?.resolve();
+      else pending?.reject(new Error(message.error));
       return;
     }
     const child = this.hosts.get(message.hostId);
@@ -222,7 +277,10 @@ export class TerminalIoWorker {
     worker.terminate();
     const hosts = [...this.hosts.values()];
     this.hosts.clear();
+    const commands = [...this.pendingCommands.values()];
+    this.pendingCommands.clear();
     for (const host of hosts) host.loseWorker(error);
+    for (const command of commands) command.reject(error);
   }
 }
 

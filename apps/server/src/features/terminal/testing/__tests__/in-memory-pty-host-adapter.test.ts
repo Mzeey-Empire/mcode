@@ -35,10 +35,11 @@ describe("InMemoryPtyHostAdapter", () => {
     await expect(
       adapter.create(createRequest()),
     ).resolves.toMatchObject({ state: "running", containment: "job-object" });
-    await adapter.send({ sessionId: UUID, hostGeneration: "7", attachmentEpoch: "1", commandSeq: "1", kind: "input", data: new TextEncoder().encode("echo ok") });
+    adapter.route({ ptyId: "terminal", hostSessionId: UUID, hostGeneration: "7", phase: "shell" });
+    await adapter.write("terminal", "echo ok");
     adapter.emitOutput(UUID, new TextEncoder().encode("ok\r\n"));
     await expect(adapter.inspectChildren(UUID, "7")).resolves.toEqual({ hasChildren: false });
-    await adapter.close({ sessionId: UUID, hostGeneration: "7", closeSeq: "2", reason: "user" });
+    await adapter.close({ ptyId: "terminal", sessionId: UUID, hostGeneration: "7", reason: "user" });
     expect(events).toEqual([
       "ready",
       "containment",
@@ -56,22 +57,13 @@ describe("InMemoryPtyHostAdapter", () => {
     await expect(adapter.inspectChildren(UUID, "8")).rejects.toThrow(/generation/i);
   });
 
-  it("reuses a started host and rejects duplicate sessions and invalid command sequences", async () => {
+  it("reuses a started host and rejects duplicate sessions and unrouted commands", async () => {
     const adapter = new InMemoryPtyHostAdapter("7");
     await adapter.start();
     await expect(adapter.start()).resolves.toEqual({ hostGeneration: "7", state: "healthy" });
     await adapter.create(createRequest());
     await expect(adapter.create(createRequest())).rejects.toThrow(/already exists/i);
-    await expect(
-      adapter.send({
-        sessionId: UUID,
-        hostGeneration: "7",
-        attachmentEpoch: "1",
-        commandSeq: "not-a-sequence",
-        kind: "input",
-        data: new Uint8Array([0x61]),
-      }),
-    ).rejects.toThrow(/u64/i);
+    await expect(adapter.write("unrouted", "a")).rejects.toThrow(/PTY not found/);
   });
 
   it("emits exits for open sessions and releases listeners during shutdown", async () => {
