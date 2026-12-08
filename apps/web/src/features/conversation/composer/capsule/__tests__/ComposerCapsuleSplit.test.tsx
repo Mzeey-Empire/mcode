@@ -142,7 +142,7 @@ afterEach(() => {
 
 describe("ComposerCapsuleSplit", () => {
   // Live tests choose their model through these exact names in
-  // .agents/skills/electorn-live-testing/scripts/pick-model.mjs, so a rename here must update that helper too.
+  // scripts/agent/drive/pick-model.mjs, so a rename here must update that helper too.
   it("keeps the names the live-testing model picker helper drives", async () => {
     vi.mocked(mockTransport.listProviderModels).mockImplementation(async (providerId) =>
       providerId === "claude" ? [{ id: "claude-haiku-9", name: "Haiku 9" }] : CODEX_MODELS);

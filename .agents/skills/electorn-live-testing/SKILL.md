@@ -7,18 +7,18 @@ description: Drive the Mcode Electron desktop app with Playwright and capture wh
 
 Read [runtime operations](../../../docs/agents/runtime.md) for startup. The scripts own the mechanics; their arguments belong to each script's help:
 
-- [electron-session.mjs](scripts/electron-session.mjs): `connectElectronSession`, `reloadElectronAppPage`, `disconnectElectronSession`.
-- [window-state.mjs](scripts/window-state.mjs): `setElectronWindowSize`, `setElectronWindowState`.
-- [capture.mjs](scripts/capture.mjs): screenshots, including `--usage-fixture`.
-- [record-video.mjs](scripts/record-video.mjs): `startVideoRecording`, after [ensure-ffmpeg.mjs](scripts/ensure-ffmpeg.mjs).
-- [app-probes.mjs](scripts/app-probes.mjs): `installFrameProbe`, `readFrameProbe`, `appModuleUrl`.
-- [pick-model.mjs](scripts/pick-model.mjs): `pickModel`.
+- [electron-session.mjs](../../../scripts/agent/drive/electron-session.mjs): `connectElectronSession`, `reloadElectronAppPage`, `disconnectElectronSession`.
+- [window-state.mjs](../../../scripts/agent/drive/window-state.mjs): `setElectronWindowSize`, `setElectronWindowState`.
+- [capture.mjs](../../../scripts/agent/drive/capture.mjs): screenshots, including `--usage-fixture`.
+- [record-video.mjs](../../../scripts/agent/drive/record-video.mjs): `startVideoRecording`, after [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs).
+- [app-probes.mjs](../../../scripts/agent/drive/app-probes.mjs): `installFrameProbe`, `readFrameProbe`, `appModuleUrl`.
+- [pick-model.mjs](../../../scripts/agent/drive/pick-model.mjs): `pickModel`.
 
 Connecting never reloads the page, and the app signs in through the desktop process, not the seeded login cookie, so no step needs a reload. If Playwright's ESM import lacks a default export, load its CommonJS entry with `createRequire("<repo>/.dev/playwright-scratch/package.json")("playwright")`.
 
 The session blocks `page.setViewportSize`: in Electron it lays the page out at a fake size inside the unchanged window. Resize the real window with `setElectronWindowSize`. The window turns off background throttling, so a minimized page still reports `visible` and keeps painting; a minimize test checks that the chat shows the latest state at restore.
 
-Never print runtime tokens or seeded credentials. A missing automation dependency is an environment blocker: request authority before installing it. If authorised, install Playwright only through [the scratch helper](scripts/ensure-playwright.mjs), never into a repository manifest.
+Never print runtime tokens or seeded credentials. A missing automation dependency is an environment blocker: request authority before installing it. If authorised, install Playwright only through [the scratch helper](../../../scripts/agent/drive/ensure-playwright.mjs), never into a repository manifest.
 
 Use a persistent Node REPL with top-level var bindings. Prefer Playwright locators; use computer use for native-window or visual facts the DOM cannot establish.
 

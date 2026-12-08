@@ -4,8 +4,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { probeCdpVersion } from "../../.agents/skills/electorn-live-testing/scripts/start-electron.mjs";
-import { isOwnedElectronProcess } from "../../.agents/skills/electorn-live-testing/scripts/stop-electron.mjs";
+import { probeCdpVersion } from "./drive/start-electron.mjs";
+import { isOwnedElectronProcess } from "./drive/stop-electron.mjs";
 import { checkBuildStamp, describeBuildStamp } from "./build-stamp.mjs";
 import { MANAGED_DESKTOP_SESSION_FILE } from "./managed-desktop.mjs";
 import { waitForDesktopPage, waitForHttpOk } from "./agent-up.mjs";

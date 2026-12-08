@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
+import { MANAGED_DESKTOP_SESSION_FILE } from "../managed-desktop.mjs";
 
 const SESSION_FILE_NAME = "electron-live-testing.json";
 

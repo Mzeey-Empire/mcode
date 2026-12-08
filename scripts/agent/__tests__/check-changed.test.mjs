@@ -212,7 +212,7 @@ NodeTest.test("an agent script change runs its own test file, and a changed test
 });
 
 NodeTest.test("changing process-tree runs every Electron harness test", () => {
-  const directory = ".agents/skills/electorn-live-testing/scripts";
+  const directory = "scripts/agent/drive";
   const files = [`${directory}/process-tree.mjs`];
   const tests = [
     `${directory}/electron-session.test.mjs`,

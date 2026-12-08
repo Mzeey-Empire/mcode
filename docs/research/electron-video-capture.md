@@ -5,7 +5,7 @@
 Goal: record short before/after videos of the Mcode Electron desktop app during
 verification runs and attach them to pull requests. Constraints: Windows, reuse
 the existing agent-owned Electron + `connectOverCDP` session
-(`.agents/skills/electorn-live-testing/scripts/electron-session.mjs`), no new
+(`scripts/agent/drive/electron-session.mjs`), no new
 repo dependencies (isolated `.dev/playwright-scratch/` pattern), artifacts under
 `.dev/verification/` (`.dev/` is gitignored).
 
@@ -41,7 +41,7 @@ to an ffmpeg binary acquired in the scratch install, output H.264 `.mp4` to
 ### Minimal implementation sketch
 
 New helper in the existing harness, e.g.
-`.agents/skills/electorn-live-testing/scripts/record-video.mjs`, exporting
+`scripts/agent/drive/record-video.mjs`, exporting
 `startVideoRecording(electronSession, { outPath, fps, ffmpegPath })` and a
 returned `stop()`:
 

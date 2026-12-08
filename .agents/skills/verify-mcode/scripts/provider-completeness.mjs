@@ -2067,7 +2067,7 @@ async function assertWorkspace(page, workspace, socket) {
 export function assertSeparateClients(web, desktop) { if (!web?.browser || !desktop?.session?.browser || web.browser === desktop.session.browser || web.context === desktop.session.context) throw new Error("Condition: web and Electron must use separate browser clients."); }
 async function openWeb(playwright, ports, executablePath) { const browser = await playwright.chromium.launch({ headless: true, executablePath }); const context = await browser.newContext(); const disconnect = await installWebSocketDisconnect(context, `ws://127.0.0.1:${ports.serverPort}`); await context.addCookies([{ name: ports.seedLogin.cookieName, value: ports.seedLogin.token, url: ports.appUrl }]); const page = await context.newPage(); await page.goto(ports.appUrl, { waitUntil: "domcontentloaded" }); return { browser, context, page, disconnect }; }
 export async function openDesktop(repoRoot, playwright, ports, dependencies = {}) {
-  const root = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts");
+  const root = NodePath.join(repoRoot, "scripts", "agent", "drive");
   const { startElectron } = dependencies.startElectron ? dependencies : await import(NodeURL.pathToFileURL(NodePath.join(root, "start-electron.mjs")).href);
   const sessionHelper = dependencies.sessionHelper ?? await import(NodeURL.pathToFileURL(NodePath.join(root, "electron-session.mjs")).href);
   const stopElectron = dependencies.stopElectron ?? (await import(NodeURL.pathToFileURL(NodePath.join(root, "stop-electron.mjs")).href)).stopElectron;
@@ -2324,7 +2324,7 @@ async function disconnectOwnedDesktop(desktop, failures) {
 
 async function stopOwnedElectron(repoRoot, failures) {
   try {
-    const path = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts", "stop-electron.mjs");
+    const path = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
     const { stopElectron } = await import(NodeURL.pathToFileURL(path).href);
     stopElectron(repoRoot);
   } catch (error) {
@@ -2517,7 +2517,7 @@ async function closeCleanupConnections(repoRoot, connections) {
 }
 
 async function stopCleanupElectron(repoRoot) {
-  const path = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts", "stop-electron.mjs");
+  const path = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
   const { stopElectron } = await import(NodeURL.pathToFileURL(path).href);
   stopElectron(repoRoot);
 }

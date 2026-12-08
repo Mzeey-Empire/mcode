@@ -6,7 +6,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
 const agentTestDirectory = NodePath.resolve(process.cwd(), "scripts", "agent", "__tests__");
-const harnessTestDirectory = NodePath.resolve(process.cwd(), ".agents", "skills", "electorn-live-testing", "scripts");
+const harnessTestDirectory = NodePath.resolve(process.cwd(), "scripts", "agent", "drive");
 const NODE_RUNTIME_TEST_FILES = new Set([
   "electron-live-testing.test.mjs",
   "frontend-performance-runner.test.mjs",

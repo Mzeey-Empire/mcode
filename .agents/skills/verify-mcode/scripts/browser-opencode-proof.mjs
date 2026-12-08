@@ -60,7 +60,7 @@ async function enableOpenCodeProvider(socket) {
 
 /** Stop the exact Electron tree after Playwright releases its CDP connection. */
 async function stopOwnedElectron(repoRoot) {
-  const skillFile = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts", "stop-electron.mjs");
+  const skillFile = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
   const { stopElectron } = await import(NodeURL.pathToFileURL(skillFile).href);
   const result = stopElectron(repoRoot, { sessionFileName: SESSION_FILE });
   if (!["stopped", "already-stopped", "not-running"].includes(result.status)) {

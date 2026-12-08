@@ -23,7 +23,7 @@ import {
 } from "../runtime-contract.mjs";
 import { resolveDevSingleInstanceFlag } from "../single-instance-flag.mjs";
 import { stopRecordedPidFile } from "../runtime-processes.mjs";
-import { startElectron } from "../../../.agents/skills/electorn-live-testing/scripts/start-electron.mjs";
+import { startElectron } from "../drive/start-electron.mjs";
 
 NodeTest.test("agentDown posts shutdown with seedLogin.authHeader and cleans only .dev/pids", async () => {
   const repo = makeRepo();

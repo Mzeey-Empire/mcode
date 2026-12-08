@@ -22,7 +22,7 @@ import { assertInsideDevDir, getRuntimePaths, resolveRepoRoot } from "../../../.
 import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
 import { openDesktopSocket, findFixtureWorkspace } from "./thread-lifecycle.mjs";
 import { renderFixtureWrapper } from "./codex-protocol-notices.mjs";
-import { connectElectronSession, disconnectElectronSession } from "../../electorn-live-testing/scripts/electron-session.mjs";
+import { connectElectronSession, disconnectElectronSession } from "../../../../scripts/agent/drive/electron-session.mjs";
 
 const DESKTOP_RUNTIME = ".dev";
 const MAX_MOVE_PX = 1;

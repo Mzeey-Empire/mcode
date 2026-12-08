@@ -30,7 +30,7 @@ const IMPORT_SPECIFIER = new RegExp([
 // Edits to these change how every workspace builds or checks, so a scoped run cannot vouch for them.
 const SHARED_CONFIG_FILES = new Set([".oxlintrc.json", "bun.lock", "package.json", "tsconfig.base.json", "turbo.json"]);
 const AGENT_SCRIPTS_DIR = "scripts/agent/";
-const ELECTRON_HARNESS_SCRIPTS_DIR = ".agents/skills/electorn-live-testing/scripts";
+const ELECTRON_HARNESS_SCRIPTS_DIR = "scripts/agent/drive";
 // Leave room for the executable and flags under the Windows command-line limit.
 const MAX_LINT_ARGUMENT_CHARS = 24_000;
 const OXLINT_PLUGIN_DIR = "packages/oxlint-plugin";

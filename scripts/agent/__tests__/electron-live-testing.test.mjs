@@ -5,9 +5,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { parseCaptureArguments } from "../../../.agents/skills/electorn-live-testing/scripts/capture.mjs";
-import { buildElectronEnvironment, probeCdpVersion } from "../../../.agents/skills/electorn-live-testing/scripts/start-electron.mjs";
-import * as usageFixture from "../../../.agents/skills/electorn-live-testing/scripts/usage-fixture.mjs";
+import { parseCaptureArguments } from "../drive/capture.mjs";
+import { buildElectronEnvironment, probeCdpVersion } from "../drive/start-electron.mjs";
+import * as usageFixture from "../drive/usage-fixture.mjs";
 import * as runtimeContract from "../runtime-contract.mjs";
 
 const validCdpVersion = {
@@ -85,7 +85,7 @@ function isolatedInstallRoot(t) {
 }
 
 function runInstallerUnderBun(root, body) {
-  const helper = NodeURL.pathToFileURL(NodePath.resolve(".agents/skills/electorn-live-testing/scripts/ensure-playwright.mjs")).href;
+  const helper = NodeURL.pathToFileURL(NodePath.resolve("scripts/agent/drive/ensure-playwright.mjs")).href;
   const script = `import { ensurePlaywright } from ${JSON.stringify(helper)};
     import * as fs from "node:fs";
     import * as path from "node:path";

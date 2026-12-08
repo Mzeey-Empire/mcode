@@ -19,7 +19,7 @@ import * as NodeModule from "node:module";
 import { assertInsideDevDir, getRuntimePaths, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
 import { openDesktopSocket, findFixtureWorkspace } from "./thread-lifecycle.mjs";
 import { renderFixtureWrapper } from "./codex-protocol-notices.mjs";
-import { connectElectronSession, disconnectElectronSession } from "../../electorn-live-testing/scripts/electron-session.mjs";
+import { connectElectronSession, disconnectElectronSession } from "../../../../scripts/agent/drive/electron-session.mjs";
 
 const DESKTOP_RUNTIME = ".dev/electron-live-testing/runtime";
 
