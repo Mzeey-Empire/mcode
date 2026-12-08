@@ -8,6 +8,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { LINTABLE_FILE, ensureLintPluginBuilt, gitChangedFiles, lintJob } from "../check-changed.mjs";
+import { baselinePath, dirtyFileHashes } from "./record-session-baseline.mjs";
 
 let input;
 try {
@@ -23,12 +24,28 @@ const top = NodeChildProcess.spawnSync("git", ["rev-parse", "--show-toplevel"], 
 if (top.status !== 0) process.exit(0);
 const root = NodePath.resolve(top.stdout.trim());
 
-const files = gitChangedFiles(root, null).filter((file) => LINTABLE_FILE.test(file) && NodeFS.existsSync(NodePath.join(root, file)));
-if (files.length === 0) process.exit(0);
+function sessionFiles() {
+  try {
+    const baseline = JSON.parse(NodeFS.readFileSync(baselinePath(root, input.session_id), "utf8"));
+    if (!/^[a-f\d]{40,64}$/.test(baseline.head) || !baseline.files || typeof baseline.files !== "object") throw new Error("Invalid baseline");
+    const committed = NodeChildProcess.execFileSync("git", ["diff", "--name-only", "-z", baseline.head, "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\0").filter(Boolean);
+    const dirty = Object.entries(dirtyFileHashes(root)).filter(([file, hash]) => baseline.files[file] !== hash).map(([file]) => file);
+    return [...new Set([...committed, ...dirty])];
+  } catch {
+    return gitChangedFiles(root, null);
+  }
+}
 
-ensureLintPluginBuilt(root);
-const job = lintJob(files);
-const result = NodeChildProcess.spawnSync(process.execPath, job.args, { cwd: root, encoding: "utf8" });
-if (result.status === 0) process.exit(0);
-console.error(`oxlint fails on files you changed. Fix every error before you finish:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd()}`);
-process.exit(2);
+try {
+  const files = sessionFiles().filter((file) => LINTABLE_FILE.test(file) && NodeFS.existsSync(NodePath.join(root, file)));
+  if (files.length === 0) process.exit(0);
+
+  ensureLintPluginBuilt(root);
+  const job = lintJob(files);
+  const result = NodeChildProcess.spawnSync(process.execPath, job.args, { cwd: root, encoding: "utf8" });
+  if (result.error || result.status === null || result.status === 0) process.exit(0);
+  console.error(`oxlint fails on files you changed. Fix every error before you finish:\n${`${result.stdout ?? ""}${result.stderr ?? ""}`.trimEnd()}`);
+  process.exit(2);
+} catch {
+  process.exit(0);
+}

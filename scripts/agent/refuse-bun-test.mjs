@@ -14,7 +14,13 @@ function originalArguments() {
   return (command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) => word.replace(/^["']|["']$/g, ""));
 }
 const args = originalArguments();
-const paths = args.slice(args.indexOf("test") + 1).filter((argument) => !argument.startsWith("-"));
+const valueOptions = new Set(["--timeout", "-t", "--test-name-pattern", "--preload", "--rerun-each", "--coverage-reporter", "--coverage-dir", "--reporter", "--reporter-outfile"]);
+const paths = [];
+for (let index = args.indexOf("test") + 1; index < args.length; index++) {
+  const argument = args[index];
+  if (valueOptions.has(argument)) index++;
+  else if (!argument.startsWith("-")) paths.push(argument);
+}
 const cwd = NodePath.relative(root, process.cwd()).split(NodePath.sep)[0];
 const allowed = paths.length > 0 && paths.every((argument) => {
   const relative = NodePath.relative(root, NodePath.resolve(argument));

@@ -30,4 +30,22 @@ describe("Bun test guard", () => {
       }
     }
   });
+  it("skips separate and inline option values while enforcing path scope", () => {
+    const test = "./scripts/agent/__tests__/guard-agent-command.test.mjs";
+    for (const options of [["--timeout", "30000"], ["-t", "allows background dev"], ["--test-name-pattern=allows background dev"], ["--timeout=30000", "--bail=1"]]) {
+      const result = run([...options, test]);
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain(message);
+    }
+    expect(run(["--timeout", "30000", "apps/web/src/components/chat/__tests__/composer-overlay-layout.test.tsx"]).stderr).toContain(message);
+  }, 60_000);
+  it("skips every value-taking option in both forms", () => {
+    const guard = "scripts/agent/refuse-bun-test.mjs";
+    const options = ["--timeout", "-t", "--test-name-pattern", "--preload", "--rerun-each", "--coverage-reporter", "--coverage-dir", "--reporter", "--reporter-outfile"];
+    for (const inline of [false, true]) {
+      const args = options.flatMap((option) => inline ? [`${option}=value`] : [option, "value"]);
+      const result = NodeChildProcess.spawnSync(process.execPath, [guard, "test", ...args, "scripts/agent/__tests__/guard-agent-command.test.mjs"], { cwd: root, encoding: "utf8", windowsHide: true });
+      expect(result.status).toBe(0);
+    }
+  }, 30_000);
 });

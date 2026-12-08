@@ -3,9 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
-const excludedFiles = new Set(["AGENTS.md", "CLAUDE.md", "DESIGN.md", "PRODUCT.md", "CHANGELOG.md",
-  "docs/settings/reference.md",
-  "docs/internals/renderer/shiki-worker.md", "docs/internals/conversation/composer-overlays.md"]);
+const excludedFiles = new Set(["DESIGN.md", "PRODUCT.md", "CHANGELOG.md"]);
 const excludedFolders = ["docs/plans/", "docs/research/", "docs/performance/", "docs/prototypes/", "docs/design/", "outputs/"];
 const duplicateBaseline = {
   "0018": ["0018-codex-app-server-owns-capability-catalogs.md", "0018-use-the-visible-preview-for-agent-browser-automation.md"],
@@ -35,12 +33,48 @@ function frontmatter(source) {
   return fields;
 }
 
-function checkLineLinks(path, line, exists, report) {
+function headingText(lines, index) {
+  const line = lines[index];
+  const heading = line.match(/^\s{0,3}#{1,6}\s+(.+?)(?:\s+#+\s*)?$/)?.[1];
+  if (heading) return heading;
+  if (/^\s{0,3}(?:=+|-+)\s*$/.test(lines[index + 1] ?? "") && line.trim()) return line;
+  return null;
+}
+
+function headingAnchors(source) {
+  const anchors = new Set();
+  let fence = null;
+  const lines = source.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const heading = headingText(lines, index);
+    if (!heading) continue;
+    const slug = heading.toLowerCase().replace(/<[^>]*>/g, "").replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, "").replace(/ /g, "-");
+    let anchor = slug;
+    for (let suffix = 1; anchors.has(anchor); suffix++) anchor = `${slug}-${suffix}`;
+    anchors.add(anchor);
+  }
+  return anchors;
+}
+
+function checkLineLinks(path, line, exists, read, report) {
   const resolve = (target) => NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(path), target));
   const checkLink = (target) => {
-    if (/^(?:[a-z][a-z\d+.-]*:|#|\/)/i.test(target)) return;
+    if (/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(target)) return;
     const clean = stripLocation(target);
-    if (clean && !exists(resolve(decodeURIComponent(clean)))) report(`Link does not exist: ${target}`);
+    const resolved = clean ? resolve(decodeURIComponent(clean)) : path;
+    if (!exists(resolved)) {
+      report(`Link does not exist: ${target}`);
+      return;
+    }
+    const fragment = target.includes("#") ? decodeURIComponent(target.slice(target.indexOf("#") + 1)) : "";
+    if (fragment && resolved.endsWith(".md") && !headingAnchors(read(resolved) ?? "").has(fragment)) report(`Anchor does not exist: ${target}`);
   };
   for (const match of line.matchAll(/!?\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+["'][^]*?["'])?\s*\)/g)) {
     checkLink(match[1].replace(/^<|>$/g, ""));
@@ -94,8 +128,9 @@ function workspaceHasScript(path, read, script) {
 function checkLineScripts(path, line, read, report) {
   for (const match of line.matchAll(/\bbun\s+(?:(?:--cwd\s+([^\s`]+))\s+)?run\s+([^`\n]+)/g)) {
     const invocation = scriptInvocation(match);
-    if (!invocation || /[<*{$]/.test(invocation.script)) continue;
+    if (!invocation || /[<*{$]/.test(invocation.script) || /[<*{$]/.test(invocation.cwd)) continue;
     const { cwd, script } = invocation;
+    if (read(script) !== null) continue;
     const manifestPath = NodePath.posix.join(cwd.replace(/^["']|["']$/g, ""), "package.json");
     const manifest = read(manifestPath);
     if (cwd === "." && workspaceHasScript(path, read, script)) continue;
@@ -111,7 +146,7 @@ export function checkMarkdown(path, source, { exists, read, ignored = () => fals
   if (path.startsWith("docs/adr/")) return problems;
   for (const [index, line] of source.split(/\r?\n/).entries()) {
     const report = (message) => problems.push({ path, line: index + 1, message });
-    checkLineLinks(path, line, exists, report);
+    checkLineLinks(path, line, exists, read, report);
     checkLinePaths(path, line, exists, ignored, report);
     checkLineScripts(path, line, read, report);
   }
@@ -183,7 +218,7 @@ export function inspectRepository(root) {
   const context = {
     ignored: (path) => NodeChildProcess.spawnSync("git", ["check-ignore", "--quiet", "--", path], { cwd: root }).status === 0,
     exists: (path) => NodeFS.existsSync(NodePath.resolve(root, path)),
-    read: (path) => NodeFS.existsSync(NodePath.resolve(root, path)) ? NodeFS.readFileSync(NodePath.resolve(root, path), "utf8") : null,
+    read: (path) => NodeFS.existsSync(NodePath.resolve(root, path)) && NodeFS.statSync(NodePath.resolve(root, path)).isFile() ? NodeFS.readFileSync(NodePath.resolve(root, path), "utf8") : null,
   };
   return [...checkStructure(documents), ...[...documents].filter(([path]) => isScopedDocument(path)).flatMap(([path, source]) => checkMarkdown(path, source, context))];
 }

@@ -2,7 +2,34 @@ const killReason = "Kill only PIDs you captured at spawn or port owners in this 
 const devReason = "These hold the shell until shutdown. Run `bun run --shell system agent:up` (add --desktop for Electron), then `bun run agent:ready`.";
 const typecheckReason = "Typecheck with `bun run --cwd <workspace> typecheck` (tsc-rs); root tsc checks with different rules.";
 
+function withoutHeredocBodies(command) {
+  const pending = [];
+  return command.split("\n").map((line) => {
+    if (pending.length > 0) {
+      const { delimiter, tabs } = pending[0];
+      const candidate = tabs ? line.replace(/^\t+/, "") : line;
+      if (candidate.replace(/\r$/, "") === delimiter) pending.shift();
+      return "";
+    }
+    for (const match of line.matchAll(/"[^"]*"|'[^']*'|<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|(\w+))/g)) {
+      if (match[1] === undefined) continue;
+      pending.push({ delimiter: match[2] ?? match[3] ?? match[4], tabs: match[1] === "-" });
+    }
+    return line;
+  }).join("\n");
+}
+
+function isBackgroundSeparator(command, index) {
+  return command[index] === "&" && command[index + 1] !== "&" && command[index - 1] !== "&" && command[index - 1] !== ">";
+}
+
+function isCommandSeparator(command, index) {
+  if (command[index] === "&" && command[index - 1] === ">") return false;
+  return ";&|\n\r".includes(command[index]);
+}
+
 function commandSegments(command) {
+  command = withoutHeredocBodies(command);
   const segments = [];
   let words = [];
   let word = "";
@@ -12,7 +39,8 @@ function commandSegments(command) {
     if (word) words.push(word.toLowerCase());
     word = "";
   };
-  for (const character of command) {
+  for (let index = 0; index < command.length; index++) {
+    const character = command[index];
     if (quote) {
       if (character === quote) quote = null;
       continue;
@@ -20,10 +48,11 @@ function commandSegments(command) {
     if (character === '"' || character === "'") {
       quote = character;
       word += "quoted";
-    } else if (";&|\n\r".includes(character)) {
+    } else if (isCommandSeparator(command, index)) {
       finishWord();
-      segments.push({ words, pipeSource });
-      pipeSource = character === "|" ? (pipeSource ?? words[0]) : null;
+      const background = isBackgroundSeparator(command, index);
+      segments.push({ words, pipeSource, background });
+      pipeSource = character === "|" ? (pipeSource ?? words) : null;
       words = [];
     } else if (/\s/.test(character)) {
       finishWord();
@@ -42,7 +71,7 @@ function isPatternKill(segment, pipeSource) {
     case "pkill":
     case "killall": return true;
     case "taskkill": return args.some((arg) => ["/im", "/fi"].includes(arg));
-    case "stop-process": return args.some((arg) => /^-(name|processname)(:|$)/.test(arg)) || pipeSource === "get-process";
+    case "stop-process": return args.some((arg) => /^-(name|processname)(:|$)/.test(arg)) || (pipeSource?.[0] === "get-process" && !pipeSource.some((arg) => /^-id(:|$)/.test(arg)));
     case "wmic": return args[0] === "process" && args.some((arg) => ["delete", "terminate"].includes(arg));
     default: return false;
   }
@@ -51,7 +80,12 @@ function isPatternKill(segment, pipeSource) {
 function isForegroundDev(segment, background) {
   const [command, ...args] = segment;
   if (background || command !== "bun") return false;
-  const script = args[0] === "run" ? args[1] : args[0];
+  let index = 0;
+  while (args[index] === "run" || args[index]?.startsWith("-")) {
+    const option = args[index++];
+    if (["--shell", "--cwd", "--filter", "--preload", "-r", "--env-file", "--config", "-c"].includes(option)) index++;
+  }
+  const script = args[index];
   return /^dev(?::\S+)?$/.test(script ?? "");
 }
 
@@ -76,8 +110,8 @@ try {
 if (typeof input?.tool_input?.command === "string") {
   const segments = commandSegments(input.tool_input.command);
   for (let index = 0; index < segments.length; index++) {
-    const { words, pipeSource } = segments[index];
-    const reason = reasonFor(words, pipeSource, input.tool_input.run_in_background === true);
+    const { words, pipeSource, background } = segments[index];
+    const reason = reasonFor(words, pipeSource, background || input.tool_input.run_in_background === true);
     if (reason) {
       console.error(reason);
       process.exit(2);
