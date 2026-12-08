@@ -19,7 +19,7 @@ beforeEach(() => {
 function entry(overrides: Partial<SubagentRosterEntry> = {}): SubagentRosterEntry {
   return {
     id: "call:spawn-1", provider: "codex", title: "Inspect the build", prompt: null,
-    subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, status: "running",
+    subagentType: null, model: null, reasoningEffort: null, stepCount: 0, latestStep: null, resultSummary: null, status: "running",
     startedAt: "2026-10-10T10:00:00.000Z", endedAt: null, tier: "meta", canStop: false,
     sourceToolCallId: "spawn-1", childThreadId: null, sourceMessageId: "message-1", parentEntryId: null,
     ...overrides,

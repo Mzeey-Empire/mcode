@@ -72,7 +72,7 @@ export function narrativeRosterEntry(call: RosterToolCall, steps: readonly Roste
   const stepCount = steps.length;
   return {
     id: `call:${call.toolCallId}`, provider, ...narrativeMetadata(call),
-    stepCount, latestStep: latestStepLabel(steps, status), status,
+    stepCount, latestStep: latestStepLabel(steps, status), resultSummary: resultSummaryOf(call, status), status,
     startedAt: call.startedAt, endedAt: call.completedAt ?? null,
     tier: stepCount > 0 || childSteps ? "steps" : "meta", canStop: false,
     sourceToolCallId: call.toolCallId, childThreadId: null,
@@ -84,6 +84,11 @@ export function narrativeRosterEntry(call: RosterToolCall, steps: readonly Roste
 export function latestStepLabel(steps: readonly RosterToolCall[], status: SubagentStatus): string | null {
   const newest = steps.at(-1);
   return newest && isLiveSubagentStatus(status) ? stepLabel(newest) : null;
+}
+
+/** The result an ended agent reported, the same text its detail shows as the summary; none while it is live. */
+export function resultSummaryOf(call: RosterToolCall, status: SubagentStatus): string | null {
+  return isLiveSubagentStatus(status) ? null : call.outputSummary || null;
 }
 
 function stepLabel(call: RosterToolCall): string {
