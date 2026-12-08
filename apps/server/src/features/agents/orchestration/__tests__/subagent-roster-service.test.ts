@@ -323,6 +323,19 @@ describe("SubagentRosterService", () => {
     expect(detail.summary).toBe("Build repaired");
   });
 
+  it("reports the newest step while the agent runs and nothing once it settles or has no steps", () => {
+    const { db, call, service } = harness();
+    message(db, "message", "claude");
+    call("busy", "message");
+    call("read-1", "message", { toolName: "Read", parentToolCallId: "busy", sortOrder: 1, status: "completed", displayName: "Read package.json" });
+    call("read-2", "message", { toolName: "Read", parentToolCallId: "busy", sortOrder: 2, displayName: undefined, inputSummary: "Reading auth.ts" });
+    call("quiet", "message", { sortOrder: 3 });
+    call("done", "message", { status: "completed", sortOrder: 4 });
+    call("done-step", "message", { toolName: "Read", parentToolCallId: "done", sortOrder: 5, status: "completed" });
+    const latest = new Map(service.loadRoster(request).entries.map((row) => [row.id, row.latestStep]));
+    expect(Object.fromEntries(latest)).toEqual({ "call:busy": "Reading auth.ts", "call:quiet": null, "call:done": null });
+  });
+
   it("marks unfinished work stopped after cancellation or parent stop, preserving completed work", async () => {
     const { db, call, service } = harness();
     message(db, "cancelled-message", "claude", "cancelled");
