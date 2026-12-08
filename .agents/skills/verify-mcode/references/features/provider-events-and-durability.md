@@ -4,7 +4,7 @@ Use [the durability helper](../../scripts/live-durability.mjs) in an owned Elect
 
 Arm terminal rejection after a certified saved prefix and before native termination: the fault rejects only the canonical completion operation. SQLite lock exhaustion is failed or incomplete evidence, not a rejection pass. Interrupted never substitutes for completed.
 
-For consecutive-turn evidence, switch away mid-stream, avoid reactivation for 40 seconds, then reload and save video. Run the required scenarios for Codex, Claude, and Cursor before claiming provider-neutral proof.
+Run the required scenarios for Codex, Claude, and Cursor before claiming provider-neutral proof.
 
 ### Live progress and saving
 
@@ -50,6 +50,55 @@ Record every returned condition. A Completed retry passes only with exact accept
 Read diagnostics through the DOM, neutral event frames, and public runtime snapshots. Importing renderer modules can create a second store and is not an authoritative read. Electron reload returns home, so the helper reopens the exact sidebar thread. Codex commentary can vanish from the final message, so certify PREFIX before the fault and require COMPLETE after completion.
 
 Screenshots, redacted receipts, native timestamps, and saved-prefix hashes stay in `.dev/verification/live-durability/` after cleanup. Capture failures before cleanup. Use 30 to 60 second tool timeouts and script lock phases in one call. Coverage is the Codex and Devin fixtures only; Claude, Cursor, real accounts, and lost RPC responses remain separate rows. Report passed, failed, and unexecuted rows; a prepared helper or offline pass is not product proof.
+
+### Consecutive turns and navigation
+
+In the owned Electron app, select a real provider and model and create a direct thread under `.dev/fixture-repo`. Record its ID before you continue.
+
+1. Send a short prompt, wait for completion, then send a second prompt in the same thread. Require both replies and a restored Send control after each turn.
+2. Send a longer follow-up. After assistant text starts streaming, switch to another fixture thread and back before completion. Capture the active runtime state before leaving, while away, and after returning. The response must continue and finish once, without cancellation and without text appearing in the other thread.
+3. Send another follow-up after navigation. Require a completed public runtime, no Stop control or thinking indicator, and no reactivation for 40 seconds.
+4. Reload, reopen the same thread, confirm the durable replies through `conversation.page`, and send one more follow-up to completion.
+5. Save a video of the mid-turn switch, settled screenshots, terminal outcomes, provider and model, and the exact owned IDs. Delete only the threads created for the proof.
+
+Compare desktop state with the public runtime of that desktop's own server; its database can differ from the worktree server. Report which providers you actually exercised.
+
+A first-turn server receipt does not cover this journey. For that receipt, run `runtime health`, then:
+
+```sh
+bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs runtime live --provider codex --model <id> --scenario completion --confirm-provider-call
+```
+
+The harness reads provider events from the `publication.recorded` payloads of `agent.canonical` frames and records each event ID once. It passes on `turnComplete`, or on `ended` with a completed outcome. It fails as soon as the target thread emits `error`, an `ended` outcome other than completed, or an `errored`, `cancelled`, `interrupted`, or `paused` status. It then polls `conversation.page` and `message.list` until both return a durable assistant message. The receipt omits assistant text and provider-private payloads.
+
+### Codex notice triggers and desktop proof
+
+Use [Electron live testing](../../../electorn-live-testing/SKILL.md) for the desktop chat, Composer, and reload. These notices come from Codex's app-server protocol; Mcode has no button that triggers them. The table states what the code expects, not completed live proof.
+
+| Native notification | Trigger evidence to capture | Expected desktop surface |
+| --- | --- | --- |
+| `warning` | Codex reports a warning | No chat row or Composer notice |
+| `guardianWarning` | Codex reports a security warning | A Security warning above Composer |
+| `windows/worldWritableWarning` | Codex reports writable paths or an incomplete scan | Expand the Security warning for bounded path samples |
+| `configWarning` | Codex reports a configuration diagnostic | No chat row or Composer notice |
+| `deprecationNotice` | Codex reports a deprecation diagnostic | No chat row or Composer notice |
+| `model/rerouted` | Codex supplies the source model, destination model, and `highRiskCyberActivity` reason | One Composer notice without a duplicate toast |
+| `modelProvider/authRecoveryCompleted` | Codex confirms provider authentication recovery | No chat row or Composer notice |
+
+1. Start an owned Codex thread from the desktop Composer. Record the provider condition and notification method, without credentials or raw payloads.
+2. Assert the expected notice text and expand its details. Capture a desktop screenshot with the notice visible. Routine occurrence counts must not appear.
+3. Reload the same conversation. Assert that the durable notice remains without duplicates, and inspect the public conversation result from the desktop's runtime.
+4. Click Dismiss notice. It hides every current notice for the thread without resolving them, and Review notices does not bring them back. A repeated delivery stays hidden; a distinct notice can appear. Slash and mention pickers take precedence and preserve the draft; Escape closes the picker without resolving the notice. Check the 20-notice bound, and replacement when a new provider session starts, including a new session that emits no notices.
+5. Remove only owned fixture state and close only the owned desktop process.
+
+For a controlled run on Windows, check and set up the fixture:
+
+```sh
+bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs desktop codex-protocol-notices check
+bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs desktop codex-protocol-notices setup
+```
+
+`setup` writes an owned `.cmd` wrapper and prints its path. Set that path as the Codex CLI path of the owned Electron runtime only, start a fresh direct Codex thread, and send one message; one fixture process supports one turn. The fixture drives the native app-server boundary and emits duplicate configuration and reroute deliveries, plus one guardian security warning, plain warning, authentication-recovery notice, token usage update, and terminal answer. The duplicates exercise deduplication. The fixture does not recreate a real upstream condition and does not cover deprecation notices or Windows writable-path scans. Restore the prior CLI path, then run `desktop codex-protocol-notices cleanup --confirm-cleanup`. Injecting notices through the DOM, client store, or database does not prove the provider-to-desktop path.
 
 ### Controlled Electron proof
 
