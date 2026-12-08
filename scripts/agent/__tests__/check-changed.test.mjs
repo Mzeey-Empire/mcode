@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { agentTestFiles, gitChangedFiles, parseCheckArgs, planChecks, summarize } from "../check-changed.mjs";
+import { agentTestFiles, gitChangedFiles, parseCheckArgs, planChecks, selectVerificationSkills, summarize } from "../check-changed.mjs";
 
 const WORKSPACES = [
   { dir: "packages/shared", name: "@mcode/shared", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
@@ -36,6 +36,57 @@ function selectedTests(plan) {
     .filter((job) => job.label.startsWith("test "))
     .flatMap((job) => job.args.slice(3).filter((arg) => !arg.startsWith("-")));
 }
+
+NodeTest.test("changed product files select their app and integrated verification skills", () => {
+  const cases = [
+    { files: ["apps/server/src/route.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/contracts/src/event.ts"], expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["packages/providers/src/adapter.ts"], expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["packages/thread-orchestration/src/turn.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/agent-model/src/session.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/shared/src/id.ts"], expected: ["verify-mcode-api"] },
+    { files: ["apps/web/src/view.tsx"], content: "export const view = 'web';", expected: ["verify-mcode-web"] },
+    { files: ["apps/desktop/src/main.ts"], expected: ["verify-mcode-desktop"] },
+    {
+      files: ["apps/web/src/bridge.ts"], content: "window.desktopBridge.open();",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/platform.ts"], content: "export const native = isElectron;",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/features/preview/Browser.tsx"],
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/server/src/route.ts", "apps/web/src/view.tsx"],
+      expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode"],
+    },
+    {
+      files: ["apps/server/src/route.ts", "apps/desktop/src/main.ts"],
+      expected: ["verify-mcode-api", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/desktop/src/main.ts", "apps/web/src/view.tsx", "apps/server/src/route.ts"],
+      expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    { files: ["apps/server/src/a.test.ts", "apps/web/src/view.test.tsx", "packages/contracts/src/event.test.mjs"], expected: [] },
+    { files: ["packages/providers/src/__tests__/adapter.ts", "apps/desktop/__tests__/main.ts"], expected: [] },
+    { files: ["apps/web/src/e2e/browser.ts", "apps/server/src/route.e2e.ts"], expected: [] },
+    { files: ["docs/guide.md", "apps/server/docs/example.ts", "apps/desktop/README.md"], expected: [] },
+    { files: [".agents/skills/verify-mcode/SKILL.md", "scripts/agent/check-changed.mjs"], expected: [] },
+    { files: ["apps/web/vite.config.ts", "packages/unrelated/src/index.ts"], expected: [] },
+    { files: ["apps/web/src/deleted.ts"], content: null, expected: ["verify-mcode-web"] },
+    { files: ["apps/web/src/features/preview/deleted.tsx"], content: null, expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+    { files: ["packages/providers/src/deleted.ts"], content: null, expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["apps/web/src/a.ts", "apps/web/src/b.ts"], expected: ["verify-mcode-web"] },
+    { files: [], expected: [] },
+  ];
+  for (const { files, content = null, expected } of cases) {
+    NodeAssertStrict.deepEqual(selectVerificationSkills(files, () => content), expected, files.join(", "));
+  }
+});
 
 NodeTest.test("a shared package change runs tests in its workspace and typechecks its dependents", () => {
   const plan = planWithFiles(["packages/shared/src/id.ts"], {

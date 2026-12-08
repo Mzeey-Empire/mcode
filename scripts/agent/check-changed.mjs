@@ -262,6 +262,28 @@ export function agentTestFiles(files, exists, listFiles = (dir) => listWorkspace
   return [...tests].filter(exists).sort();
 }
 
+/** Selects app verification skills from changed paths and current content; deleted files have null content. */
+export function selectVerificationSkills(changedFiles, readFile) {
+  const productFiles = changedFiles.filter((file) => (
+    !/(?:^|\/)(?:__tests__|e2e|docs|\.agents|scripts)(?:\/|$)|\.(?:test|e2e)\.|\.(?:md|mdx)$/.test(file)
+  ));
+  const api = productFiles.some((file) => (
+    /^(?:apps\/server|packages\/(?:contracts|providers|thread-orchestration|agent-model|shared))\//.test(file)
+  ));
+  const webFiles = productFiles.filter((file) => file.startsWith("apps/web/src/"));
+  const desktop = productFiles.some((file) => file.startsWith("apps/desktop/"))
+    || webFiles.some((file) => (
+      file.startsWith("apps/web/src/features/preview/") || /desktopBridge|isElectron/.test(readFile(file) ?? "")
+    ));
+  const integrated = productFiles.some((file) => /^packages\/(?:contracts|providers)\//.test(file));
+  const skills = [];
+  if (api) skills.push("verify-mcode-api");
+  if (webFiles.length > 0) skills.push("verify-mcode-web");
+  if (desktop) skills.push("verify-mcode-desktop");
+  if (integrated || skills.length >= 2) skills.push("verify-mcode");
+  return skills;
+}
+
 /**
  * The checks the changed files call for. `exists` reports whether a repository-relative path is on disk, so deleted
  * files still select their workspace but never reach the linter. `listFiles` and `readFile` use repository-relative paths.
@@ -353,6 +375,12 @@ async function main() {
   }
   const exists = (file) => NodeFS.existsSync(NodePath.join(root, file));
   const { jobs, notes } = planChecks({ root, files, workspaces: readWorkspaces(root), since, full, exists });
+  const verificationSkills = selectVerificationSkills(files, (file) => (
+    exists(file) ? NodeFS.readFileSync(NodePath.join(root, file), "utf8") : null
+  ));
+  if (verificationSkills.length > 0) {
+    notes.push(`Verify with: ${verificationSkills.join(", ")}. Then run the handoff-mcode skill so the user can drive the change.`);
+  }
   console.log(`${files.length} changed file${files.length === 1 ? "" : "s"}; running: ${jobs.map((job) => job.label).join(", ")}`);
   if (jobs.some((job) => job.label.startsWith("lint"))) ensureLintPluginBuilt(root);
   async function runAndSummarize(job) {
