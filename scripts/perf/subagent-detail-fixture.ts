@@ -2,10 +2,10 @@ import "../../apps/server/node_modules/reflect-metadata/Reflect.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { CanonicalAgentBoundary } from "../../apps/server/src/features/agents/canonical/canonical-agent-boundary.js";
-import { MessageRepo } from "../../apps/server/src/features/agents/conversation/persistence/message-repo.js";
-import { ToolCallRecordRepo } from "../../apps/server/src/features/agents/tools/persistence/tool-call-record-repo.js";
-import { WorkspaceRepo } from "../../apps/server/src/features/projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../apps/server/src/features/thread-control/persistence/thread-repo.js";
+import { MessageStore } from "../../apps/server/src/features/agents/conversation/persistence/message-store.js";
+import { ToolCallRecordStore } from "../../apps/server/src/features/agents/tools/persistence/tool-call-record-store.js";
+import { WorkspaceStore } from "../../apps/server/src/features/projects/persistence/workspace-store.js";
+import { ThreadStore } from "../../apps/server/src/features/thread-control/persistence/thread-store.js";
 import { openDatabase } from "../../apps/server/src/runtime/persistence/sqlite/database.js";
 
 const MARKER = "__mcode_perf_subagent_detail__";
@@ -91,10 +91,10 @@ function createDescriptor(workspace: { id: string; name: string }, parentThreadI
 }
 
 function cleanupOwnedFixtureRows(repoRoot: string, db: ReturnType<typeof openDatabase>): void {
-  const workspaces = new WorkspaceRepo(db);
+  const workspaces = new WorkspaceStore(db);
   const workspace = workspaces.findByPath(NodePath.join(repoRoot, ".dev", "fixture-repo"));
   if (!workspace) return;
-  const threads = new ThreadRepo(db);
+  const threads = new ThreadStore(db);
   const ownedParents = threads.listAllByWorkspace(workspace.id)
     .filter((thread) => thread.title === MARKER);
   for (const parent of ownedParents) {
@@ -119,10 +119,10 @@ function seed(repoRoot: string, path: string, dbPath: string): Descriptor {
   cleanup(repoRoot, path, dbPath);
   const db = openDatabase({ dbPath });
   try {
-    const workspaces = new WorkspaceRepo(db);
-    const threads = new ThreadRepo(db);
-    const messages = new MessageRepo(db);
-    const toolCalls = new ToolCallRecordRepo(db);
+    const workspaces = new WorkspaceStore(db);
+    const threads = new ThreadStore(db);
+    const messages = new MessageStore(db);
+    const toolCalls = new ToolCallRecordStore(db);
     const fixturePath = NodePath.join(repoRoot, ".dev", "fixture-repo");
     const workspace = workspaces.findByPath(fixturePath) ?? workspaces.create("fixture-repo", fixturePath);
     const parent = threads.create(workspace.id, MARKER, "local", "main", false, "codex");
