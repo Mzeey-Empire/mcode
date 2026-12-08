@@ -7,6 +7,8 @@ import type { ThreadService } from "../../thread-control/lifecycle/thread-servic
 import { StartupFixService, type StartupFixDeps } from "../startup-fix-service.js";
 import { StartupFixStore } from "../startup-fix-store.js";
 import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
+import { logger } from "@mcode/shared";
+import type { AgentService } from "../../agents/orchestration/agent-service.js";
 
 /** Compose repair ownership, committed pushes and lifecycle guards with the existing owners. */
 export function registerStartupFix(input: {
@@ -17,6 +19,7 @@ export function registerStartupFix(input: {
   deletion: ThreadDeletionTeardownService;
   threads: ThreadService;
   publish: (fix: StartupFix) => void;
+  agentService: Pick<AgentService, "onRuntimeReleased">;
 }) {
   const store = new StartupFixStore(input.database, input.writer);
   const service = new StartupFixService({ ...input.owners, store });
@@ -24,7 +27,12 @@ export function registerStartupFix(input: {
   input.environment.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId));
   input.deletion.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
   input.threads.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
-  const observer = new StartupFixOutcomeObserver(store, input.owners.startups);
+  const observer = new StartupFixOutcomeObserver(store, input.owners.startups, undefined, (fix) => service.runFollowUp(fix));
+  const unsubscribeRuntime = input.agentService.onRuntimeReleased((threadId) => {
+    void service.onRuntimeReleased(threadId).catch((error: unknown) => {
+      logger.error("Startup fix runtime reconciliation failed", { threadId, error });
+    });
+  });
   observer.start();
-  return { service, stop: async () => { await observer.stop(); unsubscribe(); } };
+  return { service, stop: async () => { unsubscribeRuntime(); await observer.stop(); unsubscribe(); } };
 }

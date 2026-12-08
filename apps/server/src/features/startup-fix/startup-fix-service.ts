@@ -13,6 +13,8 @@ import type { CreateAndSendCommand, CreateAndSendOptions } from "../agents/turns
 import { cancelThreadStartup, type CancelThreadStartupDeps } from "../thread-startup/cancel-thread-startup.js";
 import { StartupFixStore } from "./startup-fix-store.js";
 import { buildSetupFixHandoff } from "./handoff-message.js";
+import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
+import { startupFixStateFromTurnOutcome } from "./startup-fix-outcome-observer.js";
 
 /** Structured rejection for a repair that cannot be started. */
 export class StartupFixServiceError extends Error {
@@ -27,7 +29,8 @@ export interface StartupFixDeps {
   store: StartupFixStore;
   threads: Pick<ThreadRepo, "findById">;
   startups: Pick<ThreadStartupService, "get" | "findByThreadId">;
-  environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup">;
+  environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup" | "retryAutomaticSetup">;
+  runtimePhase: (threadId: string) => TurnRuntimePhase | undefined;
   actions: Pick<ProjectActionService, "get">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
   commands: { createAndSend(command: CreateAndSendCommand, options: CreateAndSendOptions): Promise<Pick<Thread, "id">> };
@@ -36,7 +39,76 @@ export interface StartupFixDeps {
 
 /** Owns repair relationships; startup, turns and Setup retain their lifecycle ownership. */
 export class StartupFixService {
+  private readonly followUps = new Map<string, Promise<void>>();
   constructor(private readonly deps: StartupFixDeps) {}
+
+  /** Replay a pending claim through Setup's serialized expected-attempt guard. */
+  runFollowUp(fix: StartupFix): Promise<void> {
+    const previous = this.followUps.get(fix.parentThreadId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => this.performFollowUp(fix.fixId));
+    this.followUps.set(fix.parentThreadId, next);
+    return next.finally(() => {
+      if (this.followUps.get(fix.parentThreadId) === next) this.followUps.delete(fix.parentThreadId);
+    });
+  }
+
+  /** Recover committed outcomes and pending claims after all other startup recovery. */
+  async reconcileAtStartup(): Promise<void> {
+    for (const fix of this.deps.store.listOpen()) await this.reconcile(fix);
+  }
+
+  /** Cover admission failure without a Turn event and release a deferred rerun. */
+  async onRuntimeReleased(threadId: string): Promise<void> {
+    const startup = this.deps.startups.findByThreadId(threadId);
+    const fix = this.deps.store.findByFixThread(threadId) ?? (startup ? this.deps.store.get(startup.startupId) : null);
+    if (fix) await this.reconcile(fix);
+  }
+
+  private async performFollowUp(fixId: string): Promise<void> {
+    const fix = this.deps.store.get(fixId);
+    if (fix?.state !== "completed" || fix.followUp !== "pending" || fix.target.kind !== "setup") return;
+    const threadId = this.fixThreadId(fix);
+    if (threadId && this.isRuntimeBusy(threadId)) return;
+    const parent = this.deps.threads.findById(fix.parentThreadId);
+    if (parent && !parent.deleted_at) {
+      await this.deps.environment.retryAutomaticSetup({ threadId: fix.parentThreadId }, { expectedAttemptId: fix.target.attemptId });
+    }
+    await this.deps.store.finishFollowUp(fix.fixId);
+  }
+
+  private isRuntimeBusy(threadId: string): boolean {
+    const phase = this.deps.runtimePhase(threadId);
+    return phase === "running" || phase === "finalizing";
+  }
+
+  private fixThreadId(fix: StartupFix): string | null {
+    return fix.fixThreadId ?? this.deps.startups.get(fix.fixId)?.threadId ?? null;
+  }
+
+  private async reconcile(fix: StartupFix): Promise<void> {
+    if (fix.state !== "running") {
+      await this.runFollowUp(fix);
+      return;
+    }
+    const threadId = this.fixThreadId(fix);
+    if (threadId && this.isRuntimeBusy(threadId)) return;
+    await this.settleReleasedFix(fix, threadId);
+  }
+
+  private async settleReleasedFix(fix: StartupFix, threadId: string | null): Promise<void> {
+    const thread = threadId ? this.deps.threads.findById(threadId) : null;
+    if (!thread || thread.deleted_at) {
+      await this.deps.store.settle(fix.fixId, threadId ? "stopped" : "failed", threadId ? "thread-deleted" : null);
+      return;
+    }
+    if (!this.deps.startups.get(fix.fixId)) {
+      await this.deps.store.settle(fix.fixId, "failed");
+      return;
+    }
+    const state = startupFixStateFromTurnOutcome(this.deps.store.settledTurnOutcome(thread.id, fix.createdAt)) ?? "failed";
+    const result = await this.deps.store.settle(fix.fixId, state, state === "stopped" ? "user" : null);
+    if (result.fix.state === "completed") await this.runFollowUp(result.fix);
+  }
 
   /** Hold manual Setup recovery while its repair agent owns the checkout. */
   requireInactive(parentThreadId: string): void {
@@ -67,7 +139,7 @@ export class StartupFixService {
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */
   async stop(parentThreadId: string, cause: "user" | "continued" | "thread-deleted" = "user"): Promise<StartupFix | null> {
-    const fix = this.deps.store.findActive(parentThreadId);
+    const fix = this.deps.store.findActive(parentThreadId) ?? this.deps.store.listAsParent(parentThreadId)[0];
     if (!fix) return null;
     const settled = await this.deps.store.settle(fix.fixId, "stopped", cause);
     if (settled.changed) await this.stopRuntime(settled.fix);

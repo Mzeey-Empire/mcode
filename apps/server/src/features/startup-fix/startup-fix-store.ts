@@ -5,7 +5,7 @@ import { z } from "zod";
 import { StartupFixSchema, type StartupFix } from "@mcode/contracts/startup-fix";
 import type { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
 import { databaseWriteHandler, databaseWriteOperation } from "../../runtime/persistence/sqlite/database-write-operation.js";
-import { startupActionFixes } from "../../runtime/persistence/sqlite/schema.js";
+import { startupActionFixes, threads } from "../../runtime/persistence/sqlite/schema.js";
 
 const claimResult = z.object({ created: z.boolean(), fix: StartupFixSchema().nullable() });
 const settlement = z.object({ changed: z.boolean(), fix: StartupFixSchema() });
@@ -19,6 +19,7 @@ export const startupFixWriteOperations = {
   insert: databaseWriteOperation("startupFix.insert", z.object({ fix: StartupFixSchema(), clientRequestId: z.string().uuid() }), claimResult),
   bind: databaseWriteOperation("startupFix.bind", z.object({ fixId: z.string(), threadId: z.string() }), StartupFixSchema()),
   settle: databaseWriteOperation("startupFix.settle", settleInput, settlement),
+  finishFollowUp: databaseWriteOperation("startupFix.finishFollowUp", z.object({ fixId: z.string() }), settlement),
 };
 
 function parseRow(row: typeof startupActionFixes.$inferSelect): StartupFix {
@@ -92,6 +93,20 @@ export class StartupFixStore {
     )).all().map(parseRow);
   }
 
+  /** Read the durable Turn ending only when it belongs to this repair. */
+  settledTurnOutcome(threadId: string, createdAt: string): string | null {
+    const row = this.orm.select({ outcome: threads.lastTurnOutcome, endedAt: threads.lastTurnEndedAt })
+      .from(threads).where(eq(threads.id, threadId)).get();
+    return row?.endedAt && Date.parse(row.endedAt) >= Date.parse(createdAt) ? row.outcome : null;
+  }
+
+  /** Finish a durable claim only after its successor was accepted or superseded. */
+  async finishFollowUp(fixId: string) {
+    const result = await this.writer.execute(startupFixWriteOperations.finishFollowUp, { fixId });
+    if (result.changed) this.publish(result.fix);
+    return result;
+  }
+
   /** Claim a parent or replay the winning request without exposing constraint errors. */
   async insert(fix: StartupFix, clientRequestId: string) {
     const result = await this.writer.execute(startupFixWriteOperations.insert, { fix, clientRequestId });
@@ -149,6 +164,12 @@ export function startupFixWriteHandlers(db: Database): ReadonlyMap<string, (inpu
         state, stopCause: state === "stopped" ? cause : null, followUp: state === "completed" ? "pending" : null,
         endedAt, revision: sql`${startupActionFixes.revision} + 1`,
       }).where(and(eq(startupActionFixes.id, fixId), eq(startupActionFixes.state, "running"))).returning().get();
+      return { changed: changed !== undefined, fix: changed ? parseRow(changed) : requireFix(fixId) };
+    })],
+    [ops.finishFollowUp.name, databaseWriteHandler(ops.finishFollowUp, ({ fixId }) => {
+      const changed = orm.update(startupActionFixes).set({
+        followUp: "done", revision: sql`${startupActionFixes.revision} + 1`,
+      }).where(and(eq(startupActionFixes.id, fixId), eq(startupActionFixes.followUp, "pending"))).returning().get();
       return { changed: changed !== undefined, fix: changed ? parseRow(changed) : requireFix(fixId) };
     })],
   ]);
