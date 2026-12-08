@@ -1,6 +1,6 @@
 import { createSubagentPresentation, formatSubagentDisplayName, type SubagentPresentation, type ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
-import { type SubagentDetail, type SubagentRosterEntry, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
+import { isLiveSubagentStatus, type SubagentDetail, type SubagentRosterEntry, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
 import type { CreateToolCallRecordInput } from "../tools/persistence/tool-call-record-store.js";
 
 /** Narrative evidence, retaining the provider and outcome of its owning message. */
@@ -67,15 +67,27 @@ export function rootAgent<T extends { toolCallId?: string; toolName: string; par
 }
 
 /** Project one narrative root using only its message identity and reported fields. */
-export function narrativeRosterEntry(call: RosterToolCall, stepCount: number, provider: ProviderId, childSteps: boolean): SubagentRosterEntry {
+export function narrativeRosterEntry(call: RosterToolCall, steps: readonly RosterToolCall[], provider: ProviderId, childSteps: boolean): SubagentRosterEntry {
+  const status = subagentStatusFrom(call.status, call.parentStopped);
+  const stepCount = steps.length;
   return {
     id: `call:${call.toolCallId}`, provider, ...narrativeMetadata(call),
-    stepCount, status: subagentStatusFrom(call.status, call.parentStopped),
+    stepCount, latestStep: latestStepLabel(steps, status), status,
     startedAt: call.startedAt, endedAt: call.completedAt ?? null,
     tier: stepCount > 0 || childSteps ? "steps" : "meta", canStop: false,
     sourceToolCallId: call.toolCallId, childThreadId: null,
     sourceMessageId: call.messageId || null, parentEntryId: null,
   };
+}
+
+/** The newest step's label while the agent is live; a settled agent reports no current step. */
+export function latestStepLabel(steps: readonly RosterToolCall[], status: SubagentStatus): string | null {
+  const newest = steps.at(-1);
+  return newest && isLiveSubagentStatus(status) ? stepLabel(newest) : null;
+}
+
+function stepLabel(call: RosterToolCall): string {
+  return call.displayName ?? (call.inputSummary || call.toolName);
 }
 
 function narrativeMetadata(call: RosterToolCall) {
@@ -98,7 +110,7 @@ export function narrativeSubagentDetail(entryId: string, root: RosterToolCall, s
     entryId, totalSteps: steps.length, summary: root.outputSummary || null,
     steps: steps.slice(-32).map((call) => ({
       toolCallId: call.toolCallId, toolName: call.toolName,
-      label: call.displayName ?? (call.inputSummary || call.toolName),
+      label: stepLabel(call),
       status: call.status === "running" ? "running" : call.status === "failed" ? "failed" : "done",
     })),
   };
