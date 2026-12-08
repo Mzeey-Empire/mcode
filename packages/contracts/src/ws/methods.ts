@@ -964,6 +964,13 @@ export const WS_METHODS = lazySchema(() => ({
     }),
     result: z.boolean(),
   },
+  "thread.actionStop.dismiss": {
+    params: z.object({
+      threadId: z.string().min(1).max(256),
+      messageId: z.string().min(1).max(256),
+    }).strict(),
+    result: z.void(),
+  },
   /** Persist explicit user completion and release thread-owned runtime resources. */
   "thread.complete": {
     params: z.object({
