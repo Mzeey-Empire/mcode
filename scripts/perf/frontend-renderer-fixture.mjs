@@ -1666,13 +1666,15 @@ async function runChatRendererMatrix(page, runtime, sampleCount, mode, options) 
       const visibleResponseNode = () => typeof responseKey === "string"
         ? document.querySelector(`[data-message-id="${responseKey}"]`)
         : null;
+      // Paragraphs render as separate blocks, so match the token alone and not a prefix of a longer one.
+      const showsToken = (text, token) => new RegExp(`${token}(?!\\d)`).test(text ?? "");
       const waitForVisibleStreamingUpdate = async (expectedToken, maxFrames = 8) => {
         if (!responseKey) return false;
         for (let frame = 0; frame < maxFrames; frame += 1) {
-          if (visibleResponseNode()?.textContent?.includes(expectedToken)) return true;
+          if (showsToken(visibleResponseNode()?.textContent, expectedToken)) return true;
           await nextFrame();
         }
-        return visibleResponseNode()?.textContent?.includes(expectedToken) ?? false;
+        return showsToken(visibleResponseNode()?.textContent, expectedToken);
       };
       let storeUpdateCommits = 0;
       let visibleStreamingUpdates = 0;
@@ -1685,11 +1687,13 @@ async function runChatRendererMatrix(page, runtime, sampleCount, mode, options) 
       const streamTokens = async () => {
         let expectedText = "";
         for (let index = 0; index < 200; index += 1) {
-          const delta = `token-${index} `;
+          const token = `token-${index}`;
+          // A paragraph reveals once a blank line ends it, so each token ends one.
+          const delta = `${token}\n\n`;
           expectedText += delta;
           fixture.threadStore.getState().handleAgentEvent({ type: "textDelta", threadId, delta, isFinalResponse: true });
           await waitForStreamingCommit(expectedText);
-          if (await waitForVisibleStreamingUpdate(delta)) visibleStreamingUpdates += 1;
+          if (await waitForVisibleStreamingUpdate(token)) visibleStreamingUpdates += 1;
         }
         return expectedText;
       };
@@ -1711,7 +1715,7 @@ async function runChatRendererMatrix(page, runtime, sampleCount, mode, options) 
       moveAwayFromTail();
       const readerLeftTail = await (async () => {
         for (let frame = 0; frame < 60; frame += 1) {
-          if (document.querySelector('button[aria-label="Scroll to bottom"]') !== null) return true;
+          if ([...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Jump to latest")) return true;
           await nextFrame();
         }
         return false;
