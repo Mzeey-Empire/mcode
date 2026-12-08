@@ -16,7 +16,7 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { routeMessage, type RouterDeps } from "./ws-router.js";
 import { addClient, removeClient } from "./push.js";
 import { handleBinaryUpload } from "../../features/attachments/transport/binary-upload.js";
-import { extractToken, buildAuthCookie, matchesAuthToken } from "./auth.js";
+import { extractToken, buildAuthCookie, matchesAuthToken, validateInstanceAttachment } from "./auth.js";
 import { handleWorkspaceImageRequest } from "../../features/projects/files/transport/workspace-image-route.js";
 import { handleLaunchTelemetryRequest } from "./launch-telemetry-route.js";
 import * as NodeFS from "node:fs";
@@ -81,11 +81,6 @@ export function refreshBrowserAutomationHostAuthorization(
   };
 }
 
-type InstanceCheckResult =
-  | { ok: true }
-  | { ok: false; code: "WRONG_INSTANCE"; expectedWorktree: string | null; presentedWorktree: string | null };
-
-type InstanceAttachmentExpectation = Pick<WsServerDeps, "singleInstance" | "authToken" | "instanceToken" | "worktreeIdentity">;
 
 interface WsMessageContext {
   readonly connection: { conn: string; client: string };
@@ -113,54 +108,6 @@ class RequestAdmission {
     this.accepting = false;
     await Promise.all(this.pending);
   }
-}
-
-/** Query parameters used by browser clients to prove they target this dev instance. */
-export const INSTANCE_TOKEN_QUERY_PARAM = "instanceToken";
-export const WORKTREE_QUERY_PARAM = "worktree";
-
-/** Validates the single-instance token and worktree identity from a WebSocket request. */
-export function validateInstanceAttachment(
-  req: NodeHTTP.IncomingMessage,
-  expected: InstanceAttachmentExpectation,
-): InstanceCheckResult {
-  if (!expected.singleInstance) return { ok: true };
-
-  const parsedUrl = new URL(req.url ?? "/", "http://localhost");
-  const presentedInstanceToken = parsedUrl.searchParams.get(INSTANCE_TOKEN_QUERY_PARAM);
-  const presentedWorktree = parsedUrl.searchParams.get(WORKTREE_QUERY_PARAM);
-  const presentedAuthToken = extractToken(req);
-
-  if (matchesInstanceAttachment(presentedAuthToken, presentedInstanceToken, presentedWorktree, expected)) return { ok: true };
-
-  return {
-    ok: false,
-    code: "WRONG_INSTANCE",
-    expectedWorktree: expected.worktreeIdentity ?? null,
-    presentedWorktree,
-  };
-}
-
-/** Checks every token and worktree value that identifies a single dev instance. */
-function matchesInstanceAttachment(
-  presentedAuthToken: string | null | undefined,
-  presentedInstanceToken: string | null,
-  presentedWorktree: string | null,
-  expected: InstanceAttachmentExpectation,
-): boolean {
-  return matchesAuthToken(presentedAuthToken, expected.authToken)
-    && matchesInstanceToken(presentedInstanceToken, expected.instanceToken)
-    && matchesWorktreeIdentity(presentedWorktree, expected.worktreeIdentity);
-}
-
-/** Checks the per-instance attachment token. */
-function matchesInstanceToken(presented: string | null, expected: string | null | undefined): boolean {
-  return typeof expected === "string" && matchesAuthToken(presented, expected);
-}
-
-/** Checks the worktree identity that belongs to the instance token. */
-function matchesWorktreeIdentity(presented: string | null, expected: string | null | undefined): boolean {
-  return typeof presented === "string" && typeof expected === "string" && presented === expected;
 }
 
 /** Create and configure the HTTP + WebSocket server. */
