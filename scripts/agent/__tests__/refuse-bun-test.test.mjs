@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, BUN_TEST_OPTIONAL_REF_OPTIONS, BUN_TEST_VALUE_OPTIONS } from "../bun-test-options.mjs";
 
 const root = process.cwd();
 const message = "bun test runs Bun's own test runner";
@@ -41,11 +42,20 @@ describe("Bun test guard", () => {
   }, 60_000);
   it("skips every value-taking option in both forms", () => {
     const guard = "scripts/agent/refuse-bun-test.mjs";
-    const options = ["--timeout", "-t", "--test-name-pattern", "--preload", "--rerun-each", "--coverage-reporter", "--coverage-dir", "--reporter", "--reporter-outfile"];
+    const options = [...BUN_TEST_VALUE_OPTIONS];
     for (const inline of [false, true]) {
       const args = options.flatMap((option) => inline ? [`${option}=value`] : [option, "value"]);
       const result = NodeChildProcess.spawnSync(process.execPath, [guard, "test", ...args, "scripts/agent/__tests__/guard-agent-command.test.mjs"], { cwd: root, encoding: "utf8", windowsHide: true });
       expect(result.status).toBe(0);
     }
+    const numeric = NodeChildProcess.spawnSync(process.execPath, [guard, "test", "--bail", "3", "--parallel", "2", "scripts/agent/__tests__/guard-agent-command.test.mjs"], { cwd: root, encoding: "utf8", windowsHide: true });
+    expect(numeric.status).toBe(0);
   }, 30_000);
+  it("knows every value-taking option the installed Bun lists", () => {
+    const help = NodeChildProcess.spawnSync(process.execPath, ["test", "--help"], { cwd: root, encoding: "utf8", windowsHide: true }).stdout;
+    const listed = [...help.matchAll(/^\s+(?:(-\w), )?(--[\w-]+)=<val>/gm)];
+    expect(listed.length).toBeGreaterThan(0);
+    const known = new Set([...BUN_TEST_VALUE_OPTIONS, ...BUN_TEST_OPTIONAL_NUMERIC_OPTIONS, ...BUN_TEST_OPTIONAL_REF_OPTIONS]);
+    expect(listed.map((match) => match[2]).filter((option) => !known.has(option))).toEqual([]);
+  });
 });

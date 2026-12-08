@@ -129,9 +129,10 @@ function checkLineScripts(path, line, read, report) {
   for (const match of line.matchAll(/\bbun\s+(?:(?:--cwd\s+([^\s`]+))\s+)?run\s+([^`\n]+)/g)) {
     const invocation = scriptInvocation(match);
     if (!invocation || /[<*{$]/.test(invocation.script) || /[<*{$]/.test(invocation.cwd)) continue;
-    const { cwd, script } = invocation;
-    if (read(script) !== null) continue;
-    const manifestPath = NodePath.posix.join(cwd.replace(/^["']|["']$/g, ""), "package.json");
+    const { script } = invocation;
+    const cwd = invocation.cwd.replace(/^["']|["']$/g, "");
+    if (read(NodePath.posix.join(cwd, script)) !== null) continue;
+    const manifestPath = NodePath.posix.join(cwd, "package.json");
     const manifest = read(manifestPath);
     if (cwd === "." && workspaceHasScript(path, read, script)) continue;
     if (!hasScript(manifest, script)) {
