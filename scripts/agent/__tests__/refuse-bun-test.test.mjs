@@ -39,6 +39,9 @@ describe("Bun test guard", () => {
       expect(result.stderr).not.toContain(message);
     }
     expect(run(["--timeout", "30000", "apps/web/src/components/chat/__tests__/composer-overlay-layout.test.tsx"]).stderr).toContain(message);
+    expect(run(["--conditions", "custom", test]).stderr).not.toContain(message);
+    expect(run(["composer-overlay-layout"]).stderr).toContain(message);
+    expect(run(["--conditions", "custom", test, "apps/web/src/components/chat/__tests__/composer-overlay-layout.test.tsx"]).stderr).toContain(message);
   }, 60_000);
   it("skips every value-taking option in both forms", () => {
     const guard = "scripts/agent/refuse-bun-test.mjs";

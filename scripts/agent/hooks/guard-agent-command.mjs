@@ -11,7 +11,9 @@ function withoutHeredocBodies(command) {
       if (candidate.replace(/\r$/, "") === delimiter) pending.shift();
       return "";
     }
-    for (const match of line.matchAll(/"[^"]*"|'[^']*'|(?<![<\w])<<(?!<)(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|(\w+))/g)) {
+    // $((a<<b)) is a shift, not a heredoc; blank it before looking for <<.
+    const scanned = line.replace(/\$\(\([^)]*\)\)/g, "");
+    for (const match of scanned.matchAll(/"[^"]*"|'[^']*'|(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|(\w+))/g)) {
       if (match[1] === undefined) continue;
       pending.push({ delimiter: match[2] ?? match[3] ?? match[4], tabs: match[1] === "-" });
     }

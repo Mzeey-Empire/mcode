@@ -22,10 +22,10 @@ describe("agent command guard", () => {
     it(`allows ${command}`, () => expect(run(command).status).toBe(0));
   }
   it("allows background dev", () => expect(run("bun run dev:web", true).status).toBe(0));
-  for (const command of ["Get-Process -Id 123 | Stop-Process", "GET-PROCESS -ID 123 | Stop-Process", "bun run --shell system dev &", "bun run dev 2>&1 &", "cat <<'EOF' > f\nkill by taskkill /im x\nEOF", 'cat <<"EOF"\npkill node\nEOF', "cat <<EOF\npkill node\nEOF", "cat <<-EOF\n\tpkill node\n\tEOF"]) {
+  for (const command of ["Get-Process -Id 123 | Stop-Process", "cat<<EOF\npkill node\nEOF", "cat 3<<EOF\npkill node\nEOF", "GET-PROCESS -ID 123 | Stop-Process", "bun run --shell system dev &", "bun run dev 2>&1 &", "cat <<'EOF' > f\nkill by taskkill /im x\nEOF", 'cat <<"EOF"\npkill node\nEOF', "cat <<EOF\npkill node\nEOF", "cat <<-EOF\n\tpkill node\n\tEOF"]) {
     it(`allows scoped or background command ${command}`, () => expect(run(command).status).toBe(0));
   }
-  for (const command of ["Get-Process -Id 123 | Stop-Process -Name node", "bun run --shell system dev", "bun run --cwd apps/web --filter web dev", "bun --cwd apps/web run --shell system dev", "bun run --shell=system dev", "bun run dev && echo done", "bun run dev 2>&1", "cat <<EOF\npkill node\nEOF\npkill node", 'echo "<<EOF"\npkill node', "cat <<<foo\npkill node", "echo $((1<<2))\npkill node"]) {
+  for (const command of ["Get-Process -Id 123 | Stop-Process -Name node", "bun run --shell system dev", "bun run --cwd apps/web --filter web dev", "bun --cwd apps/web run --shell system dev", "bun run --shell=system dev", "bun run dev && echo done", "bun run dev 2>&1", "cat <<EOF\npkill node\nEOF\npkill node", 'echo "<<EOF"\npkill node', "cat <<<foo\npkill node", "echo $((1<<2))\npkill node", "echo $((1 << 2))\npkill node"]) {
     it(`still blocks ${command}`, () => expect(run(command).status).toBe(2));
   }
   it("fails open for invalid input", () => {

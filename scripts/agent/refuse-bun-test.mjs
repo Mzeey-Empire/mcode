@@ -23,10 +23,12 @@ for (let index = args.indexOf("test") + 1; index < args.length; index++) {
   else if (!argument.startsWith("-")) paths.push(argument);
 }
 const cwd = NodePath.relative(root, process.cwd()).split(NodePath.sep)[0];
-const allowed = paths.length > 0 && paths.every((argument) => {
-  const relative = NodePath.relative(root, NodePath.resolve(argument));
-  return ["scripts", ".agents"].includes(relative.split(NodePath.sep)[0]);
-});
+const inScope = (argument) => ["scripts", ".agents"].includes(NodePath.relative(root, NodePath.resolve(argument)).split(NodePath.sep)[0]);
+// Bun has more value-taking options than any list keeps up with (`--conditions custom`), so a
+// bare word that names no file is treated as an option value, not a path. Only path-like words
+// decide the scope; a bare-word filter therefore needs an in-scope path beside it to run.
+const pathLike = (argument) => /[\\/]/.test(argument) || NodeFS.existsSync(NodePath.resolve(argument));
+const allowed = paths.some(inScope) && paths.filter(pathLike).every(inScope);
 if (cwd === "apps" || cwd === "packages" || !allowed) {
   console.error(message);
   process.exit(1);
