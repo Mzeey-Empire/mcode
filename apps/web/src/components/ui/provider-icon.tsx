@@ -142,8 +142,8 @@ export function providerLabel(provider: string): string {
 export type ProviderIconStackSize = 12 | 14;
 
 // Each size lists its whole box in static strings so Tailwind can see the classes. The box is the
-// front mark plus 4px, the rear mark is 2px smaller than the front, and the mask is centred on the
-// front mark's centre with a radius 1px beyond the front mark's.
+// front mark plus 4px and the rear mark is 2px smaller than the front. The 14 mask is centred on the
+// front mark with a radius 1px beyond it; the 12 mask keeps its original box-corner centre.
 const STACK_SPEC: Record<ProviderIconStackSize, { box: string; rear: ProviderIconSize; mask: string }> = {
   12: { box: "size-4", rear: 10, mask: "[mask-image:radial-gradient(circle_at_100%_100%,transparent_7px,black_7.5px)]" },
   14: { box: "size-[18px]", rear: 12, mask: "[mask-image:radial-gradient(circle_at_11px_11px,transparent_8px,black_8.5px)]" },
