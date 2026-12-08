@@ -106,8 +106,6 @@ export interface ChatViewSurfaceProps {
   unavailableSelectedTextCommentIds: readonly string[];
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
   /** Error dismissed within the active thread. */
   dismissedError: string | null;
 }
@@ -616,7 +614,7 @@ function shouldKeepPreparingShell(
   return pendingStartup !== undefined && startupResolving;
 }
 
-function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRight, chromeInsets, entrance, selectedTextCommentEditor, selectedTextCommentSourceNavigation, onSubagentSelect, onOpenSubagents, onForkPointChange }: Pick<ChatViewSurfaceProps, "state" | "interactions" | "selectedTextCommentEditor" | "selectedTextCommentSourceNavigation" | "onSubagentSelect" | "onOpenSubagents"> & { readonly startupTrail: ReactNode; readonly contentPaddingRight: string | undefined; readonly chromeInsets: ViewportInsets; readonly entrance: boolean; readonly onForkPointChange: (point: ThreadForkPoint) => void }) {
+function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRight, chromeInsets, entrance, selectedTextCommentEditor, selectedTextCommentSourceNavigation, onSubagentSelect, onForkPointChange }: Pick<ChatViewSurfaceProps, "state" | "interactions" | "selectedTextCommentEditor" | "selectedTextCommentSourceNavigation" | "onSubagentSelect"> & { readonly startupTrail: ReactNode; readonly contentPaddingRight: string | undefined; readonly chromeInsets: ViewportInsets; readonly entrance: boolean; readonly onForkPointChange: (point: ThreadForkPoint) => void }) {
   const thread = state.activeThread!;
   const messageListProps = {
     contentPaddingRight,
@@ -637,7 +635,6 @@ function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRig
       providerId: thread.provider,
     },
     onSubagentSelect,
-    onOpenSubagents,
   };
   return (
     <div data-testid="chat-message-stage" className={cn("absolute inset-0", entrance && "animate-fade-up-in")}>
@@ -701,7 +698,6 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
     selectedTextCommentSourceNavigation,
     unavailableSelectedTextCommentIds,
     onSubagentSelect,
-    onOpenSubagents,
     dismissedError,
     startup,
     startingThread,
@@ -731,7 +727,7 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
           {showConversationLoadError ? <div className="mx-3 mb-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3"><p data-testid="conversation-error-banner" role="alert" className="text-sm text-destructive">Could not refresh conversation: {state.sessionError}</p></div> : null}
           <TurnSavingNotice lostProgress={state.lostProgress} />
         </div>
-        <ChatMessageStage state={state} interactions={interactions} contentPaddingRight={overviewReserve} chromeInsets={chromeInsets} entrance={!handedOff} startupTrail={startup && startup.state !== "completed" ? <ThreadStartupTrail thread={thread} startup={startup} pendingStartup={undefined} /> : undefined} selectedTextCommentEditor={selectedTextCommentEditor} selectedTextCommentSourceNavigation={selectedTextCommentSourceNavigation} onSubagentSelect={onSubagentSelect} onOpenSubagents={onOpenSubagents} onForkPointChange={setForkPoint} />
+        <ChatMessageStage state={state} interactions={interactions} contentPaddingRight={overviewReserve} chromeInsets={chromeInsets} entrance={!handedOff} startupTrail={startup && startup.state !== "completed" ? <ThreadStartupTrail thread={thread} startup={startup} pendingStartup={undefined} /> : undefined} selectedTextCommentEditor={selectedTextCommentEditor} selectedTextCommentSourceNavigation={selectedTextCommentSourceNavigation} onSubagentSelect={onSubagentSelect} onForkPointChange={setForkPoint} />
         <div ref={bottomChromeRef} className="relative mt-auto">
           {showCliError && <CliErrorNotice error={state.sessionError!} onDismiss={interactions.onDismissCliError} onOpenSettings={interactions.onOpenSettings} />}
           <ActiveThreadComposer state={state} interactions={interactions} pendingSelectedTextComment={pendingSelectedTextComment} pendingSelectedTextCommentDeletion={pendingSelectedTextCommentDeletion} pendingSelectedTextCommentEditor={pendingSelectedTextCommentEditor} unavailableSelectedTextCommentIds={unavailableSelectedTextCommentIds} startingThread={startingThread} paddingRight={overviewReserve} />

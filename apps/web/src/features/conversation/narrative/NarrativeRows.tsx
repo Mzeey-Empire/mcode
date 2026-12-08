@@ -10,8 +10,6 @@ export interface NarrativeRowsProps {
   animateEntry?: boolean;
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
 }
 
 /** Returns the top margin for one narrative item: the Paper turn spaces every item 12px apart. */
@@ -49,7 +47,6 @@ export function NarrativeRows({
   items,
   animateEntry = false,
   onSubagentSelect,
-  onOpenSubagents,
 }: NarrativeRowsProps) {
   return (
     <div
@@ -72,7 +69,6 @@ export function NarrativeRows({
               rowId={key}
               item={item}
               onSubagentSelect={onSubagentSelect}
-              onOpenSubagents={onOpenSubagents}
             />
           </div>
         );

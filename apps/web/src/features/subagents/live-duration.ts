@@ -15,6 +15,18 @@ export function useNow(live: boolean): number {
   return now;
 }
 
+/**
+ * A group's clock: wall time from its first agent's start to now while any agent is live, otherwise to the
+ * last end. Longer than any one agent's clock whenever the first agent finished before the others.
+ */
+export function groupElapsed(entries: readonly SubagentRosterEntry[], now: number): string | null {
+  if (entries.length === 0) return null;
+  const start = Math.min(...entries.map((entry) => Date.parse(entry.startedAt)));
+  const ends = entries.flatMap((entry) => entry.endedAt ? [Date.parse(entry.endedAt)] : []);
+  const end = entries.some((entry) => isLiveSubagentStatus(entry.status)) ? now : ends.length > 0 ? Math.max(...ends) : undefined;
+  return end === undefined ? null : formatLiveDuration(end - start);
+}
+
 /** Only a running entry reads the clock; a finished entry without an end time has no honest duration. */
 export function elapsed(row: SubagentRosterEntry, now: number): string | null {
   const end = isLiveSubagentStatus(row.status) ? now : row.endedAt && Date.parse(row.endedAt);

@@ -14,7 +14,7 @@ import { reportLaunchMark } from "@/transport/launch-marks";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { SidebarResizeSeam } from "@/components/sidebar/SidebarResizeSeam";
 import { ChatView } from "@/features/conversation";
-import { openSubagentDetail, openSubagentsPanel } from "@/features/subagents";
+import { openSubagentDetail } from "@/features/subagents";
 import { useUpdateStore } from "@/stores/updateStore";
 import type { UpdateStatus } from "@/transport/desktop-bridge";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
@@ -206,7 +206,7 @@ function AppPrimarySurface(props: Pick<
       </CanvasSurface>
     );
   }
-  return <ChatView onSubagentSelect={openSubagentDetail} onOpenSubagents={openSubagentsPanel} />;
+  return <ChatView onSubagentSelect={openSubagentDetail} />;
 }
 
 function AppMainSurface(props: Pick<

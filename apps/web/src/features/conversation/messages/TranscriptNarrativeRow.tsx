@@ -8,7 +8,8 @@ import type { RowExpansion } from "../narrative/NarrativeToolRow";
 import { ThoughtRow } from "../narrative/ThoughtRow";
 import { StepChildRow, ToolSummaryLine } from "../narrative/ToolSummaryLine";
 import type { SubagentRosterTarget, ThoughtSegment } from "../narrative/types";
-import { toolCallDisclosureKey, transcriptGroupCallKeys, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
+import type { SubagentDisclosure } from "../narrative/subagent-disclosure";
+import { subagentDisclosureKeys, toolCallDisclosureKey, transcriptGroupCallKeys, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 
 interface TranscriptNarrativeRowProps {
   readonly row: TranscriptNarrativeItem | TranscriptToolItem;
@@ -17,10 +18,13 @@ interface TranscriptNarrativeRowProps {
   /** Whether the output of the call this row discloses is open. */
   readonly callExpanded?: boolean;
   readonly entering?: boolean;
+  /** The user's open or closed choice for a subagent group; undefined until they make one. */
+  readonly subagentGroupOpen?: boolean;
+  /** Whether a subagent group's "+N" tile is expanded. */
+  readonly subagentMoreOpen?: boolean;
   /** Toggles a disclosure key, clearing linked keys on close, while keeping the anchor row still. */
   readonly onToggle: (key: string, linkedKeys?: readonly string[], anchorKey?: string) => void;
   readonly onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  readonly onOpenSubagents?: (target: SubagentRosterTarget) => void;
 }
 
 /** Keeps loading detail while any virtual row from one persisted turn remains visible. */
@@ -83,6 +87,33 @@ function TranscriptThoughtRow({ rowKey, segment, isActive, expanded, onToggle }:
   return <ThoughtRow segment={segment} isActive={isActive} virtualExpansion={expansion} />;
 }
 
+/**
+ * A subagent row keeps its group choice as an open or a closed key in the transcript's open set, so a later
+ * default change cannot flip it, and its "+N" tile as a plain key. Both survive the row unmounting.
+ */
+function TranscriptSubagentRow({ row, groupOpen, moreOpen, onToggle, onSubagentSelect }: {
+  row: TranscriptNarrativeItem;
+  groupOpen: boolean | undefined;
+  moreOpen: boolean;
+  onToggle: TranscriptNarrativeRowProps["onToggle"];
+  onSubagentSelect: TranscriptNarrativeRowProps["onSubagentSelect"];
+}) {
+  const rowKey = row.key;
+  const disclosure = useMemo<SubagentDisclosure>(() => {
+    const keys = subagentDisclosureKeys(rowKey);
+    const toggle = (key: string) => onToggle(key, [], rowKey);
+    return {
+      groupOpen, moreOpen,
+      onGroupChange: (open) => {
+        if (groupOpen !== undefined) toggle(groupOpen ? keys.open : keys.closed);
+        toggle(open ? keys.open : keys.closed);
+      },
+      onMoreToggle: () => toggle(keys.more),
+    };
+  }, [groupOpen, moreOpen, onToggle, rowKey]);
+  return <NarrativeRow rowId={rowKey} item={row.item} onSubagentSelect={onSubagentSelect} subagentDisclosure={disclosure} />;
+}
+
 /** Rows whose open state lives in the transcript owner, so it survives virtual unmounts. */
 function disclosureItemRow(
   row: TranscriptNarrativeItem,
@@ -100,7 +131,7 @@ function disclosureItemRow(
 }
 
 /** Renders group summaries and children as peers in the transcript viewport. */
-export function TranscriptNarrativeRow({ row, threadId, expanded, callExpanded = false, entering, onToggle, onSubagentSelect, onOpenSubagents }: TranscriptNarrativeRowProps) {
+export function TranscriptNarrativeRow({ row, threadId, expanded, callExpanded = false, entering, subagentGroupOpen, subagentMoreOpen = false, onToggle, onSubagentSelect }: TranscriptNarrativeRowProps) {
   const loader = row.messageId && threadId
     ? <VisibleNarrativeLoader threadId={threadId} messageId={row.messageId} />
     : null;
@@ -110,5 +141,8 @@ export function TranscriptNarrativeRow({ row, threadId, expanded, callExpanded =
   }
   const disclosureRow = disclosureItemRow(row, expanded, callExpansion, onToggle);
   if (disclosureRow) return <>{loader}{disclosureRow}</>;
-  return <>{loader}<NarrativeRow rowId={row.key} item={row.item} onSubagentSelect={onSubagentSelect} onOpenSubagents={onOpenSubagents} /></>;
+  if (row.item.type === "subagent") {
+    return <>{loader}<TranscriptSubagentRow row={row} groupOpen={subagentGroupOpen} moreOpen={subagentMoreOpen} onToggle={onToggle} onSubagentSelect={onSubagentSelect} /></>;
+  }
+  return <>{loader}<NarrativeRow rowId={row.key} item={row.item} onSubagentSelect={onSubagentSelect} /></>;
 }

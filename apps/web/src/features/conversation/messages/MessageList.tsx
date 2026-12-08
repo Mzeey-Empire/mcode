@@ -24,7 +24,7 @@ import { useMessageListData, type MessageListData } from "./useMessageListData";
 import { useMessageListItems } from "./useMessageListItems";
 import { useTranscriptGroupExpansion } from "./useTranscriptGroupExpansion";
 import { useTranscriptParallelFold } from "./useTranscriptParallelFold";
-import { isTranscriptGroupOpen, isWorkFoldOpen, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
+import { isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
 import { TranscriptViewport, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
@@ -320,8 +320,6 @@ export interface MessageListProps {
   selectedTextCommentEditorScope?: SelectedTextCommentEditorScope;
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
   /** Whether child prompts display their parent-agent provenance label. */
   showParentAgentProvenance?: boolean;
   /** Reserved space that keeps transcript content clear of the open Overview. */
@@ -695,9 +693,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               ) : item.type === "fold-note" ? (
                 <WorkFoldNote text={item.text} />
               ) : item.type === "narrative-row" || item.type === "tool-row" ? (
-                <TranscriptNarrativeRow row={item} threadId={data.renderedThreadId} expanded={isTranscriptGroupOpen(item, expandedGroups)} callExpanded={isCallExpanded(item, expandedGroups)} entering={enteringGroups.has(transcriptGroupKey(item))} onToggle={toggleGroup} onSubagentSelect={props.onSubagentSelect} onOpenSubagents={props.onOpenSubagents} />
+                <TranscriptNarrativeRow row={item} threadId={data.renderedThreadId} expanded={isTranscriptGroupOpen(item, expandedGroups)} callExpanded={isCallExpanded(item, expandedGroups)} {...subagentDisclosureProps(item, expandedGroups)} entering={enteringGroups.has(transcriptGroupKey(item))} onToggle={toggleGroup} onSubagentSelect={props.onSubagentSelect} />
               ) : (
-                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onOpenSubagents={props.onOpenSubagents} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
+                <TranscriptItemRenderer item={item} expanded={isWorkFoldOpen(item, expandedGroups)} onToggleGroup={toggleGroup} turnExpandRef={turnExpandRef} onBranch={props.onBranch} onSubagentSelect={props.onSubagentSelect} onScrollToMessage={scrollToMessage} currentTurnMessageIdByThread={data.currentTurnMessageIdByThread} threadId={data.renderedThreadId} showParentAgentProvenance={props.showParentAgentProvenance ?? true} />
               )}
             </div>
             </div>
