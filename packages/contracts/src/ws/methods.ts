@@ -213,6 +213,7 @@ import {
   PullRequestRemoveLabelRequestSchema,
   PullRequestRemoveLabelResultSchema,
 } from "../pull-requests.js";
+import { StartupFixSchema, StartupFixStartInputSchema, StartupFixStopInputSchema, StartupFixListInputSchema, StartupFixListResultSchema } from "../startup-fix.js";
 import {
   ThreadStartupAcknowledgeFailureInputSchema,
   ThreadStartupCancelInputSchema,
@@ -1267,6 +1268,21 @@ export const WS_METHODS = lazySchema(() => ({
   "agent.createAndSend": {
     params: CreateAndSendSchema(),
     result: CreateAndSendResultSchema(),
+  },
+  /** Start an ordinary fix thread for the current failed startup action. */
+  "startupFix.start": {
+    params: StartupFixStartInputSchema(),
+    result: StartupFixSchema(),
+  },
+  /** Stop the active fix belonging to this parent thread. */
+  "startupFix.stop": {
+    params: StartupFixStopInputSchema(),
+    result: StartupFixSchema().nullable(),
+  },
+  /** Read fix relationships in either direction. */
+  "startupFix.list": {
+    params: StartupFixListInputSchema(),
+    result: StartupFixListResultSchema(),
   },
   /** Get the authoritative startup snapshot for one client-generated startup ID. */
   "thread.startup.get": {
