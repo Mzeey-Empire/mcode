@@ -1,10 +1,13 @@
 import { useMemo, useRef, type ReactNode } from "react";
 import { isGoalStatusNotice } from "@/lib/goal-message";
+import { stillRunningAgentIds } from "../narrative/outlived-work";
 import { measureMessageListPerformance } from "@/performance/message-list-performance";
 import {
   createTranscriptItemProjector,
+  isAgentDisplayActive,
   type CurrentTurnResponseIdentity,
 } from "./virtual-items";
+import { useOutlivedWork } from "./useOutlivedWork";
 import type { MessageListData } from "./useMessageListData";
 import { expandTranscriptNarrative, expandTranscriptToolGroups } from "./transcript-narrative-items";
 import { useToolCallTransitions } from "./useToolCallTransitions";
@@ -142,6 +145,14 @@ export function useMessageListItems(input: MessageListItemsInput) {
       turnExecutionId,
     ],
   );
+  const outlivedByMessageId = useOutlivedWork({
+    threadId: renderedThreadId,
+    messages,
+    runningTurnMessageId: isAgentDisplayActive(agentDisplayState) ? currentTurnMessageId || undefined : undefined,
+    persistedNarrativeByMessage,
+    currentTurn: currentTurnMessageId ? { messageId: currentTurnMessageId, toolCalls } : undefined,
+  });
+  const stillRunningIds = useMemo(() => stillRunningAgentIds(outlivedByMessageId), [outlivedByMessageId]);
   const transcriptProjectorRef = useRef<ReturnType<typeof createTranscriptItemProjector> | null>(null);
   if (transcriptProjectorRef.current === null) {
     transcriptProjectorRef.current = createTranscriptItemProjector();
@@ -158,6 +169,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
       providerContinuationMessageIds,
       turnEndingsByMessageId,
       fileEvidenceByExecutionId,
+      outlivedByMessageId,
       toolCalls,
       agentDisplayState,
       agentStartTime,
@@ -195,6 +207,7 @@ export function useMessageListItems(input: MessageListItemsInput) {
       providerContinuationMessageIds,
       turnEndingsByMessageId,
       fileEvidenceByExecutionId,
+      outlivedByMessageId,
     ],
   );
   const toolTransitions = useToolCallTransitions(toolCalls);
@@ -215,5 +228,5 @@ export function useMessageListItems(input: MessageListItemsInput) {
     ),
     [input.afterFirstUserContent, input.leadingContent, expandedItems],
   );
-  return { items };
+  return { items, stillRunningIds };
 }

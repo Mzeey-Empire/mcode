@@ -1,0 +1,148 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
+import { useNow } from "@/features/subagents/live-duration";
+import { useSubagentRoster } from "@/features/subagents/state/subagentRosterStore";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { cn } from "@/lib/utils";
+import { BackgroundCommandTile } from "./BackgroundCommandTile";
+import { memberKey, type StillRunningMember } from "./outlived-work";
+import { useSubagentThreadId } from "./subagent-provider";
+import { SubagentMoreTile } from "./SubagentMoreTile";
+import { SubagentTile } from "./SubagentTile";
+import { hiddenWorkSummary, layoutStillRunning } from "./still-running-layout";
+import type { SubagentRosterTarget } from "./types";
+
+/** Props for {@link StillRunning}. */
+export interface StillRunningProps {
+  /** The turn's outlived work in start order; the owner keeps a finished member listed while its tile leaves. */
+  readonly members: readonly StillRunningMember[];
+  /** The assistant message whose fold header takes focus when no tile can. */
+  readonly turnId: string;
+  /** Opens the subagent, the same way the log's tiles do. */
+  readonly onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
+}
+
+interface Tile {
+  readonly member: StillRunningMember;
+  /** Set for an agent; an agent the roster does not hold yet has no tile to draw. */
+  readonly entry?: SubagentRosterEntry;
+}
+
+function tilesOf(members: readonly StillRunningMember[], entries: readonly SubagentRosterEntry[]): Tile[] {
+  return members.flatMap((member): Tile[] => {
+    if (member.kind === "command") return [{ member }];
+    const entry = entries.find((candidate) => candidate.id === member.id);
+    return entry ? [{ member, entry }] : [];
+  });
+}
+
+const needsYou = (tile: Tile): boolean => tile.entry?.status === "needs-you";
+
+function isRunning(tile: Tile): boolean {
+  return tile.member.finishedAt === undefined && (tile.entry === undefined || isLiveSubagentStatus(tile.entry.status));
+}
+
+function firstButton(tile: HTMLElement): HTMLElement | undefined {
+  return tile.querySelector<HTMLElement>("button:not(:disabled)") ?? undefined;
+}
+
+function foldHeaderOf(turnId: string): HTMLElement | undefined {
+  return [...document.querySelectorAll<HTMLElement>("[data-turn-id]")].find((header) => header.dataset.turnId === turnId);
+}
+
+/** Moves focus off a leaving tile: to the next tile, else the previous one, else the turn's fold header. */
+function moveFocusOff(tiles: readonly HTMLElement[], leaving: HTMLElement, turnId: string): void {
+  const at = tiles.indexOf(leaving);
+  const stays = (tile: HTMLElement) => tile.dataset.exit === undefined;
+  const focusable = (candidates: readonly HTMLElement[]) => candidates.filter(stays).map(firstButton).find((button) => button !== undefined);
+  const target = focusable(tiles.slice(at + 1)) ?? focusable(tiles.slice(0, at).reverse()) ?? foldHeaderOf(turnId);
+  target?.focus();
+}
+
+/** Hands focus on before a leaving tile goes inert, because an inert element drops it and the reader would lose their place. */
+function leaveFocusBehind(list: HTMLElement, turnId: string): void {
+  const tiles = [...list.querySelectorAll<HTMLElement>("[data-tile]")];
+  for (const leaving of tiles.filter((tile) => tile.dataset.exit !== undefined && !tile.inert)) {
+    if (leaving.contains(document.activeElement)) moveFocusOff(tiles, leaving, turnId);
+    leaving.inert = true;
+  }
+}
+
+const GAP = "pb-1.5";
+
+/**
+ * One tile's row. Leaving takes two beats: the tile fades, then its row closes up with its gap, so the tiles
+ * below move once. Under reduced motion both happen at the start of the exit.
+ */
+function TileRow({ exit, instant, children }: {
+  readonly exit: StillRunningMember["exit"];
+  readonly instant: boolean;
+  readonly children: ReactNode;
+}) {
+  const closed = exit === "close" || (exit !== undefined && instant);
+  return (
+    <div data-tile data-exit={exit}
+      className={cn(
+        "grid",
+        closed ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
+        exit !== undefined && "pointer-events-none opacity-0",
+        !instant && exit === "fade" && "transition-opacity duration-(--duration-standard) ease-(--ease-standard)",
+        !instant && exit === "close" && "transition-[grid-template-rows] duration-(--glide-dur) ease-(--ease-standard)",
+      )}>
+      <div className="min-h-0 overflow-hidden"><div className={GAP}>{children}</div></div>
+    </div>
+  );
+}
+
+function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: number; readonly onSelect: StillRunningProps["onSubagentSelect"] }) {
+  const { member, entry } = tile;
+  if (member.kind === "command") return <BackgroundCommandTile command={member} now={now} />;
+  return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} /> : null;
+}
+
+/**
+ * The group after a settled answer for work that outlived it: a label, then a tile per running agent or command in
+ * start order, up to 4, else 3 and a "+N" tile. A finished tile reads Finished until the owner marks it leaving; the
+ * label and its lead close up with the last tile.
+ */
+export function StillRunning({ members, turnId, onSubagentSelect }: StillRunningProps) {
+  const entries = useSubagentRoster(useSubagentThreadId())?.entries ?? [];
+  const instant = usePrefersReducedMotion();
+  const tiles = tilesOf(members, entries);
+  const now = useNow(tiles.some(isRunning));
+  const [moreOpen, setMoreOpen] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const leaving = tiles.filter((tile) => tile.member.exit !== undefined).map((tile) => memberKey(tile.member)).join(",");
+  useLayoutEffect(() => {
+    if (list.current) leaveFocusBehind(list.current, turnId);
+  }, [leaving, turnId]);
+  if (tiles.length === 0) return null;
+
+  const { visible, hidden } = layoutStillRunning(tiles, needsYou);
+  const expanded = moreOpen && hidden.length > 0;
+  const closing = tiles.every((tile) => tile.member.exit === "close" || (instant && tile.member.exit !== undefined));
+  return (
+    <section aria-label="Still running"
+      className={cn(
+        "grid",
+        closing ? "mt-0 grid-rows-[0fr]" : "mt-5 grid-rows-[1fr]",
+        !instant && "transition-[grid-template-rows,margin-top] duration-(--glide-dur) ease-(--ease-standard)",
+      )}>
+      <div className="min-h-0 overflow-hidden pb-2">
+        <div className="h-6 text-sm leading-6 font-medium text-muted">Still running</div>
+        <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
+          {(expanded ? tiles : visible).map((tile) => (
+            <TileRow key={memberKey(tile.member)} exit={tile.member.exit} instant={instant}>
+              <TileBody tile={tile} now={now} onSelect={onSubagentSelect} />
+            </TileRow>
+          ))}
+          {hidden.length > 0 && (
+            <div data-tile className={GAP}>
+              <SubagentMoreTile summary={hiddenWorkSummary(hidden.map((tile) => tile.member))} open={expanded} onToggle={() => setMoreOpen((open) => !open)} />
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

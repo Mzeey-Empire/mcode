@@ -20,6 +20,7 @@ import type { FileEvidenceByExecution } from "@/stores/thread-store/file-evidenc
 import type { TurnEnding } from "../turn-ending/turn-endings-projection";
 import { createTurnNoticePlacer, turnNoticeFromMessage } from "./turn-notices";
 import { replyPlacesVisual } from "../html-visual/visual-marker";
+import { sameStillRunningMember, type OutlivedByMessageId, type StillRunningMember } from "../narrative/outlived-work";
 
 /**
  * A plan-questions assistant message is a COMPLETED "ask the user" turn whose
@@ -161,6 +162,8 @@ export interface TranscriptProjectionInput {
   turnEndingsByMessageId?: Readonly<Record<string, TurnEnding>>;
   /** Changed-file evidence keyed by execution id; an ended turn reads its own. */
   fileEvidenceByExecutionId?: FileEvidenceByExecution;
+  /** Work each settled answer outlived, which a Still running group after that answer shows. */
+  outlivedByMessageId?: OutlivedByMessageId;
   /** In-memory tool calls for the active turn. */
   toolCalls: readonly ToolCall[];
   /** Start time for active-turn timing displays. */
@@ -246,6 +249,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       providerContinuationMessageIds: input.providerContinuationMessageIds,
       turnEndingsByMessageId: input.turnEndingsByMessageId,
       fileEvidenceByExecutionId: input.fileEvidenceByExecutionId,
+      outlivedByMessageId: input.outlivedByMessageId,
       currentTurnLiveNarrative: settledLiveNarrative(input),
       currentTurnAttentionCalls: settledLiveAttention(input),
     };
@@ -268,6 +272,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
         stableInput.fileEvidenceByExecutionId,
         stableInput.turnVisualsByResponseId,
         stableInput.currentTurnAttentionCalls,
+        stableInput.outlivedByMessageId,
       );
     previousStableInput = stableInput;
     previousStableItems = stableItems;
@@ -294,7 +299,8 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
 type StableTranscriptInput = Pick<TranscriptProjectionInput,
   "messages" | "persistedFilesChanged" | "latestTurnWithChanges" | "currentTurn" | "agentDisplayState"
   | "responseTextIsStreaming" | "persistedNarrativeByMessage" | "turnSummariesByMessageId"
-  | "turnDurationsByMessageId" | "providerContinuationMessageIds" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"> & {
+  | "turnDurationsByMessageId" | "providerContinuationMessageIds" | "turnEndingsByMessageId" | "fileEvidenceByExecutionId"
+  | "outlivedByMessageId"> & {
   currentTurnLiveNarrative: SettledLiveNarrative | undefined;
   currentTurnAttentionCalls: readonly AttentionCall[] | undefined;
   turnNoticesByResponseId: Readonly<Record<string, readonly Message[]>>;
@@ -305,7 +311,7 @@ const STABLE_TRANSCRIPT_KEYS = [
   "messages", "persistedFilesChanged", "latestTurnWithChanges", "currentTurn", "agentDisplayState",
   "responseTextIsStreaming", "persistedNarrativeByMessage", "turnSummariesByMessageId", "turnDurationsByMessageId",
   "turnEndingsByMessageId", "fileEvidenceByExecutionId", "currentTurnLiveNarrative", "currentTurnAttentionCalls",
-  "providerContinuationMessageIds", "turnNoticesByResponseId", "turnVisualsByResponseId",
+  "providerContinuationMessageIds", "turnNoticesByResponseId", "turnVisualsByResponseId", "outlivedByMessageId",
 ] as const satisfies readonly (keyof StableTranscriptInput)[];
 
 function sameStableTranscriptInput(previous: StableTranscriptInput | undefined, current: StableTranscriptInput): boolean {
@@ -436,6 +442,14 @@ export type ChatVirtualItem =
     }
   | {
       key: string;
+      type: "still-running";
+      /** The settled answer whose outlived work this group shows. */
+      messageId: string;
+      /** Agents and commands in start order, including a finished one for as long as its tile stays. */
+      members: readonly StillRunningMember[];
+    }
+  | {
+      key: string;
       type: "turn-end-notice";
       /** Message the notice follows: the turn's last answer, or its user message when none was written. */
       messageId: string;
@@ -467,9 +481,10 @@ export function buildStableItems(
   fileEvidenceByExecutionId?: FileEvidenceByExecution,
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>,
   currentTurnAttentionCalls?: readonly AttentionCall[],
+  outlivedByMessageId?: OutlivedByMessageId,
 ): ChatVirtualItem[] {
   return messages.flatMap((message) => isRoutineProviderNotice(message) ? [] : stableItemsForMessage(message, {
-    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, providerContinuationMessageIds, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls,
+    persistedFilesChanged, latestTurnWithChanges, currentTurn, persistedNarrativeByMessage, turnSummariesByMessageId, currentAgentDisplayState, responseTextIsStreaming, currentTurnLiveNarrative, turnEndingsByMessageId, turnDurationsByMessageId, providerContinuationMessageIds, turnNoticesByResponseId, fileEvidenceByExecutionId, turnVisualsByResponseId, currentTurnAttentionCalls, outlivedByMessageId,
   }));
 }
 
@@ -493,6 +508,8 @@ interface StableItemInput {
   turnVisualsByResponseId?: Readonly<Record<string, readonly Message[]>>;
   /** Calls of the settled current turn that need attention; live calls win over saved records like the fold's rows. */
   currentTurnAttentionCalls?: readonly AttentionCall[];
+  /** Work each settled answer outlived; a settled answer with some gets a Still running group after it. */
+  outlivedByMessageId?: OutlivedByMessageId;
 };
 
 function isCurrentResponse(message: Message, input: Pick<StableItemInput, "currentTurn">): boolean {
@@ -599,6 +616,14 @@ function turnMetaLineItem(message: Message, summary: TurnSummary, input: StableI
     : undefined;
 }
 
+/** Work that outlived a settled answer shows after it and scrolls with the chat, so it does not move while the answer streams. */
+function stillRunningItem(message: Message, input: StableItemInput, settled: boolean): ChatVirtualItem | undefined {
+  const members = input.outlivedByMessageId?.[message.id];
+  return settled && members && members.length > 0
+    ? { key: `still-running:${message.id}`, type: "still-running", messageId: message.id, members }
+    : undefined;
+}
+
 function turnChangesItem(message: Message, input: StableItemInput): ChatVirtualItem | undefined {
   const files = input.persistedFilesChanged?.[message.id];
   return files && files.length > 0
@@ -645,6 +670,7 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
     ...visualItems,
     messageVirtualItem(message, input),
     summary && turnMetaLineItem(message, summary, input, workItems.some((item) => item.type === "work-fold")),
+    stillRunningItem(message, input, settled),
     changes,
     turnEndNoticeItem(message, ending),
     fileEvidenceNoticeItem(message, ending, input, changes !== undefined),
@@ -827,6 +853,11 @@ function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): bo
   return left.type === "turn-meta-line" && right.type === "turn-meta-line" && left.messageId === right.messageId && left.steps === right.steps && left.subagents === right.subagents && left.durationMs === right.durationMs;
 }
 
+function sameStillRunningItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
+  return left.type === "still-running" && right.type === "still-running" && left.messageId === right.messageId
+    && left.members.length === right.members.length && left.members.every((member, index) => sameStillRunningMember(member, right.members[index]!));
+}
+
 function sameTurnEndNoticeItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
   return left.type === "turn-end-notice" && right.type === "turn-end-notice" && left.turnId === right.turnId && left.providerId === right.providerId && sameTurnEndNotice(left.notice, right.notice);
 }
@@ -842,6 +873,7 @@ const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualI
   "work-fold": sameWorkFoldItem,
   "live-work-fold": sameLiveWorkFoldItem,
   "turn-meta-line": sameTurnMetaLineItem,
+  "still-running": sameStillRunningItem,
   "narrative-indicator": sameNarrativeIndicatorItem,
   "turn-end-notice": sameTurnEndNoticeItem,
 };

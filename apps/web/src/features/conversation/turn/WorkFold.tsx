@@ -38,6 +38,8 @@ export interface WorkFoldProps {
   onToggle: () => void;
   /** What the hidden work holds for the user. Shown only while the fold is closed, because open rows say it themselves. */
   attention?: TurnAttention;
+  /** The assistant message the fold belongs to, so a tile leaving Still running can hand focus back to its header. */
+  turnId?: string;
 }
 
 function AttentionWords({ attention }: { attention: TurnAttention }) {
@@ -51,7 +53,7 @@ function AttentionWords({ attention }: { attention: TurnAttention }) {
 }
 
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, expanded, onToggle, attention }: WorkFoldProps) {
+export function WorkFold({ label, expanded, onToggle, attention, turnId }: WorkFoldProps) {
   return (
     <button
       type="button"
@@ -59,6 +61,7 @@ export function WorkFold({ label, expanded, onToggle, attention }: WorkFoldProps
       aria-expanded={expanded}
       className="flex h-8 w-full items-center gap-1.5 border-b border-border text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
       data-testid="work-fold"
+      data-turn-id={turnId}
     >
       <span className="shrink-0">{label}</span>
       {!expanded && attention && (attention.failed > 0 || attention.needsYou > 0) && (
