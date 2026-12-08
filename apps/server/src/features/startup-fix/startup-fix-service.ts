@@ -29,7 +29,7 @@ export interface StartupFixDeps {
   startups: Pick<ThreadStartupService, "get" | "findByThreadId">;
   environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup">;
   actions: Pick<ProjectActionService, "get">;
-  canonical: Pick<CanonicalAgentBoundary, "loadLatestAttempt">;
+  canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
   commands: { createAndSend(command: CreateAndSendCommand, options: CreateAndSendOptions): Promise<Pick<Thread, "id">> };
   cancellation: CancelThreadStartupDeps;
 }
@@ -37,6 +37,11 @@ export interface StartupFixDeps {
 /** Owns repair relationships; startup, turns and Setup retain their lifecycle ownership. */
 export class StartupFixService {
   constructor(private readonly deps: StartupFixDeps) {}
+
+  /** Hold manual Setup recovery while its repair agent owns the checkout. */
+  requireInactive(parentThreadId: string): void {
+    if (this.deps.store.findActive(parentThreadId)) throw active();
+  }
 
   /** Start once per request and exclude any other running fix for the parent. */
   async start(input: StartupFixStartInput): Promise<StartupFix> {
@@ -77,7 +82,6 @@ export class StartupFixService {
   private prepareSetup(input: StartupFixStartInput) {
     const { parent, attempt } = this.requireFailedSetup(input.threadId);
     const { startup, run, exitCode } = this.requireFailedAction(parent.id, attempt.failedActionId);
-    const provider = ProviderIdSchema.parse(parent.provider);
     const fix: StartupFix = {
       fixId: NodeCrypto.randomUUID(), parentThreadId: parent.id, fixThreadId: null,
       target: { kind: "setup", actionId: attempt.failedActionId, attemptId: attempt.id },
@@ -86,7 +90,6 @@ export class StartupFixService {
     const command = this.setupCommand(parent, fix, startup, run, exitCode);
     const options: CreateAndSendOptions = {
       setupSkip: { reason: "fixing-setup", sourceThreadId: parent.id },
-      turn: { sourceThreadId: parent.id, sourceTurnId: fix.fixId, sourceProviderId: provider, originSourceTurnId: fix.fixId },
     };
     return { fix, command, options };
   }
@@ -123,7 +126,7 @@ export class StartupFixService {
   private async stopRuntime(fix: StartupFix): Promise<void> {
     const startup = this.deps.startups.get(fix.fixId);
     const threadId = fix.fixThreadId ?? startup?.threadId;
-    const turn = threadId ? this.deps.canonical.loadLatestAttempt(fix.fixId, threadId) : null;
+    const turn = threadId ? this.deps.canonical.loadLatestTurn(threadId) : null;
     if (!turn && startup && ["pending", "running", "blocked"].includes(startup.state)) {
       await cancelThreadStartup(this.deps.cancellation, fix.fixId);
     } else if (threadId) {

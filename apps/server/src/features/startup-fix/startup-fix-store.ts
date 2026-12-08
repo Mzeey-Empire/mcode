@@ -35,6 +35,17 @@ function parseRow(row: typeof startupActionFixes.$inferSelect): StartupFix {
 /** Reads fix relationships and sends every mutation to the shared database writer. */
 export class StartupFixStore {
   private readonly orm;
+  private readonly listeners = new Set<(fix: StartupFix) => void>();
+
+  /** Observe every committed relationship revision. */
+  subscribe(listener: (fix: StartupFix) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private publish(fix: StartupFix): void {
+    for (const listener of this.listeners) listener(fix);
+  }
 
   constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.orm = drizzle(db);
@@ -82,18 +93,24 @@ export class StartupFixStore {
   }
 
   /** Claim a parent or replay the winning request without exposing constraint errors. */
-  insert(fix: StartupFix, clientRequestId: string) {
-    return this.writer.execute(startupFixWriteOperations.insert, { fix, clientRequestId });
+  async insert(fix: StartupFix, clientRequestId: string) {
+    const result = await this.writer.execute(startupFixWriteOperations.insert, { fix, clientRequestId });
+    if (result.created && result.fix) this.publish(result.fix);
+    return result;
   }
 
   /** Bind the created thread even if Stop won while creation was in flight. */
-  bindFixThread(fixId: string, threadId: string): Promise<StartupFix> {
-    return this.writer.execute(startupFixWriteOperations.bind, { fixId, threadId });
+  async bindFixThread(fixId: string, threadId: string): Promise<StartupFix> {
+    const fix = await this.writer.execute(startupFixWriteOperations.bind, { fixId, threadId });
+    this.publish(fix);
+    return fix;
   }
 
   /** First terminal outcome wins; a completed fix records only a pending follow-up. */
-  settle(fixId: string, state: "completed" | "failed" | "stopped", cause: StartupFix["stopCause"] = null) {
-    return this.writer.execute(startupFixWriteOperations.settle, { fixId, state, cause, endedAt: new Date().toISOString() });
+  async settle(fixId: string, state: "completed" | "failed" | "stopped", cause: StartupFix["stopCause"] = null) {
+    const result = await this.writer.execute(startupFixWriteOperations.settle, { fixId, state, cause, endedAt: new Date().toISOString() });
+    if (result.changed) this.publish(result.fix);
+    return result;
   }
 }
 
