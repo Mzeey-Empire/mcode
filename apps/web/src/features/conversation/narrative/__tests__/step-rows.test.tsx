@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolCall } from "@/transport/types";
-import { ToolSummaryLine } from "../ToolSummaryLine";
+import { ToolCallDetailRow, ToolSummaryLine } from "../ToolSummaryLine";
 import type { ToolGroup } from "../types";
 
 const NOW = 100_000;
@@ -43,6 +43,25 @@ describe("a step's live row", () => {
 });
 
 describe("a settled step's children", () => {
+  it.each([false, true])("discloses recorded read output when isError is %s", (isError) => {
+    const toolCall = read("output.ts", { isError, output: "Recorded file content" });
+    render(<ul><ToolCallDetailRow toolCall={toolCall} /></ul>);
+    const toggle = screen.getByRole("button", { name: /^Read/ });
+    expect(screen.queryByRole("region", { name: "Tool output" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByRole("region", { name: "Tool output" })).toHaveTextContent("Recorded file content");
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("region", { name: "Tool output" })).toBeNull();
+  });
+
+  it("leaves a read without recorded output non-interactive with its chevron slot reserved", () => {
+    render(<ul><ToolCallDetailRow toolCall={read("empty.ts", { output: null })} /></ul>);
+    expect(screen.queryByRole("button")).toBeNull();
+    const row = screen.getByText("empty.ts").closest("div.h-6");
+    expect(row?.lastElementChild).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("region", { name: "Tool output" })).toBeNull();
+  });
+
   function open(group: ToolGroup) {
     render(<ToolSummaryLine group={group} />);
     fireEvent.click(screen.getByRole("button", { name: /^(Read|Searched|Ran|Edited)/ }), { detail: 1 });
