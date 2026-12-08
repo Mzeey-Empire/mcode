@@ -102,7 +102,7 @@ function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: 
 
 /**
  * The group after a settled answer for work that outlived it: a label, then a tile per running agent or command in
- * start order, up to 4, else 3 and a "+N" tile. A finished tile reads Finished until the owner marks it leaving; the
+ * start order, up to 4, else 3 and a "+N" tile. An ended tile keeps its end status until the owner marks it leaving; the
  * label and its lead close up with the last tile.
  */
 export function StillRunning({ members, turnId, onSubagentSelect }: StillRunningProps) {

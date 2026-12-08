@@ -97,6 +97,19 @@ function scheduleExit(timers: Timers, key: string, patch: Patch): void {
   ]);
 }
 
+/**
+ * Holds work that just left `live` and releases work that came back. It runs during render, so the member is never
+ * absent from a committed render: a missing member would unmount its tile and drop keyboard focus.
+ */
+function holdEnded(current: ReadonlyMap<string, Retained>, before: LiveWork, live: LiveWork, now: number): ReadonlyMap<string, Retained> {
+  const next = new Map(current);
+  for (const key of current.keys()) if (live.has(key)) next.delete(key);
+  for (const [key, located] of before) {
+    if (!live.has(key) && !next.has(key)) next.set(key, { ...located, finishedAt: now });
+  }
+  return next;
+}
+
 function groupByMessage(live: LiveWork, retained: ReadonlyMap<string, Retained>): OutlivedByMessageId {
   const groups: Record<string, StillRunningMember[]> = {};
   const add = (messageId: string, member: StillRunningMember) => { (groups[messageId] ??= []).push(member); };
@@ -123,10 +136,13 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
     sameLiveWork,
   );
   const [retained, setRetained] = useState<ReadonlyMap<string, Retained>>(new Map());
-  const previous = useRef<LiveWork>(live);
+  const [previous, setPrevious] = useState(live);
+  if (previous !== live) {
+    setPrevious(live);
+    setRetained((current) => holdEnded(current, previous, live, Date.now()));
+  }
   const timers = useRef<Timers>(new Map());
 
-  // A layout effect, so a member that just finished is never drawn as missing between the render that drops it and the one that holds it.
   useLayoutEffect(() => {
     const patch: Patch = (key, change) => setRetained((current) => {
       const next = new Map(current);
@@ -135,18 +151,13 @@ export function useOutlivedWork(input: OutlivedWorkInput): OutlivedByMessageId {
       else if (held) next.set(key, { ...held, ...change });
       return next;
     });
-    for (const key of live.keys()) {
-      if (!timers.current.has(key)) continue;
-      clearTimers(timers.current, key);
-      patch(key, null);
+    for (const key of [...timers.current.keys()]) {
+      if (!retained.has(key)) clearTimers(timers.current, key);
     }
-    for (const [key, located] of previous.current) {
-      if (live.has(key) || timers.current.has(key)) continue;
-      setRetained((current) => new Map(current).set(key, { ...located, finishedAt: Date.now() }));
-      scheduleExit(timers.current, key, patch);
+    for (const key of retained.keys()) {
+      if (!timers.current.has(key)) scheduleExit(timers.current, key, patch);
     }
-    previous.current = live;
-  }, [live]);
+  }, [retained]);
 
   useEffect(() => {
     const pending = timers.current;

@@ -10,8 +10,8 @@ export type OutlivedMember =
 export type StillRunningExit = "fade" | "close";
 
 /**
- * A member as the Still running group draws it. `finishedAt` (epoch ms) is set once the work ended and the tile
- * reads Finished; `exit` is set once the tile starts leaving.
+ * A member as the Still running group draws it. `finishedAt` (epoch ms) is set once the work stopped running, whatever
+ * its end status; an agent tile shows the roster's status. `exit` is set once the tile starts leaving.
  */
 export type StillRunningMember = OutlivedMember & {
   readonly finishedAt?: number;
