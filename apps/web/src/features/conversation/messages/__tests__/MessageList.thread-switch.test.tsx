@@ -1499,8 +1499,8 @@ describe("MessageList thread switch", () => {
       text: `Live thought ${index}`, startedAt: index * 1000, endedAt: index * 1000 + 500, isExplicitNonFinal: true,
     }));
     messagesValue = [
-      { id: "prompt", thread_id: "thread-A", sequence: 0, role: "user", content: "Request" },
-      { id: "answer", thread_id: "thread-A", sequence: 1, role: "assistant", content: "Answer" },
+      { ...createMockMessage({ id: "prompt", thread_id: "thread-A", sequence: 0, content: "Request" }), role: "user" },
+      { ...createMockMessage({ id: "answer", thread_id: "thread-A", sequence: 1, content: "Answer" }), role: "assistant" },
     ];
     runningThreadIdsValue = new Set(["thread-A"]);
     const toolCalls = [{ id: "read", toolName: "Read", toolInput: {}, output: "done", isError: false, isComplete: true, startedAt: 40_000, completedAt: 40_500 }];
@@ -1508,7 +1508,8 @@ describe("MessageList thread switch", () => {
     const { container, rerender } = render(<MessageList />);
     await measureRows(container);
     const viewport = screen.getByTestId("transcript-viewport");
-    readAt(viewport, 500);
+    // Stay inside the work rows while keeping the fold header in the virtual window for the click.
+    readAt(viewport, 300);
     const before = recallScrollPosition("thread-A")?.rowAnchor;
     expect(before?.key).toMatch(/^narrative:/);
 
@@ -1524,6 +1525,9 @@ describe("MessageList thread switch", () => {
     readAt(viewport, viewport.scrollTop + 10);
     expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(false);
     fireEvent.click(screen.getByTestId("work-fold"));
+    expect(screen.getByTestId("work-fold")).toHaveAttribute("aria-expanded", "false");
+    readAt(viewport, viewport.scrollTop + 10);
+    expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(false);
     fireEvent.click(screen.getByTestId("work-fold"));
     readAt(viewport, viewport.scrollTop + 10);
     expect(recallScrollPosition("thread-A")?.expandedGroups?.has("work-fold:answer")).toBe(true);
