@@ -3,6 +3,7 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 
 const SubagentProviderContext = createContext<string | undefined>(undefined);
 const SubagentThreadContext = createContext<string | undefined>(undefined);
+const SubagentLiveTurnContext = createContext(false);
 
 /**
  * Supplies the provider that subagents under `threadId` show. Subagent threads
@@ -12,9 +13,11 @@ const SubagentThreadContext = createContext<string | undefined>(undefined);
  */
 export function SubagentProviderScope({
   threadId,
+  isLive = false,
   children,
 }: {
   readonly threadId: string | null | undefined;
+  readonly isLive?: boolean;
   readonly children: ReactNode;
 }) {
   const inherited = useContext(SubagentProviderContext);
@@ -25,7 +28,9 @@ export function SubagentProviderScope({
   return (
     <SubagentProviderContext.Provider value={own ?? inherited}>
       <SubagentThreadContext.Provider value={threadId ?? inheritedThreadId}>
-        {children}
+        <SubagentLiveTurnContext.Provider value={isLive}>
+          {children}
+        </SubagentLiveTurnContext.Provider>
       </SubagentThreadContext.Provider>
     </SubagentProviderContext.Provider>
   );
@@ -39,4 +44,9 @@ export function useSubagentProvider(): string {
 /** Parent whose authoritative roster supplies the current narrative's subagents. */
 export function useSubagentThreadId(): string | undefined {
   return useContext(SubagentThreadContext);
+}
+
+/** Whether newly arriving tiles belong to a live parent turn. */
+export function useSubagentLiveTurn(): boolean {
+  return useContext(SubagentLiveTurnContext);
 }

@@ -143,15 +143,96 @@ function blockBoundaryAfter(line: Line, terminated: boolean, boundary: number): 
   return boundary;
 }
 
+interface SentenceScanState {
+  ticks: number;
+  brackets: number;
+  linkDestination: number;
+  emphasis: Set<string>;
+}
+
+function markerEnd(text: string, index: number): number {
+  let end = index + 1;
+  while (text[end] === text[index]) end += 1;
+  return end;
+}
+
+function skipCodeMarker(text: string, index: number, state: SentenceScanState): number {
+  const end = markerEnd(text, index);
+  const count = end - index;
+  if (!state.ticks) state.ticks = count;
+  else if (state.ticks === count) state.ticks = 0;
+  return end;
+}
+
+function skipEmphasisMarker(text: string, index: number, state: SentenceScanState): number {
+  const end = markerEnd(text, index);
+  const marker = text.slice(index, end);
+  if (state.emphasis.has(marker)) state.emphasis.delete(marker);
+  else state.emphasis.add(marker);
+  return end;
+}
+
+function trackLinkDelimiter(text: string, index: number, state: SentenceScanState): void {
+  const char = text[index];
+  if (char === "[") state.brackets += 1;
+  if (char === "]") state.brackets = Math.max(0, state.brackets - 1);
+  if (char === "(" && (text[index - 1] === "]" || state.linkDestination)) state.linkDestination += 1;
+  if (char === ")" && state.linkDestination) state.linkDestination -= 1;
+}
+
+function skipInlineConstruct(text: string, index: number, state: SentenceScanState): number {
+  const char = text[index];
+  if (char === "\\") return index + 2;
+  if (char === "`") return skipCodeMarker(text, index, state);
+  if (state.ticks) return index + 1;
+  trackLinkDelimiter(text, index, state);
+  if (char === "*" || char === "_" || char === "~") return skipEmphasisMarker(text, index, state);
+  return index;
+}
+
+function closesEmphasis(ending: string, emphasis: ReadonlySet<string>): boolean {
+  const unclosed = new Set(emphasis);
+  let balanced = true;
+  for (const marker of ending.matchAll(/\*+|_+|~+/g)) {
+    if (!unclosed.delete(marker[0])) balanced = false;
+  }
+  return balanced && unclosed.size === 0;
+}
+
+function sentenceEnd(text: string, index: number, state: SentenceScanState): number | undefined {
+  const char = text[index];
+  if (state.brackets || state.linkDestination || !char || !/[.!?]/.test(char)) return undefined;
+  const ending = /^[.!?](?:["'’”\])}]|\*+|_+|~+)*\s+/.exec(text.slice(index));
+  if (!ending || !closesEmphasis(ending[0], state.emphasis)) return undefined;
+  state.emphasis.clear();
+  return index + ending[0].length;
+}
+
+function scanSentenceLine(text: string, line: Line, state: SentenceScanState, ends: number[]): void {
+  for (let index = line.start; index < line.end; index += 1) {
+    const next = skipInlineConstruct(text, index, state);
+    if (next > index) {
+      index = next - 1;
+      continue;
+    }
+    const end = sentenceEnd(text, index, state);
+    if (end !== undefined) {
+      ends.push(end);
+      index = end - 1;
+    }
+  }
+}
+
+function startsNonParagraph(line: string): boolean {
+  return /^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+/.test(line) || /^\s*(?:\||#{1,6}\s|>| {4}|\t)/.test(line);
+}
+
 /** Source offsets after complete sentences in plain Markdown paragraphs. */
 export function completedSentenceEnds(text: string): number[] {
   const ends: number[] = [];
+  const state: SentenceScanState = { ticks: 0, brackets: 0, linkDestination: 0, emphasis: new Set() };
   let fence: OpenFence | null = null;
   let plain = true;
-  let ticks = 0;
-  let brackets = 0;
-  let linkDestination = 0;
-  const emphasis = new Set<string>();
   for (const line of toLines(text)) {
     if (fence) {
       if (isFenceClose(line.text, fence)) fence = null;
@@ -163,51 +244,8 @@ export function completedSentenceEnds(text: string): number[] {
       plain = true;
       continue;
     }
-    if (/^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+/.test(line.text) || /^\s*(?:\||#{1,6}\s|>| {4}|\t)/.test(line.text)) plain = false;
-    if (!plain) continue;
-    for (let index = line.start; index < line.end; index += 1) {
-      const char = text[index];
-      if (char === "\\") {
-        index += 1;
-        continue;
-      }
-      if (char === "`") {
-        let end = index + 1;
-        while (text[end] === "`") end += 1;
-        const count = end - index;
-        if (!ticks) ticks = count;
-        else if (ticks === count) ticks = 0;
-        index = end - 1;
-        continue;
-      }
-      if (ticks) continue;
-      if (char === "[") brackets += 1;
-      if (char === "]") brackets = Math.max(0, brackets - 1);
-      if (char === "(" && (text[index - 1] === "]" || linkDestination)) linkDestination += 1;
-      if (char === ")" && linkDestination) linkDestination -= 1;
-      if (char === "*" || char === "_" || char === "~") {
-        let end = index + 1;
-        while (text[end] === char) end += 1;
-        const marker = text.slice(index, end);
-        if (emphasis.has(marker)) emphasis.delete(marker);
-        else emphasis.add(marker);
-        index = end - 1;
-        continue;
-      }
-      if (brackets || linkDestination || !char || !/[.!?]/.test(char)) continue;
-      const ending = /^[.!?](?:["'’”\])}]|\*+|_+|~+)*\s+/.exec(text.slice(index));
-      if (ending) {
-        const unclosed = new Set(emphasis);
-        let balanced = true;
-        for (const marker of ending[0].matchAll(/\*+|_+|~+/g)) {
-          if (!unclosed.delete(marker[0])) balanced = false;
-        }
-        if (!balanced || unclosed.size) continue;
-        emphasis.clear();
-        ends.push(index + ending[0].length);
-        index += ending[0].length - 1;
-      }
-    }
+    if (startsNonParagraph(line.text)) plain = false;
+    if (plain) scanSentenceLine(text, line, state, ends);
   }
   return ends;
 }
