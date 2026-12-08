@@ -1,13 +1,12 @@
 import { memo } from "react";
-import type { NarrativeItem, SubagentRosterTarget } from "./types";
-import { ThoughtBlock } from "./ThoughtBlock";
+import type { NarrativeItem, StepThought, SubagentRosterTarget } from "./types";
+import { NarrationLine } from "./NarrationLine";
 import { ThoughtRow } from "./ThoughtRow";
 import { ToolSummaryLine } from "./ToolSummaryLine";
 import { HookRow } from "./HookRow";
 import { ApprovalReceiptRow } from "./ApprovalReceiptRow";
 import { TimelineNote } from "./TimelineNote";
 import { SubagentRow } from "./SubagentRow";
-import { ActiveToolRow } from "./ActiveToolRow";
 import { DeltaBlock } from "./DeltaBlock";
 import { NarrativePerformanceRow } from "./NarrativePerformanceBoundary";
 
@@ -27,6 +26,14 @@ function sameItems<T>(left: readonly T[], right: readonly T[]): boolean {
   if (left === right) return true;
   if (left.length !== right.length) return false;
   return left.every((item, index) => item === right[index]);
+}
+
+/** Step thoughts are rebuilt on every projection, so they compare by what they show. */
+function sameStepThoughts(left: readonly StepThought[], right: readonly StepThought[]): boolean {
+  return left.length === right.length && left.every((entry, index) => {
+    const other = right[index]!;
+    return entry.segment === other.segment && entry.isActive === other.isActive && entry.afterCalls === other.afterCalls;
+  });
 }
 
 function sameValues(values: readonly boolean[]): boolean {
@@ -60,7 +67,9 @@ function sameNarrativeItems(left: NarrativeItem, right: NarrativeItem): boolean 
       return sameValues([
         leftGroup.hasError === right.hasError,
         leftGroup.hasCancelled === right.hasCancelled,
+        leftGroup.live === right.live,
         sameItems(leftGroup.group.calls, right.group.calls),
+        sameStepThoughts(leftGroup.group.thoughts ?? [], right.group.thoughts ?? []),
       ]);
     }
     case "subagent": {
@@ -77,7 +86,7 @@ function sameNarrativeItems(left: NarrativeItem, right: NarrativeItem): boolean 
 
 function sameSingleValueItems(
   left: NarrativeItem,
-  right: Extract<NarrativeItem, { type: "hook" | "approval" | "notice" | "active-tool" | "delta" }>,
+  right: Extract<NarrativeItem, { type: "hook" | "approval" | "notice" | "delta" }>,
 ): boolean {
   switch (right.type) {
     case "hook": {
@@ -91,10 +100,6 @@ function sameSingleValueItems(
     case "notice": {
       const leftNotice = left as Extract<NarrativeItem, { type: "notice" }>;
       return sameValues([leftNotice.notice === right.notice]);
-    }
-    case "active-tool": {
-      const leftActiveTool = left as Extract<NarrativeItem, { type: "active-tool" }>;
-      return sameValues([leftActiveTool.toolCall === right.toolCall]);
     }
     case "delta": {
       const leftDelta = left as Extract<NarrativeItem, { type: "delta" }>;
@@ -123,11 +128,11 @@ function renderItem(
 ): React.ReactNode {
   switch (item.type) {
     case "thought":
-      return <ThoughtBlock segment={item.segment} isActive={item.isActive} />;
+      return <NarrationLine text={item.segment.text} isStreaming={item.isActive} />;
     case "reasoning":
       return <ThoughtRow segment={item.segment} isActive={item.isActive} />;
     case "tool-group":
-      return <ToolSummaryLine group={item.group} />;
+      return <ToolSummaryLine group={item.group} live={item.live} />;
     case "hook":
       return <HookRow hook={item.hook} />;
     case "approval":
@@ -143,8 +148,6 @@ function renderItem(
           onSubagentSelect={onSubagentSelect}
         />
       );
-    case "active-tool":
-      return <ActiveToolRow toolCall={item.toolCall} />;
     case "delta":
       return (
         <div className="pt-1">
