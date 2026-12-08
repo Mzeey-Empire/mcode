@@ -119,6 +119,12 @@ Procedures for agents operating this repository.
 - [CI failures](agents/ci-failures.md)
 - [Diagnostics](agents/diagnostics.md)
 
+## User docs
+
+`docs/user/` holds task-oriented guides in the product's voice. Not yet
+populated; see the [documentation rules](../AGENTS.md#documentation) before
+adding pages.
+
 ## References and working material
 
 - [Settings schema](../packages/contracts/src/models/settings.ts)
