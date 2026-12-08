@@ -25,7 +25,7 @@ import { useSidebarUiStore } from "../sidebar-ui-store";
 import { useProjectTreeMenus } from "../../ProjectTree";
 import { SidebarList } from "../SidebarList";
 import { useSidebarModel } from "../use-sidebar-model";
-import { PREVIEW_SCROLL_SETTLE_MS } from "../preview-scroll-guard";
+import { PREVIEW_SCROLL_SETTLE_MS } from "@/lib/preview-scroll-guard";
 import { SIDEBAR_STATUS_WORD_WIDTH } from "../sidebar-label-tooltip";
 import { FakeVirtualViewport } from "./fake-virtual-viewport";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
