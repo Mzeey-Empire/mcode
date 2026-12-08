@@ -1535,6 +1535,50 @@ describe("MessageList thread switch", () => {
     expect(foldRemembered()).toBe(true);
   });
 
+  it("glides a new live row once and does not replay it after a virtual remount", async () => {
+    fakeAnimationFrames();
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    messagesValue = [{ id: "prompt", sequence: 0, role: "user", content: "Request" }];
+    runningThreadIdsValue = new Set(["thread-A"]);
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running" };
+    const { container, rerender } = render(<MessageList />);
+    await measureRows(container);
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+    messagesValue = [...messagesValue, { id: "live-row", sequence: 1, role: "assistant", content: "New answer" }];
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+    const entered = container.querySelector(".animate-block-glide");
+    expect(entered?.textContent).toContain("New answer");
+    act(() => rerender(<MessageList />));
+    expect(container.querySelector(".animate-block-glide")).toBe(entered);
+    const live = messagesValue;
+    messagesValue = live.slice(0, 1);
+    act(() => rerender(<MessageList />));
+    messagesValue = live;
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+    expect(screen.getByText("New answer")).toBeInTheDocument();
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+  });
+
+  it("adds live rows without glide when reduced motion is preferred", async () => {
+    fakeAnimationFrames();
+    vi.stubGlobal("matchMedia", (query: string): MediaQueryList => ({
+      matches: query === "(prefers-reduced-motion: reduce)", media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+    }));
+    messagesValue = [{ id: "prompt", sequence: 0, role: "user", content: "Request" }];
+    runningThreadIdsValue = new Set(["thread-A"]);
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running" };
+    const { container, rerender } = render(<MessageList />);
+    messagesValue = [...messagesValue, { id: "live-row", sequence: 1, role: "assistant", content: "New answer" }];
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+    expect(screen.getByText("New answer")).toBeInTheDocument();
+    expect(container.querySelector(".animate-block-glide")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it("holds reading posture on append until the user returns to the tail", async () => {
     fakeAnimationFrames();
     messagesValue = transcriptRows();
