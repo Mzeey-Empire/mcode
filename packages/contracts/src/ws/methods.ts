@@ -780,7 +780,7 @@ const threadMovePreflightMethod = lazySchema((): ThreadMovePreflightMethod => ({
 }));
 
 /** Replay RPC schemas constructed only by the development replay router. */
-export const ReplayMethods = lazySchema(() => ({
+export const ReplayMethods = /* @__PURE__ */ lazySchema(() => ({
   "replay.list": { params: z.object({}).strict(), result: z.array(ReplayStatusSchema()) },
   "replay.status": { params: z.object({ fixtureId: z.string().min(1).max(256) }).strict(), result: ReplayStatusSchema() },
   "replay.command": { params: z.object({ fixtureId: z.string().min(1).max(256), command: ReplayCommandSchema() }).strict(), result: ReplayStatusSchema() },
