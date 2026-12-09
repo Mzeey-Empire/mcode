@@ -49,6 +49,7 @@
     "agent:setup": "bun scripts/agent/agent-setup.mjs",
     "agent:up": "bun scripts/agent/agent-up.mjs",
     "agent:ready": "bun scripts/agent/agent-ready.mjs",
+    "agent:replay": "bun scripts/agent/agent-replay.mjs",
     "agent:down": "bun scripts/agent/agent-down.mjs",
     "agent:reset": "bun scripts/agent/agent-reset.mjs",
     "agent:worktrees": "bun scripts/agent/agent-worktrees.mjs",
