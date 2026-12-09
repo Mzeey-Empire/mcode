@@ -31,6 +31,11 @@ export const FLOOR_TABLE_NAME = "mcode_schema_compatibility";
  * contain {@link floorUpsertStatement} for that migration's `when` and the step's own tag.
  */
 export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
+  "0123_gray_epoch": {
+    breaks: [],
+    expandedIn: "0123_gray_epoch",
+    reason: "Older builds reject the fixing-setup skip reason stored in thread startup steps.",
+  },
   "0117_workspace_move_copy": {
     breaks: [],
     expandedIn: "0117_workspace_move_copy",
@@ -100,9 +105,6 @@ export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
 
 /** Migrations after the floor migration that are not auto-additive but do not break older builds. */
 export const COMPATIBLE_STEPS: Readonly<Record<string, CompatibleStep>> = {
-  "0123_gray_epoch": {
-    reason: "The unique fix keys belong only to the new startup_action_fixes table. Older builds never insert into that table, so their writes are unchanged.",
-  },
   "0122_pr_links_convert": {
     reason: "Release N accepts imported sources; its explicit links supply repositories and its source-null observation inserts are already ignored after cutover.",
   },

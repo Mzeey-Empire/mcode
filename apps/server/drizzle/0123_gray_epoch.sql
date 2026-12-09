@@ -26,3 +26,5 @@ CREATE TABLE IF NOT EXISTS `startup_action_fixes` (
 CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_active` ON `startup_action_fixes` (`parent_thread_id`) WHERE "startup_action_fixes"."state" = 'running';--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_thread` ON `startup_action_fixes` (`fix_thread_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `idx_startup_action_fixes_request` ON `startup_action_fixes` (`parent_thread_id`,`client_request_id`);
+--> statement-breakpoint
+INSERT INTO `mcode_schema_compatibility` (`id`, `floor_when`, `raised_by`) VALUES (1, 1796730772195, '0123_gray_epoch') ON CONFLICT(`id`) DO UPDATE SET `floor_when` = max(`floor_when`, excluded.`floor_when`), `raised_by` = CASE WHEN excluded.`floor_when` > `floor_when` THEN excluded.`raised_by` ELSE `raised_by` END;

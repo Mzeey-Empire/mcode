@@ -254,6 +254,15 @@ describe("openDatabase ledger guard", () => {
     expectUntouched(before);
   });
 
+  it("refuses startup fix data on a build predating the fixing-setup skip reason", () => {
+    const older = writeCatalogue(directory, "before-startup-fixes", { before: "0123_gray_epoch" });
+    const before = NodeFS.readFileSync(dbPath);
+    vi.stubEnv("MCODE_DRIZZLE_MIGRATIONS_DIR", older);
+
+    expect(refusalOf(dbPath).refusal).toEqual({ kind: "database-newer", databasePath: dbPath, raisedBy: "0123_gray_epoch" });
+    expectUntouched(before);
+  });
+
   it("refuses a database with newer receipts and no compatibility floor", () => {
     damage(dbPath, "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)", "from-the-future", catalogue.newestWhen + 1_000);
     damage(dbPath, "DELETE FROM mcode_schema_compatibility");

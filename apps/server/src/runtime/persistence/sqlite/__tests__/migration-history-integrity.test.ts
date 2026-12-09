@@ -327,9 +327,12 @@ describe("migration history integrity", () => {
   });
 
   it("refuses a build with link expansion but without the settled expand marker after cutover", () => {
-    withDatabase({ dbPath: databasePath, catalogue: sourceCatalogue }, () => undefined);
+    const cutover = copyCatalogue({ root: directory, lastIndex: 122, lineEndings: "lf" });
+    withDatabase({ dbPath: databasePath, catalogue: cutover }, () => undefined);
     const older = copyCatalogue({ root: directory, lastIndex: 118, lineEndings: "lf" });
-    expectStartupRefusal({ dbPath: databasePath, catalogue: older }, { kind: "database-newer" });
+    expectStartupRefusal({ dbPath: databasePath, catalogue: older }, {
+      kind: "database-newer", raisedBy: "0120_pr_links_cutover",
+    });
     const expand = copyCatalogue({ root: directory, lastIndex: 119, lineEndings: "lf" });
     withDatabase({ dbPath: databasePath, catalogue: expand }, (db) => {
       expect(db.query("SELECT raised_by FROM mcode_schema_compatibility").get())
