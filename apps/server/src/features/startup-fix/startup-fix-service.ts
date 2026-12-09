@@ -35,6 +35,7 @@ export interface StartupFixDeps {
   environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup" | "retryAutomaticSetup">;
   runtimePhase: (threadId: string) => TurnRuntimePhase | undefined;
   runtimeReleaseTimeoutMs?: number;
+  scheduleFollowUpRetry?: (retry: () => void, delayMs: number) => void;
   actions: Pick<ProjectActionService, "get" | "restart">;
   messages: Pick<MessageRepo, "findByIdInThread">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
@@ -52,6 +53,8 @@ interface StartupFixCheckout {
 /** Owns repair relationships; startup, turns and Setup retain their lifecycle ownership. */
 export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
+  private readonly followUpFailures = new Map<string, number>();
+  private readonly scheduledFollowUps = new Set<string>();
   private readonly checkouts = new Map<string, StartupFixCheckout>();
   private readonly parentOperations = new Map<string, Promise<unknown>>();
   private readonly deletingParents = new Map<string, number>();
@@ -69,7 +72,13 @@ export class StartupFixService {
 
   /** Recover committed outcomes and pending claims after all other startup recovery. */
   async reconcileAtStartup(): Promise<void> {
-    for (const fix of this.deps.store.listOpen()) await this.reconcile(fix);
+    for (const fix of this.deps.store.listOpen()) {
+      try {
+        await this.reconcile(fix);
+      } catch (error) {
+        logger.error("Startup fix reconciliation failed", { fixId: fix.fixId, error });
+      }
+    }
   }
 
   /** Cover admission failure without a Turn event and release a deferred rerun. */
@@ -92,12 +101,37 @@ export class StartupFixService {
     if (threadId && this.isRuntimeBusy(threadId)) return;
     try {
       await this.restartFollowUpTarget(fix);
+      await this.finishFollowUp(fix.fixId);
     } catch (error) {
       logger.error("Startup fix follow-up rejected", { fixId, parentThreadId: fix.parentThreadId, error });
-      if (isPermanentFollowUpError(error)) await this.deps.store.finishFollowUp(fix.fixId);
+      if (isPermanentFollowUpError(error)) await this.finishFollowUp(fix.fixId);
+      else await this.retryFollowUp(fix);
       throw error;
     }
-    await this.deps.store.finishFollowUp(fix.fixId);
+  }
+
+  private async finishFollowUp(fixId: string): Promise<void> {
+    await this.deps.store.finishFollowUp(fixId);
+    this.followUpFailures.delete(fixId);
+  }
+
+  private async retryFollowUp(fix: StartupFix): Promise<void> {
+    if (this.scheduledFollowUps.has(fix.fixId)) return;
+    const failures = (this.followUpFailures.get(fix.fixId) ?? 0) + 1;
+    this.followUpFailures.set(fix.fixId, failures);
+    if (failures >= 3) {
+      await this.finishFollowUp(fix.fixId);
+      logger.error("Startup fix follow-up retries exhausted", { fixId: fix.fixId, parentThreadId: fix.parentThreadId });
+      return;
+    }
+    this.scheduledFollowUps.add(fix.fixId);
+    const schedule = this.deps.scheduleFollowUpRetry ?? scheduleFollowUpRetry;
+    schedule(() => {
+      this.scheduledFollowUps.delete(fix.fixId);
+      void this.runFollowUp(fix).catch((error: unknown) => {
+        logger.error("Startup fix follow-up retry failed", { fixId: fix.fixId, error });
+      });
+    }, failures * 5_000);
   }
 
   private async restartFollowUpTarget(fix: StartupFix): Promise<void> {
@@ -423,6 +457,10 @@ async function waitForStopping(stopping: Promise<void>, timeout: number): Promis
   } finally {
     clearTimeout(timer);
   }
+}
+
+function scheduleFollowUpRetry(retry: () => void, delayMs: number): void {
+  setTimeout(retry, delayMs).unref();
 }
 
 function stillStopping(): StartupFixServiceError {

@@ -119,7 +119,7 @@ async function harness() {
 describe("startup fix service", () => {
   it("releases surviving parents when a workspace teardown aborts", async () => {
     const h = await harness();
-    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "local", null);
+    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "direct", null);
     const failure = new Error("Sibling teardown failed");
     const deletion = new ThreadDeletionTeardownService(
       h.threads,
@@ -645,19 +645,59 @@ async function actionHarness() {
 }
 
 describe("action startup fixes", () => {
-  it("retries a transient follow-up failure once during reconciliation", async () => {
+  it("continues boot reconciliation after one follow-up fails", async () => {
     const h = await actionHarness();
+    const scheduled: Array<() => void> = [];
+    h.deps.scheduleFollowUpRetry = (retry) => { scheduled.push(retry); };
+    const fix = await h.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    const other = await h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() });
+    await h.store.settle(other.fixId, "completed");
+    vi.spyOn(h.actions, "restart").mockRejectedValueOnce(new Error("Backend temporarily unavailable"));
+    await expect(h.service.reconcileAtStartup()).resolves.toBeUndefined();
+    expect(h.store.get(fix.fixId)?.followUp).toBe("pending");
+    expect(h.store.get(other.fixId)?.followUp).toBe("done");
+    expect(h.acceptedRuns()).toBe(1);
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it("retries a live transient follow-up failure and accepts one successor", async () => {
+    const h = await actionHarness();
+    const scheduled: Array<{ retry: () => void; delayMs: number }> = [];
+    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); };
     const fix = await h.service.start(h.input);
     await h.store.settle(fix.fixId, "completed");
     vi.spyOn(h.actions, "restart").mockRejectedValueOnce(new Error("Backend temporarily unavailable"));
-    await expect(h.service.reconcileAtStartup()).rejects.toThrow("Backend temporarily unavailable");
+    await expect(h.service.onRuntimeReleased(fix.fixThreadId!)).rejects.toThrow("Backend temporarily unavailable");
     expect(h.store.get(fix.fixId)?.followUp).toBe("pending");
     expect(h.acceptedRuns()).toBe(0);
-    await h.service.reconcileAtStartup();
-    await h.service.reconcileAtStartup();
-    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+    expect(scheduled.map(({ delayMs }) => delayMs)).toEqual([5_000]);
+    scheduled[0]!.retry();
+    await vi.waitFor(() => expect(h.store.get(fix.fixId)?.followUp).toBe("done"));
     expect(h.acceptedRuns()).toBe(1);
     expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("successor-1");
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it.each(["setup", "action"] as const)("settles an exhausted %s follow-up after three failures", async (target) => {
+    const h = target === "setup" ? await harness() : await actionHarness();
+    const scheduled: Array<{ retry: () => void; delayMs: number }> = [];
+    h.deps.scheduleFollowUpRetry = (retry, delayMs) => { scheduled.push({ retry, delayMs }); };
+    let attempts = 0;
+    const rejectFollowUp = async (): Promise<never> => { attempts++; throw new Error("Backend unavailable"); };
+    if (target === "setup") h.deps.environment.retryAutomaticSetup = rejectFollowUp;
+    else h.deps.actions.restart = rejectFollowUp;
+    const fix = await h.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    await expect(h.service.onRuntimeReleased(fix.fixThreadId!)).rejects.toThrow("Backend unavailable");
+    scheduled[0]!.retry();
+    await vi.waitFor(() => expect(scheduled).toHaveLength(2));
+    scheduled[1]!.retry();
+    await vi.waitFor(() => expect(h.store.get(fix.fixId)?.followUp).toBe("done"));
+    expect(attempts).toBe(3);
+    expect(scheduled.map(({ delayMs }) => delayMs)).toEqual([5_000, 10_000]);
+    await h.service.reconcileAtStartup();
+    expect(attempts).toBe(3);
   });
 
   it("settles a follow-up superseded by a newer action run", async () => {
