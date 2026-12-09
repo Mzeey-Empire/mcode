@@ -1,0 +1,115 @@
+import { Database } from "bun:sqlite";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { captureReplay } from "../capture.js";
+import { obfuscateReplay } from "../obfuscate.js";
+import { scanReplay } from "../scan.js";
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0)) NodeFS.rmSync(directory, { recursive: true, force: true });
+});
+
+function snapshot() {
+  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "replay-capture-"));
+  directories.push(directory);
+  const path = NodePath.join(directory, "source.sqlite");
+  const db = new Database(path);
+  db.exec("CREATE TABLE threads (id TEXT, parent_thread_id TEXT, delegation_coordinator_thread_id TEXT, status TEXT); CREATE TABLE canonical_agent_events (thread_id TEXT, envelope_json TEXT)");
+  for (const row of [["root", null, "grandchild"], ["child", "root", null], ["delegated", null, "root"], ["grandchild", "child", "root"], ["unrelated", null, null]]) {
+    db.query("INSERT INTO threads VALUES (?, ?, ?, 'interrupted')").run(...row);
+  }
+  for (const [index, threadId] of ["root", "child", "delegated", "grandchild"].entries()) {
+    const envelope = {
+      eventId: `event-${index}`, routing: { threadId, itemId: `item-${index}`, executionId: `00000000-0000-4000-8000-00000000000${index}` },
+      sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: 1, durableRevision: 1,
+      serverTimestamps: { acceptedAt: "2025-01-01T00:00:00.000Z" },
+      payload: { type: "item.content-appended", offset: 12, text: "# Private 😀\nmail@example.org C:/private/source TOKEN=secret", updatedAt: "2025-01-01T00:00:00.000Z" },
+    };
+    db.query("INSERT INTO canonical_agent_events VALUES (?, ?)").run(threadId, JSON.stringify(envelope));
+  }
+  db.close();
+  return path;
+}
+
+describe("recorded replay capture", () => {
+  it("captures both descendant relations once despite cycles, with stable tied order and a read-only source", () => {
+    const path = snapshot();
+    const before = Bun.file(path).size;
+    const capture = captureReplay(path, "root");
+    expect(capture.threads.map((thread) => thread.id)).toEqual(["root", "child", "delegated", "grandchild"]);
+    expect(capture.threads.map((thread) => thread.savedStatus)).toEqual(["interrupted", "interrupted", "interrupted", "interrupted"]);
+    expect(capture.events.map((event) => [event.atMs, event.order, event.envelope.routing.threadId])).toEqual([
+      [0, 0, "root"], [0, 1, "child"], [0, 2, "delegated"], [0, 3, "grandchild"],
+    ]);
+    expect(Bun.file(path).size).toBe(before);
+    expect(captureReplay(path, "root")).toEqual(capture);
+  });
+
+  it("obfuscates deterministically while retaining linked identities, UTF-16 lengths, markdown and offsets", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const first = obfuscateReplay(capture, "synthetic", "test-key");
+    expect(JSON.stringify(obfuscateReplay(capture, "synthetic", "test-key"))).toBe(JSON.stringify(first));
+    expect(first.threads[1]?.parentThreadId).toBe(first.rootThreadId);
+    expect(first.events[0]?.envelope.routing.threadId).toBe(first.rootThreadId);
+    expect(first.events[0]?.envelope.serverTimestamps.acceptedAt).toBe("2000-01-01T00:00:00.000Z");
+    const payload = first.events[0]!.envelope.payload;
+    expect(payload.type).toBe("item.content-appended");
+    if (payload.type !== "item.content-appended") throw new Error("Unexpected synthetic payload");
+    expect(payload.offset).toBe(12);
+    expect(payload.text.length).toBe(60);
+    expect(payload.text.startsWith("# ")).toBe(true);
+    expect(payload.text.split("\n").map((line) => line.length)).toEqual([12, 47]);
+    expect(JSON.stringify(first)).not.toMatch(/Private|example|private|TOKEN|secret/);
+    expect(() => scanReplay(first)).not.toThrow();
+  });
+
+  it("rejects unknown opaque payload fields and kinds without echoing private values", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const envelope = capture.events[0]!.envelope;
+    envelope.payload = { type: "publication.recorded", publicationId: "1", event: { type: "toolUse", threadId: "root", toolCallId: "call", toolName: "shell", toolInput: { surprise: "do-not-echo" } } };
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/toolInput/);
+    try { obfuscateReplay(capture, "synthetic", "test-key"); } catch (error) { expect(String(error)).not.toContain("do-not-echo"); }
+    envelope.payload.event.type = "private-unknown-kind";
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/event.type/);
+  });
+
+  it("keeps a split surrogate append coherent with a later complete item replacement", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const first = capture.events[0]!.envelope;
+    const item = { id: first.routing.itemId!, threadId: first.routing.threadId, turnId: "turn", kind: "message", providerIdentities: [],
+      createdAt: first.serverTimestamps.acceptedAt, updatedAt: first.serverTimestamps.acceptedAt,
+      payload: { projection: "assistantText", content: "Hi \ud83d", isStreaming: true } };
+    first.payload = { type: "item.recorded", item: { ...item, kind: "message" } };
+    const second = capture.events[1]!.envelope;
+    second.payload = { type: "item.content-appended", offset: 4, text: "\ude00 there", updatedAt: first.serverTimestamps.acceptedAt };
+    second.routing.itemId = item.id;
+    capture.events[2]!.envelope.payload = { type: "item.recorded", item: { ...item, kind: "message", payload: { ...item.payload, content: "Hi 😀 there" } } };
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const base = output.events[0]!.envelope.payload;
+    const append = output.events[1]!.envelope.payload;
+    const final = output.events[2]!.envelope.payload;
+    if (base.type !== "item.recorded" || append.type !== "item.content-appended" || final.type !== "item.recorded") throw new Error("Unexpected synthetic event");
+    expect(base.item.payload.content).toBe("xx x");
+    expect(append.offset).toBe(4);
+    expect(append.text).toBe("x xxxxx");
+    expect(final.item.payload.content).toBe("xx xx xxxxx");
+    expect(output.events[1]!.envelope.routing.itemId).toBe(base.item.id);
+  });
+
+  it("retains safe executable names while replacing every command argument with a keyed digest", () => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = { type: "publication.recorded", publicationId: "1", event: { type: "toolUse", threadId: "root", toolCallId: "call", toolName: "command_execution", toolInput: { command: "git show private-token" } } };
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    expect(JSON.stringify(output)).toMatch(/git args-[a-f0-9]{24}/);
+    expect(JSON.stringify(output)).not.toContain("private-token");
+    expect(JSON.stringify(obfuscateReplay(capture, "synthetic", "different-key"))).not.toBe(JSON.stringify(output));
+  });
+
+  it.each(["sk-proj-abcdefghijklmnopqrstuvwxyz", "person@example.org", "C:/Users/private", "/home/private/file", "TOKEN=private", "https://private.example"]) ("rejects unsafe output without echoing its contents (%#)", (content) => {
+    expect(() => scanReplay({ content })).toThrow("Unsafe replay output");
+    try { scanReplay({ content }); } catch (error) { expect(String(error)).not.toContain(content); }
+  });
+});

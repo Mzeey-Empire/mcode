@@ -9,6 +9,8 @@
     "apps/server"
   ],
   "scripts": {
+    "replay:capture": "bun apps/server/src/features/replay/capture.ts",
+    "replay:obfuscate": "bun apps/server/src/features/replay/obfuscate.ts",
     "diag": "bun apps/server/src/runtime/diagnostics/reader/cli.ts",
     "deps:ensure": "bun scripts/agent/ensure-dependencies.mjs",
     "postinstall": "bun scripts/postinstall.mjs",
