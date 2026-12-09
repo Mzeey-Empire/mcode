@@ -88,9 +88,13 @@ export function ReplayTransportBar({ status, command }: {
   readonly status: ReplayStatus;
   readonly command: (command: ReplayCommand) => void;
 }) {
-  const [preview, setPreview] = useState<{ offsetMs: number; generation: number } | null>(null);
+  const [preview, setPreview] = useState<{ offsetMs: number; generation: number; committedAt: ReplayStatus | null } | null>(null);
   const elapsed = usePlaybackOffset(status);
-  const offset = preview?.generation === status.generation ? preview.offsetMs : elapsed;
+  // A committed seek holds its preview only while the status it was committed against is current,
+  // so a failed rebuild (same generation, error status) falls back to the authoritative position.
+  const previewActive = preview !== null && preview.generation === status.generation
+    && (preview.committedAt === null || preview.committedAt === status);
+  const offset = previewActive ? preview.offsetMs : elapsed;
   const atStart = status.cursor === 0;
   const atEnd = status.cursor >= status.eventCount;
   const send = (next: ReplayCommand) => {
@@ -126,8 +130,11 @@ export function ReplayTransportBar({ status, command }: {
         <div className="order-last w-full px-1 @min-[56rem]/replay:order-none @min-[56rem]/replay:w-auto @min-[56rem]/replay:min-w-24 @min-[56rem]/replay:flex-1">
           <ContinuousSlider label="Seek replay" value={offset} max={status.durationMs} formatValue={formatReplayTime}
             range={range}
-            onValueChange={(value) => setPreview({ offsetMs: value, generation: status.generation })}
-            onValueCommitted={(value) => { send({ type: "seek", offsetMs: value }); }} />
+            onValueChange={(value) => setPreview({ offsetMs: value, generation: status.generation, committedAt: null })}
+            onValueCommitted={(value) => {
+              setPreview({ offsetMs: value, generation: status.generation, committedAt: status });
+              send({ type: "seek", offsetMs: value });
+            }} />
         </div>
         <Tooltip><TooltipTrigger render={<span className="ml-auto @min-[56rem]/replay:ml-0" />}>
           <Select value={status.speed} onValueChange={(speed) => { if (speed !== null) send({ type: "setSpeed", speed }); }}>
