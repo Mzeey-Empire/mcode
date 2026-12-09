@@ -77,7 +77,7 @@ function ThreadOverviewRecapControls({
             >
               <RefreshCw
                 aria-hidden
-                className="transition-transform duration-200 ease-out group-active:rotate-45 motion-reduce:transition-none"
+                className="size-4.5 transition-transform duration-200 ease-out group-active:rotate-45 motion-reduce:transition-none"
               />
             </Button>
           }

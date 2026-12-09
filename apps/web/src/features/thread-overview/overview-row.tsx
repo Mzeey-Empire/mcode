@@ -43,7 +43,7 @@ export function OverviewRowIcon({ className, children }: { className?: string; c
     <span
       aria-hidden
       className={cn(
-        "flex size-5 shrink-0 items-center justify-start text-muted transition-colors duration-150 group-hover:text-ink/80 [&_svg]:size-4.5 [&_svg]:shrink-0",
+        "flex size-5 shrink-0 items-center justify-start text-muted transition-colors duration-150 group-hover:text-ink/80 [&_svg]:size-4.5! [&_svg]:shrink-0",
         className,
       )}
     >
