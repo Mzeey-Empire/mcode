@@ -15,6 +15,7 @@ import { STATUS_LABEL_TEXT_CLASS, StatusMark } from "@/components/ui/status-mark
 import { THREAD_STATUS_LOOK, threadRowLook, threadTitleTone, useThreadRowState, type ThreadRowLook, type ThreadStatusLook, type ThreadTitleTone } from "@/features/thread-attention/thread-row-presentation";
 import type { ThreadRowState } from "@/features/thread-attention/thread-row-state";
 import { startupHolds, useThreadActivity } from "@/features/thread-attention/thread-activity";
+import { useStartupFixStore } from "@/features/thread-startup/state/startup-fix-store";
 import { isPrable } from "@/lib/is-prable";
 import { resolveThreadCheckoutLabel } from "@/lib/checkout-label";
 import { useRelativeTime } from "@/lib/time";
@@ -99,10 +100,13 @@ function ThreadRow({ thread, workspace, depth, treeLine, showProject, ctx }: { t
   const isRunning = activity.turnRunning;
   const startupHeld = startupHolds(activity);
   const rowState = useThreadRowState(thread.id, thread.clientPreparing === true, thread.clientError != null);
+  const setupFixLinked = useStartupFixStore((state) => Object.values(state.fixesById).some((fix) =>
+    fix.target.kind === "setup" && (fix.parentThreadId === thread.id || fix.fixThreadId === thread.id),
+  ));
   const completion = useCompletionStore((s) => s.entries.get(thread.id));
   const hasDraft = useDraftTagShown(thread.id, isActive);
   const closedScope = useSidebarUiStore(selectClosedScope);
-  const presentation = createThreadRowPresentation(thread, rowState, ctx, { startupHeld, isActive, closedScope }, completion);
+  const presentation = createThreadRowPresentation(thread, rowState, ctx, { startupHeld, isActive, closedScope, setupFixLinked }, completion);
   const lifecycle = useThreadLifecycleActions({
     thread,
     isEditing,
@@ -161,6 +165,7 @@ function useCancelEditOnUnmount(isEditing: boolean, onCancel: () => void): void 
 
 interface ThreadRowPresentation {
   look: ThreadRowLook;
+  showStatusWord: boolean;
   titleTone: ThreadTitleTone;
   isStaleWorktree: boolean;
   provider: string;
@@ -223,12 +228,13 @@ function createThreadRowPresentation(
   thread: WorkspaceThread,
   rowState: ThreadRowState,
   ctx: Pick<SidebarRowContext, "worktreeListing" | "availableProviders">,
-  { startupHeld, isActive, closedScope }: { startupHeld: boolean; isActive: boolean; closedScope: boolean },
+  { startupHeld, isActive, closedScope, setupFixLinked }: { startupHeld: boolean; isActive: boolean; closedScope: boolean; setupFixLinked: boolean },
   completion: CompletionEntry | undefined,
 ): ThreadRowPresentation {
   const isUserCompleted = thread.user_completed_at !== null;
   return {
     look: threadRowLook(rowState),
+    showStatusWord: setupFixLinked || (rowState.kind === "needs-you" && rowState.label === "Setup failed"),
     titleTone: threadTitleTone(rowState, isActive),
     isStaleWorktree: worktreePresence(ctx.worktreeListing, thread) === "missing",
     ...threadProviderPresentation(thread.provider, ctx.availableProviders),
@@ -818,7 +824,7 @@ function ThreadRowTrailingSlot({ status, ...props }: ThreadRowBodyProps & { stat
   const swapped = revealed && !lifecycle.closeHidden;
   const swappedLook = swapped ? statusLook(props.presentation) : null;
   return (
-    <div className="relative flex max-w-[55%] shrink-0 items-center gap-1">
+    <div className={cn("relative flex shrink-0 items-center gap-1", !props.presentation.showStatusWord && "max-w-[55%]")}>
       <div data-testid="thread-status" className="flex min-w-0 max-w-full items-center gap-1 empty:hidden">
         {swapped ? (swappedLook && <ThreadRowLookStatus look={swappedLook} iconOnly />) : status}
       </div>
@@ -843,7 +849,7 @@ function ThreadRowStatus({ thread, presentation, lifecycle, fallback, iconOnly =
       ? <ThreadRowStandingCaption thread={thread} presentation={presentation} lifecycle={lifecycle} />
       : fallback;
   }
-  return <ThreadRowLookStatus look={look} iconOnly={iconOnly} />;
+  return <ThreadRowLookStatus look={look} iconOnly={iconOnly && !presentation.showStatusWord} />;
 }
 
 /**
