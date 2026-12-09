@@ -108,7 +108,10 @@ function validateNarrative(record: Record<string, unknown>, policy: string, path
 /** Sanitizes allowlisted record shapes, retaining timeline structure and UTF-16 append positions. */
 export function obfuscateReplay(input: unknown, name: string, key: string): ReplayFixtureV1 {
   const parsed = ReplayFixtureV1Schema().safeParse(input);
-  if (!parsed.success) throw new Error("Invalid replay fixture structure");
+  if (!parsed.success) {
+    const [issue] = parsed.error.issues;
+    fail(issue ? issue.path.join(".") : "fixture");
+  }
   if (!/^[a-z0-9-]+$/.test(name) || !key) throw new Error("Invalid obfuscation parameters");
   const fixture = parsed.data;
   const earliest = fixture.events[0] ? Date.parse(fixture.events[0].envelope.serverTimestamps.acceptedAt) : 0;

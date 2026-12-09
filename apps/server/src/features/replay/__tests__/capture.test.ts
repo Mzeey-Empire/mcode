@@ -76,6 +76,15 @@ describe("recorded replay capture", () => {
     expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/event.type/);
   });
 
+  it("reports only the canonical field path when schema validation rejects an unknown field", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const malformed = { ...capture, events: capture.events.map((event) => ({ ...event,
+      envelope: { ...event.envelope, payload: { ...event.envelope.payload, unclassified: "do-not-echo" } },
+    })) };
+    expect(() => obfuscateReplay(malformed, "synthetic", "test-key")).toThrow(/envelope.payload/);
+    try { obfuscateReplay(malformed, "synthetic", "test-key"); } catch (error) { expect(String(error)).not.toContain("do-not-echo"); }
+  });
+
   it("keeps a split surrogate append coherent with a later complete item replacement", () => {
     const capture = captureReplay(snapshot(), "root");
     const first = capture.events[0]!.envelope;
