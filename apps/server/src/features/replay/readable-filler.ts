@@ -71,7 +71,7 @@ export function readableFiller(digest: (domain: string, value: string) => string
   function text(source: string, offsets?: number[]): string {
     let previousEnd = 0;
     let delta = 0;
-    const output = source.replace(/(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\1|`([^`\n]*)`|https?:\/\/[^\s)\]>]+|[\w.+%-]+@[\w.-]+\.[a-z]+|(?:[A-Za-z]:[\\/]|[\\/]|[\w.-]+[\\/])[^\s`"'<>|)]*|\b[A-Z][A-Z0-9_]*[ \t]*=[ \t]*[^\s]+|[\p{L}]+|\d+|[^\x00-\x7f]/gu,
+    const output = source.replace(/(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\1|`([^`\n]*)`|https?:\/\/[^\s)\]>]+|[\w.+%-]+@[\w.-]+\.[a-z]+|(?:[A-Za-z]:[\\/]|[\\/]|[\w.-]+[\\/])[^\s`"'<>|)\][*]*|\b[A-Z][A-Z0-9_]*[ \t]*=[ \t]*[^\s]+|[\p{L}]+|\d+|[^\x00-\x7f]/gu,
       (token: string, fence: string | undefined, language: string | undefined, body: string | undefined, inline: string | undefined, offset: number) => {
         const replacement = replaceToken(token, fence, language, body, inline);
         if (offsets) {

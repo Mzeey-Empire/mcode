@@ -79,6 +79,55 @@ describe("recorded replay capture", () => {
     expect(output.text).not.toContain("&& mystery");
     expect(obfuscateReplay(capture, "synthetic", "test-key")).toEqual(result);
   });
+  it("keeps path emphasis and path link labels separate from markdown delimiters", () => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = { type: "item.content-appended", offset: 0,
+      text: "**C:/private/file.ts**\n[C:/private/file.ts](https://private.invalid/manual)", updatedAt: "2025-01-01T00:00:00.000Z" };
+    const output = obfuscateReplay(capture, "synthetic", "test-key").events[0]!.envelope.payload;
+    if (output.type !== "item.content-appended") throw new Error("Unexpected synthetic payload");
+    expect(output.text).toMatch(/^\*\*src\/[A-Za-z]+\/[A-Za-z]+\.ts\*\*\n\[src\/[A-Za-z]+\/[A-Za-z]+\.ts\]\(https:\/\/example.test\/[a-z]+\)$/);
+  });
+
+  it("preserves each historical replacement before a shorter final version", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const first = capture.events[0]!.envelope;
+    const item = { id: "history", threadId: "root", turnId: "turn", kind: "message", providerIdentities: [],
+      createdAt: first.serverTimestamps.acceptedAt, updatedAt: first.serverTimestamps.acceptedAt };
+    first.payload = { type: "item.recorded", item: { ...item, kind: "message", payload: { projection: "assistantText", content: "Earlier version\nSecond line", isStreaming: true } } };
+    capture.events[1]!.envelope.payload = { type: "item.recorded", item: { ...item, kind: "message", payload: { projection: "assistantText", content: "Final version", isStreaming: false } } };
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const contents = output.events.slice(0, 2).map(({ envelope }) => {
+      if (envelope.payload.type !== "item.recorded") throw new Error("Unexpected synthetic payload");
+      return String(envelope.payload.item.payload.content);
+    });
+    expect(contents.map((content) => content.split("\n").length)).toEqual([2, 1]);
+  });
+
+  it("captures interrupted and resumed delegated attempts through completion", () => {
+    const path = snapshot();
+    const db = new Database(path);
+    const at = (milliseconds: number) => new Date(Date.parse("2025-01-01T00:00:00.000Z") + milliseconds).toISOString();
+    const plan = { workspaceId: "workspace", title: "Inspect repository", prompt: "Review source files", providerId: "codex", modelId: "gpt-5", permissionMode: "full", coordinatorPermissionMode: "full", checkout: { kind: "direct", branch: "main" }, messageId: "00000000-0000-4000-8000-000000000001", creatorTurnId: "creator", creatorToolCallId: "call", creatorProviderId: "codex", userId: "user" };
+    db.query("INSERT INTO delegated_tasks VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)").run("task", "root", "request", "fingerprint", JSON.stringify(plan), Date.parse(at(0)));
+    const payloads = [
+      { type: "turn.started", startedAt: at(10) },
+      { type: "turn.interrupted", endedAt: at(20), reason: "Stopped", cause: "app_closed" },
+      { type: "turn.created", turn: { id: "resume", threadId: "delegated", attemptOf: "task", status: "Pending", trigger: { kind: "user" }, permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "test", startedAt: null, endedAt: null, createdAt: at(30), updatedAt: at(30), providerIdentities: [] } },
+      { type: "turn.started", startedAt: at(30) },
+      { type: "turn.completed", endedAt: at(50) },
+    ];
+    for (const [index, payload] of payloads.entries()) {
+      const milliseconds = [10, 20, 30, 30, 50][index]!;
+      db.query("INSERT INTO canonical_agent_events VALUES (?, ?)").run("delegated", JSON.stringify({
+        eventId: `resume-${index}`, routing: { threadId: "delegated", turnId: index < 2 ? "task" : "resume", executionId: "00000000-0000-4000-8000-000000000010" },
+        sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: index + 1, durableRevision: index + 1, serverTimestamps: { acceptedAt: at(milliseconds) }, payload,
+      }));
+    }
+    db.close();
+    const task = captureReplay(path, "root").delegatedTasks[0]!;
+    expect(task.stateChanges).toEqual([{ atMs: 0, state: "pending" }, { atMs: 10, state: "running" }, { atMs: 20, state: "interrupted" }, { atMs: 30, state: "running" }, { atMs: 50, state: "completed" }]);
+    expect(task.endedAtMs).toBe(50);
+  });
   it("rejects a nonexistent source without creating a database", () => {
     const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "replay-capture-"));
     directories.push(directory);
