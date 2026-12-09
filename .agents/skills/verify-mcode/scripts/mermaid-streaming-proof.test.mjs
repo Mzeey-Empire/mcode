@@ -1,0 +1,45 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { test } from "node:test";
+import { buildPortsContract } from "../../../../scripts/agent/runtime-contract.mjs";
+import { resolveMermaidRuntime } from "./mermaid-streaming-proof.mjs";
+
+function fixture(t) {
+  const scratch = NodePath.resolve(".dev", "verification", "mermaid-runtime-tests");
+  NodeFS.mkdirSync(scratch, { recursive: true });
+  const root = NodeFS.mkdtempSync(NodePath.join(scratch, "runtime-"));
+  NodeFS.mkdirSync(NodePath.join(root, ".dev"));
+  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test("resolves RPC and Electron from the managed desktop runtime despite standalone state", (t) => {
+  const root = fixture(t);
+  const ports = buildPortsContract({
+    repoRoot: root,
+    mode: "desktop",
+    serverPort: 43101,
+    webPort: 43102,
+    instanceToken: "fixture-instance-token-for-mermaid-proof",
+    seedLogin: { cookieName: "fixture-session", token: "fixture-login", userId: "fixture-user" },
+  });
+  NodeFS.writeFileSync(NodePath.join(root, ".dev", "ports.json"), JSON.stringify(ports));
+  NodeFS.writeFileSync(NodePath.join(root, ".dev", "electron-agent-runtime.json"), "{}");
+  NodeFS.writeFileSync(NodePath.join(root, ".dev", "electron-live-testing.json"), "{}");
+
+  const runtime = resolveMermaidRuntime(root);
+  const endpoint = new URL(runtime.serverUrl);
+  NodeAssert.equal(endpoint.origin, "ws://127.0.0.1:43101");
+  NodeAssert.equal(endpoint.searchParams.get("token"), "fixture-instance-token-for-mermaid-proof");
+  NodeAssert.deepEqual(runtime.electronOptions, {
+    repoRoot: root,
+    sessionFileName: "electron-agent-runtime.json",
+  });
+});
+
+test("requires agent:up --desktop when only a standalone session exists", (t) => {
+  const root = fixture(t);
+  NodeFS.writeFileSync(NodePath.join(root, ".dev", "electron-live-testing.json"), "{}");
+  NodeAssert.throws(() => resolveMermaidRuntime(root), /agent:up --desktop/);
+});
