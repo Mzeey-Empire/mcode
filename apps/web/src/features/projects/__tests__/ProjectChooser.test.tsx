@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
+import { NO_PROJECT_DRAFT_WORKSPACE_ID, useThreadDraftStore } from "@/stores/threadDraftStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 
 vi.mock("@/transport", async () => ({
@@ -23,6 +24,7 @@ function seedStore(workspaces: ReturnType<typeof createMockWorkspace>[], activeW
     workspacesLoaded: true,
     activeWorkspaceId,
     activeThreadId: null,
+    activeDraftId: null,
     threads: [],
     newThreadTarget: { kind: "project" },
     pendingNewThread: false,
@@ -48,6 +50,7 @@ function addProjectRow() {
 describe("ProjectChooser", () => {
   beforeEach(() => {
     seedStore([], null);
+    useThreadDraftStore.setState({ drafts: {} });
     useCommandPaletteStore.getState().close();
     Element.prototype.scrollIntoView = () => {};
   });
@@ -140,7 +143,65 @@ describe("ProjectChooser", () => {
 
       expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(NOTES.id);
       expect(useWorkspaceStore.getState().pendingNewThread).toBe(true);
+      expect(useWorkspaceStore.getState().activeDraftId).toBeNull();
+      expect(useThreadDraftStore.getState().drafts).toEqual({});
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose project" })).toBeNull());
+    });
+
+    it.each([
+      [PROTOCOL.id, "notes-app", NOTES.id, NOTES.id, "project"],
+      [PROTOCOL.id, "No project", NO_PROJECT_DRAFT_WORKSPACE_ID, null, "no-project"],
+      [NO_PROJECT_DRAFT_WORKSPACE_ID, "notes-app", NOTES.id, NOTES.id, "project"],
+    ])("moves the open draft from %s to %s", async (source, option, destination, activeWorkspaceId, kind) => {
+      const id = useThreadDraftStore.getState().saveDraft({
+        workspaceId: source,
+        draft: { input: "Keep this draft", attachments: [], provider: "codex", modelId: "gpt-5.5", reasoning: "high" },
+        selection: { interactionMode: "plan", permissionMode: "full", orchestrationMode: "standard", approvalReviewMode: "manual", thinking: true },
+        target: {
+          mode: "existing-worktree", branch: "old-branch", branchSource: "pr", branchRemote: "origin",
+          pullRequestNumber: 42, pullRequestRepository: "old/repo", pullRequestRejected: true,
+          startFromOrigin: true, selectedWorktree: null,
+        },
+      });
+      if (!id) throw new Error("draft was not saved");
+      useWorkspaceStore.getState().openThreadDraft(source, id);
+      const original = useThreadDraftStore.getState().drafts[id]!;
+      const { user } = await openChooser();
+
+      await user.click(screen.getByRole("option", { name: option }));
+
+      expect(Object.keys(useThreadDraftStore.getState().drafts)).toEqual([id]);
+      expect(useThreadDraftStore.getState().drafts[id]).toMatchObject({
+        id, workspaceId: destination, draft: original.draft, selection: original.selection,
+      });
+      expect(useThreadDraftStore.getState().drafts[id]?.target).toEqual({
+        mode: "direct", branch: "", branchSource: "branch", branchRemote: null,
+        startFromOrigin: false, selectedWorktree: null,
+      });
+      expect(useWorkspaceStore.getState()).toMatchObject({
+        activeDraftId: id, activeWorkspaceId, activeThreadId: null, pendingNewThread: true,
+        newThreadTarget: { kind }, newThreadBranch: "", newThreadPullRequestNumber: undefined,
+        newThreadPullRequestRepository: undefined, newThreadPullRequestRejected: false,
+      });
+    });
+
+    it("leaves the open draft and its target intact when its project is picked again", async () => {
+      const id = useThreadDraftStore.getState().saveDraft({
+        workspaceId: PROTOCOL.id,
+        draft: { input: "Keep this draft", attachments: [], modelId: "gpt-5.5", reasoning: "high" },
+        selection: { interactionMode: "plan", permissionMode: "full", orchestrationMode: "standard", approvalReviewMode: "manual", thinking: null },
+        target: { mode: "worktree", branch: "keep-branch", branchSource: "branch", branchRemote: null, startFromOrigin: false, selectedWorktree: null },
+      });
+      if (!id) throw new Error("draft was not saved");
+      useWorkspaceStore.getState().openThreadDraft(PROTOCOL.id, id);
+      const original = useThreadDraftStore.getState().drafts[id];
+      const { user } = await openChooser();
+
+      await user.click(screen.getByRole("option", { name: "protocol-api" }));
+
+      expect(useThreadDraftStore.getState().drafts[id]).toBe(original);
+      expect(useWorkspaceStore.getState().activeDraftId).toBe(id);
+      expect(useWorkspaceStore.getState().newThreadBranch).toBe("keep-branch");
     });
 
     it("moves the new thread to No project: no active project, and the check follows", async () => {

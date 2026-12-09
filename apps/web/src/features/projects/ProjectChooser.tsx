@@ -39,8 +39,7 @@ export function ProjectChooser({ trigger, triggerTooltip, side = "bottom" }: Pro
   const projects = useProjectWorkspaces();
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const onNoProject = useWorkspaceStore(selectNewThreadIsNoProject);
-  const beginNewThread = useWorkspaceStore((state) => state.beginNewThread);
-  const beginNoProjectThread = useWorkspaceStore((state) => state.beginNoProjectThread);
+  const chooseNewThreadProject = useWorkspaceStore((state) => state.chooseNewThreadProject);
 
   const setOpenAndResetQuery = (next: boolean) => {
     setOpen(next);
@@ -48,8 +47,7 @@ export function ProjectChooser({ trigger, triggerTooltip, side = "bottom" }: Pro
   };
 
   const chooseItem = (item: ChooserItem) => {
-    if (item.kind === "no-project") beginNoProjectThread();
-    else beginNewThread(item.workspace.id);
+    chooseNewThreadProject(item.kind === "no-project" ? null : item.workspace.id);
     setOpenAndResetQuery(false);
   };
 
