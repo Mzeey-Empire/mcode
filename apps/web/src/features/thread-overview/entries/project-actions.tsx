@@ -13,11 +13,11 @@ import {
   ThreadOverviewTooltipButton,
 } from "@/features/thread-overview/overview-row";
 import { useOverviewContext } from "@/features/thread-overview/overview-state";
-import { overviewSubjectWorkspaceId, type OverviewSubject } from "@/features/thread-overview/overview-subject";
-import { showRightPanelAdaptive } from "@/lib/right-panel-layout";
+import type { OverviewScope } from "@/features/thread-overview/overview-presentation";
+import type { OverviewSubject } from "@/features/thread-overview/overview-subject";
+import { openRightPanelTab } from "@/lib/right-panel-layout";
 import { cn } from "@/lib/utils";
-import { useDiffStore } from "@/stores/diffStore";
-import { newThreadOverviewKey, useOverviewStore } from "@/stores/overviewStore";
+import { useOverviewStore } from "@/stores/overviewStore";
 import { type Thread } from "@/transport";
 import { ChevronDown, Play, Settings, SquareTerminal } from "lucide-react";
 
@@ -166,32 +166,22 @@ function ProjectActionsRow({ thread }: { readonly thread: Thread }) {
   );
 }
 
-/** A new thread has no thread-scoped panel yet, so settings open in the workspace's new-thread panel. */
-function openNewThreadProjectSettings(workspaceId: string) {
-  useOverviewStore.getState().dismissOverlay(newThreadOverviewKey(workspaceId));
-  showRightPanelAdaptive(workspaceId, null);
-  useDiffStore.getState().setRightPanelTab(workspaceId, null, "environment");
-}
-
-function ProjectSettingsButton({ onOpen }: { readonly onOpen: () => void }) {
+/**
+ * Project settings shortcut beside the Overview title. It opens the right panel the card's canvas
+ * shows, which the scope names, so a starting thread's card opens the thread's panel, not the new thread's.
+ */
+export function OverviewProjectSettingsButton({ scope }: { scope: OverviewScope }) {
+  const noProject = useIsNoProjectWorkspace(scope.workspaceId);
+  if (noProject) return null;
+  const open = () => {
+    useOverviewStore.getState().dismissOverlay(scope.key);
+    openRightPanelTab(scope.workspaceId, scope.threadId, "environment");
+  };
   return (
-    <IconButton aria-label="Open Project settings" onClick={onOpen}>
+    <IconButton aria-label="Open Project settings" onClick={open}>
       <Settings aria-hidden />
     </IconButton>
   );
-}
-
-function ThreadProjectSettingsButton() {
-  return <ProjectSettingsButton onOpen={useOverviewContext().openProjectSettings} />;
-}
-
-/** Project settings shortcut beside the Overview title, for a thread or a new thread. */
-export function OverviewProjectSettingsButton({ subject }: { subject: OverviewSubject }) {
-  const noProject = useIsNoProjectWorkspace(overviewSubjectWorkspaceId(subject));
-  if (noProject) return null;
-  return subject.kind === "thread"
-    ? <ThreadProjectSettingsButton />
-    : <ProjectSettingsButton onOpen={() => openNewThreadProjectSettings(subject.workspaceId)} />;
 }
 
 /** The card's first row: the thread's Project Actions. A new thread has none to run yet. */

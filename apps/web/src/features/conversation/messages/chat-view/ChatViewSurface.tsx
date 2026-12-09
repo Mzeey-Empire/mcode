@@ -23,7 +23,7 @@ import { useToastStore } from "@/stores/toastStore";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import { OverviewLayer } from "@/features/thread-overview/overview-layer";
-import { newThreadOverviewScope, threadOverviewScope, useCanvasOverview } from "@/features/thread-overview/overview-presentation";
+import { startingThreadOverviewScope, threadOverviewScope, useCanvasOverview } from "@/features/thread-overview/overview-presentation";
 import type { ViewportInsets } from "@/components/ui/virtual-viewport";
 import { OVERVIEW_CANVAS_RESERVE_CSS } from "@/lib/composer-layout";
 import { StartupStepsTrail, editStartupMessage, editStartupSetupScript, openStartupSetupTerminal, startupDecision, useAcknowledgeStartupFailure, useFirstSendMotion, useStartingThread, useStartupAgentRetry, useThreadStartup } from "@/features/thread-startup";
@@ -248,7 +248,7 @@ function PreparingThreadSurface({
   // The thread has no durable Overview yet, so the card the user sent from stays docked, keeping its reserve
   // and the column width the same from the start column through to the running thread.
   const noProject = useIsNoProjectWorkspace(thread.workspace_id);
-  const overviewScope = useMemo(() => (noProject ? null : newThreadOverviewScope(thread.workspace_id)), [noProject, thread.workspace_id]);
+  const overviewScope = useMemo(() => (noProject ? null : startingThreadOverviewScope(thread)), [noProject, thread]);
   const { overview } = useCanvasOverview(paneRef, overviewScope, thread.id);
   const overviewDocked = overview.presentation === "docked";
   const overviewReserve = overviewDocked ? OVERVIEW_CANVAS_RESERVE_CSS : undefined;

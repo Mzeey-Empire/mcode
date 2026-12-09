@@ -93,7 +93,7 @@ export function NewThreadOverview({ scope, overview, readOnly }: { scope: Overvi
   const subject = useMemo<OverviewSubject>(() => ({ kind: "new-thread", workspaceId, readOnly }), [workspaceId, readOnly]);
   return (
     <div className="ml-auto flex items-center justify-end gap-1">
-      <OverviewMount subject={subject} subjectKey={scope.key} presentation={overview} />
+      <OverviewMount subject={subject} scope={scope} presentation={overview} />
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { OverviewCard } from "./overview-card";
 import { OverviewEntryStateProviders } from "./overview-entry-state";
 import { useOverviewLayer } from "./overview-layer";
-import type { OverviewPresentationState } from "./overview-presentation";
+import type { OverviewPresentationState, OverviewScope } from "./overview-presentation";
 import { getOverviewEntries } from "./overview-registry";
 import { overviewSubjectWorkspaceId, type OverviewSubject } from "./overview-subject";
 import type { ThreadOverviewCiDot } from "./overview-state";
@@ -19,7 +19,8 @@ const PINNED_COLLISION_AVOIDANCE = { side: "none", align: "none", fallbackAxisSi
 /** Props for {@link OverviewMount}. */
 export interface OverviewMountProps {
   subject: OverviewSubject;
-  subjectKey: OverviewSubjectKey;
+  /** The card's store key and the right panel scope its canvas shows. */
+  scope: OverviewScope;
   presentation: OverviewPresentationState;
   ciDot?: ThreadOverviewCiDot;
   /** Surfaces that outlive the card, such as dialogs opened from its rows. */
@@ -54,9 +55,10 @@ function useOverviewLifecycle(key: OverviewSubjectKey, dockable: boolean) {
  * An Overview subject's header button plus the card it controls. The card docks in the chat
  * canvas corner when the canvas has room, and otherwise floats there as an overlay the button opens.
  */
-export function OverviewMount({ subject, subjectKey, presentation: { dockable, presentation }, ciDot = null, children }: OverviewMountProps) {
+export function OverviewMount({ subject, scope, presentation: { dockable, presentation }, ciDot = null, children }: OverviewMountProps) {
   const layer = useOverviewLayer();
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const subjectKey = scope.key;
   useOverviewLifecycle(subjectKey, dockable);
   const handleOverlayOpenChange = useCallback((next: boolean, details: PopoverRootChangeEventDetails) => {
     const target = details.event?.target;
@@ -79,6 +81,7 @@ export function OverviewMount({ subject, subjectKey, presentation: { dockable, p
   const dockedCard = presentation === "docked" ? (
     <OverviewCard
       subject={subject}
+      scope={scope}
       entries={entries}
       presentation="docked"
       className="pointer-events-auto absolute top-14 right-4 max-h-[calc(100%_-_7.2rem)]"
@@ -105,6 +108,7 @@ export function OverviewMount({ subject, subjectKey, presentation: { dockable, p
         >
           <OverviewCard
             subject={subject}
+            scope={scope}
             entries={entries}
             presentation="overlay"
             className="max-h-(--available-height)"
