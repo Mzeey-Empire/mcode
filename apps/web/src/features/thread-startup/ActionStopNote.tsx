@@ -103,7 +103,7 @@ function StopNoteActions({ threadId, messageId, marker, outcome, dismissPending 
 
 /** The note's frame: a note, not an alert, so stored history does not announce on every mount. */
 function NoteFrame({ children }: { readonly children: ReactNode }) {
-  return <div role="note" data-testid="action-stop-note" className="flex flex-col gap-0.5 py-2 pl-1.5">{children}</div>;
+  return <div role="note" data-testid="action-stop-note" className="flex flex-col gap-0.5 py-2">{children}</div>;
 }
 
 function FixingNote({ threadId, marker, fix }: { readonly threadId: string; readonly marker: ActionStopMarker; readonly fix: StartupFix }) {
