@@ -73,6 +73,7 @@ import {
   registerWorkspaceRepository,
 } from "../../features/projects/composition/register-projects.js";
 import { registerProviderAdapters } from "../../features/providers/composition/register-providers.js";
+import type { SessionOccupancyRegistry } from "../../features/session-occupancy/session-occupancy-registry.js";
 import {
   registerProviderCatalogRepository,
   registerProviderRepositories,
@@ -203,12 +204,14 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     copilotLifecycle?: CopilotLifecyclePort;
     opencodeLifecycle?: OpenCodeLifecyclePort;
     settingsService: SettingsService;
+    sessionOccupancy?: SessionOccupancyRegistry;
     memoryPressureService: MemoryPressureService;
     envService: EnvService;
     utilityCompletionService?: UtilityCompletionService;
     windowsProcessScopeFactory?: WindowsProcessScopeFactory;
     containmentPolling?: ContainmentPolling;
     actionPortMonitors?: import("effect").Scope.Scope;
+    ptyHostSupervisors?: import("effect").Scope.Scope;
     diagnostics?: typeof ServerDiagnosticsEffects.Service;
     mcodeSessionAuthority: McodeSessionAuthority;
     htmlPreviewRenderer?: DesktopHtmlPreviewRenderer;
@@ -286,7 +289,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
 
   registerMcodeSessionAuthority(container, effectServices);
   const providerLifecycles = { ...effectServices, ...options };
-  registerProviderAdapters(container, effectRunner, providerLifecycles.codexLifecycle, providerLifecycles.claudeLifecycle, providerLifecycles.acpLifecycle, providerLifecycles.copilotLifecycle, providerLifecycles.opencodeLifecycle);
+  await registerProviderAdapters(container, effectRunner, effectServices, providerLifecycles.codexLifecycle, providerLifecycles.claudeLifecycle, providerLifecycles.acpLifecycle, providerLifecycles.copilotLifecycle, providerLifecycles.opencodeLifecycle);
   // GitExecutor — registered before services that depend on it
   container.registerInstance(RealGitExecutor, new RealGitExecutor());
   container.register("GitExecutor", {
@@ -321,7 +324,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { lifecycle: Lifecycle.Singleton },
   );
   registerProviderCatalogServices(container);
-  registerTerminalBackends(container, terminalDataChannel);
+  registerTerminalBackends(container, terminalDataChannel, effectServices);
   container.register(
     SnapshotService,
     { useClass: SnapshotService },

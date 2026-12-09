@@ -1,6 +1,7 @@
 import { TERMINAL_MAX_SESSIONS } from "@mcode/contracts/models/terminal";
 import { Lifecycle, type DependencyContainer } from "tsyringe";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
+import type { Scope } from "effect";
 
 import { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
@@ -30,7 +31,7 @@ import { WorkspaceTerminalPreferencesService } from "../preferences/workspace-te
 import { terminalPlatform } from "../terminal-platform.js";
 
 /** Register the terminal backend and diagnostics. */
-export function registerTerminalBackends(container: DependencyContainer, dataChannelConfig: TerminalDataChannelConfig): void {
+export function registerTerminalBackends(container: DependencyContainer, dataChannelConfig: TerminalDataChannelConfig, services?: { ptyHostSupervisors?: Scope.Scope }): void {
   let terminalCommandService: TerminalCommandService | undefined;
   container.register(TerminalCommandService, {
     useFactory: (c) => {
@@ -72,6 +73,7 @@ export function registerTerminalBackends(container: DependencyContainer, dataCha
       const hostRuntime = c.resolve<HostRuntime>("HostRuntime");
       const terminalIo = c.resolve<TerminalIoWorker>(TERMINAL_IO_WORKER_TOKEN);
       ptyHost = new PtyHostSupervisor({
+        scope: services?.ptyHostSupervisors,
         platform: terminalPlatform(hostRuntime.platform),
         cleanupLedger: c.resolve(PtyHostCleanupLedger),
         commands: terminalIo,

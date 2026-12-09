@@ -1,4 +1,6 @@
 import { inject, injectable } from "tsyringe";
+import { Data, Effect, Exit, Result, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { ThreadStartup, ThreadStartupStartInput } from "@mcode/contracts/thread-startup";
 import { broadcast } from "../../application/transport/push.js";
@@ -19,15 +21,30 @@ import {
 export { ThreadStartupConflictError };
 export type { ThreadStartupThreadCreation };
 
+/** Retains the original writer failure for the Promise-facing startup service. */
+export class ThreadStartupOperationError extends Data.TaggedError("ThreadStartupOperationError")<{
+  readonly cause: unknown;
+}> {}
+
 /** Publishes startup snapshots only after their complete transition commits. */
 @injectable()
 export class ThreadStartupService {
   private readonly listeners = new Set<(startup: ThreadStartup) => void>();
+  private readonly listenerScope = Scope.makeUnsafe();
 
   /** Observe committed lifecycle transitions independently of client push delivery. */
   subscribe(listener: (startup: ThreadStartup) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    const scope = Scope.forkUnsafe(this.listenerScope);
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => { this.listeners.add(listener); }),
+      () => Effect.sync(() => { this.listeners.delete(listener); }),
+    ).pipe(Scope.provide(scope)));
+    return () => { startBoundary(Scope.close(scope, Exit.void)); };
+  }
+
+  /** Stop startup listeners in the late persistence phase after accepted turns drain. */
+  stopListeners(): Promise<void> {
+    return runBoundary(Scope.close(this.listenerScope, Exit.void));
   }
 
   /** Publish a startup committed atomically by another lifecycle owner. */
@@ -40,6 +57,8 @@ export class ThreadStartupService {
     @inject(ThreadStartupRepo) private readonly startupRepo: ThreadStartupRepo,
     @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
     private readonly now: () => Date = () => new Date(),
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Start a lifecycle or return its existing snapshot when the request matches. */
@@ -55,7 +74,7 @@ export class ThreadStartupService {
   async createAndBindThread(startupId: string, input: ThreadStartupThreadCreation): Promise<Thread> {
     if (isWorkspaceMoving(input.args[0])) throw new Error("The workspace is moving to a project");
     try {
-      const committed = await this.writer.execute(threadStartupStateWriteOperations.createAndBindThread, [startupId, input, this.timestamp()]);
+      const committed = await this.execute(threadStartupStateWriteOperations.createAndBindThread, [startupId, input, this.timestamp()]);
       if (committed.changed) this.publish(committed.startup);
       return committed.thread;
     } catch (error) {
@@ -135,7 +154,7 @@ export class ThreadStartupService {
 
   /** Persist and publish acknowledgement of the startup failure the user saw. */
   async acknowledgeFailure(startupId: string, revision: number): Promise<ThreadStartup | null> {
-    const committed = await this.writer.execute(threadStartupStateWriteOperations.acknowledgeFailure, [[startupId, revision], this.timestamp()]);
+    const committed = await this.execute(threadStartupStateWriteOperations.acknowledgeFailure, [[startupId, revision], this.timestamp()]);
     if (committed.changed && committed.startup) this.publish(committed.startup);
     return committed.startup;
   }
@@ -172,7 +191,7 @@ export class ThreadStartupService {
     const interrupted: ThreadStartup[] = [];
     let cursor: string | undefined;
     for (;;) {
-      const batch = await this.writer.execute(threadStartupStateWriteOperations.interruptBatch, [cursor, this.timestamp()]);
+      const batch = await this.execute(threadStartupStateWriteOperations.interruptBatch, [cursor, this.timestamp()]);
       for (const startup of batch.records) this.publish(startup);
       interrupted.push(...batch.records);
       if (batch.nextCursor === null) return interrupted;
@@ -185,7 +204,7 @@ export class ThreadStartupService {
   }
 
   private async commit<Input>(operation: DatabaseWriteOperation<Input, ThreadStartupCommittedTransition>, input: Input): Promise<ThreadStartup> {
-    const committed = await this.writer.execute(operation, input);
+    const committed = await this.execute(operation, input);
     if (committed.changed) this.publish(committed.startup);
     return committed.startup;
   }
@@ -193,5 +212,16 @@ export class ThreadStartupService {
   private rethrowConflict(error: unknown, startupId: string): never {
     if (error instanceof Error && error.name === "ThreadStartupConflictError") throw new ThreadStartupConflictError(startupId);
     throw error;
+  }
+
+  private async execute<Input, Output>(operation: DatabaseWriteOperation<Input, Output>, input: Input): Promise<Output> {
+    // Accepted turn facts still write here after the server runtime closes. This service-free boundary
+    // also waits for an admitted SQLite mutation's acknowledged outcome before releasing its caller.
+    const result = await runBoundary(Effect.tryPromise({
+      try: () => this.writer.execute(operation, input),
+      catch: (cause) => new ThreadStartupOperationError({ cause }),
+    }).pipe(Effect.uninterruptible, Effect.result));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 }

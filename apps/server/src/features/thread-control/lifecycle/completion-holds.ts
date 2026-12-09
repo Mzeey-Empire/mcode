@@ -1,8 +1,10 @@
-import { injectable } from "tsyringe";
+import { inject, injectable } from "tsyringe";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ThreadCompletionResult } from "@mcode/contracts/ws/methods";
 
 interface CompletionHold {
-  timer: ReturnType<typeof setTimeout> | null;
+  timerScope: Scope.Closeable | null;
   result: Promise<ThreadCompletionResult>;
   resolve: (result: ThreadCompletionResult) => void;
 }
@@ -11,9 +13,17 @@ interface CompletionHold {
 @injectable()
 export class CompletionHolds {
   private readonly holds = new Map<string, CompletionHold>();
+  private readonly scope = Scope.makeUnsafe();
+  private stopped = false;
+
+  constructor(
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {}
 
   /** Join an existing request or commit once its requested delay has elapsed. */
   complete(threadId: string, holdMs: number, commit: () => Promise<ThreadCompletionResult>): Promise<ThreadCompletionResult> {
+    if (this.stopped) return Promise.resolve({ ok: false, refusal: "cancelled" });
     const existing = this.holds.get(threadId);
     if (existing) return existing.result;
     if (holdMs === 0) return commit();
@@ -24,36 +34,47 @@ export class CompletionHolds {
       resolve = resolveResult;
       reject = rejectResult;
     });
-    const hold: CompletionHold = { timer: null, result: promise, resolve };
+    const timerScope = Scope.forkUnsafe(this.scope);
+    const hold: CompletionHold = { timerScope, result: promise, resolve };
     this.holds.set(threadId, hold);
-    hold.timer = setTimeout(() => {
-      hold.timer = null;
-      commit().then(
-        (result) => {
-          this.holds.delete(threadId);
-          resolve(result);
-        },
-        (error: unknown) => {
-          this.holds.delete(threadId);
-          reject(error);
-        },
-      );
-    }, holdMs);
+    // Completion tests advance Node's fake timers; Effect owns the timer's release.
+    this.effectRunner.start(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => {
+        hold.timerScope = null;
+        this.effectRunner.start(Scope.close(timerScope, Exit.void));
+        commit().then(
+          (result) => {
+            this.holds.delete(threadId);
+            resolve(result);
+          },
+          (error: unknown) => {
+            this.holds.delete(threadId);
+            reject(error);
+          },
+        );
+      }, holdMs)),
+      (timer) => Effect.sync(() => {
+        clearTimeout(timer);
+        if (hold.timerScope === null) return;
+        hold.timerScope = null;
+        this.holds.delete(threadId);
+        hold.resolve({ ok: false, refusal: "cancelled" });
+      }),
+    ).pipe(Scope.provide(timerScope)));
     return promise;
   }
 
   /** Cancel a waiting request; a commit already under its reservation must finish. */
   cancel(threadId: string): boolean {
     const hold = this.holds.get(threadId);
-    if (!hold || hold.timer === null) return false;
-    clearTimeout(hold.timer);
-    this.holds.delete(threadId);
-    hold.resolve({ ok: false, refusal: "cancelled" });
+    if (!hold || hold.timerScope === null) return false;
+    this.effectRunner.start(Scope.close(hold.timerScope, Exit.void));
     return true;
   }
 
   /** Discard waiting requests when their server owner stops. */
   stop(): void {
-    for (const threadId of this.holds.keys()) this.cancel(threadId);
+    this.stopped = true;
+    this.effectRunner.start(Scope.close(this.scope, Exit.void));
   }
 }
