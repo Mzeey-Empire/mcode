@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { threadAttentionNeedsUser, type ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { useThreadDraftStore, type ThreadDraft } from "@/stores/threadDraftStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { projectWorkspaces } from "../state/project-workspaces";
@@ -100,7 +101,10 @@ function useClockTicks(nextBoundaryAt: number | null, setNow: (now: number) => v
 }
 
 function useSidebarInputs(now: number): SidebarInputs {
-  const facts = useWorkspaceStore((state) => selectSidebarFacts(state.threads));
+  const allFacts = useWorkspaceStore((state) => selectSidebarFacts(state.threads));
+  const tools = useDevThreadTools((state) => state.threads);
+  const facts = useMemo(() => allFacts.filter((fact) => tools.get(fact.id)?.sidebarVisible !== false), [allFacts, tools]);
+  const pinnedThreadIds = useMemo(() => new Set([...tools].filter(([, tool]) => tool.sidebarVisible).map(([id]) => id)), [tools]);
   const workspaces = useWorkspaceStore((state) => state.workspaces);
   const selectedThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const snapshotEpoch = useWorkspaceStore((state) => state.threadSnapshotEpoch);
@@ -115,8 +119,8 @@ function useSidebarInputs(now: number): SidebarInputs {
   const ui = useModelUi(groupKeys);
   const draftsByWorkspace = useMemo(() => draftIdsByWorkspace(drafts), [drafts]);
   return useMemo(
-    () => ({ facts, projectOrder, noProjectWorkspaceIds, draftsByWorkspace, needsUserIds, needsUserEndedAt, completions, olderAfterDays, ui, selectedThreadId, now, snapshotEpoch }),
-    [facts, projectOrder, noProjectWorkspaceIds, draftsByWorkspace, needsUserIds, needsUserEndedAt, completions, olderAfterDays, ui, selectedThreadId, now, snapshotEpoch],
+    () => ({ facts, pinnedThreadIds, projectOrder, noProjectWorkspaceIds, draftsByWorkspace, needsUserIds, needsUserEndedAt, completions, olderAfterDays, ui, selectedThreadId, now, snapshotEpoch }),
+    [facts, pinnedThreadIds, projectOrder, noProjectWorkspaceIds, draftsByWorkspace, needsUserIds, needsUserEndedAt, completions, olderAfterDays, ui, selectedThreadId, now, snapshotEpoch],
   );
 }
 

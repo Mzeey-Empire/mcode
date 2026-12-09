@@ -1,0 +1,27 @@
+import type { ComponentType } from "react";
+import { create } from "zustand";
+
+/** Presentation supplied by an optional development feature without importing it into the renderer. */
+export interface DevThreadTools {
+  readonly sidebarVisible: boolean;
+  readonly generation: number;
+  readonly playing: boolean;
+  readonly now: () => number;
+  readonly Toolbar: ComponentType<{ threadId: string }>;
+}
+
+/** Development extensions register thread chrome and read-only ownership here after loading. */
+export const useDevThreadTools = create<{
+  threads: ReadonlyMap<string, DevThreadTools>;
+  projects: ReadonlySet<string>;
+}>(() => ({ threads: new Map(), projects: new Set() }));
+
+/** Whether a development extension owns this thread's mutations. */
+export function useReadOnlyThread(threadId: string | null | undefined): boolean {
+  return useDevThreadTools((state) => threadId != null && state.threads.has(threadId));
+}
+
+/** Whether a development extension owns this project's mutations. */
+export function useReadOnlyProject(projectId: string): boolean {
+  return useDevThreadTools((state) => state.projects.has(projectId));
+}

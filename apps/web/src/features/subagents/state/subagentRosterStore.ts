@@ -20,6 +20,7 @@ export function rosterOf(load: RosterLoad | undefined): SubagentRoster | undefin
 }
 
 interface RosterState {
+  invalidate: (threadIds: readonly string[]) => void;
   loads: ReadonlyMap<string, RosterLoad>;
   ensure: (threadId: string) => Promise<void>;
   refresh: (threadId: string) => Promise<void>;
@@ -103,6 +104,17 @@ function reconnectGeneration(threadId: string): number {
 /** One authoritative roster per parent, refreshed by push and reconnect without polling. */
 export const useSubagentRosterStore = create<RosterState>((_set, get) => ({
   loads: new Map(),
+  invalidate: (threadIds) => {
+    const loads = new Map(get().loads);
+    for (const id of threadIds) {
+      loads.delete(id);
+      wanted.delete(id);
+      retiredEpochs.delete(id);
+      reconnects.set(id, reconnectGeneration(id) + 1);
+    }
+    useSubagentRosterStore.setState({ loads });
+    for (const id of threadIds) void get().refresh(id);
+  },
   ensure: (threadId) => {
     listen();
     return get().loads.has(threadId) ? Promise.resolve() : get().refresh(threadId);

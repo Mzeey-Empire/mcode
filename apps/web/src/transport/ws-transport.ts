@@ -369,9 +369,14 @@ export function createWsTransport(
   let idCounter = 0;
   let pending = new Map<string, PendingCall>();
   let lateResponseHandlers = new Map<string, LateResponseHandler>();
+  let disposeDevelopmentTools: (() => void) | undefined;
   const replayClient = import.meta.env.DEV
-    ? import("@/features/replay/replay-client").then(({ createReplayClient }) =>
-      createReplayClient((method, params) => rpc<unknown>(method, params)))
+    ? Promise.all([import("@/features/replay/replay-client"), import("@/features/replay/replay-application")])
+      .then(([{ createReplayClient }, { installReplayClient }]) => {
+        const client = createReplayClient((method, params) => rpc<unknown>(method, params));
+        if (!closed) disposeDevelopmentTools = installReplayClient(client);
+        return client;
+      })
     : null;
   // Each reservation holds a terminal create until it either resolves or its
   // late response can clean up the unknown terminal. The cap bounds a stalled
@@ -1670,6 +1675,7 @@ export function createWsTransport(
     // Lifecycle
     close: () => {
       closed = true;
+      disposeDevelopmentTools?.();
       stopHeartbeat();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
