@@ -30,7 +30,7 @@ const IMPORT_SPECIFIER = new RegExp([
 // Edits to these change how every workspace builds or checks, so a scoped run cannot vouch for them.
 const SHARED_CONFIG_FILES = new Set([".oxlintrc.json", "bun.lock", "package.json", "tsconfig.base.json", "turbo.json"]);
 const AGENT_SCRIPTS_DIR = "scripts/agent/";
-const ELECTRON_HARNESS_SCRIPTS_DIR = ".agents/skills/electorn-live-testing/scripts";
+const ELECTRON_HARNESS_SCRIPTS_DIR = "scripts/agent/drive";
 // Leave room for the executable and flags under the Windows command-line limit.
 const MAX_LINT_ARGUMENT_CHARS = 24_000;
 const OXLINT_PLUGIN_DIR = "packages/oxlint-plugin";
@@ -62,10 +62,34 @@ function gitLines(root, args) {
 
 /** Changed repository-relative paths, including deleted ones, which can still break a dependent's types. */
 export function gitChangedFiles(root, since) {
-  const committed = since ? gitLines(root, ["diff", "--name-only", `${since}...HEAD`]) : [];
-  const staged = gitLines(root, ["diff", "--cached", "--name-only"]);
+  // Both sides of a move can require different surface checks.
+  const committed = since ? gitLines(root, ["diff", "--no-renames", "--name-only", `${since}...HEAD`]) : [];
+  const staged = gitLines(root, ["diff", "--cached", "--no-renames", "--name-only"]);
   const unstaged = gitLines(root, ["ls-files", "--other", "--modified", "--exclude-standard"]);
   return [...new Set([...committed, ...staged, ...unstaged])].sort();
+}
+
+/** Removed source lines from committed branch changes and staged or unstaged edits. */
+export function gitRemovedLines(root, file, since) {
+  const revisions = since ? [`${since}...HEAD`, "HEAD"] : ["HEAD"];
+  return revisions.flatMap((revision) => {
+    const paths = [file];
+    // A destination-only pathspec makes Git treat a rename as an added file.
+    const changes = NodeChildProcess.execFileSync("git", ["diff", "--name-status", "-z", "-M", revision], {
+      cwd: root, encoding: "utf8",
+    }).split("\0");
+    for (let index = 0; index < changes.length - 1;) {
+      const status = changes[index++];
+      const oldPath = changes[index++];
+      if (status.startsWith("R")) {
+        const newPath = changes[index++];
+        if (newPath === file) paths.push(oldPath);
+      }
+    }
+    return gitLines(root, [
+      "diff", "--no-ext-diff", "--no-textconv", "--unified=0", "-M", revision, "--", ...paths,
+    ]);
+  }).filter((line) => line.startsWith("-") && !line.startsWith("---")).join("\n");
 }
 
 function workspaceDirectories(root, patterns) {
@@ -262,6 +286,106 @@ export function agentTestFiles(files, exists, listFiles = (dir) => listWorkspace
   return [...tests].filter(exists).sort();
 }
 
+function isProductFile(file) {
+  return !/(?:^|\/)(?:__tests__|e2e|docs|\.agents|scripts)(?:\/|$)|\.(?:test|spec|e2e)\.|\.(?:md|mdx)$/.test(file);
+}
+
+function grepHead(root, args) {
+  const result = NodeChildProcess.spawnSync("git", ["grep", ...args], {
+    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0 && result.status !== 1) throw new Error(result.stderr);
+  return result.stdout;
+}
+
+function resolvePackageExport(workspace, subpath) {
+  for (const [key, target] of Object.entries(workspace.exports ?? {})) {
+    if (typeof target !== "string") continue;
+    const [prefix, suffix = ""] = key.split("*");
+    const matchesWildcard = key.includes("*") && subpath.startsWith(prefix) && subpath.endsWith(suffix);
+    if (key !== subpath && !matchesWildcard) continue;
+    const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
+    return withoutExtension(NodePath.posix.join(workspace.dir, target.replace("*", matched)));
+  }
+  return null;
+}
+
+function resolveProductSpecifier(file, specifier, packages) {
+  if (specifier.startsWith(".")) {
+    return withoutExtension(NodePath.posix.join(NodePath.posix.dirname(file), specifier));
+  }
+  if (file.startsWith("apps/web/src/") && specifier.startsWith("@/")) {
+    return withoutExtension(`apps/web/src/${specifier.slice(2)}`);
+  }
+  const workspace = packages.find(({ name }) => specifier === name || specifier.startsWith(`${name}/`));
+  if (!workspace) return null;
+  const subpath = specifier === workspace.name ? "." : `.${specifier.slice(workspace.name.length)}`;
+  return resolvePackageExport(workspace, subpath);
+}
+
+function readHeadContents(root, paths) {
+  const contents = new Map();
+  const output = grepHead(root, ["-z", "--no-line-number", "-e", "", "HEAD", "--", ...paths]);
+  for (const line of output.split("\n")) {
+    const separator = line.indexOf("\0");
+    if (separator < 0) continue;
+    const file = line.slice("HEAD:".length, separator);
+    contents.set(file, (contents.get(file) ?? "") + line.slice(separator + 1) + "\n");
+  }
+  return contents;
+}
+
+function hasDesktopImporter(root, productFiles) {
+  if (!root) return false;
+  const sources = productFiles.filter((file) => /^(?:apps\/web\/src|packages\/[^/]+)\//.test(file));
+  if (sources.length === 0) return false;
+  const candidates = grepHead(root, ["-z", "-l", "-E", "desktopBridge|isElectron", "HEAD", "--", "apps", "packages"])
+    .split("\0").filter(Boolean).map((file) => file.slice("HEAD:".length))
+    .filter((file) => LINTABLE_FILE.test(file) && isProductFile(file));
+  if (candidates.length === 0) return false;
+
+  // Read the same committed snapshot as the importer search, including package export targets.
+  const contents = readHeadContents(root, [...candidates, ":(glob)packages/*/package.json"]);
+  const packages = [...contents].filter(([file]) => file.endsWith("/package.json"))
+    .map(([file, content]) => ({ dir: NodePath.posix.dirname(file), ...JSON.parse(content) }));
+  const modules = new Set(sources.flatMap((file) => {
+    const module = withoutExtension(file);
+    return NodePath.posix.basename(module) === "index" ? [module, NodePath.posix.dirname(module)] : [module];
+  }));
+  for (const file of candidates) {
+    for (const [, , specifier] of contents.get(file).matchAll(IMPORT_SPECIFIER)) {
+      if (!specifier) continue;
+      const module = resolveProductSpecifier(file, specifier, packages);
+      if (modules.has(module)) return true;
+    }
+  }
+  return false;
+}
+
+/** Selects app verification skills, including direct desktop importers at HEAD when a repository root is supplied. */
+export function selectVerificationSkills(changedFiles, readFile, readRemovedLines = () => "", root) {
+  const productFiles = changedFiles.filter(isProductFile);
+  const api = productFiles.some((file) => (
+    /^(?:apps\/server|packages\/(?:contracts|providers|thread-orchestration|agent-model|shared))\//.test(file)
+  ));
+  const webFiles = productFiles.filter((file) => file.startsWith("apps/web/src/"));
+  const desktop = productFiles.some((file) => file.startsWith("apps/desktop/"))
+    || webFiles.some((file) => (
+      file.startsWith("apps/web/src/features/preview/")
+      || /desktopBridge|isElectron/.test(readFile(file) ?? "")
+    ))
+    || productFiles.some((file) => /desktopBridge|isElectron/.test(readRemovedLines(file)))
+    || hasDesktopImporter(root, productFiles);
+  const integrated = productFiles.some((file) => /^packages\/(?:contracts|providers)\//.test(file));
+  const skills = [];
+  if (api) skills.push("verify-mcode-api");
+  if (webFiles.length > 0) skills.push("verify-mcode-web");
+  if (desktop) skills.push("verify-mcode-desktop");
+  if (integrated || skills.length >= 2) skills.push("verify-mcode");
+  return skills;
+}
+
 /**
  * The checks the changed files call for. `exists` reports whether a repository-relative path is on disk, so deleted
  * files still select their workspace but never reach the linter. `listFiles` and `readFile` use repository-relative paths.
@@ -353,6 +477,12 @@ async function main() {
   }
   const exists = (file) => NodeFS.existsSync(NodePath.join(root, file));
   const { jobs, notes } = planChecks({ root, files, workspaces: readWorkspaces(root), since, full, exists });
+  const verificationSkills = selectVerificationSkills(files, (file) => (
+    exists(file) ? NodeFS.readFileSync(NodePath.join(root, file), "utf8") : null
+  ), (file) => gitRemovedLines(root, file, since), root);
+  if (verificationSkills.length > 0) {
+    notes.push(`Verify with: ${verificationSkills.join(", ")}. Then run the handoff-mcode skill so the user can drive the change.`);
+  }
   console.log(`${files.length} changed file${files.length === 1 ? "" : "s"}; running: ${jobs.map((job) => job.label).join(", ")}`);
   if (jobs.some((job) => job.label.startsWith("lint"))) ensureLintPluginBuilt(root);
   async function runAndSummarize(job) {

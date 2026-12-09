@@ -6,7 +6,7 @@ import * as NodeURL from "node:url";
 import { resolveElectronBinary } from "../runtime/launch-mechanics.mjs";
 
 const rootDir = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..", "..");
-const skillRoot = NodePath.join(rootDir, ".agents", "skills", "electorn-live-testing", "scripts");
+const skillRoot = NodePath.join(rootDir, "scripts", "agent", "drive");
 const DESKTOP_STOP_TIMEOUT_MS = 30_000;
 /** Records the Electron session started by agent:up --desktop. */
 export const MANAGED_DESKTOP_SESSION_FILE = "electron-agent-runtime.json";

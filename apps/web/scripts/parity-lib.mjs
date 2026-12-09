@@ -2,7 +2,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { ensurePlaywright } from "../../../.agents/skills/electorn-live-testing/scripts/ensure-playwright.mjs";
+import { ensurePlaywright } from "../../../scripts/agent/drive/ensure-playwright.mjs";
 
 export const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../../", import.meta.url)));
 export const PROTOTYPE = NodePath.join(REPO_ROOT, "docs/prototypes/database-upgrade-screen/launch-window.html");

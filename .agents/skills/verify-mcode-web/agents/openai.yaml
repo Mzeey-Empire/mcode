@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Mcode Web"
+  short_description: "Drive the web app headless and capture it"
+  default_prompt: "Use $verify-mcode-web to prove the changed web behavior in headless Chromium."

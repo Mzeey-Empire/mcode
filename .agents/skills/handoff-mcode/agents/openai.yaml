@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hand off Mcode"
+  short_description: "Leave the app ready to drive with scenario cards"
+  default_prompt: "Use $handoff-mcode to leave the changed Mcode screen ready for me to drive."

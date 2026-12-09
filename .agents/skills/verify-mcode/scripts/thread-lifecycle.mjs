@@ -398,13 +398,13 @@ function sourceFilesUnder(directory) {
 function requirePlaywright(repoRoot) {
   const packageFile = NodePath.join(repoRoot, ".dev", "playwright-scratch", "package.json");
   if (!NodeFS.existsSync(packageFile)) {
-    throw new Error("Playwright is missing. Run the electorn-live-testing ensure-playwright helper, then retry.");
+    throw new Error("Playwright is missing. Run bun scripts/agent/drive/ensure-playwright.mjs, then retry.");
   }
   const scratchRequire = NodeModule.createRequire(packageFile);
   try {
     return scratchRequire("playwright");
   } catch {
-    throw new Error("Playwright is missing. Run the electorn-live-testing ensure-playwright helper, then retry.");
+    throw new Error("Playwright is missing. Run bun scripts/agent/drive/ensure-playwright.mjs, then retry.");
   }
 }
 
@@ -583,7 +583,7 @@ function waitForSocketOpen(ws, state, fail) {
 }
 
 export async function openDesktop(repoRoot, sessionFileName = ELECTRON_SESSION_FILE) {
-  const skillDirectory = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts");
+  const skillDirectory = NodePath.join(repoRoot, "scripts", "agent", "drive");
   const playwright = requirePlaywright(repoRoot);
   const { startElectron } = await import(NodeURL.pathToFileURL(NodePath.join(skillDirectory, "start-electron.mjs")).href);
   const { connectElectronSession, disconnectElectronSession } = await import(
@@ -609,7 +609,7 @@ export async function closeDesktop(desktop, repoRoot) {
   try {
     await desktop.disconnectElectronSession(desktop.session);
   } finally {
-    const skillFile = NodePath.join(repoRoot, ".agents", "skills", "electorn-live-testing", "scripts", "stop-electron.mjs");
+    const skillFile = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
     const { stopElectron } = await import(NodeURL.pathToFileURL(skillFile).href);
     stopElectron(repoRoot, { sessionFileName: desktop.sessionFileName ?? ELECTRON_SESSION_FILE });
   }

@@ -1,5 +1,8 @@
 # Multi-surface journeys
 
+Hosts: both
+Layer: integrated
+
 Read this file when a change crosses product surfaces. Use the linked feature files for selectors and surface-specific proof.
 
 ## Seven active tasks and controls
@@ -32,7 +35,7 @@ Open and close the model picker, open a Terminal, switch tasks, and reload.
 Capture the settled controls and terminal output in a screenshot, record the
 visible state after reload, and remove only those Electron-owned tasks.
 Use [provider events and durability](provider-events-and-durability.md) for the
-final conversation check and [Electron live testing](../../../electorn-live-testing/SKILL.md)
+final conversation check and [verify-mcode-desktop](../../../verify-mcode-desktop/SKILL.md)
 for the desktop control and capture. Report any unavailable control or missing
 capture as a gap. A public RPC receipt alone does not prove the desktop path.
 
@@ -42,13 +45,15 @@ successful follow-ups or renderer state while switching during streaming.
 
 ## Provider completeness
 
+This journey attaches to the managed desktop runtime started with `bun run --shell system agent:up --desktop`. Before creating fixtures it checks that Electron and its RPC socket use the worktree runtime's server. Cleanup removes only its fixture data and disconnects its clients; it leaves the runtime running. Receipts from older separate-runtime proofs are reported and ignored during cleanup.
+
 Use this journey when a change affects turn diffs, Review, provider events, automatic review, or workspace invalidation. Resolve the upstream Codex source with the OpenSrc command in the repository instructions before a Codex run. Record the resolved upstream commit in the receipt. The cache is read-only.
 
 1. Run `provider-completeness health`, then `provider-completeness proof --confirm-provider-call --confirm-cleanup`. The proof creates a unique fixture workspace for each client and deletes only registrations it owns. Record the workspace ID, exact thread IDs, baseline fixture contents, provider and model, and current commit without credentials.
 2. In the public web Composer, start a Codex turn that changes a marked line. While Last turn is Live, make a distinct external edit to the same file. Capture Review and the public comparison response. The rendered native patch must contain only the agent marker while disk content contains both markers.
 3. Before completion, after completion, after closing and reopening Review, after client reload, and after reconnect, capture Review state and public turn state. Live must settle once; the patch, source or fidelity label, and one settled row must remain. A spinner or duplicate row after settlement fails the journey.
 4. Repeat the settled Review observation for Cursor native evidence, Claude fallback, and OpenCode native evidence. For every row, record provider, model, source or fidelity label, rendered patch, disk result, and public comparison result. An unavailable provider, account, or model is a coverage gap for that row.
-5. Exercise an empty effect, forced invalidation, and interruption. Confirm volatile evidence clears, the correct fallback remains when file effects remain, and the previous settled turn remains readable. Retry the turn and replay stale review and diff events; they must not change the retry decision or its settled evidence.
+5. Exercise an empty effect, forced invalidation, and interruption. Confirm volatile evidence clears, the correct fallback remains when file effects remain, and the previous settled turn remains readable. Replay stale review and diff events; they must not change the current attempt's settled evidence.
 6. Trigger available warnings and reroutes around a Review turn. Confirm each notice is durable without erasing or duplicating the current diff. Record approved, denied, and strict-manual automatic-review outcomes and their diff state. A managed-required provider must block unavailable or incompatible access before dispatch. Full Access must never show review. A strict notice must wait for a real permission request before a permission control or waiting state appears.
 7. Open Files, `@` autocomplete, local loopback Preview, and Review for the fixture workspace. Make one external change and capture the refreshed result on all four surfaces. Disconnect the client and inspect refresh behavior; do not infer filesystem-watch ownership from the socket lifetime. Reconnect and confirm one new subscription refreshes the active client.
 8. Repeat the observable Review, notice, permission, and right-panel state in Electron. Do not substitute web evidence when Electron is unavailable.
@@ -96,7 +101,7 @@ Use the approval-review journey in [Provider events and durability](provider-eve
 
 ## Codex protocol notices and reconnect
 
-1. Start an owned Codex thread from the Electron Composer with the [desktop live-testing skill](../../../electorn-live-testing/SKILL.md).
+1. Start an owned Codex thread from the Electron Composer with the [verify-mcode-desktop](../../../verify-mcode-desktop/SKILL.md).
 2. Trigger each available reroute, warning, configuration, deprecation, workspace-security, or authentication-recovery notice.
 3. Confirm the current warning above Composer before any history scroll. Expand its details, then type `/` and `@` in the real Composer. Each picker takes precedence. Escape restores the notice and preserves the draft.
 4. Close the notice, then confirm that Review notices does not show it. Treat reload as a separate observation because dismissal is local component state. Confirm that no duplicate toast or diagnostics entry appears.

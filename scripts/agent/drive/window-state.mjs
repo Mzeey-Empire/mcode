@@ -1,7 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 
 // SW_SHOWMINNOACTIVE and SW_SHOWNOACTIVATE: neither takes focus from the window the user is in.
-const SHOW_COMMANDS = { minimized: 7, normal: 4 };
+const SHOW_COMMANDS = { minimized: 7, normal: 4, foreground: 9 };
 
 // The dev build opens DevTools, which draws a "900px × 700px" label over the page after each
 // resize. Screenshots include it until it fades, measured at under 1 s after the resize settles.
@@ -21,6 +21,8 @@ public static class LiveTestingWindow {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
   public static string Set(uint processId, int command) {
     var appWindows = new List<IntPtr>();
@@ -38,14 +40,19 @@ public static class LiveTestingWindow {
       throw new InvalidOperationException("Expected one app window for process " + processId + ", found " + appWindows.Count);
     }
     ShowWindow(appWindows[0], command);
+    if (command == 9 && GetForegroundWindow() != appWindows[0]) {
+      SetForegroundWindow(appWindows[0]);
+    }
+    if (command == 9) return GetForegroundWindow() == appWindows[0] ? "foreground" : "normal";
     return IsIconic(appWindows[0]) ? "minimized" : "normal";
   }
 }
 `;
 
 /**
- * Minimizes or restores the app window of the Electron process that start-electron.mjs owns,
+ * Minimizes, restores, or foregrounds the window of the Electron process that start-electron.mjs owns,
  * and returns the state the window reports afterwards. Pass the session's `pid`.
+ * A foreground request returns "normal" when Windows restores the window but keeps focus elsewhere.
  *
  * Electron's CDP has no Browser window methods, so this asks Windows directly.
  */

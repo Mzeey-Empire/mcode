@@ -13,7 +13,7 @@ const HELP = `Seed a synthetic transcript in the owned Electron runtime
 Usage:
   bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs desktop transcript seed [turn-count] [runtime-directory]
 
-Defaults: 13 turns, .dev/electron-live-testing/runtime.
+Defaults: 13 turns, .dev (the managed desktop runtime).
 The last turn contains 120 reasoning/tool pairs; earlier turns contain three pairs.
 Each run creates a new direct thread in .dev/fixture-repo. No model service is called.
 Run only in an idle verification runtime. The previous Codex CLI setting is restored.
@@ -22,7 +22,7 @@ If the process is forcibly stopped, restore originalCli from that receipt before
 No database is copied, cleared, or replaced.`;
 
 async function main() {
-  const [command, countText = "13", runtime = ".dev/electron-live-testing/runtime", ...extra] = process.argv.slice(2);
+  const [command, countText = "13", runtime = ".dev", ...extra] = process.argv.slice(2);
   if ([undefined, "--help", "-h"].includes(command)) return console.log(HELP);
   const count = Number(countText);
   if (command !== "seed" || extra.length || !Number.isInteger(count) || count < 1 || count > 40) {

@@ -10,13 +10,10 @@ export async function pickModel(scope, { model = "Haiku" } = {}) {
   if (!TEST_MODELS.includes(model)) {
     throw new Error(`Test turns run on ${TEST_MODELS.join(" or ")}, not ${model}`);
   }
-  // The composer capsule's model part is named "Model: <short label>", e.g. "Model: Haiku 4.5".
-  // ComposerCapsuleSplit.test.tsx fails when the app renames anything this helper selects by.
   const trigger = scope.getByRole("button", { name: /^Model: / }).last();
   const selectedModel = async () => ((await trigger.getAttribute("aria-label")) ?? "").trim();
   if (!(await selectedModel()).includes(model)) {
     await trigger.click();
-    // The picker opens in a portal, outside a locator scope.
     const page = typeof scope.page === "function" ? scope.page() : scope;
     const picker = page.getByRole("dialog", { name: "Choose model and provider" });
     await picker.getByRole("radio", { name: "Claude", exact: true }).click();

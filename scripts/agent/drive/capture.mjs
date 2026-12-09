@@ -4,7 +4,7 @@
  * over one element, and with fixture usage. It never reloads the app, so drive the app to the
  * screen first, then capture. Creates the output folder.
  *
- *   node .agents/skills/electorn-live-testing/scripts/capture.mjs --out <file.png>
+ *   node scripts/agent/drive/capture.mjs --out <file.png>
  *     [--width <px> --height <px>] [--hover <selector>] [--usage-fixture <providerId>]
  *
  * `--hover` takes a Playwright selector that matches one element, such as
@@ -20,7 +20,7 @@ import { connectElectronSession, disconnectElectronSession } from "./electron-se
 import { applyUsageCaptureFixture, restoreUsageCaptureFixture, USAGE_CAPTURE_FIXTURE_SUFFIX } from "./usage-fixture.mjs";
 import { setElectronWindowSize } from "./window-state.mjs";
 
-const REPO_ROOT = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
+const REPO_ROOT = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
 
 // App.tsx opens tooltips 400 ms after the pointer arrives; transitions start after that.
 const TOOLTIP_OPEN_DELAY_MS = 400;
@@ -62,7 +62,6 @@ function parsePixels(name, text) {
   return value;
 }
 
-// A capture that shows invented usage must not pass for a live one.
 function markUsageFixture(outPath, usesFixture) {
   if (!usesFixture || outPath.toLowerCase().endsWith(`${USAGE_CAPTURE_FIXTURE_SUFFIX}.png`)) return outPath;
   return `${outPath.slice(0, -".png".length)}${USAGE_CAPTURE_FIXTURE_SUFFIX}.png`;
@@ -87,7 +86,6 @@ export async function capture(page, { outPath, size, hover, usageFixtureProvider
   }
 }
 
-// Hover backgrounds and tooltips fade in. Infinite animations, such as spinners, never finish.
 async function waitForFiniteAnimations(page) {
   await page.evaluate(async (timeoutMs) => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -102,7 +100,7 @@ async function waitForFiniteAnimations(page) {
 function loadPlaywright() {
   const scratchPackage = NodePath.join(REPO_ROOT, ".dev", "playwright-scratch", "package.json");
   if (!NodeFS.existsSync(scratchPackage)) {
-    throw new Error("Playwright is missing. Run bun .agents/skills/electorn-live-testing/scripts/ensure-playwright.mjs first.");
+    throw new Error("Playwright is missing. Run bun scripts/agent/drive/ensure-playwright.mjs first.");
   }
   return NodeModule.createRequire(scratchPackage)("playwright");
 }

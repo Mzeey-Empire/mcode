@@ -17,6 +17,7 @@ import { AgentWorkloadService } from "../../../agents/workload/agent-workload.js
 import { ThreadDeletionTeardownService } from "../thread-deletion-teardown-service.js";
 import { ThreadService } from "../thread-service.js";
 import { effectiveAutoCompleteOnMerge } from "@mcode/contracts/models/thread";
+import * as push from "../../../../application/transport/push.js";
 
 describe("ThreadService.delete", () => {
   let database: Database;
@@ -165,6 +166,25 @@ describe("ThreadService.delete", () => {
     expect(cleanupJobs.count()).toBe(0);
     expect(threads.findById("thread-3")).toBeNull();
     expect(teardownThread).toHaveBeenCalledExactlyOnceWith("thread-3");
+  });
+
+  it("publishes deletion after removing a direct thread, without repeating it for a missing thread", async () => {
+    const workspace = await workspaces.create("Project", "/repo");
+    const thread = await threads.create(workspace.id, "Thread", "direct", "main");
+    const published: { channel: string; data: unknown; threadPresent: boolean }[] = [];
+    const broadcast = vi.spyOn(push, "broadcast").mockImplementation((channel, data) => {
+      published.push({ channel, data, threadPresent: threads.findById(thread.id) !== null });
+    });
+    try {
+      expect(await threadService.delete(thread.id, false)).toBe(true);
+      expect(threads.findById(thread.id)).toBeNull();
+      expect(await threadService.delete(thread.id, false)).toBe(false);
+      expect(published).toEqual([
+        { channel: "thread.deleted", data: { threadId: thread.id }, threadPresent: false },
+      ]);
+    } finally {
+      broadcast.mockRestore();
+    }
   });
 
   it("rejects provider-owned alias deletion before teardown and leaves managed child deletion available", async () => {

@@ -101,7 +101,8 @@ for (const [name, files] of [
   });
 }
 
-NodeTest.test("real repository guidance passes", () => {
+// Whole-repository inspection took 17–114 s under slow disk IO (5.7 s even when idle).
+NodeTest.test("real repository guidance passes", { timeout: 180_000 }, () => {
   const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
   NodeAssertStrict.default.deepEqual(inspectRepository(root), []);
 });

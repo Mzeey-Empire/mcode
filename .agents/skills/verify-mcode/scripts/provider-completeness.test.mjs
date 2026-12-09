@@ -1,4 +1,5 @@
 import * as NodeAssertStrict from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -327,6 +328,21 @@ NodeTest.test("traces the active client subscription, exact invalidation, and po
   NodeAssertStrict.equal(listeners.get("detached"), true);
 });
 
+NodeTest.test("selects only tracked focused test files and excludes the retired retry test", async () => {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
+  const trackedFiles = new Set(NodeChildProcess.execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" }).split("\0"));
+  const selectedFiles = [];
+  await runFocusedEvidenceGates(repoRoot, {}, async ({ args }) => {
+    const workspace = args[args.indexOf("--cwd") + 1];
+    const files = args.slice(args.indexOf("--") + 1).filter((argument) => !argument.startsWith("--"));
+    selectedFiles.push(...files.map((file) => NodePath.posix.join(workspace, file)));
+    return { exitCode: 0, output: "" };
+  });
+  const untrackedFiles = selectedFiles.filter((file) => !trackedFiles.has(file));
+  NodeAssertStrict.deepEqual(untrackedFiles, [], "Focused test files must exist in git ls-files");
+  NodeAssertStrict.equal(selectedFiles.includes("apps/server/src/features/agents/orchestration/__tests__/agent-service-transient-retry.test.ts"), false);
+});
+
 NodeTest.test("records focused gates once under their true owner and preserves them through provider prerequisite updates", async () => {
   const receipt = createReceipt(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-gates-")));
   const calls = [];
@@ -335,7 +351,7 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     return { exitCode: 0, output: "all passed" };
   });
   NodeAssertStrict.deepEqual(failures, []);
-  NodeAssertStrict.equal(calls.length, 11);
+  NodeAssertStrict.equal(calls.length, 10);
   NodeAssertStrict.deepEqual(calls.slice(0, 4).map((call) => call.args.at(-1)), [
     "src/features/agents/turns/__tests__/turn-diff-service.test.ts",
     "src/features/agents/orchestration/__tests__/agent-service-turn-started.test.ts",
@@ -345,11 +361,10 @@ NodeTest.test("records focused gates once under their true owner and preserves t
   NodeAssertStrict.ok(calls[0].args.includes("src/features/agents/turns/__tests__/turn-diff-review.test.ts"));
   NodeAssertStrict.ok(calls[1].args.includes("src/features/agents/turns/__tests__/approval-review-policy.test.ts"));
   NodeAssertStrict.ok(calls[0].args.includes("--testTimeout=30000"));
-  NodeAssertStrict.ok(calls[4].args.includes("src/features/agents/orchestration/__tests__/agent-service-transient-retry.test.ts"));
-  NodeAssertStrict.ok(calls[6].args.includes("src/__tests__/codex/codex-provider-first-turn.test.ts"));
-  NodeAssertStrict.ok(calls[8].args.includes("src/transport/ws-events.test.ts"));
-  NodeAssertStrict.ok(calls[9].args.includes("src/__tests__/codex/codex-provider-permission.test.ts"));
-  NodeAssertStrict.deepEqual(calls[10].args.slice(-2), [
+  NodeAssertStrict.ok(calls[5].args.includes("src/__tests__/codex/codex-provider-first-turn.test.ts"));
+  NodeAssertStrict.ok(calls[7].args.includes("src/transport/ws-events.test.ts"));
+  NodeAssertStrict.ok(calls[8].args.includes("src/__tests__/codex/codex-provider-permission.test.ts"));
+  NodeAssertStrict.deepEqual(calls[9].args.slice(-2), [
     "src/private/opencode/__tests__/opencode-provider-turn-diff.test.ts",
     "src/private/opencode/__tests__/opencode-provider-approval-review.test.ts",
   ]);
@@ -358,7 +373,6 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     { control: "apps/server focused integration tests", rows: ["strictManual", "managedRequired", "fullAccessDispatch"], limitation: undefined },
     { control: "apps/server focused integration tests", rows: ["managedRequiredDispatch"], limitation: "Public Codex does not report required; this is focused server dispatch proof." },
     { control: "apps/server focused integration tests", rows: ["invalidationDelta", "nonGitScope", "noDeltaSilent"], limitation: undefined },
-    { control: "apps/server focused retry tests", rows: ["frozenRetryDecision"], limitation: undefined },
     { control: "packages/providers focused protocol tests", rows: ["warningsReroutes"], limitation: undefined },
     { control: "packages/providers focused retry event tests", rows: ["staleRetryReview", "staleRetryDiff"], limitation: undefined },
     { control: "apps/web focused component tests", rows: ["fullAccessControl", "fileSurfaces"], limitation: undefined },
@@ -366,7 +380,7 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     { control: "packages/providers focused permission handoff tests", rows: ["providerResponseSettlementRemoval"], limitation: undefined },
     { control: "packages/providers focused OpenCode adapter tests", rows: ["opencodeNativeDiff", "opencodeReviewUnavailable"], limitation: "OpenCode reports approval review unavailable for every input, so Automatic resolves to manual; it never reports required, so the managed block is proven only by the provider-neutral server-approval-review-policy gate." },
   ]);
-  for (const row of ["empty", "invalidationDelta", "interruption", "warningsReroutes", "strictManual", "managedRequired", "managedRequiredDispatch", "fullAccessDispatch", "fullAccessControl", "fileSurfaces", "nonGitScope", "noDeltaSilent", "frozenRetryDecision", "staleRetryReview", "staleRetryDiff", "strictReviewNoticeOnly", "realProviderRequestCard", "providerResponseSettlementRemoval", "opencodeNativeDiff", "opencodeReviewUnavailable"]) {
+  for (const row of ["empty", "invalidationDelta", "interruption", "warningsReroutes", "strictManual", "managedRequired", "managedRequiredDispatch", "fullAccessDispatch", "fullAccessControl", "fileSurfaces", "nonGitScope", "noDeltaSilent", "staleRetryReview", "staleRetryDiff", "strictReviewNoticeOnly", "realProviderRequestCard", "providerResponseSettlementRemoval", "opencodeNativeDiff", "opencodeReviewUnavailable"]) {
     NodeAssertStrict.equal(receipt.matrix[row], undefined, `${row} only belongs to its focused-test owner`);
     NodeAssertStrict.equal(receipt.electron.matrix[row], undefined, `${row} is not copied to Electron`);
   }
@@ -377,8 +391,8 @@ NodeTest.test("records focused gates once under their true owner and preserves t
   };
   applyProviderPrerequisites(receipt.matrix, prerequisites);
   applyProviderPrerequisites(receipt.electron.matrix, prerequisites);
-  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.kind), ["focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof"]);
-  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.exitCode), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.kind), ["focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof"]);
+  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.exitCode), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   NodeAssertStrict.equal(receipt.matrix.reviewApproved.kind, "coverage-gap");
   NodeAssertStrict.equal(receipt.electron.matrix.electronRightPanel.kind, "blocked");
   NodeAssertStrict.equal(receipt.matrix.codexNative.provider, "codex");
@@ -461,20 +475,18 @@ NodeTest.test("keeps focused permission handoff evidence separate from the unava
   });
 });
 
-NodeTest.test("records retry freeze and stale retry events as focused evidence with a live trigger gap", () => {
+NodeTest.test("records stale retry events as focused evidence without the retired retry-freeze receipt", () => {
   const receipt = createReceipt(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-retry-")));
   NodeAssertStrict.deepEqual(
     receipt.focusedGates
-      .filter((gate) => ["server-retry-decision-freeze", "codex-stale-retry-events"].includes(gate.name))
+      .filter((gate) => gate.name === "codex-stale-retry-events")
       .map(({ name, control, rows }) => ({ name, control, rows })),
     [
-      { name: "server-retry-decision-freeze", control: "apps/server focused retry tests", rows: ["frozenRetryDecision"] },
       { name: "codex-stale-retry-events", control: "packages/providers focused retry event tests", rows: ["staleRetryReview", "staleRetryDiff"] },
     ],
   );
-  NodeAssertStrict.equal(receipt.matrix.retryFreeze.kind, "coverage-gap");
-  NodeAssertStrict.match(receipt.matrix.retryFreeze.reason, /no deterministic public trigger for a native transient retry/);
-  NodeAssertStrict.deepEqual(receipt.matrix.retryFreeze.focusedEvidence, { frozenRetryDecision: "server-retry-decision-freeze" });
+  NodeAssertStrict.equal(Object.hasOwn(receipt.matrix, "retryFreeze"), false);
+  NodeAssertStrict.equal(Object.hasOwn(receipt.electron.matrix, "retryFreeze"), false);
   NodeAssertStrict.equal(receipt.matrix.staleRetryEvents.kind, "coverage-gap");
   NodeAssertStrict.match(receipt.matrix.staleRetryEvents.reason, /no deterministic public trigger for stale native retry events/);
   NodeAssertStrict.deepEqual(receipt.matrix.staleRetryEvents.focusedEvidence, {
@@ -483,7 +495,7 @@ NodeTest.test("records retry freeze and stale retry events as focused evidence w
   });
 });
 
-NodeTest.test("rejects a files.changed push outside the owned watcher scope", async () => {
+NodeTest.test("ignores unrelated files.changed pushes and waits for the owned file", async () => {
   const callbacks = [];
   const openSocket = async (_repoRoot, onPush) => {
     callbacks.push(onPush);
@@ -497,18 +509,18 @@ NodeTest.test("rejects a files.changed push outside the owned watcher scope", as
   };
   const run = { fixtureDirectory: NodePath.join(NodeOS.tmpdir(), "provider-completeness-watchers"), run: { ownedFile: null, ownedFiles: [] } };
 
-  await NodeAssertStrict.rejects(runWorkspaceInvalidationJourney({ repoRoot: "root", workspace: { id: "owned-workspace" }, run, io, openSocket, timeoutMs: 25 }), /did not match the owned watch-owner-sentinel\.txt watcher scope/);
+  await NodeAssertStrict.rejects(runWorkspaceInvalidationJourney({ repoRoot: "root", workspace: { id: "owned-workspace" }, run, io, openSocket, timeoutMs: 25 }), /exact files.changed push for watch-owner-sentinel\.txt was not observed/);
 });
 
 NodeTest.test("retains all focused gate evidence before reporting nonzero gates", async () => {
   const receipt = createReceipt(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-gates-")));
   let calls = 0;
-  const failures = await runFocusedEvidenceGates("root", receipt, async () => ({ exitCode: calls++ === 5 ? 1 : 0, output: "failed C:\\secret\\token" }));
+  const failures = await runFocusedEvidenceGates("root", receipt, async () => ({ exitCode: calls++ === 4 ? 1 : 0, output: "failed C:\\secret\\token" }));
   NodeAssertStrict.deepEqual(failures, ["codex-protocol exited 1"]);
-  NodeAssertStrict.equal(receipt.focusedGates.length, 11);
-  NodeAssertStrict.equal(receipt.focusedGates[5].control, "packages/providers focused protocol tests");
-  NodeAssertStrict.equal(receipt.focusedGates[5].kind, "focused-proof-failed");
-  NodeAssertStrict.equal(receipt.focusedGates[5].exitCode, 1);
+  NodeAssertStrict.equal(receipt.focusedGates.length, 10);
+  NodeAssertStrict.equal(receipt.focusedGates[4].control, "packages/providers focused protocol tests");
+  NodeAssertStrict.equal(receipt.focusedGates[4].kind, "focused-proof-failed");
+  NodeAssertStrict.equal(receipt.focusedGates[4].exitCode, 1);
   NodeAssertStrict.doesNotMatch(receipt.focusedGates[1].output, /C:\\secret/);
 });
 
@@ -1777,13 +1789,60 @@ NodeTest.test("cleans each runtime only through its own socket", async () => {
   NodeAssertStrict.deepEqual(result.failures, []);
 });
 
-NodeTest.test("stops an owned partial Electron session but preserves a reused session", async () => {
-  let stopped = 0;
-  const deps = { startElectron: async () => {}, stopElectron: () => { stopped += 1; }, sessionHelper: { connectElectronSession: async () => { throw new Error("connect failed"); } } };
-  await NodeAssertStrict.rejects(openDesktop("root", {}, {}, { ...deps, sessionExists: () => false }), /connect failed/);
-  NodeAssertStrict.equal(stopped, 1);
-  await NodeAssertStrict.rejects(openDesktop("root", {}, {}, { ...deps, sessionExists: () => true }), /connect failed/);
-  NodeAssertStrict.equal(stopped, 1);
+NodeTest.test("attaches to managed Electron without launching, changing auth, or stopping it", async () => {
+  const calls = [];
+  const page = { evaluate: async () => "ws://127.0.0.1:19500/?token=private", getByText: () => ({ waitFor: async () => {} }) };
+  const session = { page, context: { routeWebSocket: async () => {} } };
+  const sessionHelper = {
+    connectElectronSession: async ({ sessionFileName }) => { calls.push(sessionFileName); return session; },
+    reloadElectronAppPage: async () => { throw new Error("must not reload on attach"); },
+    disconnectElectronSession: async () => { calls.push("disconnect"); },
+  };
+  const opened = await openDesktop("root", {}, { mode: "desktop", serverPort: 19500 }, {
+    sessionExists: () => true, sessionHelper,
+    startElectron: async () => { calls.push("launch"); },
+    stopElectron: () => { calls.push("stop"); },
+  });
+  const result = await cleanupOwned({ desktop: opened.desktop, electronOwner: true, receipt: { run: {} }, io: NodeFS.promises, repoRoot: "root" });
+  NodeAssertStrict.deepEqual(result.failures, []);
+  NodeAssertStrict.deepEqual(calls, ["electron-agent-runtime.json", "disconnect"]);
+});
+
+for (const scenario of ["missing", "mismatch"]) {
+  NodeTest.test(`${scenario} managed runtime aborts before any fixture mutation`, async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-preflight-"));
+    const mutations = [];
+    try {
+      await NodeAssertStrict.rejects(proof(root, {
+        health: async () => ({}), resolveUpstreamCodex: () => ({}), runner: async () => ({ exitCode: 0, output: "" }),
+        ports: { mode: "desktop", serverPort: 19500 }, playwright: {},
+        socket: { rpc: async (method) => { mutations.push(method); throw new Error("fixture mutation"); }, close: async () => {} },
+        electron: {
+          sessionExists: () => scenario !== "missing", startElectron: async () => {}, stopElectron: () => {},
+          sessionHelper: { connectElectronSession: async () => ({
+            page: { evaluate: async () => "ws://127.0.0.1:19501/?token=must-not-leak" },
+            context: { routeWebSocket: async () => {} },
+          }), disconnectElectronSession: async () => {} },
+        },
+      }), (error) => {
+        NodeAssertStrict.match(error.message, scenario === "missing" ? /agent:up --desktop/ : /ws:\/\/127.0.0.1:19501.*ws:\/\/127.0.0.1:19500/);
+        NodeAssertStrict.doesNotMatch(error.message, /must-not-leak/);
+        return true;
+      });
+      NodeAssertStrict.deepEqual(mutations, []);
+      NodeAssertStrict.equal(NodeFS.existsSync(NodePath.join(root, ".dev", "fixture-repo")), false);
+    } finally { NodeFS.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+NodeTest.test("missing managed desktop never launches a replacement", async () => {
+  const calls = [];
+  await NodeAssertStrict.rejects(openDesktop("root", {}, { mode: "desktop" }, {
+    sessionExists: () => false,
+    startElectron: async () => { calls.push("launch"); }, stopElectron: () => { calls.push("stop"); },
+    sessionHelper: { connectElectronSession: async () => { throw new Error("unexpected attach"); } },
+  }), /agent:up --desktop/);
+  NodeAssertStrict.deepEqual(calls, []);
 });
 
 NodeTest.test("propagates false and failed workspace cleanup", async () => {
@@ -1834,7 +1893,7 @@ NodeTest.test("manual cleanup rewrites a redacted receipt at its run path", asyn
     NodeFS.mkdirSync(directory, { recursive: true });
     NodeFS.mkdirSync(fixtureDirectory, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(fixtureDirectory, "target.txt"), "owned");
-    NodeFS.writeFileSync(path, JSON.stringify({ runId, path: "[path]", directory: "[path]", fixtureDirectory: "[path]", fixtureFile: "[path]", run: { ownedFixtureDirectory: "[path]" }, cleanup: { complete: false, failures: [] } }));
+    NodeFS.writeFileSync(path, JSON.stringify({ runtimeScope: "managed-desktop", runId, path: "[path]", directory: "[path]", fixtureDirectory: "[path]", fixtureFile: "[path]", run: { ownedFixtureDirectory: "[path]" }, cleanup: { complete: false, failures: [] } }));
     await cleanup(root);
     NodeAssertStrict.equal(NodeFS.existsSync(path), true);
     NodeAssertStrict.equal(NodeFS.existsSync(NodePath.join(root, "[path]")), false);
@@ -1854,13 +1913,42 @@ NodeTest.test("manual cleanup accepts the bounded denied-review fixture", async 
     NodeFS.mkdirSync(fixtureDirectory, { recursive: true });
     NodeFS.mkdirSync(directory, { recursive: true });
     NodeFS.writeFileSync(deniedFile, "BASELINE_MARKER\n");
-    NodeFS.writeFileSync(path, JSON.stringify({ runId, path, directory, fixtureDirectory, fixtureFile, run: { ownedFixtureDirectory: fixtureDirectory, ownedFiles: [deniedFile] }, cleanup: { complete: false, failures: [] } }));
+    NodeFS.writeFileSync(path, JSON.stringify({ runtimeScope: "managed-desktop", runId, path, directory, fixtureDirectory, fixtureFile, run: { ownedFixtureDirectory: fixtureDirectory, ownedFiles: [deniedFile] }, cleanup: { complete: false, failures: [] } }));
 
     await cleanup(root);
 
     NodeAssertStrict.equal(NodeFS.existsSync(deniedFile), false);
     NodeAssertStrict.equal(NodeFS.existsSync(fixtureDirectory), false);
   } finally { NodeFS.rmSync(root, { recursive: true, force: true }); }
+});
+
+NodeTest.test("manual cleanup reports and ignores old separate-runtime receipts", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-legacy-"));
+  const receipt = createReceipt(root);
+  NodeFS.mkdirSync(receipt.fixtureDirectory, { recursive: true });
+  NodeFS.writeFileSync(receipt.fixtureFile, "preserve legacy fixture");
+  receipt.run.ownedFixtureDirectory = receipt.fixtureDirectory;
+  receipt.run.ownedWorkspaceId = "legacy-workspace";
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  try {
+    await writeReceipt(NodeFS.promises, receipt);
+    const result = await cleanup(root, { openSocket: async () => { throw new Error("must not attach for old receipt"); } });
+    NodeAssertStrict.equal(result.cleanup, "incomplete");
+    NodeAssertStrict.deepEqual(result.manualCleanup, [receipt.runId]);
+    NodeAssertStrict.match(result.reason, /separate runtime/);
+    NodeAssertStrict.equal(NodeFS.readFileSync(receipt.fixtureFile, "utf8"), "preserve legacy fixture");
+    NodeAssertStrict.equal(warnings.length, 1);
+    NodeAssertStrict.match(warnings[0], /came from a separate runtime/);
+    receipt.cleanup.complete = true;
+    await writeReceipt(NodeFS.promises, receipt);
+    NodeAssertStrict.deepEqual(await cleanup(root), { receipts: 1, cleanup: "complete" });
+    NodeAssertStrict.equal(warnings.length, 1);
+  } finally {
+    console.warn = originalWarn;
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test("manual cleanup ignores a receipt that names resources outside its exact run directory", async () => {

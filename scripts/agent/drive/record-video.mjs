@@ -42,18 +42,14 @@ export function createFramePacer(fps) {
  * frames through ffmpeg. Clips play at real speed because frames are timed by
  * their capture timestamps, and the last frame holds until `stop()`. Returns
  * `{ outPath, stop }`; await `stop()` so the file is finalized before publishing
- * it. The approach and its evaluated alternatives live in
- * docs/research/electron-video-capture.md.
+ * it.
  */
 export async function startVideoRecording(session, { outPath, ffmpegPath } = {}) {
-  if (!session?.context || !session?.page) {
-    throw new Error("Pass the session returned by connectElectronSession");
-  }
-  const root = session.repoRoot ?? process.cwd();
+  const { context, root } = recordingTarget(session);
   const output = NodePath.resolve(root, outPath ?? defaultOutPath(root));
   NodeFS.mkdirSync(NodePath.dirname(output), { recursive: true });
   const ffmpeg = spawnFfmpeg(ffmpegPath ?? ensureFfmpeg(root), output);
-  const cdp = await session.context.newCDPSession(session.page);
+  const cdp = await context.newCDPSession(session.page);
   const pacer = createFramePacer(OUTPUT_FPS);
   let stopped = false;
   cdp.on("Page.screencastFrame", (frame) => {
@@ -79,6 +75,14 @@ export async function startVideoRecording(session, { outPath, ffmpegPath } = {})
       return finished;
     },
   };
+}
+
+function recordingTarget(session) {
+  const context = session?.context ?? session?.page?.context();
+  if (!context || !session?.page) {
+    throw new Error("Pass the session returned by openSession or connectElectronSession");
+  }
+  return { context, root: session.repoRoot ?? process.cwd() };
 }
 
 function defaultOutPath(root) {

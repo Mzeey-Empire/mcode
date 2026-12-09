@@ -18,7 +18,7 @@ const PLAYWRIGHT_ENTRY = NodePath.join(ROOT, ".dev/playwright-scratch/package.js
 const require = NodeModule.createRequire(PLAYWRIGHT_ENTRY);
 const playwright = require("playwright");
 const { connectElectronSession, disconnectElectronSession } = await import(
-  NodePath.join(ROOT, ".agents/skills/electorn-live-testing/scripts/electron-session.mjs")
+  NodePath.join(ROOT, "scripts/agent/drive/electron-session.mjs")
 );
 
 const FIRST = `enter-send-first-${Date.now()}`;

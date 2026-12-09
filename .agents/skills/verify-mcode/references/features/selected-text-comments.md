@@ -1,5 +1,8 @@
 # Selected-text comment proof
 
+Hosts: desktop
+Layer: app
+
 The first Electron launch creates its isolated database. Stop that Electron session before fixture setup or cleanup.
 
 For highlight alignment, compare the highlight and selection rectangles within one CSS pixel. Presence alone does not prove alignment.

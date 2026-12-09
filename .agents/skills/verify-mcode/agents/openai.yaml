@@ -1,4 +1,4 @@
 interface:
   display_name: "Verify Mcode"
-  short_description: "Prove runtime, desktop, and worktree workflows"
-  default_prompt: "Use $verify-mcode to test the changed Mcode behavior before merge."
+  short_description: "Prove journeys across server, web, and desktop"
+  default_prompt: "Use $verify-mcode to prove the integrated journeys this change affects on one desktop-mode runtime."

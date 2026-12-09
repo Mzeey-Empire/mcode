@@ -211,7 +211,7 @@ async function prepareWorkerContext() {
 
 function loadElectronHelper(repoRoot) {
   return import(NodeURL.pathToFileURL(NodePath.join(
-    repoRoot, ".agents", "skills", "electorn-live-testing", "scripts", "electron-session.mjs",
+    repoRoot, "scripts", "agent", "drive", "electron-session.mjs",
   )).href);
 }
 

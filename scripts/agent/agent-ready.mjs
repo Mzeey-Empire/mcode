@@ -4,14 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { probeCdpVersion } from "../../.agents/skills/electorn-live-testing/scripts/start-electron.mjs";
-import { isOwnedElectronProcess } from "../../.agents/skills/electorn-live-testing/scripts/stop-electron.mjs";
+import { probeCdpVersion } from "./drive/start-electron.mjs";
+import { isOwnedElectronProcess } from "./drive/stop-electron.mjs";
 import { checkBuildStamp, describeBuildStamp } from "./build-stamp.mjs";
 import { MANAGED_DESKTOP_SESSION_FILE } from "./managed-desktop.mjs";
 import { waitForDesktopPage, waitForHttpOk } from "./agent-up.mjs";
 import { getRuntimePaths, readPortsFile, resolveRepoRoot, waitForServerContract } from "./runtime-contract.mjs";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+// A measured cold server start took 73,041 ms, and cold Vite optimization took about 50 s.
+const DEFAULT_TIMEOUT_MS = 180_000;
 
 /** Waits for the endpoints required by the recorded runtime mode. */
 export async function agentReady(

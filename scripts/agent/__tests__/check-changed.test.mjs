@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { agentTestFiles, gitChangedFiles, parseCheckArgs, planChecks, summarize } from "../check-changed.mjs";
+import { agentTestFiles, gitChangedFiles, gitRemovedLines, parseCheckArgs, planChecks, selectVerificationSkills, summarize } from "../check-changed.mjs";
 
 const WORKSPACES = [
   { dir: "packages/shared", name: "@mcode/shared", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
@@ -15,6 +15,70 @@ const WORKSPACES = [
   { dir: "apps/server", name: "@mcode/server", scripts: { test: "vitest run", typecheck: "tsc" }, dependsOn: [] },
 ];
 const everyFileExists = () => true;
+
+for (const { source, specifier, marker, expected } of [
+  { source: "apps/web/src/helper.ts", specifier: "@/helper", marker: "if (isElectron) helper();", expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+  { source: "apps/web/src/helper.ts", specifier: "@/helper", marker: "helper();", expected: ["verify-mcode-web"] },
+  { source: "packages/shared/src/index.ts", specifier: "@mcode/shared", marker: "window.desktopBridge.open(helper());", expected: ["verify-mcode-api", "verify-mcode-desktop", "verify-mcode"] },
+]) {
+  NodeTest.test(`direct importer ${specifier}: ${marker}`, { timeout: 60_000 }, () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-importer-"));
+    const git = (...args) => NodeChildProcess.execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const write = (file, content) => {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(repo, file)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, file), content);
+    };
+    try {
+      git("init", "--quiet");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      write(source, "export const helper = () => true;\n");
+      write("packages/shared/package.json", JSON.stringify({ name: "@mcode/shared", exports: { ".": "./src/index.ts" } }));
+      write("apps/web/src/view.ts", `import { helper } from '${specifier}';\n${marker}\n`);
+      git("add", ".");
+      git("commit", "--quiet", "-m", "fixture");
+      write(source, "export const helper = () => false;\n");
+      NodeAssertStrict.deepEqual(selectVerificationSkills([source],
+        (file) => NodeFS.readFileSync(NodePath.join(repo, file), "utf8"), () => "", repo), expected);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const { after, expected } of [
+  { after: "apps/web/src/after.ts", expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+  { after: "packages/shared/src/after.ts", expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+]) {
+  NodeTest.test(`a rename to ${after} that removes an Electron branch still selects desktop verification`, { timeout: 60_000 }, () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-rename-"));
+    const git = (...args) => NodeChildProcess.execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const before = "apps/web/src/before.ts";
+    const shared = "export const shared = true;\n".repeat(20);
+    try {
+      git("init", "--quiet");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      NodeFS.mkdirSync(NodePath.join(repo, "apps/web/src"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, before), shared + "export const native = isElectron;\n");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "base");
+      const base = git("rev-parse", "HEAD").trim();
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(repo, after)), { recursive: true });
+      git("mv", before, after);
+      NodeFS.writeFileSync(NodePath.join(repo, after), shared);
+      git("add", ".");
+      const selected = (since) => selectVerificationSkills(gitChangedFiles(repo, since),
+        (file) => NodeFS.existsSync(NodePath.join(repo, file)) ? NodeFS.readFileSync(NodePath.join(repo, file), "utf8") : null,
+        (file) => gitRemovedLines(repo, file, since));
+      NodeAssertStrict.deepEqual(selected(null), expected);
+      git("commit", "--quiet", "-m", "rename and remove native branch");
+      NodeAssertStrict.deepEqual(selected(base), expected);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+}
 
 function labels(plan) {
   return plan.jobs.map((job) => job.label);
@@ -36,6 +100,70 @@ function selectedTests(plan) {
     .filter((job) => job.label.startsWith("test "))
     .flatMap((job) => job.args.slice(3).filter((arg) => !arg.startsWith("-")));
 }
+
+NodeTest.test("changed product files select their app and integrated verification skills", () => {
+  const cases = [
+    { files: ["apps/server/src/route.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/contracts/src/event.ts"], expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["packages/providers/src/adapter.ts"], expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["packages/thread-orchestration/src/turn.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/agent-model/src/session.ts"], expected: ["verify-mcode-api"] },
+    { files: ["packages/shared/src/id.ts"], expected: ["verify-mcode-api"] },
+    { files: ["apps/web/src/view.tsx"], content: "export const view = 'web';", expected: ["verify-mcode-web"] },
+    {
+      files: ["apps/web/src/bridge.ts"], content: "export const native = false;", removed: "window.desktopBridge.open();",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/platform.ts"], content: "export const native = false;", removed: "export const native = isElectron;",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/deleted.ts"], content: null, removed: "window.desktopBridge.open();",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    { files: ["apps/web/src/view.tsx"], removed: "export const view = 'web';", expected: ["verify-mcode-web"] },
+    { files: ["apps/desktop/src/main.ts"], expected: ["verify-mcode-desktop"] },
+    {
+      files: ["apps/web/src/bridge.ts"], content: "window.desktopBridge.open();",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/platform.ts"], content: "export const native = isElectron;",
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/web/src/features/preview/Browser.tsx"],
+      expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/server/src/route.ts", "apps/web/src/view.tsx"],
+      expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode"],
+    },
+    {
+      files: ["apps/server/src/route.ts", "apps/desktop/src/main.ts"],
+      expected: ["verify-mcode-api", "verify-mcode-desktop", "verify-mcode"],
+    },
+    {
+      files: ["apps/desktop/src/main.ts", "apps/web/src/view.tsx", "apps/server/src/route.ts"],
+      expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode-desktop", "verify-mcode"],
+    },
+    { files: ["apps/server/src/a.test.ts", "apps/web/src/view.test.tsx", "packages/contracts/src/event.test.mjs"], expected: [] },
+    { files: ["packages/providers/src/__tests__/adapter.ts", "apps/desktop/__tests__/main.ts"], expected: [] },
+    { files: ["apps/web/src/e2e/browser.ts", "apps/server/src/route.e2e.ts"], expected: [] },
+    { files: ["docs/guide.md", "apps/server/docs/example.ts", "apps/desktop/README.md"], expected: [] },
+    { files: [".agents/skills/verify-mcode/SKILL.md", "scripts/agent/check-changed.mjs"], expected: [] },
+    { files: ["apps/web/vite.config.ts", "packages/unrelated/src/index.ts"], expected: [] },
+    { files: ["apps/web/src/deleted.ts"], content: null, expected: ["verify-mcode-web"] },
+    { files: ["apps/web/src/features/preview/deleted.tsx"], content: null, expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+    { files: ["packages/providers/src/deleted.ts"], content: null, expected: ["verify-mcode-api", "verify-mcode"] },
+    { files: ["apps/web/src/a.ts", "apps/web/src/b.ts"], expected: ["verify-mcode-web"] },
+    { files: [], expected: [] },
+  ];
+  for (const { files, content = null, removed = "", expected } of cases) {
+    NodeAssertStrict.deepEqual(selectVerificationSkills(files, () => content, () => removed), expected, files.join(", "));
+  }
+});
 
 NodeTest.test("a shared package change runs tests in its workspace and typechecks its dependents", () => {
   const plan = planWithFiles(["packages/shared/src/id.ts"], {
@@ -212,7 +340,7 @@ NodeTest.test("an agent script change runs its own test file, and a changed test
 });
 
 NodeTest.test("changing process-tree runs every Electron harness test", () => {
-  const directory = ".agents/skills/electorn-live-testing/scripts";
+  const directory = "scripts/agent/drive";
   const files = [`${directory}/process-tree.mjs`];
   const tests = [
     `${directory}/electron-session.test.mjs`,
@@ -258,19 +386,40 @@ NodeTest.test("change detection reads staged, unstaged, untracked, and with --si
     git("config", "user.name", "Test");
     write("base.ts", "1");
     write("edited.ts", "1");
+    write("apps/web/src/platform.ts", "export const native = isElectron;\n");
     git("add", ".");
     git("commit", "--quiet", "-m", "base");
     git("switch", "--quiet", "-c", "feature");
     write("committed.ts", "1");
     git("add", ".");
     git("commit", "--quiet", "-m", "feature");
+    write("apps/desktop/src/main.ts", "export const desktop = true;");
+    write("apps/web/src/platform.ts", "export const native = false;\n");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "desktop change");
+    NodeAssertStrict.deepEqual(gitChangedFiles(repo, null), []);
+    const committedFiles = gitChangedFiles(repo, "main");
+    NodeAssertStrict.deepEqual(selectVerificationSkills(committedFiles.filter((file) => file.startsWith("apps/desktop/")), (file) => (
+      NodeFS.readFileSync(NodePath.join(repo, file), "utf8")
+    )), ["verify-mcode-desktop"]);
+    NodeAssertStrict.deepEqual(selectVerificationSkills(committedFiles.filter((file) => file.startsWith("apps/web/")), (file) => (
+      NodeFS.readFileSync(NodePath.join(repo, file), "utf8")
+    ), (file) => gitRemovedLines(repo, file, "main")), ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"]);
+    NodeAssertStrict.equal(gitRemovedLines(repo, "apps/web/src/platform.ts", null), "");
+    write("apps/web/src/platform.ts", "window.desktopBridge.open();\n");
+    git("add", "apps/web/src/platform.ts");
+    git("commit", "--quiet", "-m", "bridge change");
+    write("apps/web/src/platform.ts", "export const native = false;\n");
+    NodeAssertStrict.equal(gitRemovedLines(repo, "apps/web/src/platform.ts", null), "-window.desktopBridge.open();");
+    git("add", "apps/web/src/platform.ts");
+    NodeAssertStrict.equal(gitRemovedLines(repo, "apps/web/src/platform.ts", null), "-window.desktopBridge.open();");
     write("edited.ts", "2");
     write("staged.ts", "1");
     git("add", "staged.ts");
     write("untracked.ts", "1");
 
-    NodeAssertStrict.deepEqual(gitChangedFiles(repo, null), ["edited.ts", "staged.ts", "untracked.ts"]);
-    NodeAssertStrict.deepEqual(gitChangedFiles(repo, "main"), ["committed.ts", "edited.ts", "staged.ts", "untracked.ts"]);
+    NodeAssertStrict.deepEqual(gitChangedFiles(repo, null), ["apps/web/src/platform.ts", "edited.ts", "staged.ts", "untracked.ts"]);
+    NodeAssertStrict.deepEqual(gitChangedFiles(repo, "main"), ["apps/desktop/src/main.ts", "apps/web/src/platform.ts", "committed.ts", "edited.ts", "staged.ts", "untracked.ts"]);
   } finally {
     NodeFS.rmSync(repo, { recursive: true, force: true });
   }

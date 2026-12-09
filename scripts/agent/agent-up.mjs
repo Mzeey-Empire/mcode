@@ -193,23 +193,31 @@ async function startProvisionedRuntime({ bunBin, electronBin, paths, repoRoot, r
   const { mode } = runtime.contract;
   const startedProcesses = [];
   const persistPid = agentUpTestHooks.writePid ?? writePid;
+  let stopWatchingServer = () => {};
+  let startupSignal;
+  let waitingForReadiness = false;
   try {
     if (mode !== "desktop") {
       const server = await startRuntimeServer({ bunBin, electronBin, paths, repoRoot, runtime });
-      startedProcesses.push({ name: "server", pid: requireChildPid("server", server) });
+      startedProcesses.push({ name: "server", pid: requireChildPid("server", server), child: server });
       startedProcesses.at(-1).pidFile = persistPid(paths, "server", server.pid);
+      const watcher = watchServerStartup(server, paths, runtime);
+      startupSignal = watcher.signal;
+      stopWatchingServer = watcher.stop;
     }
     writePortsFile(runtime.contract, repoRoot);
 
     if (mode !== "server") {
       const web = await startRuntimeWeb({ bunBin, paths, repoRoot, runtime });
-      startedProcesses.push({ name: "web", pid: requireChildPid("web", web) });
+      startedProcesses.push({ name: "web", pid: requireChildPid("web", web), child: web });
       startedProcesses.at(-1).pidFile = persistPid(paths, "web", web.pid);
     }
 
     let desktopProcess = null;
     if (mode === "desktop") {
+      waitingForReadiness = true;
       await waitForHttpOk(runtime.contract.appUrl, "web app");
+      waitingForReadiness = false;
       desktopProcess = await startRuntimeDesktop(repoRoot, electronBin);
       startedProcesses.push({ name: "desktop", pid: requireChildPid("desktop", desktopProcess) });
       startedProcesses.at(-1).pidFile = persistPid(paths, "desktop", desktopProcess.pid);
@@ -217,13 +225,16 @@ async function startProvisionedRuntime({ bunBin, electronBin, paths, repoRoot, r
 
     let contract = runtime.contract;
     if (wait) {
+      waitingForReadiness = true;
       contract = await waitForServerContract(repoRoot, contract);
-      await waitForRuntimeReadiness(contract, desktopProcess);
+      await waitForRuntimeReadiness(contract, desktopProcess, startupSignal);
+      waitingForReadiness = false;
     }
 
     await writeRuntimeSummary(contract, repoRoot, startedProcesses);
     return contract;
   } catch (error) {
+    if (waitingForReadiness) reportStartupFailure(error, repoRoot, paths, runtime, startedProcesses);
     const cleanupErrors = await cleanupStartedProcesses(startedProcesses, repoRoot);
     if (cleanupErrors.length > 0) {
       const details = cleanupErrors.map((failure) => failure?.message ?? String(failure));
@@ -234,6 +245,100 @@ async function startProvisionedRuntime({ bunBin, electronBin, paths, repoRoot, r
       );
     }
     throw error;
+  } finally {
+    stopWatchingServer();
+  }
+}
+
+function watchServerStartup(server, paths, runtime) {
+  const controller = new AbortController();
+  const exited = (code, signal) => {
+    const detail = code === null ? `signal ${signal}` : `exit code ${code}`;
+    const tail = redactStartupText(readLogTail(NodePath.join(paths.logsDir, "server.log")), runtime);
+    controller.abort(new Error(`server exited before becoming reachable (${detail})\n${tail}`));
+  };
+  server.once?.("exit", exited);
+  if (server.exitCode != null || server.signalCode != null) exited(server.exitCode, server.signalCode);
+  return { signal: controller.signal, stop: () => server.off?.("exit", exited) };
+}
+
+function viteTempFolders(repoRoot) {
+  const cacheDir = NodePath.join(repoRoot, "apps", "web", "node_modules", ".vite");
+  let directory = repoRoot;
+  for (const part of ["apps", "web", "node_modules", ".vite"]) {
+    directory = NodePath.join(directory, part);
+    assertRuntimeDirectorySafe(directory, "Vite cache directory", true);
+    if (!NodeFS.existsSync(directory)) return [];
+  }
+  return NodeFS.readdirSync(cacheDir, { withFileTypes: true })
+    .filter((entry) => entry.name.startsWith("deps_temp_") && entry.isDirectory())
+    .map((entry) => NodePath.join(cacheDir, entry.name));
+}
+
+function removeAbandonedViteFolders(repoRoot, paths) {
+  const pidFile = NodePath.join(paths.pidsDir, "web.pid");
+  assertRuntimeFileSafe(pidFile, "web PID file", true);
+  if (isRecordedPidAlive(pidFile)) return;
+  for (const folder of viteTempFolders(repoRoot)) {
+    assertRuntimeDirectorySafe(folder, "Vite optimizer temp directory");
+    NodeFS.rmSync(folder, { recursive: true });
+    console.error(`Removed abandoned Vite optimizer folder: ${folder}`);
+  }
+}
+
+function readLogTail(logPath) {
+  try {
+    assertRuntimeFileSafe(logPath, "runtime log");
+    return NodeFS.readFileSync(logPath, "utf8").trimEnd().split(/\r?\n/).slice(-40).join("\n");
+  } catch (error) {
+    return `Unavailable: ${error.message}`;
+  }
+}
+
+function redactStartupText(text, runtime) {
+  for (const secret of [runtime.token, runtime.instanceToken]) {
+    text = text.replaceAll(secret, "[REDACTED]");
+  }
+  return text
+    .replace(/\bBearer\s+[^\s"',;]+/gi, "Bearer [REDACTED]")
+    .replace(/([^\s"']*(?:token|auth|cookie|password|secret|api[_-]?key)[^\s"']*["']?\s*[:=]\s*).*/gi, "$1[REDACTED]");
+}
+
+function reportStartupFailure(error, repoRoot, paths, runtime, processes) {
+  const lines = [`Startup failure: ${error.message}`];
+  try {
+    const disk = NodeFS.statfsSync(repoRoot, { bigint: true });
+    lines.push(`Free space: ${disk.bavail * disk.bsize} bytes on ${NodePath.parse(repoRoot).root}`);
+  } catch (diskError) {
+    lines.push(`Free space: unavailable (${diskError.message})`);
+  }
+  for (const name of ["web", "server"]) {
+    const record = processes.find((entry) => entry.name === name);
+    if (!record) {
+      lines.push(`${name}: not started by agent:up`);
+      continue;
+    }
+    const exitCode = record.child.exitCode;
+    const state = isPidAlive(record.pid) ? "alive" : "exited";
+    lines.push(`${name}: PID ${record.pid}, ${state}${exitCode == null ? "" : `, exit code ${exitCode}`}`);
+  }
+  try {
+    const folders = viteTempFolders(repoRoot);
+    lines.push(`Vite optimizer temp folders:\n${folders.join("\n") || "(none)"}`);
+  } catch (cacheError) {
+    lines.push(`Vite optimizer temp folders: unavailable (${cacheError.message})`);
+  }
+  for (const name of ["web", "server"]) {
+    lines.push(`${name}.log (last 40 lines):\n${readLogTail(NodePath.join(paths.logsDir, `${name}.log`))}`);
+  }
+  const block = `${redactStartupText(lines.join("\n"), runtime)}\n`;
+  process.stderr.write(block);
+  try {
+    const reportPath = NodePath.join(paths.logsDir, "startup-failure.txt");
+    assertRuntimeFileSafe(reportPath, "startup failure report", true);
+    NodeFS.writeFileSync(reportPath, block, { mode: 0o600 });
+  } catch (writeError) {
+    console.error(`Could not save startup diagnostics: ${writeError.message}`);
   }
 }
 
@@ -249,9 +354,9 @@ function assertManagedDesktopPathsSafe(paths) {
   assertRuntimeDirectorySafe(userDataDir, "managed desktop user-data directory", true);
 }
 
-async function waitForRuntimeReadiness(contract, desktopProcess) {
-  await waitForHttpOk(contract.healthUrl, "server health");
-  if (contract.mode !== "server") await waitForHttpOk(contract.appUrl, "web app");
+async function waitForRuntimeReadiness(contract, desktopProcess, signal) {
+  await waitForHttpOk(contract.healthUrl, "server health", undefined, { signal });
+  if (contract.mode !== "server") await waitForHttpOk(contract.appUrl, "web app", undefined, { signal });
   if (desktopProcess) await waitForRuntimeDesktopPage(desktopProcess.endpoint, contract.appUrl);
 }
 
@@ -362,6 +467,7 @@ async function startRuntimeServer({ bunBin, electronBin, paths, repoRoot, runtim
 }
 
 async function startRuntimeWeb({ bunBin, paths, repoRoot, runtime }) {
+  removeAbandonedViteFolders(repoRoot, paths);
   const spawnRuntimeProcess = agentUpTestHooks.spawnLogged ?? spawnLogged;
   return spawnRuntimeProcess(
     bunBin,
@@ -477,7 +583,7 @@ function writePid(paths, name, pid) {
  * @param {string} label
  * @param {number} [timeoutMs]
  */
-export async function waitForHttpOk(url, label, timeoutMs = 30_000, options) {
+export async function waitForHttpOk(url, label, timeoutMs, options) {
   return waitForSharedHttpOk(url, label, timeoutMs, options);
 }
 

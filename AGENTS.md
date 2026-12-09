@@ -41,7 +41,8 @@ Other agents and dev servers run on this machine.
 - Decide each surface: web (`apps/web`), Electron (`apps/desktop`), shared code, every provider adapter, and contracts.
 - Reverse states: a way in needs a way out and a way to see it.
 - The timeline's indicators, typing state, and turn footers transition cleanly.
-- UI pull requests embed before and after captures from the [Electron live-testing](.agents/skills/electorn-live-testing/SKILL.md) harness (`gh pr create --attach`). Local `.dev/` paths are not evidence.
+- Run the verify skills that `bun run check:changed` names, then the handoff-mcode skill so the user can drive the change.
+- UI pull requests embed before and after captures (`gh pr create --attach`): web captures from [verify-mcode-web](.agents/skills/verify-mcode-web/SKILL.md) when check:changed does not name verify-mcode-desktop, otherwise Electron captures from [verify-mcode-desktop](.agents/skills/verify-mcode-desktop/SKILL.md). Local `.dev/` paths are not evidence.
 
 ## Documentation
 

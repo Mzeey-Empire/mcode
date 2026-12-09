@@ -14,6 +14,9 @@ export const DEFAULT_PORT_BASE = 41_000;
 export const PORT_BUCKET_SIZE = 1_000;
 export const INSTANCE_TOKEN_BYTES = 32;
 
+// A measured cold server start took 73,041 ms before it could publish its endpoint.
+const SERVER_STARTUP_TIMEOUT_MS = 180_000;
+
 /**
  * Generates a random token for pairing one dev UI with one worktree server.
  *
@@ -240,7 +243,7 @@ function readPortsJson(repoRoot) {
 }
 
 /** Waits for Electron's server to publish its endpoint for this runtime. */
-export async function waitForServerContract(repoRoot, contract, timeoutMs = 30_000, intervalMs = 300) {
+export async function waitForServerContract(repoRoot, contract, timeoutMs = SERVER_STARTUP_TIMEOUT_MS, intervalMs = 300) {
   if (contract.serverPort !== null) return contract;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
