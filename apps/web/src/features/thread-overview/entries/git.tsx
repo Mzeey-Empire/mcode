@@ -102,7 +102,7 @@ function GitSplitRow({ plan, run, onMenuOpenChange, loading, actionRender, child
       menuTriggerProps={{ className: OVERVIEW_SPLIT_CHEVRON_CLASS }}
       menu={plan.alternates.map((step) => {
         const { label, icon: Icon, testId } = GIT_STEP_PRESENTATION[step];
-        return <DropdownMenuItem key={step} data-testid={testId} label={label} icon={<Icon />} onClick={() => run(step)} />;
+        return <DropdownMenuItem key={step} data-testid={testId} className="text-body [&_svg]:size-4.5" label={label} icon={<Icon />} onClick={() => run(step)} />;
       })}
     >
       <GitStepContent step={plan.main} />
