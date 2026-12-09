@@ -88,6 +88,31 @@ describe("recorded replay capture", () => {
     expect(output.text).toMatch(/^\*\*src\/[A-Za-z]+\/[A-Za-z]+\.ts\*\*\n\[src\/[A-Za-z]+\/[A-Za-z]+\.ts\]\(https:\/\/example.test\/[a-z]+\)$/);
   });
 
+  it("preserves quoted shell arguments and file descriptor redirects", () => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = { type: "item.content-appended", offset: 0,
+      text: "```sh\ngit show \"C:/private folder/source.ts\" --output=\"C:/private folder/result.json\" 2>&1 > \"C:/private folder/result.json\" && rg -n 'private phrase' < '/home/private folder/source.md' | node script.js\n```",
+      updatedAt: "2025-01-01T00:00:00.000Z" };
+    const output = obfuscateReplay(capture, "synthetic", "test-key").events[0]!.envelope.payload;
+    if (output.type !== "item.content-appended") throw new Error("Unexpected synthetic payload");
+    expect(output.text).toMatch(/^```sh\ngit [a-z]+ "src\/[A-Za-z]+\/[A-Za-z]+\.ts" --[a-z]+="src\/[A-Za-z]+\/[A-Za-z]+\.json" 2>&1 > "src\/[A-Za-z]+\/[A-Za-z]+\.json" && rg -n '[a-z]+ [a-z]+' < 'src\/[A-Za-z]+\/[A-Za-z]+\.md' \| node src\/[A-Za-z]+\/[A-Za-z]+\.js\n```$/);
+    expect(output.text).not.toMatch(/private|folder|source|result|phrase|script|[A-Za-z]:[\\/]|\/home\//);
+  });
+
+  it.each([
+    ["**https://private.invalid/manual**", /^\*\*https:\/\/example.test\/[a-z]+\*\*$/],
+    ["_https://private.invalid/manual_", /^_https:\/\/example.test\/[a-z]+_$/],
+    ["_C:/private/file.ts_", /^_src\/[A-Za-z]+\/[A-Za-z]+\.ts_$/],
+    ["_src/private/file.ts_", /^_src\/[A-Za-z]+\/[A-Za-z]+\.ts_$/],
+  ])("preserves emphasis around a URL or path (%#)", (source, expected) => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = { type: "item.content-appended", offset: 0,
+      text: source, updatedAt: "2025-01-01T00:00:00.000Z" };
+    const output = obfuscateReplay(capture, "synthetic", "test-key").events[0]!.envelope.payload;
+    if (output.type !== "item.content-appended") throw new Error("Unexpected synthetic payload");
+    expect(output.text).toMatch(expected);
+  });
+
   it("preserves each historical replacement before a shorter final version", () => {
     const capture = captureReplay(snapshot(), "root");
     const first = capture.events[0]!.envelope;
