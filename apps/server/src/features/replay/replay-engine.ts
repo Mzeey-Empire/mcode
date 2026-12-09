@@ -139,16 +139,18 @@ export class ReplayEngine {
         this.rebuild(playback, this.cursorAt(fixture, offset), offset);
         break;
       }
-      case "step": {
-        status.playing = false;
-        const cursor = Math.max(0, Math.min(fixture.events.length, status.cursor + command.direction));
-        this.rebuild(playback, cursor, fixture.events[cursor - 1]?.atMs ?? 0);
-        break;
-      }
+      case "step": this.step(playback, command.direction); break;
       case "restart": status.playing = false; this.rebuild(playback, 0, 0); break;
       case "setLoop": status.loop = { a: command.a, b: command.b }; break;
       case "clearLoop": status.loop = null; break;
     }
+  }
+
+  private step(playback: Playback, direction: 1 | -1): void {
+    const { status, fixture } = playback;
+    status.playing = false;
+    const cursor = Math.max(0, Math.min(fixture.events.length, status.cursor + direction));
+    this.rebuild(playback, cursor, fixture.events[cursor - 1]?.atMs ?? 0);
   }
 
   private play(playback: Playback): void {
