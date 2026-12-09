@@ -80,6 +80,23 @@ export class ReplayEngine {
     if (this.scratch.owns(threadId)) throw new Error("Replay threads are read-only");
   }
 
+  /** Rejects project deletion before any teardown can touch replay-owned state. */
+  assertProjectMutable(workspaceId: string): void {
+    if (this.scratch.ownsProject(workspaceId)) throw new Error("Replay projects are read-only");
+  }
+
+  /** Captures a message reader's generation while its ownership row still exists. */
+  generationForMessage(messageId: string): ReplayGeneration | undefined {
+    const threadId = this.scratch.threadForMessage(messageId);
+    return threadId ? this.generationForThread(threadId) : undefined;
+  }
+
+  /** Captures a nested tool reader's generation before a rebuild can replace its rows. */
+  generationForToolCall(toolCallId: string): ReplayGeneration | undefined {
+    const threadId = this.scratch.threadForToolCall(toolCallId);
+    return threadId ? this.generationForThread(threadId) : undefined;
+  }
+
   /** Parses external commands before entering the sole serialized writer queue. */
   async command(fixtureId: string, input: ReplayCommand): Promise<ReplayStatus> {
     const command = ReplayCommandSchema().parse(input);
@@ -164,15 +181,17 @@ export class ReplayEngine {
     if (!status.playing) return;
     const offset = Math.min(status.durationMs, playback.anchorOffset + (this.clock.now() - playback.anchorTime) * status.speed);
     let cursor = this.cursorAt(fixture, offset);
-    if (status.loop && cursor >= status.loop.b.cursor && offset >= status.loop.b.offsetMs) {
-      this.rebuild(playback, status.loop.a.cursor, status.loop.a.offsetMs);
-      return;
-    }
-    if (status.loop) cursor = Math.min(cursor, status.loop.b.cursor - 1);
+    const loop = status.loop;
+    const loopToRestart = loop && cursor >= loop.b.cursor && offset >= loop.b.offsetMs ? loop : null;
+    if (loop) cursor = Math.min(cursor, loop.b.cursor - 1);
     if (cursor > status.cursor) this.scratch.advance(fixture, status.generation, status.cursor, cursor);
     status.cursor = cursor;
-    status.offsetMs = offset;
-    status.replayTime = this.timestamp(fixture, offset);
+    status.offsetMs = loopToRestart ? loopToRestart.b.offsetMs : offset;
+    status.replayTime = this.timestamp(fixture, status.offsetMs);
+    if (loopToRestart) {
+      this.rebuild(playback, loopToRestart.a.cursor, loopToRestart.a.offsetMs);
+      return;
+    }
     if (cursor === fixture.events.length) status.playing = false;
   }
 
