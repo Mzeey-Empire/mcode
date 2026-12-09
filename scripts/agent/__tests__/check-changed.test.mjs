@@ -16,6 +16,35 @@ const WORKSPACES = [
 ];
 const everyFileExists = () => true;
 
+NodeTest.test("a rename that removes an Electron branch still selects desktop verification", { timeout: 60_000 }, () => {
+  const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-rename-"));
+  const git = (...args) => NodeChildProcess.execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  const before = "apps/web/src/before.ts";
+  const after = "apps/web/src/after.ts";
+  const shared = "export const shared = true;\n".repeat(20);
+  try {
+    git("init", "--quiet");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    NodeFS.mkdirSync(NodePath.join(repo, "apps/web/src"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(repo, before), shared + "export const native = isElectron;\n");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "base");
+    const base = git("rev-parse", "HEAD").trim();
+    git("mv", before, after);
+    NodeFS.writeFileSync(NodePath.join(repo, after), shared);
+    git("add", ".");
+    const selected = (since) => selectVerificationSkills(gitChangedFiles(repo, since),
+      (file) => NodeFS.readFileSync(NodePath.join(repo, file), "utf8"),
+      (file) => gitRemovedLines(repo, file, since));
+    NodeAssertStrict.deepEqual(selected(null), ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"]);
+    git("commit", "--quiet", "-m", "rename and remove native branch");
+    NodeAssertStrict.deepEqual(selected(base), ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"]);
+  } finally {
+    NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 function labels(plan) {
   return plan.jobs.map((job) => job.label);
 }

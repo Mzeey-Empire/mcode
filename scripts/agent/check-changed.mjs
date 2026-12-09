@@ -71,9 +71,24 @@ export function gitChangedFiles(root, since) {
 /** Removed source lines from committed branch changes and staged or unstaged edits. */
 export function gitRemovedLines(root, file, since) {
   const revisions = since ? [`${since}...HEAD`, "HEAD"] : ["HEAD"];
-  return revisions.flatMap((revision) => gitLines(root, [
-    "diff", "--no-ext-diff", "--no-textconv", "--unified=0", revision, "--", file,
-  ])).filter((line) => line.startsWith("-") && !line.startsWith("---")).join("\n");
+  return revisions.flatMap((revision) => {
+    const paths = [file];
+    // A destination-only pathspec makes Git treat a rename as an added file.
+    const changes = NodeChildProcess.execFileSync("git", ["diff", "--name-status", "-z", "-M", revision], {
+      cwd: root, encoding: "utf8",
+    }).split("\0");
+    for (let index = 0; index < changes.length - 1;) {
+      const status = changes[index++];
+      const oldPath = changes[index++];
+      if (status.startsWith("R")) {
+        const newPath = changes[index++];
+        if (newPath === file) paths.push(oldPath);
+      }
+    }
+    return gitLines(root, [
+      "diff", "--no-ext-diff", "--no-textconv", "--unified=0", "-M", revision, "--", ...paths,
+    ]);
+  }).filter((line) => line.startsWith("-") && !line.startsWith("---")).join("\n");
 }
 
 function workspaceDirectories(root, patterns) {
