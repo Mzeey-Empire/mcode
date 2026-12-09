@@ -114,7 +114,11 @@ describe("recorded replay capture", () => {
     const output = obfuscateReplay(capture, "synthetic", "test-key");
     expect(JSON.stringify(output)).toMatch(/git args-[a-f0-9]{24}/);
     expect(JSON.stringify(output)).not.toContain("private-token");
-    expect(JSON.stringify(obfuscateReplay(capture, "synthetic", "different-key"))).not.toBe(JSON.stringify(output));
+    const differentKey = obfuscateReplay(capture, "synthetic", "different-key");
+    const command = JSON.stringify(output).match(/git args-[a-f0-9]{24}/)?.[0];
+    const differentCommand = JSON.stringify(differentKey).match(/git args-[a-f0-9]{24}/)?.[0];
+    expect(differentCommand).toMatch(/^git args-[a-f0-9]{24}$/);
+    expect(differentCommand).not.toBe(command);
   });
 
   it.each(["sk-proj-abcdefghijklmnopqrstuvwxyz", "person@example.org", "C:/Users/private", "/home/private/file", "TOKEN=private", "https://private.example"]) ("rejects unsafe output without echoing its contents (%#)", (content) => {
