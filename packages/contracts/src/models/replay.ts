@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { AgentThreadIdSchema, CanonicalAgentEventEnvelopeSchema } from "../compat/agent-model.js";
 import { lazySchema } from "../utils/lazySchema.js";
+import { ThreadStatusSchema } from "./enums.js";
 
 const ReplayThreadSchema = z.object({
   id: AgentThreadIdSchema,
   parentThreadId: AgentThreadIdSchema.nullable(),
   delegationCoordinatorThreadId: AgentThreadIdSchema.nullable(),
+  savedStatus: ThreadStatusSchema.optional(),
 }).strict();
 
 const ReplayEventSchema = z.object({

@@ -1,0 +1,231 @@
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { z } from "zod";
+import { ReplayFixtureV1Schema, type ReplayFixtureV1 } from "@mcode/contracts/models/replay";
+import { scanReplay } from "./scan.js";
+
+type Policy = Record<string, string>;
+const policies: Record<string, Policy> = {
+  envelope: { eventId: "id", routing: "routing", sourceProviderId: "provider", sourceIdentities: "drop", sourceSequence: "number", acceptedSequence: "number", durableRevision: "number", rosterRevision: "number", progressPosition: "progress", providerTimestamp: "time", serverTimestamps: "timestamps", payload: "canonical" },
+  routing: { threadId: "id", turnId: "id", executionId: "id", itemId: "id", collaborationActionId: "id" },
+  progress: { epoch: "id", sequence: "number" },
+  timestamps: { acceptedAt: "time", persistedAt: "time" },
+  thread: { id: "id", workspaceId: "id", parentThreadId: "id", rootThreadId: "id", owningParentThreadId: "id", providerId: "provider", providerIdentities: "drop", activityState: "literal", conversationRevision: "number", rosterRevision: "number", createdAt: "time", updatedAt: "time" },
+  turn: { id: "id", threadId: "id", executionId: "id", status: "literal", trigger: "trigger", attemptOf: "id", permissionMode: "literal", approvalReviewMode: "literal", approvalReviewReason: "text", providerIdentities: "drop", startedAt: "time", providerStartedAt: "time", endedAt: "time", ending: "ending", createdAt: "time", updatedAt: "time" },
+  trigger: { kind: "literal", providerId: "provider", providerIdentities: "drop", sourceThreadId: "id", sourceTurnId: "id", sourceItemId: "id" },
+  ending: { outcome: "literal", stop: "stop", cause: "literal", usageLimit: "usageLimit", failure: "failure" },
+  stop: { by: "literal", reason: "literal" },
+  usageLimit: { resetsAt: "time", limitType: "text" },
+  failure: { kind: "literal", provider: "provider", message: "text", status: "number", code: "text", resetsAt: "time", limitType: "text", retries: "retries" },
+  retries: { made: "number", max: "number" },
+  item: { id: "id", threadId: "id", turnId: "id", parentItemId: "id", kind: "literal", providerIdentities: "drop", payload: "itemPayload", createdAt: "time", updatedAt: "time" },
+  itemPayload: { content: "text", isStreaming: "boolean", projection: "literal", message: "message", narrative: "narrative", runtimeEvent: "runtimeEvent" },
+  runtimeEvent: { deliveryAttempt: "number", event: "event" },
+  message: { id: "id", thread_id: "id", role: "literal", sequence: "number", content: "text", timestamp: "time", model: "provider", provider: "provider", tokens_used: "zero", cost_usd: "zero", is_internal: "boolean", tool_call_count: "number", outcome: "literal", outcomeExecutionId: "id", reply_to_message_id: "id", quoted_text: "text", systemNotice: "notice", tool_calls: "empty", attachments: "empty", files_changed: "empty", mentions: "empty", previewAnnotations: "empty", selectedTextComments: "empty", pullRequestWake: "empty" },
+  narrative: { kind: "literal", record: "record" },
+  record: { id: "id", message_id: "id", kind: "literal", text: "text", is_final_response: "boolean", sort_order: "number", started_at: "time", ended_at: "time", completed_at: "time", tool_name: "tool", display_name: "text", input_summary: "command", output_summary: "text", exit_code: "number", status: "literal", output_artifact_path: "path", output_total_bytes: "number", output_truncated: "boolean", parent_tool_call_id: "id", background_task_id: "id", model: "provider", provider_agent_key: "id", reasoning_effort: "text", subagent_agent_id: "id", subagent_identity_key: "id", subagent_prompt: "text", subagent_provider_name: "provider", subagent_type: "text", subagent_duration_ms: "number" },
+  notice: { kind: "literal", presentation: "literal", scope: "literal", sessionId: "id", noticeKey: "id", delegatedTasks: "array:task" },
+  task: { taskId: "id", threadId: "id", title: "text", providerId: "provider", status: "literal" },
+  status: { state: "literal", modelId: "provider" },
+  toolInput: { command: "command", clientRequestId: "id", isolation: "literal", modelId: "provider", options: "options", permissionMode: "literal", providerId: "provider", title: "text", taskId: "id", taskIds: "array:id", threadIds: "array:id", waiting: "boolean" },
+  options: { reasoningEffort: "text" },
+};
+
+const canonicalFields: Record<string, Policy> = {
+  "execution.checkpoint": { operationKind: "literal" },
+  "thread.recorded": { thread: "thread" },
+  "child-thread.recorded": { parentThreadId: "id", childThread: "thread" },
+  "turn.created": { turn: "turn" },
+  "turn.started": { startedAt: "time" },
+  "turn.provider-started": { at: "time" },
+  "turn.completed": { endedAt: "time" },
+  "turn.cancelled": { endedAt: "time", reason: "text", stop: "stop" },
+  "turn.interrupted": { endedAt: "time", reason: "text", cause: "literal", usageLimit: "usageLimit" },
+  "turn.errored": { endedAt: "time", error: "text", failure: "failure" },
+  "turn.response-bound": { messageId: "id", outcome: "literal", endedAt: "time" },
+  "item.recorded": { item: "item" },
+  "item.content-appended": { offset: "number", text: "text", updatedAt: "time" },
+  "publication.recorded": { publicationId: "publication", event: "event" },
+};
+const eventFields: Record<string, Policy> = {
+  toolUse: { toolCallId: "id", toolName: "tool", toolInput: "toolInput", backgroundTaskId: "id", occurredAt: "time" },
+  toolResult: { toolCallId: "id", output: "text", isError: "boolean", exitCode: "number", occurredAt: "time", outputArtifactPath: "path", outputTotalBytes: "number", outputTruncated: "boolean" },
+  message: { content: "text", tokens: "zero", messageId: "id", provider: "provider" },
+  turnComplete: { reason: "text", costUsd: "zero", tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero", providerId: "provider" },
+  contextEstimate: { tokensIn: "zero", tokensOut: "zero", contextWindow: "zero", totalProcessedTokens: "zero", cacheReadTokens: "zero" },
+  system: { message: "text", messageId: "id", subtype: "text", systemNotice: "notice" },
+  mcpServerStartupStatus: { name: "text", providerId: "provider", serverThreadId: "id", status: "literal", error: "text" },
+  fastModeStatus: { status: "status" },
+  ended: { outcome: "literal" },
+  turnStarted: {},
+  assistantMessageBoundary: { content: "text", textItemId: "id", isFinalResponse: "boolean" },
+};
+const literals = new Set("Starting Active Idle Closed Unavailable Pending Running Completed Cancelled Interrupted Errored user provider child supervised full manual automatic app_closed provider_exited saving_stopped usage_limit unknown retryable auth fatal mcode approval_unanswerable thread_control thread_deleted message reasoning tool-call tool-result system summary error completed cancelled interrupted errored assistant pending running succeeded failed success failed_check denied needs_input setup_blocked diagnostic warning security configuration deprecation model-rerouted authentication-recovered provider-turn turn-reverted turn-revert-undone turn-revert-interrupted delegated-task timeline toast turn session begin append-events narrative-delta live-event checkpoint stop-requested effect-result provider-outcome worker-lost finish-live-event post-terminal-event plan-answer canonical compatibility runtime-event text tool_call tool-call-record thinking shared worktree ready starting stopped disabled enabled unavailable".split(" "));
+const safeTools = new Set(["shell", "exec_command", "functions.exec_command", "functions.delegate_task", "functions.task_status", "functions.wait", "functions.send_message", "functions.close_agent", "functions.spawn_agent", "functions.wait_agent", "functions.task_wait", "functions.tasks", "functions.list_agents", "functions.t3_thread_read", "functions.t3_thread_wait", "functions.task_cancel", "functions.update_plan", "functions.apply_patch", "functions.request_user_input", "delegate_task", "task_status", "task_wait", "wait", "Agent", "Bash", "Read", "Grep", "Glob", "task", "update_plan"]);
+for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText", "narrationSegment", "toolCall", "on", "off", "cooldown"]) literals.add(kind);
+for (const tool of ["mcp:mcode/thread_target_list", "mcp:mcode/delegate_task", "command_execution", "mcp:mcode/task_status", "mcp:mcode/background_wait", "mcp:mcode/thread_wait", "mcp:mcode/task_cancel"]) safeTools.add(tool);
+policies.record!.is_final_response = "flag";
+policies.record!.output_truncated = "flag";
+const safeExecutables = new Set(["rg", "git", "bun", "node", "npm", "npx", "pwsh", "powershell", "cmd", "cat", "ls", "pwd", "echo", "python", "python3", "sed", "find", "head", "tail"]);
+const recordSchema = z.record(z.unknown());
+const projectionFields: Record<string, Policy> = {
+  message: { projection: "literal", message: "message" },
+  assistantText: { projection: "literal", content: "text", isStreaming: "boolean" },
+  providerRuntimeEvent: { projection: "literal", runtimeEvent: "runtimeEvent" },
+  narrativeRecovery: { projection: "literal", narrative: "narrative" },
+};
+
+function fail(path: string): never {
+  throw new Error(`Unclassified replay field: ${path}`);
+}
+
+function discriminatedFields(record: Record<string, unknown>, policy: string, path: string): Policy {
+  const type = record.type;
+  if (typeof type !== "string") fail(`${path}.type`);
+  const fields = (policy === "canonical" ? canonicalFields : eventFields)[type];
+  if (!fields) fail(`${path}.type`);
+  return { ...fields, type: "discriminant", ...(policy === "event" ? { threadId: "id", turnExecutionId: "id" } : {}) };
+}
+
+function fieldsFor(record: Record<string, unknown>, policy: string, path: string): Policy {
+  if (policy === "canonical" || policy === "event") return discriminatedFields(record, policy, path);
+  if (policy === "itemPayload") {
+    if (typeof record.projection !== "string") fail(`${path}.projection`);
+    const fields = projectionFields[record.projection];
+    if (!fields) fail(`${path}.projection`);
+    return fields;
+  }
+  const fields = policies[policy];
+  if (!fields) fail(path);
+  return fields;
+}
+
+function validateNarrative(record: Record<string, unknown>, policy: string, path: string): void {
+  if (policy === "narrative" && record.kind !== "narrationSegment" && record.kind !== "toolCall") fail(`${path}.kind`);
+}
+
+/** Sanitizes allowlisted record shapes, retaining timeline structure and UTF-16 append positions. */
+export function obfuscateReplay(input: unknown, name: string, key: string): ReplayFixtureV1 {
+  const parsed = ReplayFixtureV1Schema().safeParse(input);
+  if (!parsed.success) throw new Error("Invalid replay fixture structure");
+  if (!/^[a-z0-9-]+$/.test(name) || !key) throw new Error("Invalid obfuscation parameters");
+  const fixture = parsed.data;
+  const earliest = fixture.events[0] ? Date.parse(fixture.events[0].envelope.serverTimestamps.acceptedAt) : 0;
+  const privateStrings: string[] = [];
+  const digest = (domain: string, value: string) => NodeCrypto.createHmac("sha256", key).update(`${domain}\0${value}`).digest("hex");
+  const identity = (value: string) => {
+    const hash = digest("identity", value);
+    return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  };
+  const primitiveHandlers: Record<string, (value: unknown, path: string) => unknown> = {
+    drop: () => [],
+    zero: () => 0,
+    flag: (value, path) => {
+      if (typeof value !== "boolean" && value !== 0 && value !== 1) fail(path);
+      return value;
+    },
+    empty: (value, path) => {
+      if (!Array.isArray(value) || value.length !== 0) fail(path);
+      return [];
+    },
+    number: (value, path) => {
+      if (typeof value !== "number" || !Number.isFinite(value)) fail(path);
+      return value;
+    },
+    boolean: (value, path) => {
+      if (typeof value !== "boolean") fail(path);
+      return value;
+    },
+  };
+  const stringHandlers: Record<string, (value: string, path: string) => string> = {
+    id: identity,
+    publication: (value) => value,
+    discriminant: (value) => value,
+    time: (value, path) => {
+      const time = Date.parse(value);
+      if (!Number.isFinite(time)) fail(path);
+      return new Date(Date.UTC(2000, 0, 1) + time - earliest).toISOString();
+    },
+    provider: () => "replay",
+    literal: (value, path) => {
+      if (!literals.has(value)) fail(path);
+      return value;
+    },
+    tool: (value, path) => {
+      if (!safeTools.has(value)) fail(path);
+      return value;
+    },
+    path: (value) => {
+      privateStrings.push(value);
+      return `replay/${digest("path", value).slice(0, 16)}`;
+    },
+    command: (value) => {
+      privateStrings.push(value);
+      const basename = value.trim().split(/\s+/)[0]?.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, "");
+      const executable = basename && safeExecutables.has(basename) ? basename : "command";
+      return `${executable} args-${digest("command-arguments", value).slice(0, 24)}`;
+    },
+    text: (value) => {
+      privateStrings.push(value);
+      // Work in UTF-16 code units so even split surrogate appends retain their original offsets.
+      return value.split("").map((character) => /\s|[#*`_~[\](){}|>+!-]/.test(character) ? character : "x").join("");
+    },
+  };
+  function transform(value: unknown, policy: string, path: string): unknown {
+    if (value === null) return null;
+    const primitiveHandler = primitiveHandlers[policy];
+    if (primitiveHandler) return primitiveHandler(value, path);
+    const stringHandler = stringHandlers[policy];
+    if (stringHandler) {
+      if (typeof value !== "string") fail(path);
+      return stringHandler(value, path);
+    }
+    if (policy.startsWith("array:")) {
+      if (!Array.isArray(value)) fail(path);
+      return value.map((entry) => transform(entry, policy.slice(6), `${path}[]`));
+    }
+    return transformRecord(value, policy, path);
+  }
+  function transformRecord(value: unknown, policy: string, path: string): unknown {
+    const record = recordSchema.safeParse(value);
+    if (!record.success) fail(path);
+    validateNarrative(record.data, policy, path);
+    let fields = fieldsFor(record.data, policy, path);
+    if (policy === "record" && record.data.tool_name !== "command_execution") fields = { ...fields, input_summary: "text" };
+    const result: Record<string, unknown> = {};
+    for (const [field, entry] of Object.entries(record.data)) {
+      const action = fields[field];
+      if (!action) fail(`${path}.<unknown-field>`);
+      result[field] = transform(entry, action, `${path}.${field}`);
+    }
+    return result;
+  }
+  const result = ReplayFixtureV1Schema().safeParse({
+    version: 1, id: name, title: "Parallel repository inspection", rootThreadId: identity(fixture.rootThreadId), durationMs: fixture.durationMs,
+    threads: fixture.threads.map((thread) => ({ id: identity(thread.id), savedStatus: thread.savedStatus, parentThreadId: thread.parentThreadId === null ? null : identity(thread.parentThreadId), delegationCoordinatorThreadId: thread.delegationCoordinatorThreadId === null ? null : identity(thread.delegationCoordinatorThreadId) })),
+    events: fixture.events.map((event) => ({ atMs: event.atMs, order: event.order, envelope: transform(event.envelope, "envelope", "envelope") })),
+  });
+  if (!result.success) throw new Error("Invalid sanitized replay structure");
+  scanReplay(result.data, privateStrings);
+  return result.data;
+}
+
+if (import.meta.main) {
+  try {
+    const [rawPath, name] = process.argv.slice(2);
+    if (!rawPath || !name) throw new Error("Missing obfuscation arguments");
+    const rawDirectory = NodePath.resolve(".dev/replay-raw");
+    NodeFS.mkdirSync(rawDirectory, { recursive: true });
+    const keyPath = NodePath.resolve(rawDirectory, ".obfuscation-key");
+    if (!NodeFS.existsSync(keyPath)) NodeFS.writeFileSync(keyPath, NodeCrypto.randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
+    const fixture = obfuscateReplay(JSON.parse(NodeFS.readFileSync(rawPath, "utf8")), name, NodeFS.readFileSync(keyPath, "utf8"));
+    const directory = NodePath.resolve("fixtures/replays");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    NodeFS.writeFileSync(NodePath.resolve(directory, `${name}.json`), `${JSON.stringify(fixture, null, 2)}\n`);
+    console.log(`Obfuscated ${fixture.threads.length} threads, ${fixture.events.length} events`);
+  } catch (error) {
+    console.error(error instanceof Error && error.message.startsWith("Unclassified replay field:") ? error.message : "Replay obfuscation failed");
+    process.exitCode = 1;
+  }
+}
