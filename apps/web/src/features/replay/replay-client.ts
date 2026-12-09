@@ -1,12 +1,11 @@
 import { ReplayGenerationSchema, ReplayStatusSchema } from "@mcode/contracts/models/replay";
 import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
 import type { ReplayMethods, ReplayMethodName } from "@mcode/contracts/ws/methods";
-import type { z } from "zod";
 import { createReplayState } from "./replay-state";
 
 type ReplayRpc = <M extends ReplayMethodName>(
   method: M,
-  params: z.input<ReturnType<typeof ReplayMethods>[M]["params"]>,
+  params: ReturnType<typeof ReplayMethods>[M]["params"]["_input"],
 ) => Promise<unknown>;
 
 /** Connects replay controls and generation checks to the existing WebSocket transport. */
