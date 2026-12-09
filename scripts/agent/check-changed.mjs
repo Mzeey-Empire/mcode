@@ -68,6 +68,14 @@ export function gitChangedFiles(root, since) {
   return [...new Set([...committed, ...staged, ...unstaged])].sort();
 }
 
+/** Removed source lines from committed branch changes and staged or unstaged edits. */
+export function gitRemovedLines(root, file, since) {
+  const revisions = since ? [`${since}...HEAD`, "HEAD"] : ["HEAD"];
+  return revisions.flatMap((revision) => gitLines(root, [
+    "diff", "--no-ext-diff", "--no-textconv", "--unified=0", revision, "--", file,
+  ])).filter((line) => line.startsWith("-") && !line.startsWith("---")).join("\n");
+}
+
 function workspaceDirectories(root, patterns) {
   return patterns.flatMap((pattern) => {
     if (!pattern.endsWith("/*")) return [pattern];
@@ -262,8 +270,8 @@ export function agentTestFiles(files, exists, listFiles = (dir) => listWorkspace
   return [...tests].filter(exists).sort();
 }
 
-/** Selects app verification skills from changed paths and current content; deleted files have null content. */
-export function selectVerificationSkills(changedFiles, readFile) {
+/** Selects app verification skills from paths, current content, and removed lines; deleted files have null content. */
+export function selectVerificationSkills(changedFiles, readFile, readRemovedLines = () => "") {
   const productFiles = changedFiles.filter((file) => (
     !/(?:^|\/)(?:__tests__|e2e|docs|\.agents|scripts)(?:\/|$)|\.(?:test|e2e)\.|\.(?:md|mdx)$/.test(file)
   ));
@@ -273,7 +281,9 @@ export function selectVerificationSkills(changedFiles, readFile) {
   const webFiles = productFiles.filter((file) => file.startsWith("apps/web/src/"));
   const desktop = productFiles.some((file) => file.startsWith("apps/desktop/"))
     || webFiles.some((file) => (
-      file.startsWith("apps/web/src/features/preview/") || /desktopBridge|isElectron/.test(readFile(file) ?? "")
+      file.startsWith("apps/web/src/features/preview/")
+      || /desktopBridge|isElectron/.test(readFile(file) ?? "")
+      || /desktopBridge|isElectron/.test(readRemovedLines(file))
     ));
   const integrated = productFiles.some((file) => /^packages\/(?:contracts|providers)\//.test(file));
   const skills = [];
@@ -377,7 +387,7 @@ async function main() {
   const { jobs, notes } = planChecks({ root, files, workspaces: readWorkspaces(root), since, full, exists });
   const verificationSkills = selectVerificationSkills(files, (file) => (
     exists(file) ? NodeFS.readFileSync(NodePath.join(root, file), "utf8") : null
-  ));
+  ), (file) => gitRemovedLines(root, file, since));
   if (verificationSkills.length > 0) {
     notes.push(`Verify with: ${verificationSkills.join(", ")}. Then run the handoff-mcode skill so the user can drive the change.`);
   }
