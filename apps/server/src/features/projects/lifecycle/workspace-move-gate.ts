@@ -3,6 +3,25 @@ import * as NodePath from "node:path";
 import { isWithinWorkspaceRoot } from "./workspace-path.js";
 
 const held = new Map<string, string | null>();
+const deleting = new Map<string, number>();
+
+/** Blocks new thread membership and fix claims until workspace deletion releases. */
+export function beginWorkspaceDeletionBarrier(workspaceId: string): () => void {
+  deleting.set(workspaceId, (deleting.get(workspaceId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (deleting.get(workspaceId) ?? 1) - 1;
+    if (remaining === 0) deleting.delete(workspaceId);
+    else deleting.set(workspaceId, remaining);
+  };
+}
+
+/** Reports the process-wide workspace deletion admission barrier. */
+export function isWorkspaceDeleting(workspaceId: string): boolean {
+  return deleting.has(workspaceId);
+}
 
 /** Serializes moves, their recovery, and workspace deletion in this process. */
 export function acquireWorkspaceMoveGate(workspaceId: string, sourcePath: string | null): (() => void) | null {

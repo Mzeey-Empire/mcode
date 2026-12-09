@@ -70,7 +70,7 @@ export interface WorkspaceThreadRouterDeps {
   threadMovePreflightService: Pick<ThreadMovePreflightService, "read">;
   workspaceMoveService: Pick<WorkspaceMoveService, "createProject" | "cancel" | "status" | "withDeletion">;
   threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread">;
-  threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll">;
+  threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll" | "drainWorkspaceMembershipWrites">;
   workspaceRepo: Pick<WorkspaceRepo, "findById" | "removeRecent" | "setPinned" | "touchLastOpened">;
   gitWatcherService: Pick<GitWatcherService, "retryWatch" | "unwatchThreadWorktree" | "unwatchWorkspace" | "watchThreadWorktree" | "watchWorkspace">;
   githubService: Pick<GithubService, "cancelForRepoPath" | "getPullRequestWatchSnapshots">;
@@ -233,13 +233,14 @@ async function deleteWorkspaceWithTeardown(
   removeWorkspace: (workspaceId: string, fence: ThreadDeletionFence) => Promise<boolean>,
   publishDeleted: () => void,
 ): Promise<boolean> {
-  const threadIds = deps.threadRepo.listAllByWorkspace(workspaceId).map((thread) => thread.id);
-  const fence = deps.threadDeletionTeardownService.beginDeletion(threadIds);
-  let releaseDeletionBarrier: (() => void) | undefined;
+  const releaseDeletionBarrier = deps.workspaceEnvironmentService.beginWorkspaceDeletion(workspaceId);
+  let fence: ThreadDeletionFence | undefined;
   let releaseActionAdmission: (() => void) | undefined;
   try {
+    await deps.threadRepo.drainWorkspaceMembershipWrites();
+    const threadIds = deps.threadRepo.listAllByWorkspace(workspaceId).map((thread) => thread.id);
+    fence = deps.threadDeletionTeardownService.beginDeletion(threadIds);
     await fence.ready;
-    releaseDeletionBarrier = deps.workspaceEnvironmentService.beginWorkspaceDeletion(workspaceId);
     releaseActionAdmission = await deps.projectActionService.beginWorkspaceTeardown(workspaceId);
     await teardownWorkspaceThreads(deps, workspaceId, fence);
     const deleted = await removeWorkspace(workspaceId, fence);
@@ -250,9 +251,9 @@ async function deleteWorkspaceWithTeardown(
     }
     return deleted;
   } finally {
-    fence.release();
     releaseActionAdmission?.();
-    releaseDeletionBarrier?.();
+    fence?.release();
+    releaseDeletionBarrier();
   }
 }
 

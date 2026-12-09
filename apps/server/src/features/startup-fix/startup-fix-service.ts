@@ -18,6 +18,7 @@ import { StartupFixStore } from "./startup-fix-store.js";
 import { buildActionFixHandoff, buildSetupFixHandoff } from "./handoff-message.js";
 import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
 import { startupFixStateFromTurnOutcome } from "./startup-fix-outcome-observer.js";
+import { isWorkspaceDeleting } from "../projects/lifecycle/workspace-move-gate.js";
 
 /** Structured rejection for a repair that cannot be started. */
 export class StartupFixServiceError extends Error {
@@ -272,6 +273,7 @@ export class StartupFixService {
   private requireParentAvailable(parentThreadId: string): void {
     const parent = this.deps.threads.findById(parentThreadId);
     if (!parent || parent.deleted_at || this.deletingParents.has(parentThreadId)) throw unavailable();
+    if (isWorkspaceDeleting(parent.workspace_id)) throw unavailable();
   }
 
   /** Fence new claims before draining claims already queued for this parent. */

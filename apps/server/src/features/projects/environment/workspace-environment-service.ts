@@ -1,5 +1,6 @@
 import { StartupActionRunner, type StartupProjectActions } from "./startup-action-runner.js";
 import { currentSetupAttemptOutput } from "./current-setup-attempt-output.js";
+import { beginWorkspaceDeletionBarrier, isWorkspaceDeleting } from "../lifecycle/workspace-move-gate.js";
 import { upgradeEnvironmentDocument } from "./workspace-environment-upgrade.js";
 import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import * as NodeCrypto from "node:crypto";
@@ -216,7 +217,6 @@ export class WorkspaceEnvironmentService {
   private readonly mcodeDir: string;
   private readonly saveTails = new Map<string, Promise<void>>();
   private readonly deletingThreadCounts = new Map<string, number>();
-  private readonly deletingWorkspaceCounts = new Map<string, number>();
   private readonly options: WorkspaceEnvironmentServiceOptions;
   private readonly configuration: WorkspaceEnvironmentConfigurationRepo | null;
   private readonly inMemoryStorageModes = new Map<string, WorkspaceEnvironmentStorageMode>();
@@ -923,7 +923,7 @@ export class WorkspaceEnvironmentService {
 
   /** Blocks startup action starts while a workspace deletion is active. */
   beginWorkspaceDeletion(workspaceId: string): () => void {
-    return this.beginDeletion(this.deletingWorkspaceCounts, workspaceId);
+    return beginWorkspaceDeletionBarrier(workspaceId);
   }
 
   /** Cancel startup commands owned by one thread before deletion. */
@@ -966,7 +966,7 @@ export class WorkspaceEnvironmentService {
       thread.deleted_at != null ||
       thread.cleanup_state != null ||
       this.deletingThreadCounts.has(thread.id) ||
-      this.deletingWorkspaceCounts.has(thread.workspace_id)
+      isWorkspaceDeleting(thread.workspace_id)
     ) {
       throw new WorkspaceEnvironmentServiceError(
         "WORKSPACE_ENVIRONMENT_SETUP_UNAVAILABLE",
@@ -1455,7 +1455,7 @@ export class WorkspaceEnvironmentService {
       thread.deleted_at !== null && thread.deleted_at !== undefined ||
       thread.cleanup_state !== null && thread.cleanup_state !== undefined ||
       this.deletingThreadCounts.has(thread.id) ||
-      this.deletingWorkspaceCounts.has(thread.workspace_id)
+      isWorkspaceDeleting(thread.workspace_id)
     ) {
       throw this.setupUnavailableError();
     }

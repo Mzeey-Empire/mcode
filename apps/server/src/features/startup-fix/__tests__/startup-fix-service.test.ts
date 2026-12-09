@@ -135,11 +135,12 @@ function workspaceDeletion(h: Awaited<ReturnType<typeof harness>>, teardownThrea
   deletion.bindAcceptedProgress({ discardThreads: async () => {}, finishThreadDeletion: () => {} });
   const workspace = new WorkspaceService(h.workspaces, h.threads, h.writer, { removeForThread: () => {} }, deletion,
     new FakeGitExecutor(), { killByThread: async () => {} }, NodePath.dirname(h.db.filename));
+  const environment = new WorkspaceEnvironmentService({ threads: h.threads, workspaces: h.workspaces });
   const deps = {
     threadRepo: h.threads, threadDeletionTeardownService: deletion, workspaceService: workspace,
     workspaceMoveService: { withDeletion: async (_id: string, remove: () => Promise<boolean>) => remove() },
     workspaceEnvironmentService: {
-      beginWorkspaceDeletion: () => () => {}, cancelSetupForWorkspace: async () => {}, removeWorkspaceApprovals: async () => {},
+      beginWorkspaceDeletion: (id: string) => environment.beginWorkspaceDeletion(id), cancelSetupForWorkspace: async () => {}, removeWorkspaceApprovals: async () => {},
     },
     projectActionService: { beginWorkspaceTeardown: async () => () => {} },
     gitWatcherService: { unwatchWorkspace: () => {} },
@@ -161,6 +162,48 @@ function threadDeletion(h: Awaited<ReturnType<typeof harness>>, deletion: Thread
 }
 
 describe("startup fix service", () => {
+  it("rejects new workspace threads while draining fixes and fences an already queued creation", async () => {
+    const h = await harness();
+    const deletion = workspaceDeletion(h);
+    const draining = deferred();
+    const finishDrain = deferred();
+    const fenced: string[] = [];
+    const begin = h.service.beginParentDeletion.bind(h.service);
+    vi.spyOn(h.service, "beginParentDeletion").mockImplementation(async (id) => {
+      fenced.push(id);
+      if (id === h.parent.id) {
+        draining.resolve();
+        await finishDrain.promise;
+      }
+      return begin(id);
+    });
+    const queued = h.threads.create(h.parent.workspace_id, "Already queued", "direct", "main");
+    const deleting = routeMessage(JSON.stringify({ id: "delete", method: "workspace.forceDelete", params: { id: h.parent.workspace_id } }), deletion.deps);
+    try {
+      await draining.promise;
+      await expect(h.threads.create(h.parent.workspace_id, "Too late", "direct", "main")).rejects.toThrow("being deleted");
+      expect(fenced).toContain((await queued).id);
+      expect(h.threads.listAllByWorkspace(h.parent.workspace_id).map((thread) => thread.title).sort()).toEqual(["Already queued", "Original task"]);
+    } finally {
+      finishDrain.resolve();
+      expect(await deleting).toMatchObject({ result: true });
+    }
+  });
+
+  it.each(["setup", "action"] as const)("rejects %s fix claims while the workspace deletion barrier is held", async (target) => {
+    const h = target === "setup" ? await harness() : await actionHarness();
+    const environment = new WorkspaceEnvironmentService({ threads: h.threads, workspaces: h.workspaces });
+    const release = environment.beginWorkspaceDeletion(h.parent.workspace_id);
+    try {
+      await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+      expect(h.store.listAsParent(h.parent.id)).toEqual([]);
+      expect(h.admitted).toEqual([]);
+    } finally {
+      release();
+    }
+    await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
   it("keeps the second force-delete fenced after the first persistent removal fails", async () => {
     const h = await harness();
     const deletion = threadDeletion(h, workspaceDeletion(h).deletion);
