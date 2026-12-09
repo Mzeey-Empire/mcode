@@ -456,6 +456,19 @@ export function useThreadRecap({
   // while the process is created. Starting one for a thread the user is about to leave
   // delays the thread they open next, so each automatic path waits until the user stays
   // on the thread and drops the recap if they leave first.
+  const previousOverviewOpenRef = useRef(false);
+  useEffect(() => {
+    const justOpened = overviewOpen && !previousOverviewOpenRef.current;
+    previousOverviewOpenRef.current = overviewOpen;
+    if (!justOpened) return;
+
+    const failed = lastFailedByThread.get(threadId);
+    if (!failed) return;
+    // Reopening is a deliberate retry, but rerenders while open must keep the failure guard.
+    automaticRequests.delete(requestKey(threadId, failed.signature));
+    lastFailedByThread.delete(threadId);
+  }, [overviewOpen, threadId]);
+
   const overviewOpenAutoAttemptedRef = useRef(false);
   useEffect(() => {
     if (!overviewOpen) {

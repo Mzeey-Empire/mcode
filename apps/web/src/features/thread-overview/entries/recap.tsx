@@ -8,7 +8,6 @@ import { useThreadRecap } from "@/hooks/useThreadRecap";
 import { cn } from "@/lib/utils";
 import { type Thread } from "@/transport";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
 
 interface ThreadOverviewRecapRowProps {
   recapText: string;
@@ -198,11 +197,9 @@ export const { Provider: RecapEntryState, useEntryState: useRecapEntryState } = 
 
 function RecapEntry() {
   const threadRecap = useRecapEntryState();
-  // The keyed entry remembers arrival, so cached recaps never replay the entrance on a switch.
-  const [hadRecapOnArrival] = useState(() => Boolean(threadRecap.recapText));
   if (!threadRecap.recapText) return null;
   return (
-    <div className={cn("grid", !hadRecapOnArrival && "overview-recap-enter transition-[grid-template-rows,opacity] duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none")}>
+    <div className="grid overview-recap-enter transition-[grid-template-rows,opacity] duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none">
       <div className="min-h-0 overflow-hidden">
         <ThreadOverviewRecapRow
           recapText={threadRecap.recapText}

@@ -327,8 +327,21 @@ describe("overview registry", () => {
     } else {
       expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+        expect(mockTransport.generateRecap).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      await closeOverview();
+      vi.mocked(mockTransport.generateRecap).mockResolvedValueOnce({ text: "Recovered recap." });
+      fireEvent.click(screen.getByTestId("header-overview-toggle"));
+      expect(await screen.findByTestId("thread-overview-recap-text", {}, { timeout: 4_000 }))
+        .toHaveTextContent("Recovered recap.");
+      expect(mockTransport.generateRecap).toHaveBeenCalledTimes(2);
     }
-  });
+  }, 12_000);
 
   it("shows only the selected thread's cached Recap when switching away and back", async () => {
     const nextThread = createMockThread({ ...thread, id: "no-recap-thread" });
@@ -339,12 +352,37 @@ describe("overview registry", () => {
     const { rerender } = render(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
     await settleMountReads();
     expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Cached recap.");
+    expect(screen.getByTestId("thread-overview-recap").parentElement?.parentElement)
+      .toHaveClass("overview-recap-enter", "motion-reduce:transition-none");
     rerender(<ThreadOverview thread={nextThread} threadPaneWidth={1400} />);
     await settleMountReads();
     expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
     rerender(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
     await settleMountReads();
     expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Cached recap.");
+    expect(screen.getByTestId("thread-overview-recap").parentElement?.parentElement)
+      .toHaveClass("overview-recap-enter", "motion-reduce:transition-none");
+    await closeOverview();
+    fireEvent.click(screen.getByTestId("header-overview-toggle"));
+    await settleMountReads();
+    expect(screen.getByTestId("thread-overview-recap").parentElement?.parentElement)
+      .toHaveClass("overview-recap-enter", "motion-reduce:transition-none");
+  });
+
+  it("keeps the visible Recap entrance mounted while refreshing its text", async () => {
+    useThreadStore.setState({ recapByThread: { [thread.id]: {
+      text: "Cached recap.", signature: "cached", coveredMessageId: "message",
+      generatedAt: new Date().toISOString(),
+    } } });
+    const record = createEmptyThreadRecord();
+    record.messages = [createMockMessage({ thread_id: thread.id, content: "Summarise this thread" })];
+    useThreadStore.setState({ records: new Map([[thread.id, record]]) });
+    vi.mocked(mockTransport.generateRecap).mockResolvedValueOnce({ text: "Refreshed recap." });
+    render(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
+    const entrance = screen.getByTestId("thread-overview-recap").parentElement?.parentElement;
+    fireEvent.click(screen.getByTestId("thread-overview-recap-refresh"));
+    expect(await screen.findByTestId("thread-overview-recap-text")).toHaveTextContent("Refreshed recap.");
+    expect(screen.getByTestId("thread-overview-recap").parentElement?.parentElement).toBe(entrance);
   });
 
   it("hides Recap on a thread with no messages and no recap", async () => {

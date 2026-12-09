@@ -15,7 +15,7 @@ interface CanvasBreadcrumbProps {
 
 /**
  * The canvas header's "project / page" pill. The page is the last crumb and carries the ink colour;
- * the project before it stays whole while the page fades when the pill runs out of room.
+ * the project stays whole up to half the pill's width while the page gives up its width first.
  */
 export function CanvasBreadcrumb({ projectName, workspaceId, icon, children }: CanvasBreadcrumbProps) {
   return (
@@ -25,7 +25,7 @@ export function CanvasBreadcrumb({ projectName, workspaceId, icon, children }: C
         : <Folder size={14} className="shrink-0" aria-hidden />)}
       {projectName && (
         <>
-          <span className="shrink-0 text-fade">{projectName}</span>
+          <span className="max-w-1/2 shrink-0 text-fade">{projectName}</span>
           <span aria-hidden>/</span>
         </>
       )}
