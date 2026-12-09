@@ -156,6 +156,59 @@ describe("ws-events thread.lifecycleChanged", () => {
     expect(paths()).toEqual([null, null]);
   });
 
+  it("shows a title the server saved after the thread arrived", () => {
+    useWorkspaceStore.setState({ threads: [makeThread({ title: "fix the login thing" }), makeThread({ id: "thread-2", title: "Other" })] });
+    startPushListeners();
+
+    pushEmitter.emit("thread.titleChanged", { threadId: "thread-1", title: "Keep sessions across refresh" });
+    pushEmitter.emit("thread.titleChanged", { threadId: "thread-2" });
+
+    expect(useWorkspaceStore.getState().threads.map((thread) => thread.title)).toEqual(["Keep sessions across refresh", "Other"]);
+  });
+
+  describe("a generated title pushed before this client has the thread row", () => {
+    const seeded = () => makeThread({ id: "created-1", workspace_id: "ws-1", title: "Fix login", mode: "direct", worktree_path: null });
+    const titles = () => useWorkspaceStore.getState().threads.map((thread) => thread.title);
+
+    /** Starts a create the test answers by hand, so pushes can land while the response is in flight. */
+    function startCreate() {
+      let respond: (thread: Thread) => void = () => {};
+      vi.mocked(mockTransport.createAndSendMessage).mockReturnValueOnce(new Promise((resolve) => {
+        respond = (thread) => resolve({ ...thread, runtimeSnapshot: { threadId: thread.id, turnExecutionId: null, phase: "running" } });
+      }));
+      useWorkspaceStore.setState({ workspaces: [createMockWorkspace({ id: "ws-1" })], activeWorkspaceId: "ws-1", newThreadMode: "direct", threads: [] });
+      startPushListeners();
+      const created = useWorkspaceStore.getState().createAndSendMessage("Fix login", "claude-opus-5-5", undefined, undefined, undefined, "claude");
+      return { created, respond };
+    }
+
+    it("keeps the pushed title when the create response carries the seed", async () => {
+      const { created, respond } = startCreate();
+      pushEmitter.emit("thread.titleChanged", { threadId: "created-1", title: "Preserve login after refresh" });
+      respond(seeded());
+      await created;
+      expect(titles()).toEqual(["Preserve login after refresh"]);
+    });
+
+    it("keeps the pushed title when it lands between thread.created and the create response", async () => {
+      const { created, respond } = startCreate();
+      pushEmitter.emit("thread.created", { thread: seeded() });
+      pushEmitter.emit("thread.titleChanged", { threadId: "created-1", title: "Preserve login after refresh" });
+      respond(seeded());
+      await created;
+      expect(titles()).toEqual(["Preserve login after refresh"]);
+    });
+
+    it("inserts a thread.created snapshot with the title already pushed for it", () => {
+      useWorkspaceStore.setState({ workspaces: [createMockWorkspace({ id: "ws-1" })], threads: [] });
+      startPushListeners();
+      // A separate id: the store keeps this entry because no create response consumes it.
+      pushEmitter.emit("thread.titleChanged", { threadId: "created-2", title: "Preserve login after refresh" });
+      pushEmitter.emit("thread.created", { thread: { ...seeded(), id: "created-2" } });
+      expect(titles()).toEqual(["Preserve login after refresh"]);
+    });
+  });
+
   it("loads the workspace list once when threads arrive in a workspace this client has not heard of", async () => {
     const hidden = createMockWorkspace({ id: "ws-hidden", kind: "no_project", is_git_repo: false });
     useWorkspaceStore.setState({ threads: [], workspaces: [createMockWorkspace({ id: "ws-known" })], activeWorkspaceId: null });

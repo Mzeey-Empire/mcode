@@ -51,6 +51,7 @@ import { sharedProcessStartWorkerClient } from "../../runtime/process/process-st
 import { EnvService } from "../../runtime/environment/env-service.js";
 import { UtilityCompletionService } from "../../shared/completion/utility-completion-service.js";
 import { RecapService } from "../../features/agents/recap/recap-service.js";
+import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { RealGitExecutor } from "../../features/projects/git/execution/index.js";
 import { registerBrowserAutomation } from "../../features/browser-automation/composition/register-browser-automation.js";
 import { registerHandoffServices } from "../../features/handoff/composition/register-handoff.js";
@@ -257,6 +258,7 @@ export async function setupContainer(mcodeDir: string, options: { createDatabase
     { useClass: RecapService },
     { lifecycle: Lifecycle.Singleton },
   );
+  container.register(ThreadTitleService, { useClass: ThreadTitleService }, { lifecycle: Lifecycle.Singleton });
 
   registerClaudeProvider(container, {
     configuration: {

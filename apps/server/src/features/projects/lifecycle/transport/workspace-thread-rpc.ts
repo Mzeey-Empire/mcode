@@ -4,6 +4,7 @@ import { logger } from "@mcode/shared";
 import * as NodePerfHooks from "node:perf_hooks";
 import type { z } from "zod";
 import type { GoalLifecycleService } from "../../../agents/goals/goal-lifecycle-service.js";
+import type { ThreadTitleService } from "../../../agents/titles/thread-title-service.js";
 import { serverWorkTrace } from "../../../agents/diagnostics/server-work-trace.js";
 import { broadcast } from "../../../../application/transport/push.js";
 import type { GithubService } from "../../../pull-requests/github/github-service.js";
@@ -59,6 +60,7 @@ export interface WorkspaceThreadRouterDeps {
   threadService: Pick<ThreadService, "create" | "delete" | "findById" | "list" | "listRecent" | "search" | "updateSettings" | "updateTitle">;
   threadAttentionService: Pick<ThreadAttentionService, "listInteresting" | "acknowledgeSeen">;
   goalLifecycleService: Pick<GoalLifecycleService, "clear" | "get">;
+  threadTitleService: Pick<ThreadTitleService, "applyToProvider">;
   threadCompletionService: Pick<ThreadCompletionService, "cleanupBlockedCount" | "complete" | "reopen" | "retryCleanup">;
   threadMoveService: Pick<ThreadMoveService, "moveToProject">;
   threadMovePreflightService: Pick<ThreadMovePreflightService, "read">;
@@ -115,7 +117,11 @@ const workspaceThreadHandlers = {
   "thread.reopen": (deps, params) => reopenThread(deps, params.threadId),
   "thread.cleanupBlockedCount": (deps) => deps.threadCompletionService.cleanupBlockedCount(),
   "thread.retryCleanup": (deps, params) => retryThreadCleanup(deps, params.threadId),
-  "thread.updateTitle": (deps, params) => deps.threadService.updateTitle(params.threadId, params.title),
+  "thread.updateTitle": async (deps, params) => {
+    const changed = await deps.threadService.updateTitle(params.threadId, params.title);
+    if (changed) void deps.threadTitleService.applyToProvider(params.threadId);
+    return changed;
+  },
   "thread.updateSettings": updateThreadSettings,
   "thread.listAttention": (deps) => deps.threadAttentionService.listInteresting(),
   "thread.acknowledgeSeen": (deps, params) => deps.threadAttentionService.acknowledgeSeen(params.threadId, params.throughSequence),

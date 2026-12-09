@@ -1510,6 +1510,12 @@ export class ThreadStore {
     return result.changes > 0;
   }
 
+  /** Replace a seed title only while it remains unchanged. */
+  replaceTitleIfUnchanged(id: string, expectedTitle: string, title: string): boolean {
+    return runChanges(this.orm.update(threads).set({ title })
+      .where(and(eq(threads.id, id), eq(threads.title, expectedTitle)))).changes > 0;
+  }
+
   /** Persist the latest compaction summary for a thread. Overwrites any previous value. */
   updateCompactSummary(threadId: string, summary: string): void {
     this.orm

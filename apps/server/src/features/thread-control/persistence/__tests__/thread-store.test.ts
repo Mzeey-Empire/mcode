@@ -10,6 +10,23 @@ import { ThreadStore } from "../thread-store.js";
 
 afterEach(() => vi.restoreAllMocks());
 
+it("replaces only the unchanged seed title", () => {
+  const db = openMemoryDatabase();
+  try {
+    const workspace = new WorkspaceStore(db).create("Fixture", "/fixture");
+    const threads = new ThreadStore(db);
+    const thread = threads.create(workspace.id, "Seed", "direct", "main");
+    expect(threads.replaceTitleIfUnchanged(thread.id, "Seed", "Generated title")).toBe(true);
+    expect(threads.findById(thread.id)?.title).toBe("Generated title");
+    threads.updateTitle(thread.id, "User title");
+    expect(threads.replaceTitleIfUnchanged(thread.id, "Seed", "Late title")).toBe(false);
+    expect(threads.findById(thread.id)?.title).toBe("User title");
+    expect(threads.replaceTitleIfUnchanged("missing", "Seed", "Generated title")).toBe(false);
+  } finally {
+    db.close(true);
+  }
+});
+
 it.runIf(process.platform === "win32")("finds another thread at a Windows worktree with non-ASCII capitals", () => {
   const db = openMemoryDatabase();
   try {

@@ -105,6 +105,12 @@ async function clearPreviewResources(workspaceId: string, threadId: string): Pro
   usePreviewReferenceQueueStore.getState().clearThread(threadId);
 }
 
+/**
+ * Latest title pushed per thread. A generated title can arrive before the creating client has the
+ * thread row, and the create response or `thread.created` snapshot then carries the older seed title.
+ */
+const pushedTitlesByThreadId = new Map<string, string>();
+
 function optimisticCreationSuccessState(
   state: Pick<WorkspaceState, "threads" | "activeThreadId" | "pendingStartupByThreadId">,
   placeholderId: string,
@@ -112,7 +118,10 @@ function optimisticCreationSuccessState(
   warnings: CreateAndSendResult["warnings"],
   pending: PendingThreadCreation | undefined,
 ) {
-  const hydratedThread = hydrateCreatedThread(thread, pending);
+  const hydratedThread = hydrateCreatedThread(
+    { ...thread, title: pushedTitlesByThreadId.get(thread.id) ?? thread.title },
+    pending,
+  );
   const createdThread = warnings?.length
     ? { ...hydratedThread, clientWarnings: warnings }
     : hydratedThread;
@@ -844,6 +853,8 @@ interface WorkspaceState {
   applyThreadActivity: (threadId: string, at: string) => void;
   /** Apply a server-saved worktree path to a thread already in the store. Null clears the path. */
   applyThreadWorktreePath: (threadId: string, worktreePath: string | null) => void;
+  /** Apply a server-saved title (a generated title or another client's rename) to a thread already in the store. */
+  applyThreadTitle: (threadId: string, title: string) => void;
   applyThreadPullRequests: (threadId: string, prs: ThreadPullRequest[]) => void;
   /** Stores one link's checks when the thread still holds that link at the result's generation. */
   applyLinkChecks: (threadId: string, checks: LinkChecks) => void;
@@ -1011,6 +1022,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       warnings,
       pending,
     ));
+    // The merged row now carries the pushed title, and later pushes update the row directly.
+    pushedTitlesByThreadId.delete(thread.id);
     if (get().activeThreadId === thread.id) {
       void getConversationResidency().activate(thread.id, get().threads);
     }
@@ -1607,7 +1620,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     if (isDelegatedSubagent(thread) || isAwaitedByPlaceholder(thread.id)) return;
     set((state) => {
       if (state.threads.some((existing) => existing.id === thread.id)) return state;
-      return { threads: [thread, ...state.threads] };
+      const title = pushedTitlesByThreadId.get(thread.id) ?? thread.title;
+      return { threads: [{ ...thread, title }, ...state.threads] };
     });
   },
 
@@ -1968,6 +1982,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     set({ threads, worktreeListing: withReassignedPath(listing, worktreePath) });
     // A listing already in flight may have run before this directory existed; the newer request replaces its answer.
     void get().loadWorktrees(existing.workspace_id);
+  },
+
+  applyThreadTitle: (threadId, title) => {
+    pushedTitlesByThreadId.set(threadId, title);
+    const existing = get().threads.find((thread) => thread.id === threadId);
+    if (!existing || existing.title === title) return;
+    set({ threads: get().threads.map((thread) => thread.id === threadId ? { ...thread, title } : thread) });
   },
 
   applyScheduledResume: (threadId, resume) => {

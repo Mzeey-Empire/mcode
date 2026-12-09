@@ -343,6 +343,14 @@ export function startPushListeners(): void {
   );
 
   unsubs.push(
+    pushEmitter.on("thread.titleChanged", (data) => {
+      const parsed = WS_CHANNELS["thread.titleChanged"].safeParse(data);
+      if (!parsed.success) return;
+      useWorkspaceStore.getState().applyThreadTitle(parsed.data.threadId, parsed.data.title);
+    }),
+  );
+
+  unsubs.push(
     pushEmitter.on("thread.resumeScheduled", (data) => {
       const parsed = WS_CHANNELS["thread.resumeScheduled"].safeParse(data);
       if (!parsed.success) return;

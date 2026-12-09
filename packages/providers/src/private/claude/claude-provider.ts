@@ -1,4 +1,5 @@
 import { diag } from "@mcode/shared/diagnostics";
+import { renameSession } from "@anthropic-ai/claude-agent-sdk";
 import { SUBAGENT_REPORTING } from "@mcode/contracts/providers/interfaces";
 /**
  * Claude Agent SDK provider adapter.
@@ -638,6 +639,8 @@ export class ClaudeProvider
   /** Browser lease staged only until a fresh normal SDK query starts. */
   private pendingBrowserAccess = new Map<string, PendingBrowserAccess>();
   private sdkSessionIds = new Map<string, string>();
+  /** Latest title that `renameSession` rejected for a live session; applied when its turn ends. */
+  private pendingSessionTitles = new Map<string, { title: string; dir: string; sdkSessionId: string }>();
   /** Canonical routing retained while the SDK keeps a pooled stream alive. */
   private canonicalRoutings:
     Map<string, ClaudeCanonicalEventRouting> | undefined;
@@ -2271,6 +2274,8 @@ export class ClaudeProvider
     await this.waitForCanonicalExecution(state.currentRouting);
     state.awaitingResume = true;
     state.resumedTurnStarted = false;
+    // Not awaited: a slow disk write must not hold up the next stream message.
+    void this.applyPendingSessionTitle(sessionId);
   }
 
   /**
@@ -2592,6 +2597,37 @@ export class ClaudeProvider
         pending.resolve("cancelled");
         this.publishApprovalDecision(requestId, pending, { status: "cancelled", reason: pending.unanswerable ? "unanswerable" : "turn_ended" });
       }
+    }
+  }
+
+  /** Mirror a title to the known native Claude session, loaded or not. */
+  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+    const { sessionId } = target;
+    // renameSession edits the session file on disk, so an evicted or never-resumed runtime does not block it.
+    const sdkSessionId = this.sdkSessionIds.get(sessionId) ?? target.nativeSessionId;
+    if (!sdkSessionId) return;
+    const live = this.runtime.get(sessionId);
+    const dir = live?.cwd ?? target.cwd;
+    try {
+      await renameSession(sdkSessionId, title, { dir });
+      this.pendingSessionTitles.delete(sessionId);
+    } catch (error) {
+      logger.warn("Claude session title update failed", { sessionId, error: String(error) });
+      // The SDK writes the session file after the first turn starts, so a title generated before
+      // that is rejected. Keep it and apply it when the turn ends.
+      if (live) this.pendingSessionTitles.set(sessionId, { title, dir, sdkSessionId });
+    }
+  }
+
+  /** Retries a title the SDK rejected earlier; failure is logged, never thrown. */
+  private async applyPendingSessionTitle(sessionId: string): Promise<void> {
+    const pending = this.pendingSessionTitles.get(sessionId);
+    if (!pending) return;
+    this.pendingSessionTitles.delete(sessionId);
+    try {
+      await renameSession(pending.sdkSessionId, pending.title, { dir: pending.dir });
+    } catch (error) {
+      logger.warn("Claude session title update failed at turn end", { sessionId, error: String(error) });
     }
   }
 
@@ -2963,6 +2999,7 @@ export class ClaudeProvider
     }
     this.goalsBySession.delete(sessionId);
     this.nativeGoalsBySession.delete(sessionId);
+    this.pendingSessionTitles.delete(sessionId);
     if (entry) {
       await this.runtime.stop(sessionId);
     } else if (this.pendingBrowserAccess.has(sessionId) || this.pendingSpawnTurns.has(sessionId)) {
@@ -2986,6 +3023,7 @@ export class ClaudeProvider
   async discardSession(sessionId: string): Promise<void> {
     const state = this.runtime.get(sessionId);
     if (!state) return;
+    this.pendingSessionTitles.delete(sessionId);
     state.suppressEnded = true;
     this.suppressEndedQueries.add(state.query);
     await this.runtime.stop(sessionId);

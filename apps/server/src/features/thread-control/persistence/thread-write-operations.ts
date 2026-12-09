@@ -100,6 +100,7 @@ export const threadWriteOperations = {
   markMoveWorktreeCreated: databaseWriteOperation("thread.markMoveWorktreeCreated", z.tuple([z.string().uuid(), z.string().datetime()]), z.void()),
   deleteProvisioningMoveWorktree: databaseWriteOperation("thread.deleteProvisioningMoveWorktree", idInput, z.void()),
   updateTitle: booleanByPair("thread.updateTitle"),
+  replaceTitleIfUnchanged: databaseWriteOperation("thread.replaceTitleIfUnchanged", tripleInput, booleanOutput),
   updateCompactSummary: databaseWriteOperation("thread.updateCompactSummary", z.tuple([z.string(), z.string()]), z.void()),
   updateLineage: databaseWriteOperation("thread.updateLineage", z.tuple([z.string(), z.string(), z.string()]), z.boolean()),
   detachActiveDelegatedChildren: databaseWriteOperation("thread.detachActiveDelegatedChildren", idInput, z.array(z.string())),

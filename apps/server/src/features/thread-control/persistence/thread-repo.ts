@@ -264,8 +264,17 @@ export class ThreadRepo {
     if (await this.writer.execute(threadWriteOperations.updatePlanPhase, input)) this.publishPlanPhase(input[0]);
   }
 
-  updateTitle(id: Parameters<ThreadStore["updateTitle"]>[0], title: Parameters<ThreadStore["updateTitle"]>[1]): Promise<ReturnType<ThreadStore["updateTitle"]>> {
-    return this.writer.execute(threadWriteOperations.updateTitle, [id, title]);
+  async updateTitle(id: Parameters<ThreadStore["updateTitle"]>[0], title: Parameters<ThreadStore["updateTitle"]>[1]): Promise<ReturnType<ThreadStore["updateTitle"]>> {
+    const changed = await this.writer.execute(threadWriteOperations.updateTitle, [id, title]);
+    if (changed) broadcast("thread.titleChanged", { threadId: id, title });
+    return changed;
+  }
+
+  /** Atomically replace an unchanged seed and publish the committed title. */
+  async replaceTitleIfUnchanged(id: string, expectedTitle: string, title: string): Promise<boolean> {
+    const changed = await this.writer.execute(threadWriteOperations.replaceTitleIfUnchanged, [id, expectedTitle, title]);
+    if (changed) broadcast("thread.titleChanged", { threadId: id, title });
+    return changed;
   }
 
   updateCompactSummary(threadId: Parameters<ThreadStore["updateCompactSummary"]>[0], summary: Parameters<ThreadStore["updateCompactSummary"]>[1]): Promise<ReturnType<ThreadStore["updateCompactSummary"]>> {

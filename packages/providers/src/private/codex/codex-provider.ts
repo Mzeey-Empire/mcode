@@ -1097,6 +1097,19 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     return goal;
   }
 
+  /** Mirror the title to a known native Codex thread. */
+  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+    const { sessionId } = target;
+    // Only a live runtime delivers: thread/name/set needs a thread loaded in the app-server, so target.nativeSessionId alone is not enough.
+    const state = this.runtime.get(sessionId);
+    if (!state?.server.threadId) return;
+    try {
+      await state.server.setSessionTitle(title);
+    } catch (error) {
+      logger.warn("Codex session title update failed", { sessionId, error: String(error) });
+    }
+  }
+
   /** Clear a native Codex thread goal or any queued objective. */
   async clearGoal(sessionId: string): Promise<boolean> {
     const hadPending = this.pendingGoalObjectives.delete(sessionId);
