@@ -10,6 +10,7 @@ import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { CodexLifecyclePort } from "./codex-lifecycle.js";
 import type { ClaudeLifecyclePort } from "./claude-lifecycle.js";
 import type { AcpLifecyclePort } from "./acp-lifecycle.js";
+import type { CopilotLifecyclePort } from "./copilot-lifecycle.js";
 import type { McodeAttachedToolkits } from "@mcode/thread-orchestration";
 
 /** Provider event input submitted to the server-owned canonical event sink. */
@@ -254,7 +255,7 @@ export interface ProviderBackgroundToolSettlement {
 
 /** Narrow server services that Provider implementations can use. */
 export interface ProviderHostPorts {
-  readonly effect: { readonly runner: BoundaryRunner<never>; readonly codexLifecycle?: CodexLifecyclePort; readonly claudeLifecycle?: ClaudeLifecyclePort; readonly acpLifecycle?: AcpLifecyclePort };
+  readonly effect: { readonly runner: BoundaryRunner<never>; readonly codexLifecycle?: CodexLifecyclePort; readonly claudeLifecycle?: ClaudeLifecyclePort; readonly acpLifecycle?: AcpLifecyclePort; readonly copilotLifecycle?: CopilotLifecyclePort };
   occupancy: ProviderSessionOccupancyPort;
   runtime: ProviderRuntimePort;
   environment: ProviderEnvironmentPort;

@@ -1,4 +1,4 @@
-import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort } from "@mcode/providers";
+import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort, CopilotLifecyclePort } from "@mcode/providers";
 
 /** Keeps provider scope backstops and accepted output ahead of the ingress fence. */
 export async function shutdownProviderResources(options: {
@@ -6,6 +6,7 @@ export async function shutdownProviderResources(options: {
   codexLifecycle: Pick<CodexLifecyclePort, "close">;
   claudeLifecycle?: Pick<ClaudeLifecyclePort, "close">;
   acpLifecycle?: Pick<AcpLifecyclePort, "close">;
+  copilotLifecycle?: Pick<CopilotLifecyclePort, "close">;
   ingress: { stopAdmissionAndDrain(): Promise<void> };
   setPhase: (phase: string) => void;
   captureCleanupFailure: (cleanup: () => Promise<void>) => Promise<void>;
@@ -17,6 +18,8 @@ export async function shutdownProviderResources(options: {
   if (claudeLifecycle) await options.captureCleanupFailure(() => claudeLifecycle.close());
   const acpLifecycle = options.acpLifecycle;
   if (acpLifecycle) await options.captureCleanupFailure(() => acpLifecycle.close());
+  const copilotLifecycle = options.copilotLifecycle;
+  if (copilotLifecycle) await options.captureCleanupFailure(() => copilotLifecycle.close());
   options.setPhase("shutdown provider event workers");
   await options.captureCleanupFailure(() => options.ingress.stopAdmissionAndDrain());
 }
