@@ -185,10 +185,6 @@ function StopFixAction({ threadId }: { readonly threadId: string }) {
   );
 }
 
-/**
- * Fix with agent leads, then the two ways to unblock the thread.
- * The quiet pair hangs 9px (border plus padding) into the gutter so a wrapped line starts on the Fix edge.
- */
 function SetupFailedChoices({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
   const decision = useStartupSetupDecision(threadId, view.pending);
   const fix = useStartFix(threadId);
@@ -277,7 +273,6 @@ function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: numbe
 }
 
 function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision, fixing }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
-  /** The running fix that replaces the Setup row. */
   readonly fixing: StartupFix | undefined;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
@@ -335,7 +330,6 @@ function SetupOutputCard({ startup, view, open, onOpenTerminal, onEditScript }: 
 
 function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outputCard, actions, onCancel, fixing }: {
   readonly startup: ThreadStartup | undefined;
-  /** While a fix runs the cause and its output give way to the Fixing row. */
   readonly fixing: boolean;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
