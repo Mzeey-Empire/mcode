@@ -1,6 +1,7 @@
 import * as NodeModule from "node:module";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { assertRuntimeDirectorySafe } from "../agent/runtime-contract.mjs";
 
 // A measured cold server start took 73,041 ms, and cold Vite optimization took about 50 s.
@@ -43,21 +44,32 @@ export async function waitForHttpOk(
   url,
   label,
   timeoutMs = HTTP_STARTUP_TIMEOUT_MS,
-  { fetchImpl = globalThis.fetch, intervalMs = 300, probeTimeoutMs = 1_000 } = {},
+  { fetchImpl = globalThis.fetch, intervalMs = 300, probeTimeoutMs = 1_000, signal } = {},
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
     const remainingMs = Math.max(1, deadline - Date.now());
     const probeTimer = setTimeout(() => controller.abort(), Math.min(probeTimeoutMs, remainingMs));
     try {
-      if ((await fetchImpl(url, { signal: controller.signal })).ok) return;
+      const probeSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      if ((await fetchImpl(url, { signal: probeSignal })).ok) {
+        signal?.throwIfAborted();
+        return;
+      }
     } catch {
       // Retry until the startup deadline.
     } finally {
       clearTimeout(probeTimer);
     }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, intervalMs));
+    signal?.throwIfAborted();
+    try {
+      await delay(intervalMs, undefined, { signal });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
   }
   throw new Error(`${label} did not become reachable: ${url}`);
 }

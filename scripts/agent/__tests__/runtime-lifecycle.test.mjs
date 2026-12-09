@@ -692,6 +692,7 @@ NodeTest.test("agentUp timeout reports and saves redacted startup diagnostics be
     provisionRuntime(repo);
     const cache = NodePath.join(repo, "apps/web/node_modules/.vite/deps_temp_pending");
     NodeFS.mkdirSync(cache, { recursive: true });
+    writeGracefulRuntimeContract(repo, 41_241);
     NodeFS.mkdirSync(paths.pidsDir, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(paths.pidsDir, "web.pid"), `${process.pid}\n`);
     await NodeAssertStrict.default.rejects(() => agentUp(repo, { wait: true }), /did not become reachable/);
@@ -738,6 +739,7 @@ for (const alive of [false, true]) {
     });
     try {
       provisionRuntime(repo);
+      writeGracefulRuntimeContract(repo, 41_241);
       NodeFS.mkdirSync(paths.pidsDir, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(paths.pidsDir, "web.pid"), `${alive ? process.pid : 2_000_000_000}\n`);
       NodeFS.mkdirSync(NodePath.join(cache, "deps_temp_old"), { recursive: true });
