@@ -15,7 +15,6 @@ test("web session waits for the first project and thread snapshot before returni
   const hydration = new Promise((resolve) => { applySnapshot = resolve; });
   const page = {
     goto: async () => {},
-    getByTestId: () => ({ waitFor: async () => {} }),
     locator: (selector) => ({
       waitFor: async () => {
         if (selector === '[data-testid="sidebar"][data-hydrated="true"]') await hydration;

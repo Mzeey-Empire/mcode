@@ -28,7 +28,7 @@ test("records under the opened worktree when cwd belongs elsewhere", async () =>
       });
     };
     const context = { addCookies: async () => {}, newCDPSession: async () => cdp };
-    const page = { goto: async () => {}, getByTestId: () => ({ waitFor: async () => {} }), context: () => context };
+    const page = { goto: async () => {}, locator: () => ({ waitFor: async () => {} }), context: () => context };
     context.newPage = async () => page;
     exports.chromium = { launch: async () => ({ newContext: async () => context, close: async () => {} }) };
   `);
