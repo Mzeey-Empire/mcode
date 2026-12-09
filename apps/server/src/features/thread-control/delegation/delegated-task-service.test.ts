@@ -1306,7 +1306,11 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
   it.each(["interrupted", "failed"])("reports a delegated %s setup in the parent roster", async (state) => {
     const f = await harness("full", true);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    await vi.waitFor(() => expect(f.environment.getAutomaticSetup({ threadId: task.threadId ?? "" }).attempt?.state).toBe("running"));
+    // The attempt starts before its action publishes, so interruption must wait for that last startup write.
+    await vi.waitFor(() => {
+      const setup = f.startups.get(task.taskId)?.steps.find((step) => step.phase === "setup");
+      expect(setup?.detail).toMatchObject({ phase: "setup", actions: [{ actionId: "setup", outcome: "running" }] });
+    });
     if (state === "interrupted") await f.startups.interruptNonterminalOnStartup();
     else await f.startups.fail(task.taskId, { code: "SETUP_FAILED", message: "Setup failed", retryable: false });
     expect(f.startups.get(task.taskId)).toMatchObject({ state, phase: "setup" });
@@ -1323,7 +1327,10 @@ describe("delegated task lifecycle", { timeout: 30_000 }, () => {
     const f = await harness("full", true);
     const w = await wakeHarness(f);
     const task = requireTask(await f.service.delegate(f.source, f.input));
-    await vi.waitFor(() => expect(f.environment.getAutomaticSetup({ threadId: task.threadId ?? "" }).attempt?.state).toBe("running"));
+    await vi.waitFor(() => {
+      const setup = f.startups.get(task.taskId)?.steps.find((step) => step.phase === "setup");
+      expect(setup?.detail).toMatchObject({ phase: "setup", actions: [{ actionId: "setup", outcome: "running" }] });
+    });
     await f.startups.interruptNonterminalOnStartup();
     if (delivered) {
       const startup = f.startups.get(task.taskId);
