@@ -5,14 +5,19 @@ import { describe, expect, it, vi } from "vitest";
 import * as NodeModule from "node:module";
 import { build } from "esbuild";
 import { PtyHostSupervisor } from "../pty-host-supervisor.js";
-import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
+import { TerminalIoWorker, createTerminalIoWorker } from "../../io/worker-pty-host-child.js";
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
 import { connectDataSocket } from "../../io/__tests__/data-socket-reader.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD } from "../../testing/action-terminal-test-fixture.js";
+import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
+import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../../../projects/environment/project-action-service.js";
+import { ProjectActionRunRepo } from "../../../projects/environment/persistence/project-action-run-repo.js";
+import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
+import { TERMINAL_BACKEND_TOKEN } from "../../backends/terminal-backend.js";
 
 const DATA_TOKEN = "data-socket-token";
 
-async function createRealHost(root: string): Promise<{ host: PtyHostSupervisor; dataSocketUrl: Promise<string> }> {
+async function createRealHost(root: string) {
   const nativeRequire = NodeModule.createRequire(import.meta.url);
   const desktopRequire = NodeModule.createRequire(NodePath.resolve("../desktop/package.json"));
   const executablePath: unknown = desktopRequire("electron");
@@ -25,9 +30,14 @@ async function createRealHost(root: string): Promise<{ host: PtyHostSupervisor; 
     banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
     define: { "import.meta.url": "__importMetaUrl" },
   });
+  const workers: Worker[] = [];
   const terminalIo = new TerminalIoWorker({
     authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
     hostname: "127.0.0.1", port: 0,
+  }, (data) => {
+    const worker = createTerminalIoWorker(data);
+    workers.push(worker);
+    return worker;
   });
   const host = new PtyHostSupervisor({
     platform: "windows", cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -43,10 +53,79 @@ async function createRealHost(root: string): Promise<{ host: PtyHostSupervisor; 
       },
     }, hostGeneration),
   });
-  return { host, dataSocketUrl: terminalIo.dataChannelReady().then(({ port }) => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) };
+  return { host, terminalIo, workers, dataSocketUrl: terminalIo.dataChannelReady().then(({ port }) => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) };
 }
 
 describe.runIf(process.platform === "win32")("action terminal with a real Windows PTY", () => {
+  it("keeps approval pending through worker loss and starts its shell on the replacement worker", async () => {
+    const fixtureRoot = NodePath.resolve("../..", ".dev/fixture-repo");
+    await NodeFSPromises.mkdir(fixtureRoot, { recursive: true });
+    const root = await NodeFSPromises.mkdtemp(NodePath.join(fixtureRoot, "action-worker-loss-"));
+    const { host, terminalIo, workers } = await createRealHost(root);
+    const fixture = actionTerminalTestFixture(host, root, {
+      id: "certified:windows-cmd", name: "Command Prompt", executable: process.env.ComSpec ?? "cmd.exe",
+      arguments: ["/Q"], platform: "windows", source: "certified",
+    });
+    const environment = new WorkspaceEnvironmentService({
+      mcodeDir: NodePath.join(root, "data"), platform: "windows",
+      threads: fixture.threads, workspaces: fixture.workspaces, terminalCommands: fixture.commands,
+    });
+    const runs = new Map<string, WorkspaceEnvironmentActionRun>();
+    fixture.scope.registerInstance<unknown>(ProjectActionRunRepo, {
+      get: (_threadId: string, actionId: string) => runs.get(actionId) ?? null,
+      list: () => [...runs.values()],
+      replace: async (run: WorkspaceEnvironmentActionRun) => { runs.set(run.actionId, run); return run; },
+      updateIfCurrent: async (run: WorkspaceEnvironmentActionRun) => {
+        if (runs.get(run.actionId)?.runId !== run.runId) return false;
+        runs.set(run.actionId, run);
+        return true;
+      },
+      interruptRunning: async () => [],
+    });
+    fixture.scope.registerInstance(WorkspaceEnvironmentService, environment);
+    fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
+    fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date());
+    fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => crypto.randomUUID());
+    const actions = fixture.scope.resolve(ProjectActionService);
+    const slot = { threadId: ACTION_TEST_THREAD, actionId: "build" };
+    let reader: Awaited<ReturnType<typeof connectDataSocket>> | undefined;
+    try {
+      await NodeFSPromises.mkdir(NodePath.join(root, ".mcode"), { recursive: true });
+      await NodeFSPromises.writeFile(NodePath.join(root, ".mcode/environment.json"), JSON.stringify({
+        version: "0.0.1", actions: [{ id: "build", name: "Build", command: { default: "exit /b 0" } }],
+      }));
+      const pending = await actions.start(slot);
+      expect(pending.status).toBe("awaiting-approval");
+      const running = await fixture.backend.create(ACTION_TEST_THREAD);
+      workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker loss" }));
+
+      expect(fixture.terminals.listActiveSessions()).toEqual([expect.objectContaining({
+        ptyId: pending.terminalSessionId, state: "pending", runSeq: 0,
+      })]);
+      expect(fixture.backend.listActiveSessions().map(({ ptyId }) => ptyId)).not.toContain(running.ptyId);
+      expect(actions.get(slot)).toMatchObject({ runId: pending.runId, status: "awaiting-approval" });
+      if (!pending.snapshot.approval) throw new Error("Missing shared approval");
+      await environment.approveCommand({ threadId: ACTION_TEST_THREAD, ...pending.snapshot.approval });
+      const approved = await actions.start(slot);
+      expect(approved.terminalSessionId).toBe(pending.terminalSessionId);
+      await vi.waitFor(() => expect(fixture.terminals.listActiveSessions()).toEqual([expect.objectContaining({
+        ptyId: pending.terminalSessionId, state: "running", runSeq: 2,
+      })]), { timeout: 10000 });
+      expect(workers).toHaveLength(2);
+      const output: Uint8Array[] = [];
+      const { port } = await terminalIo.dataChannelReady();
+      reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
+      reader.resume(approved.terminalSessionId!);
+      reader.write(approved.terminalSessionId!, "set /a 731+19\r");
+      await vi.waitFor(() => expect(Buffer.concat(output).toString()).toContain("750"), { timeout: 10000 });
+    } finally {
+      reader?.close();
+      await fixture.terminals.shutdown();
+      for (const worker of workers) worker.terminate();
+      await NodeFSPromises.rm(root, { recursive: true, force: true });
+    }
+  }, 60000);
+
   it("preserves command exit 2 and hands the same terminal to an interactive cmd shell", async () => {
     const fixtureRoot = NodePath.resolve("../..", ".dev/fixture-repo");
     await NodeFSPromises.mkdir(fixtureRoot, { recursive: true });

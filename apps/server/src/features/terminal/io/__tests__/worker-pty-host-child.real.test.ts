@@ -431,7 +431,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     }
   }, 20_000);
 
-  it("invalidates lost terminals before reopening after an actual worker replacement", async () => {
+  it("preserves never-routed terminals when the worker is replaced", async () => {
     const workers: Worker[] = [];
     const terminalIo = new TerminalIoWorker({
       authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
@@ -449,7 +449,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       terminalIo.open("terminal");
       await terminalIo.dataChannelReady();
       workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker failure" }));
-      expect(lost).toEqual(["terminal"]);
+      expect(lost).toEqual([]);
       terminalIo.open("terminal");
       const { port } = await terminalIo.dataChannelReady();
       expect(workers).toHaveLength(2);

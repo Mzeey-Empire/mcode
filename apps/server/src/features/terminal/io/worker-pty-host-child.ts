@@ -187,7 +187,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
   private listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
-  private readonly terminals = new Set<string>();
+  private readonly routedTerminals = new Set<string>();
   private settings: TerminalDataSettings | null = null;
   private nextHostId = 1;
   private nextRequestId = 1;
@@ -213,7 +213,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Resolves once the worker has installed the running session's commands and output route. */
   route(route: PtyHostRoute): Promise<void> {
-    this.terminals.add(route.ptyId);
+    this.routedTerminals.add(route.ptyId);
     return this.request<void>((id) => ({ kind: "route", id, ...route }));
   }
 
@@ -239,7 +239,6 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Starts a terminal's output state in the worker, paused for its client. */
   open(ptyId: string): void {
-    this.terminals.add(ptyId);
     this.postData({ kind: "open", ptyId });
   }
 
@@ -255,7 +254,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Drops a closed terminal's output state. */
   remove(ptyId: string): void {
-    this.terminals.delete(ptyId);
+    this.routedTerminals.delete(ptyId);
     this.postData({ kind: "remove", ptyId });
   }
 
@@ -368,10 +367,10 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     this.port = null;
     this.listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
     worker.terminate();
-    // Replay and checkpoints lived only in this worker. Invalidate main's
-    // retained records as well, so clients can open a fresh terminal.
-    const lostTerminals = [...this.terminals];
-    this.terminals.clear();
+    // Only terminals that routed a process lost their replay and checkpoints.
+    // Never-started approval reservations still belong to main.
+    const lostTerminals = [...this.routedTerminals];
+    this.routedTerminals.clear();
     const hosts = [...this.hosts.values()];
     this.hosts.clear();
     const requests = [...this.pendingRequests.values()];
