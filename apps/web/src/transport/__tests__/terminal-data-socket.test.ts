@@ -340,6 +340,24 @@ describe("terminal data socket", () => {
     expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ state: "exited", exitCode: 7 });
   });
 
+  it("preserves a data-socket exit when an older running snapshot arrives later", async () => {
+    useTerminalStore.setState({
+      terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell", state: "running" }] },
+      ptyToThread: { "pty-1": "thread-1" },
+    });
+    const data = dataSockets()[0]!;
+    data.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const request = main.frames().filter((frame) => frame.method === "terminal.listActive").at(-1);
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-1", code: 7 }));
+    await vi.advanceTimersByTimeAsync(0);
+    main.reply(String(request?.id), [{ ptyId: "pty-1", threadId: "thread-1", state: "running" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({
+      state: "exited", exitCode: 7, exit: { code: 7, signal: null, reason: "natural" },
+    });
+  });
+
   it("tells the view its terminal exited and keeps the exited terminal until it is closed", async () => {
     useTerminalStore.setState({
       terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell" }] },

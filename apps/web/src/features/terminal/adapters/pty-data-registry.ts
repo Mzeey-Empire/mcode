@@ -29,17 +29,22 @@ type PtyReconnectGapCallback = (detail: PtyReconnectGapPayload) => void;
 const dataListeners = new Map<string, PtyDataCallback>();
 const exitListeners = new Map<string, Set<PtyExitCallback>>();
 const reconnectGapListeners = new Map<string, PtyReconnectGapCallback>();
-const inputRejectedListeners = new Map<string, () => void>();
+const inputRejectedListeners = new Map<string, Set<() => void>>();
 
 /** Observes each rejected write. */
 export function onPtyInputRejected(ptyId: string, callback: () => void): () => void {
-  inputRejectedListeners.set(ptyId, callback);
-  return () => { inputRejectedListeners.delete(ptyId); };
+  const listeners = inputRejectedListeners.get(ptyId) ?? new Set<() => void>();
+  listeners.add(callback);
+  inputRejectedListeners.set(ptyId, listeners);
+  return () => {
+    listeners.delete(callback);
+    if (listeners.size === 0) inputRejectedListeners.delete(ptyId);
+  };
 }
 
 /** Makes a rejected write visible without blocking subsequent input. */
 export function emitPtyInputRejected(ptyId: string): void {
-  inputRejectedListeners.get(ptyId)?.();
+  for (const listener of inputRejectedListeners.get(ptyId) ?? []) listener();
 }
 
 /**

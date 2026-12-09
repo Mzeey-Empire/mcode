@@ -1,14 +1,26 @@
 import { HOME_TERMINAL_SCOPE_ID } from "@mcode/contracts/models/terminal";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { useTerminalStore } from "@/features/terminal";
+import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
 import { createTerminalForScope } from "@/lib/ensure-terminal";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
 import { useToastStore } from "@/stores/toastStore";
 import { getTransport } from "@/transport";
 
 function typeSignInCommand(ptyId: string, argv: readonly string[]): void {
-  // argv comes from a fixed adapter constant (see ProviderSignIn), so joining it into shell input is safe.
-  getTransport().terminalData.write(ptyId, `${argv.join(" ")}\r`);
+  const unsubscribe = onPtyInputRejected(ptyId, () => {
+    useToastStore.getState().show({
+      kind: "failed",
+      title: "Sign-in command wasn't sent",
+      meta: "Terminal connection is unavailable. Retry sign-in once it reconnects.",
+    });
+  });
+  try {
+    // argv comes from a fixed adapter constant (see ProviderSignIn), so joining it into shell input is safe.
+    getTransport().terminalData.write(ptyId, `${argv.join(" ")}\r`);
+  } finally {
+    unsubscribe();
+  }
 }
 
 function liveHomeTerminalId(): string | null {

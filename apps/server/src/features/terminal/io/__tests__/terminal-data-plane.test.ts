@@ -32,6 +32,41 @@ function createPlane() {
 }
 
 describe("TerminalDataPlane", () => {
+  it("retains no abandonment state when validation prevented host creation", () => {
+    const { plane } = createPlane();
+    plane.unroute("terminal", FIRST_SESSION);
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+  });
+
+  it("retains no abandonment state after an unrouted host generation was cleaned up", () => {
+    const { plane } = createPlane();
+    plane.hostCreating(FIRST_SESSION, "1");
+    plane.hostExited("1");
+    plane.unroute("terminal", FIRST_SESSION);
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+    expect(Reflect.get(plane, "fences").size).toBe(0);
+  });
+
+  it("discards late output when a create was abandoned before routing", () => {
+    const { plane } = createPlane();
+    plane.hostCreating(FIRST_SESSION, "1");
+    plane.unroute("terminal", FIRST_SESSION);
+    plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "late"));
+    expect(plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
+      hostGeneration: "1", code: 0, finalOutputSeq: "1", signal: null, reason: "natural" })).toBe(false);
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+    expect(Reflect.get(plane, "fences").size).toBe(0);
+  });
+
+  it("keeps a host exit authoritative when routing arrives late or repeats", () => {
+    const { plane } = createPlane();
+    plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
+      hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" });
+    const route = { ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" } as const;
+    expect(plane.route(route)).toBe(false);
+    expect(plane.route(route)).toBe(false);
+  });
+
   it("forgets a silent exit received before routing when main later unroutes", () => {
     const { plane } = createPlane();
     expect(plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,

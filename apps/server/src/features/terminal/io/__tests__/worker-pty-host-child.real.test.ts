@@ -382,6 +382,41 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     }
   }, 40_000);
 
+  it("rejects commands and late routing after a host-session exit while another shell runs", async () => {
+    const terminalIo = createTestTerminalIo();
+    const supervisor = new PtyHostSupervisor({
+      platform: TEST_PLATFORM, cleanupLedger: new InMemoryPtyHostCleanupLedger(),
+      startupTimeoutMs: 20_000, operationTimeoutMs: 20_000, commands: terminalIo,
+      spawnHost: (generation) => terminalIo.spawnHost(hostOptions(), generation),
+    });
+    const events: PtyHostEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    const secondSession = "12345678-abcd-4abc-8abc-abcdefabcdef";
+    try {
+      await supervisor.start();
+      for (const sessionId of [SESSION_ID, secondSession]) {
+        await supervisor.create({ sessionId, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
+          protectedEnv: protectedEnv(), cols: 80, rows: 24 });
+        supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
+      }
+      await terminalIo.input(SESSION_ID, "exit\r");
+      await vi.waitFor(() => expect(events.filter((event) => event.kind === "exit").map((event) => event.sessionId)).toEqual([SESSION_ID]), { timeout: 5_000 });
+      // Main has received the exit but has not un-routed it yet.
+      const lateCommands = () => Promise.allSettled([
+        terminalIo.input(SESSION_ID, "late\r"), terminalIo.resize(SESSION_ID, 100, 30),
+      ]);
+      expect((await lateCommands()).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      terminalIo.route({ ptyId: SESSION_ID, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      expect((await lateCommands()).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      await terminalIo.input(secondSession, "echo still-running\r");
+      await vi.waitFor(() => expect(events.filter((event) => event.kind === "commandAck" && event.sessionId === secondSession)
+        .map((event) => event.appliedCommandSeq)).toEqual(["1"]));
+      expect(events.filter((event) => event.kind === "failure")).toEqual([]);
+    } finally {
+      await supervisor.shutdown();
+    }
+  }, 40_000);
+
   it("orders socket resize before input and refuses further input at the shutdown boundary", async () => {
     const terminalIo = createTestTerminalIo();
     const supervisor = new PtyHostSupervisor({

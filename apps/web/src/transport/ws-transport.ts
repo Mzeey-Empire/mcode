@@ -68,6 +68,8 @@ import type { BuildStage } from "@mcode/contracts/build-stage";
 import { setAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import { LegacyTerminalClient } from "@/features/terminal/adapters/legacy/legacy-terminal-client";
 import { TerminalDataSocket } from "@/features/terminal/adapters/terminal-data-socket";
+import type { PtyExitPayload } from "@/features/terminal/adapters/pty-data-registry";
+import type { ActiveTerminalSession } from "@/features/terminal/state/terminalStore";
 import type {
   TerminalClient,
   TerminalClientSubscription,
@@ -366,6 +368,7 @@ export function createWsTransport(
   // paused tick would push the same unanswered probe's deadline back again.
   let probeGraceUsed = false;
   let terminalSelectionPromise: Promise<TerminalBackendCapabilities> | null = null;
+  const terminalReconciliations = new Set<Map<string, PtyExitPayload>>();
   // Track consecutive auth failures so we apply backoff after 3 immediate
   // retries, preventing a tight loop when the token is persistently wrong.
   let consecutiveAuthFailures = 0;
@@ -375,10 +378,23 @@ export function createWsTransport(
    * open view reattaches itself on the data socket, whose own reconnect covers it.
    */
   async function reconcileTerminalRecords(): Promise<void> {
-    await terminalSelectionPromise;
-    const activePtys = await terminalClient.listActive();
-    const { useTerminalStore } = await import("@/features/terminal/state/terminalStore");
-    useTerminalStore.getState().reconcileActiveSessions(activePtys);
+    const observedExits = new Map<string, PtyExitPayload>();
+    terminalReconciliations.add(observedExits);
+    try {
+      await terminalSelectionPromise;
+      const activePtys = await terminalClient.listActive();
+      const { useTerminalStore } = await import("@/features/terminal/state/terminalStore");
+      useTerminalStore.getState().reconcileActiveSessions(activePtys.map((session): ActiveTerminalSession => {
+        const exit = observedExits.get(session.ptyId);
+        if (!exit) return session;
+        const code = exit.exitCode === undefined ? exit.code : exit.exitCode;
+        return {
+          ...session, state: "exited", exitCode: code,
+        };
+      }));
+    } finally {
+      terminalReconciliations.delete(observedExits);
+    }
   }
 
   /** Resolves when the current WebSocket connection is open. */
@@ -802,6 +818,8 @@ export function createWsTransport(
       return dataUrl.toString();
     },
     onExit: (exit) => {
+      // The data socket can observe an exit before main delivers its older snapshot.
+      for (const observedExits of terminalReconciliations) observedExits.set(exit.ptyId, exit);
       void import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) => {
         useTerminalStore.getState().recordTerminalExit(exit.ptyId, {
           code: exit.exitCode === undefined ? exit.code : exit.exitCode, signal: null, reason: "natural",

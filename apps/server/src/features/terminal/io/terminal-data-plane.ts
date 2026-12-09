@@ -129,30 +129,40 @@ export class TerminalDataPlane {
     this.settings = settings;
   }
 
+  /** Tracks a create sent to a host, before its running event or first output can arrive. */
+  hostCreating(hostSessionId: string, hostGeneration: string): void {
+    if (this.routedSessions.has(hostSessionId) || this.fences.has(hostSessionId)) return;
+    this.fences.set(hostSessionId, { hostGeneration, outputs: [], bytes: 0, exit: null });
+  }
+
   /**
    * Starts recording a running host session's output, then records what it
    * sent before main routed it. Its sequence continues from the terminal's
    * last one, so a new phase or a restarted host leaves no gap.
    */
-  route(route: PtyHostRoute): void {
+  route(route: PtyHostRoute): boolean {
     // A route names a live terminal; opening it here keeps a session routed
     // without an open from holding its output, and its exit, forever.
     this.open(route.ptyId);
     const terminal = this.require(route.ptyId);
+    const alreadyCompleted = terminal.route?.hostSessionId === route.hostSessionId &&
+      terminal.route.hostGeneration === route.hostGeneration && terminal.route.completed;
     if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
-    terminal.route = {
-      completed: this.completedSessions.delete(route.hostSessionId),
+    const session: RoutedSession = {
+      completed: this.completedSessions.delete(route.hostSessionId) || alreadyCompleted,
       hostSessionId: route.hostSessionId, hostGeneration: route.hostGeneration,
       phase: route.phase, outputOffset: terminal.sequence,
     };
+    terminal.route = session;
     this.routedSessions.set(route.hostSessionId, route.ptyId);
     const fence = this.takeFence(route.hostSessionId);
-    if (!fence) return;
+    if (!fence) return !session.completed;
     for (const event of fence.outputs) this.recordHostOutput(route.ptyId, event);
     if (fence.exit) {
-      terminal.route.completed = true;
+      session.completed = true;
       this.sinks.releaseExit(fence.exit);
     }
+    return !session.completed;
   }
 
   /** Stops recording one host session; a later phase's route is left alone. */
@@ -173,7 +183,8 @@ export class TerminalDataPlane {
     // A session main gave up on before routing it: its output has no terminal
     // to land in, but main still needs its exit.
     const fence = this.takeFence(hostSessionId);
-    if (!fence?.exit) this.abandonedSessions.set(hostSessionId, fence?.hostGeneration ?? hostGeneration ?? "");
+    const generation = fence?.hostGeneration ?? hostGeneration;
+    if (!fence?.exit && generation !== undefined) this.abandonedSessions.set(hostSessionId, generation);
     if (fence?.exit) this.sinks.releaseExit(fence.exit);
   }
 

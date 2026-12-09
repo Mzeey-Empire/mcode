@@ -175,7 +175,11 @@ function receiveHostEvent(event: PtyHostEvent): boolean {
     dataPlane.hostOutput(event);
     return true;
   }
-  return event.kind === "exit" && dataPlane.holdExit(event);
+  if (event.kind !== "exit") return false;
+  for (const route of routes.values()) {
+    if (route.hostSessionId === event.sessionId && route.hostGeneration === event.hostGeneration) route.closing = true;
+  }
+  return dataPlane.holdExit(event);
 }
 
 function sendToHost(message: Extract<MainToIoMessage, { kind: "hostMessage" }>): void {
@@ -186,6 +190,9 @@ function sendToHost(message: Extract<MainToIoMessage, { kind: "hostMessage" }>):
     return;
   }
   try {
+    if (message.message.kind === "create") {
+      dataPlane.hostCreating(message.message.sessionId, message.message.hostGeneration);
+    }
     child.send(message.message, (error) => {
       post(error ? { kind: "hostSendResult", hostId, id, error: error.message } : { kind: "hostSendResult", hostId, id });
     });
@@ -481,11 +488,11 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
 };
 
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
+  const running = dataPlane.route(message);
   routes.set(message.ptyId, {
     hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
-    phase: message.phase, commandSeq: 0n, closing: false,
+    phase: message.phase, commandSeq: 0n, closing: !running,
   });
-  dataPlane.route(message);
 }
 
 function receiveUnroute(message: Extract<MainToIoMessage, { kind: "unroute" }>): void {
