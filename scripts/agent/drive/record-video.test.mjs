@@ -7,6 +7,49 @@ import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
 import { createFramePacer, startVideoRecording } from "./record-video.mjs";
+import { openSession } from "./session.mjs";
+import { buildPortsContract } from "../runtime-contract.mjs";
+
+test("records under the opened worktree when cwd belongs elsewhere", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-recording-root-"));
+  const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+  const scratch = NodePath.join(root, ".dev", "playwright-scratch");
+  NodeFS.mkdirSync(NodePath.join(scratch, "node_modules", "playwright"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, ".dev", "ports.json"), JSON.stringify(buildPortsContract({
+    repoRoot: root, mode: "web", serverPort: server.port, webPort: server.port, instanceToken: "a".repeat(32),
+    seedLogin: { email: "agent@seed.local", token: "fixture-token", authHeader: "Bearer fixture-token", cookieName: "mcode-auth" },
+  })));
+  NodeFS.writeFileSync(NodePath.join(scratch, "node_modules", "playwright", "index.js"), `
+    const { EventEmitter } = require("node:events");
+    const cdp = new EventEmitter();
+    cdp.send = async (method) => {
+      if (method === "Page.startScreencast") cdp.emit("Page.screencastFrame", {
+        sessionId: 1, data: Buffer.from("frame").toString("base64"), metadata: { timestamp: Date.now() / 1000 }
+      });
+    };
+    const context = { addCookies: async () => {}, newCDPSession: async () => cdp };
+    const page = { goto: async () => {}, getByTestId: () => ({ waitFor: async () => {} }), context: () => context };
+    context.newPage = async () => page;
+    exports.chromium = { launch: async () => ({ newContext: async () => context, close: async () => {} }) };
+  `);
+  const ffmpeg = new NodeEvents.EventEmitter();
+  ffmpeg.exitCode = 0;
+  ffmpeg.stdin = new NodeStream.Writable({ write(chunk, encoding, callback) { callback(); } });
+  const spawn = spyOn(NodeChildProcess, "spawn").mockReturnValue(ffmpeg);
+  let session;
+  try {
+    session = await openSession({ repoRoot: root, host: "web" });
+    const recording = await startVideoRecording(session, { ffmpegPath: "ffmpeg" });
+    const output = await recording.stop();
+    expect(NodePath.dirname(output)).toBe(NodePath.join(root, ".dev", "verification"));
+    expect(NodePath.extname(output)).toBe(".mp4");
+  } finally {
+    await session?.close();
+    spawn.mockRestore();
+    server.stop(true);
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("records an openSession page through its Playwright context", async () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-recording-"));

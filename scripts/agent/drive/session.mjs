@@ -17,6 +17,7 @@ export async function openSession({ repoRoot, host, visible = false }) {
     const client = await openWebSession({ playwright, ports, visible });
     return {
       host,
+      repoRoot: NodePath.resolve(repoRoot),
       page: client.page,
       async reload() {
         await client.page.reload({ waitUntil: "domcontentloaded" });
@@ -39,6 +40,7 @@ export async function openSession({ repoRoot, host, visible = false }) {
   }
   return {
     host,
+    repoRoot: session.repoRoot,
     get page() { return session.page; },
     async reload() {
       session.page = await reloadElectronAppPage(session.context, session.page, session.appUrl);
