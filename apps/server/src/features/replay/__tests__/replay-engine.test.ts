@@ -174,19 +174,36 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
 
 describe("server replay engine", () => {
   it("restores compatibility rows and their generation when a seek fails during display projection", async () => {
-    const { engine, db, canonical, rosterChanges } = await harness();
+    const db = openAgentStorageTestDatabase();
+    const recording = fixture();
+    for (const { envelope } of recording.events) {
+      if (envelope.payload.type !== "item.recorded") continue;
+      const item = envelope.payload.item;
+      const content = `display:${item.threadId}`;
+      item.payload = { role: "user", content, projection: "message", message: createMockMessage({
+        id: `display-${item.id}`, thread_id: item.threadId, role: "user", content, timestamp: NOW, sequence: 1,
+      }) };
+    }
+    const rosterChanges: number[] = [];
+    const scratch = new ReplayScratchWriter(db, () => {}, (_fixtureId, generation) => rosterChanges.push(generation));
+    const engine = new ReplayEngine([recording], scratch, new Clock());
+    engines.push(engine);
+    await engine.initialize();
+    const canonical = new CanonicalAgentStore(db, () => {});
     await engine.command("synthetic", { type: "seek", offsetMs: 150 });
     const previous = await engine.status("synthetic");
     const parent = engine.threadId("synthetic", "parent");
     const messagesBefore = db.query("SELECT id, content FROM messages ORDER BY id").all();
+    expect(db.query<{ content: string }, []>("SELECT content FROM messages ORDER BY content").all())
+      .toEqual([{ content: "display:left" }, { content: "display:parent" }]);
     const changesBefore = rosterChanges.length;
     db.exec(`CREATE TRIGGER fail_replay_display BEFORE INSERT ON messages
-      WHEN NEW.content = 'right' BEGIN SELECT RAISE(ABORT, 'synthetic display failure'); END`);
+      WHEN NEW.content = 'display:right' BEGIN SELECT RAISE(ABORT, 'synthetic display failure'); END`);
     expect(await engine.command("synthetic", { type: "seek", offsetMs: 400 })).toMatchObject({
       generation: previous.generation, cursor: previous.cursor, error: "Replay write failed",
     });
     expect(db.query("SELECT id, content FROM messages ORDER BY id").all()).toEqual(messagesBefore);
-    expect(contents(canonical, parent)).toEqual(["parent"]);
+    expect(contents(canonical, parent)).toEqual(["display:parent"]);
     expect(rosterChanges).toHaveLength(changesBefore);
   });
 
