@@ -114,6 +114,27 @@ describe("SlidingHighlight", () => {
     expect(slides(fill)).toBe(false);
   });
 
+  it("keeps sliding when a submenu adds and removes portal sentinels without changing rows", async () => {
+    const { container, rerender } = render(<RuledMenu active={0} />);
+    await nextFrame();
+    const fill = fillOf(container);
+    const sentinel = document.createElement("span");
+    sentinel.hidden = true;
+    screen.getByTestId("group").append(sentinel);
+    rerender(<RuledMenu active={2} />);
+    await nextFrame();
+    expect(fill.style.transform).toBe("translate(4px,68px)");
+    expect(showing(fill)).toBe(true);
+    expect(slides(fill)).toBe(true);
+
+    sentinel.remove();
+    rerender(<RuledMenu active={0} />);
+    await nextFrame();
+    expect(fill.style.transform).toBe("translate(4px,4px)");
+    expect(showing(fill)).toBe(true);
+    expect(slides(fill)).toBe(true);
+  });
+
   it("fades out in place when nothing is marked, then fades in at the next target", async () => {
     const { container, rerender } = render(<List rows={["a", "b", "c"]} active={0} />);
     await nextFrame();
@@ -182,6 +203,22 @@ describe("SlidingHighlight", () => {
 
     fireEvent.pointerOut(screen.getByText("Files"), { relatedTarget: document.body });
     rerender(<RuledMenu active={null} />);
+    await nextFrame();
+    expect(showing(fillOf(container))).toBe(false);
+  });
+
+  it("keeps the fill through a submenu's pointer suppression, but clears it on a real exit", async () => {
+    const { container, rerender } = render(<RuledMenu active={0} />);
+    const group = screen.getByTestId("group");
+    fireEvent.pointerOver(screen.getByText("Files"));
+    await nextFrame();
+    group.style.pointerEvents = "none";
+    fireEvent.pointerOut(screen.getByText("Files"), { relatedTarget: document.body });
+    rerender(<RuledMenu active={null} />);
+    await nextFrame();
+    expect(showing(fillOf(container))).toBe(true);
+
+    fireEvent.pointerMove(document.body, { clientX: 400, clientY: 400 });
     await nextFrame();
     expect(showing(fillOf(container))).toBe(false);
   });

@@ -73,6 +73,7 @@ function frameScheduler(group: HTMLElement, place: (cause: Cause) => void) {
 function followMarker(group: HTMLElement, fill: HTMLElement, marker: string): () => void {
   const markedSelector = `[${marker}]:not([${marker}="false"])`;
   let pointerInside = false;
+  let items = Array.from(group.querySelectorAll(MARKED_ITEM_ROLES));
   const { schedule, cancel } = frameScheduler(group, (cause) => {
     if (countItems(group, MARKED_ITEM_ROLES) <= 1) return place(fill, group, null, cause);
     const marked = group.querySelector(markedSelector);
@@ -81,24 +82,40 @@ function followMarker(group: HTMLElement, fill: HTMLElement, marker: string): ()
     place(fill, group, marked, cause);
   });
   const observer = new MutationObserver((records) => {
-    schedule(records.some((record) => record.type === "childList") ? "rebuilt" : "moved");
+    if (!records.some((record) => record.type === "childList")) return schedule("moved");
+    const nextItems = Array.from(group.querySelectorAll(MARKED_ITEM_ROLES));
+    // Submenu portals insert focus sentinels without rebuilding the menu's rows.
+    const rebuilt = nextItems.length !== items.length || nextItems.some((item, index) => item !== items[index]);
+    items = nextItems;
+    schedule(rebuilt ? "rebuilt" : "moved");
   });
   const onOver = (event: PointerEvent) => {
     if (event.pointerType !== "touch") pointerInside = true;
   };
   const onOut = (event: PointerEvent) => {
     if (event.relatedTarget instanceof Node && group.contains(event.relatedTarget)) return;
+    // Base UI's submenu corridor temporarily disables the parent popup's pointer events.
+    if (getComputedStyle(group).pointerEvents === "none") return;
+    pointerInside = false;
+    schedule("moved");
+  };
+  const onMove = (event: PointerEvent) => {
+    if (!pointerInside || (event.target instanceof Node && group.contains(event.target))) return;
+    const box = group.getBoundingClientRect();
+    if (event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom) return;
     pointerInside = false;
     schedule("moved");
   };
   observer.observe(group, { subtree: true, childList: true, attributes: true, attributeFilter: [marker] });
   group.addEventListener("pointerover", onOver);
   group.addEventListener("pointerout", onOut);
+  document.addEventListener("pointermove", onMove);
   schedule("rebuilt");
   return () => {
     observer.disconnect();
     group.removeEventListener("pointerover", onOver);
     group.removeEventListener("pointerout", onOut);
+    document.removeEventListener("pointermove", onMove);
     cancel();
   };
 }
