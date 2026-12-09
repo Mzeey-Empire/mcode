@@ -54,13 +54,7 @@
     {
       "files": ["**/*.ts", "**/*.tsx"],
       "excludeFiles": [
-        "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/__tests__/**",
-        "apps/server/src/features/handoff/transport/handoff-rpc.ts",
-        "apps/server/src/features/settings/transport/settings-rpc.ts",
-        "apps/server/src/features/browser-automation/transport/browser-automation-rpc.ts",
-        "apps/server/src/application/transport/push-subscription-rpc.ts",
-        "apps/server/src/features/thread-control/transport/thread-control-rpc.ts",
-        "apps/server/src/features/terminal/transport/terminal-rpc.ts"
+        "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/__tests__/**"
       ],
       "rules": { "typescript/no-explicit-any": "error" }
     },

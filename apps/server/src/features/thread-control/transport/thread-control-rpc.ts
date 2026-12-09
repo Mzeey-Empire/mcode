@@ -1,4 +1,5 @@
-import type { WsMethodName } from "@mcode/contracts/ws/methods";
+import type { z } from "zod";
+import type { WS_METHODS, WsMethodName } from "@mcode/contracts/ws/methods";
 import type {
   ExternalThreadControlMcpRuntime,
   ExternalThreadControlPairingService,
@@ -15,10 +16,15 @@ export interface ThreadControlRouterDeps {
   externalThreadControlMcpRuntime?: ExternalThreadControlMcpRuntime;
 }
 
-const threadControlHandlers: Record<
-  ThreadControlMethod,
-  (deps: ThreadControlRouterDeps, params: any) => Promise<unknown> | unknown
-> = {
+type ThreadControlParamsByMethod = {
+  [Method in ThreadControlMethod]: z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+};
+
+type ThreadControlHandlerMap = {
+  [Method in ThreadControlMethod]: (deps: ThreadControlRouterDeps, params: ThreadControlParamsByMethod[Method]) => Promise<unknown> | unknown;
+};
+
+const threadControlHandlers: ThreadControlHandlerMap = {
   "threadControl.pairing.create": async (deps, params) => {
     const pairings = requirePairings(deps);
     const pairing = await pairings.create(params);
@@ -52,9 +58,9 @@ export function isThreadControlRpcMethod(method: WsMethodName): method is Thread
 }
 
 /** Routes validated Thread Control RPC parameters. */
-export async function routeThreadControlRpc(
-  method: WsMethodName,
-  params: any,
+export async function routeThreadControlRpc<Method extends ThreadControlMethod>(
+  method: Method,
+  params: ThreadControlParamsByMethod[Method],
   deps: ThreadControlRouterDeps,
 ): Promise<unknown> {
   if (!isThreadControlRpcMethod(method)) {

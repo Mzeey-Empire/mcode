@@ -1,8 +1,9 @@
+import type { z } from "zod";
 import type {
   BrowserAutomationHostConnectionAuthorization,
   BrowserAutomationBroker,
 } from "../index.js";
-import type { WsMethodName } from "@mcode/contracts/ws/methods";
+import type { WS_METHODS, WsMethodName } from "@mcode/contracts/ws/methods";
 import type { WebSocket } from "ws";
 
 type BrowserAutomationMethod =
@@ -17,15 +18,20 @@ export interface BrowserAutomationRouterDeps {
   browserAutomationBroker?: BrowserAutomationBroker;
 }
 
-const browserAutomationHandlers: Record<
-  BrowserAutomationMethod,
-  (
+type BrowserAutomationParamsByMethod = {
+  [Method in BrowserAutomationMethod]: z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+};
+
+type BrowserAutomationHandlerMap = {
+  [Method in BrowserAutomationMethod]: (
     deps: BrowserAutomationRouterDeps,
-    params: any,
+    params: BrowserAutomationParamsByMethod[Method],
     client: WebSocket | undefined,
     authorization: BrowserAutomationHostConnectionAuthorization | null | undefined,
-  ) => Promise<unknown> | unknown
-> = {
+  ) => Promise<unknown> | unknown;
+};
+
+const browserAutomationHandlers: BrowserAutomationHandlerMap = {
   "browserAutomation.host.register": (deps, params, client, authorization) => {
     const connection = requireBrowserAutomationConnection(deps, client, "registration");
     return connection.broker.registerHost(
@@ -76,9 +82,9 @@ export function isBrowserAutomationRpcMethod(method: WsMethodName): method is Br
 }
 
 /** Routes validated Browser Automation host RPC parameters. */
-export async function routeBrowserAutomationRpc(
-  method: WsMethodName,
-  params: any,
+export async function routeBrowserAutomationRpc<Method extends BrowserAutomationMethod>(
+  method: Method,
+  params: BrowserAutomationParamsByMethod[Method],
   deps: BrowserAutomationRouterDeps,
   client: WebSocket | undefined,
   authorization: BrowserAutomationHostConnectionAuthorization | null | undefined,

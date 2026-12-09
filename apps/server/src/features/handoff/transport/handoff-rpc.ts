@@ -1,4 +1,5 @@
-import type { WsMethodName } from "@mcode/contracts/ws/methods";
+import type { z } from "zod";
+import type { WS_METHODS, WsMethodName } from "@mcode/contracts/ws/methods";
 import type { HandoffStorage } from "../index.js";
 
 type HandoffMethod = "handoff.readLatest";
@@ -8,10 +9,15 @@ export interface HandoffRouterDeps {
   handoffStorage: HandoffStorage;
 }
 
-const handoffHandlers: Record<
-  HandoffMethod,
-  (deps: HandoffRouterDeps, params: any) => Promise<unknown> | unknown
-> = {
+type HandoffParamsByMethod = {
+  [Method in HandoffMethod]: z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+};
+
+type HandoffHandlerMap = {
+  [Method in HandoffMethod]: (deps: HandoffRouterDeps, params: HandoffParamsByMethod[Method]) => Promise<unknown> | unknown;
+};
+
+const handoffHandlers: HandoffHandlerMap = {
   "handoff.readLatest": (deps, params) => deps.handoffStorage.readLatest(params.threadId),
 };
 
@@ -21,9 +27,9 @@ export function isHandoffRpcMethod(method: WsMethodName): method is HandoffMetho
 }
 
 /** Routes validated Handoff RPC parameters. */
-export async function routeHandoffRpc(
-  method: WsMethodName,
-  params: any,
+export async function routeHandoffRpc<Method extends HandoffMethod>(
+  method: Method,
+  params: HandoffParamsByMethod[Method],
   deps: HandoffRouterDeps,
 ): Promise<unknown> {
   if (!isHandoffRpcMethod(method)) throw new Error(`Unsupported Handoff method: ${method}`);

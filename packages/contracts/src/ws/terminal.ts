@@ -76,13 +76,13 @@ const terminalPreferencesResult = z
   })
   .strict();
 
-const contract = (
-  params: z.ZodTypeAny,
-  result: z.ZodTypeAny,
+const contract = <Params extends z.ZodTypeAny, Result extends z.ZodTypeAny>(
+  params: Params,
+  result: Result,
   errors: RetryPolicy,
   unknownResult: MethodContract["unknownResult"],
   authority?: MethodContract["authority"],
-): MethodContract => ({ params, result, errors, unknownResult, ...(authority ? { authority } : {}) });
+) => ({ params, result, errors, unknownResult, ...(authority ? { authority } : {}) }) satisfies MethodContract;
 
 /** Strict schemas and retry metadata for every Terminal v1 management method. */
 export const TERMINAL_V1_METHODS = {

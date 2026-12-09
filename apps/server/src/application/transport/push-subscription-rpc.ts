@@ -1,4 +1,5 @@
-import type { WsMethodName, SetThreadSubscriptionsInput } from "@mcode/contracts/ws/methods";
+import type { z } from "zod";
+import type { WS_METHODS, WsMethodName, SetThreadSubscriptionsInput } from "@mcode/contracts/ws/methods";
 import type { CanonicalAgentProgressRecovery } from "@mcode/contracts/models/canonical-agent-progress";
 import type { WebSocket } from "ws";
 import type { CanonicalAgentBoundary } from "../../features/agents/index.js";
@@ -20,10 +21,15 @@ export interface PushSubscriptionRouterDeps {
   canonicalProgress?: Pick<CanonicalAcceptedProgress, "recover">;
 }
 
-const pushSubscriptionHandlers: Record<
-  PushSubscriptionMethod,
-  (deps: PushSubscriptionRouterDeps, params: any, client: WebSocket | undefined) => unknown
-> = {
+type PushSubscriptionParamsByMethod = {
+  [Method in PushSubscriptionMethod]: z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+};
+
+type PushSubscriptionHandlerMap = {
+  [Method in PushSubscriptionMethod]: (deps: PushSubscriptionRouterDeps, params: PushSubscriptionParamsByMethod[Method], client: WebSocket | undefined) => unknown;
+};
+
+const pushSubscriptionHandlers: PushSubscriptionHandlerMap = {
   "push.subscribeThread": (_deps, params, client) => {
     if (client) subscribeClientToThread(client, params.threadId);
   },
@@ -53,9 +59,9 @@ export function isPushSubscriptionRpcMethod(method: WsMethodName): method is Pus
 }
 
 /** Routes validated connection-owned push subscription RPC parameters. */
-export function routePushSubscriptionRpc(
-  method: WsMethodName,
-  params: any,
+export function routePushSubscriptionRpc<Method extends PushSubscriptionMethod>(
+  method: Method,
+  params: PushSubscriptionParamsByMethod[Method],
   deps: PushSubscriptionRouterDeps,
   client: WebSocket | undefined,
 ): unknown {
