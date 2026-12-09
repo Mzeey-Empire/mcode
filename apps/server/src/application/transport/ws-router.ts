@@ -486,6 +486,8 @@ async function routeReplayRequest(request: WebSocketRequest, replay: ReplayRunti
 
 function requestReplayGeneration(request: WebSocketRequest, params: unknown, replay: ReplayRuntime | undefined) {
   if (!replay || !params || typeof params !== "object") return undefined;
+  const generation = prepareReplayRequest(request, params, replay);
+  if (generation) return generation;
   for (const field of ["threadId", "owningParentThreadId", "childThreadId", "parentThreadId", "sourceThreadId"]) {
     const value: unknown = Reflect.get(params, field);
     if (typeof value !== "string") continue;
@@ -495,6 +497,27 @@ function requestReplayGeneration(request: WebSocketRequest, params: unknown, rep
     return generation;
   }
   return undefined;
+}
+
+function prepareReplayRequest(request: WebSocketRequest, params: object, replay: ReplayRuntime) {
+  switch (request.method) {
+    case "workspace.delete":
+    case "workspace.forceDelete": {
+      const workspaceId: unknown = Reflect.get(params, "id");
+      if (typeof workspaceId === "string") replay.engine.assertProjectMutable(workspaceId);
+      return undefined;
+    }
+    case "narrative.list":
+    case "toolCallRecord.list": {
+      const messageId: unknown = Reflect.get(params, "messageId");
+      return typeof messageId === "string" ? replay.engine.generationForMessage(messageId) : undefined;
+    }
+    case "toolCallRecord.listByParent": {
+      const parentToolCallId: unknown = Reflect.get(params, "parentToolCallId");
+      return typeof parentToolCallId === "string" ? replay.engine.generationForToolCall(parentToolCallId) : undefined;
+    }
+    default: return undefined;
+  }
 }
 
 type ValidatedRpcParameters =
