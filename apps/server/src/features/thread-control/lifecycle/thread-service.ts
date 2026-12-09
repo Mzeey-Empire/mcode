@@ -16,6 +16,7 @@ import { HandoffStorage } from "../../handoff/index.js";
 import { ThreadDeletionTeardownService } from "./thread-deletion-teardown-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TurnResumeScheduler } from "../../agents/recovery/turn-resume-scheduler.js";
+import { broadcast } from "../../../application/transport/push.js";
 
 /** Receives the durable thread record before managed checkout mutation begins. */
 export interface ThreadCreateLifecycle {
@@ -134,6 +135,7 @@ export class ThreadService {
         this.threadDeletionTeardownService.notifyThreadsHidden([threadId]);
         // Disarm any resume scheduled while cleanup safety checks were pending.
         await this.resumeScheduler?.unschedule(threadId);
+        broadcast("thread.deleted", { threadId });
         return true;
       }
       logger.info("Worktree checkout kept because removal safety could not be proven", {
@@ -150,6 +152,7 @@ export class ThreadService {
     });
     // Disarm any resume scheduled during teardown or persistent deletion.
     await this.resumeScheduler?.unschedule(threadId);
+    if (deleted) broadcast("thread.deleted", { threadId });
     return deleted;
   }
 

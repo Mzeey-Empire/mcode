@@ -53,7 +53,7 @@ for (const foreground of [false, true]) {
     NodeFS.writeFileSync(NodePath.join(playwrightDir, "index.js"), `
       const page = {
         isClosed: () => false, url: () => "file:///index.html",
-        getByTestId: () => ({ waitFor: async () => {} }),
+        locator: () => ({ waitFor: async () => {} }),
         bringToFront: async () => {}, evaluate: async () => {},
       };
       const context = { pages: () => [page], on: () => {} };

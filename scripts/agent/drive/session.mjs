@@ -110,7 +110,7 @@ export async function openWebSession({ playwright, ports, visible = false, execu
 }
 
 function waitForShell(page) {
-  return page.getByTestId("sidebar").waitFor({ state: "visible", timeout: 30_000 });
+  return page.locator('[data-testid="sidebar"][data-hydrated="true"]').waitFor({ state: "visible", timeout: 30_000 });
 }
 
 function findChromiumPath() {
