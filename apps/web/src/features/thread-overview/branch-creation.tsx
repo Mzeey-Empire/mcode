@@ -92,13 +92,13 @@ function CreateThreadBranchDialogSession({
       >
         <div className="flex items-center gap-3 border-b border-border/50 py-4 pl-5 pr-12">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-hover/40">
-            <GitBranch className="size-3.5 text-muted" aria-hidden="true" />
+            <GitBranch className="size-4 text-muted" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
-            <DialogTitle className="text-sm font-medium leading-none">
+            <DialogTitle className="text-body font-medium leading-none">
               {title}
             </DialogTitle>
-            <DialogDescription className="mt-1 max-w-[36ch] text-pretty text-caption leading-5 text-muted">
+            <DialogDescription className="mt-1 max-w-[36ch] text-pretty text-body-small leading-5 text-muted">
               {description}
             </DialogDescription>
           </div>
@@ -106,7 +106,7 @@ function CreateThreadBranchDialogSession({
 
         <div className="px-5 py-4">
           <div className="space-y-1.5">
-            <label htmlFor="create-thread-branch" className="text-caption text-muted">
+            <label htmlFor="create-thread-branch" className="text-body-small text-muted">
               Branch name
             </label>
             <Input
@@ -135,7 +135,7 @@ function CreateThreadBranchDialogSession({
             <div
               id={errorId}
               role="alert"
-              className="mt-3 break-words rounded-md bg-destructive/10 px-3 py-2 text-caption text-destructive"
+              className="mt-3 break-words rounded-md bg-destructive/10 px-3 py-2 text-body-small text-destructive"
             >
               {error}
             </div>
@@ -151,7 +151,7 @@ function CreateThreadBranchDialogSession({
             disabled={submitting || !finalBranchName}
             className="min-w-[7rem] gap-1.5"
           >
-            {submitting ? <Spinner size={16} className="text-current" /> : null}
+            {submitting ? <Spinner size={16} style={{ width: 18, height: 18 }} className="text-current" /> : null}
             {submitLabel}
           </Button>
         </DialogFooter>

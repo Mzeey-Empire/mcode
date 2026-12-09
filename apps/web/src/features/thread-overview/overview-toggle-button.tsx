@@ -38,7 +38,7 @@ export function OverviewToggleButton({ ciDot, on, onToggle, ref }: OverviewToggl
       className="relative"
       onClick={onToggle}
     >
-      <Settings2 size={16} aria-hidden />
+      <Settings2 size={18} aria-hidden />
       {ciDot === null ? null : (
         <span
           data-testid={`thread-overview-ci-${ciDot}`}

@@ -136,7 +136,7 @@ function ThreadOverviewUsage({
     <section
       data-testid="thread-overview-usage"
       aria-label={`Usage, ${summary}`}
-      className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-3 px-3 text-body-small"
+      className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-3 px-3 text-body"
     >
       {categories.map((category) => (
         <UsageCategory key={category.label} category={category} tooltip={tooltip} onActive={setActiveRow} />

@@ -141,7 +141,7 @@ function ThreadOverviewRecapRow({
     // keeps under its text.
     <div
       data-testid="thread-overview-recap"
-      className="w-full px-3 pb-1.5 text-body-small"
+      className="w-full px-3 pb-1.5 text-body"
     >
       <div className="flex h-row-compact min-w-0 items-center justify-between gap-2">
         <span className="shrink-0 text-muted">Recap</span>

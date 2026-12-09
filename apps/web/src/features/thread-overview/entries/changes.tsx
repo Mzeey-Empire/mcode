@@ -382,7 +382,7 @@ function ChangesEntry() {
           <span
             data-testid="thread-overview-change-summary"
             aria-label={`${changeSummary.additions} additions, ${changeSummary.deletions} deletions`}
-            className="shrink-0 text-caption tabular-nums text-muted"
+            className="shrink-0 text-body-small tabular-nums text-muted"
           >
             {`+${changeSummary.additions} −${changeSummary.deletions}`}
           </span>
@@ -392,7 +392,7 @@ function ChangesEntry() {
       <ThreadOverviewWhen when={isChangeSummaryFailed}>
         <span
           data-testid="thread-overview-change-failed"
-          className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-caption text-muted"
+          className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-body-small text-muted"
         >
           {/* Only Retry takes the pointer, so the rest of the text leaves the row's hover intact. */}
           Couldn't load{" "}
