@@ -1,11 +1,13 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { createProviderFixtureManifest } from "./fixture-safety.js";
+import { createProviderFixtureManifest, parseCursorAcpEnvelope } from "./fixture-safety.js";
 import type {
   FixtureExpectedSemantics,
   ProviderConformanceProfile,
   ProviderFixtureManifest,
   SanitizedTraceEvent,
+  CursorAcpTraceExpectedSemantics,
+  CursorAcpTraceEnvelope,
 } from "./types.js";
 
 const EVENT_KINDS = new Set<SanitizedTraceEvent["kind"]>(["session", "turn", "item", "terminal"]);
@@ -26,6 +28,7 @@ export interface ProviderFixtureSanitizerMetadata {
   requiredProfiles: readonly ProviderConformanceProfile[];
   scenario: string;
   expected: FixtureExpectedSemantics;
+  cursorAcpExpected?: CursorAcpTraceExpectedSemantics;
 }
 
 /** Sanitizes one raw JSONL capture into an allowlisted committed fixture. */
@@ -43,23 +46,66 @@ export function sanitizeProviderFixtureFile(input: {
   if (NodeFS.statSync(rawFile).size > MAX_RAW_CAPTURE_BYTES) {
     throw new TypeError("Provider raw capture exceeds the size limit");
   }
-  const rows = NodeFS.readFileSync(rawFile, "utf8")
+  const rawRows: unknown[] = NodeFS.readFileSync(rawFile, "utf8")
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
-    .map((line, index) => sanitizeRawRow(JSON.parse(line) as unknown, index + 1));
+    .map((line) => JSON.parse(line) as unknown);
+  const rows: SanitizedTraceEvent[] = [];
+  const envelopes: CursorAcpTraceEnvelope[] = [];
+  const aliases = new Map<string, string>();
+  for (const value of rawRows) {
+    const row = requireSanitizableRawRow(value, rows.length + envelopes.length + 1);
+    if (typeof row.method === "string" && input.metadata.providerId === "cursor") {
+      envelopes.push(sanitizeCursorEnvelope(row, envelopes.length, aliases));
+    } else {
+      rows.push(sanitizeRawRow(value, rows.length + 1));
+    }
+  }
   if (rows.length === 0 || rows.length > 10_000) {
     throw new TypeError("Provider raw capture event count is invalid");
   }
+  const { cursorAcpExpected, ...metadata } = input.metadata;
+  if (envelopes.length > 0 && !cursorAcpExpected) throw new TypeError("Cursor capture requires reviewed semantic expectations");
   const manifest = createProviderFixtureManifest({
-    ...input.metadata,
+    ...metadata,
     redaction: {
       reviewed: true,
       removedFields: ["prompt", "response", "text", "environment", "raw tool output", "absolute paths"],
     },
-    input: { events: rows },
+    input: { events: rows, ...(cursorAcpExpected ? { cursorAcpTrace: { envelopes, expected: cursorAcpExpected } } : {}) },
   });
   NodeFS.writeFileSync(outputFile, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
   return manifest;
+}
+
+function sanitizeCursorEnvelope(
+  row: Record<string, unknown>,
+  index: number,
+  aliases: Map<string, string>,
+): CursorAcpTraceEnvelope {
+  const params = requireSanitizableRawRow(row.params, index + 1);
+  const native = row.method === "session/update"
+    ? { ...params, kind: "session/update" }
+    : { kind: "ext-method", method: row.method, params };
+  const envelope = parseCursorAcpEnvelope({ ...native, sequence: index + 1 }, index);
+  if (envelope.kind === "session/update") {
+    envelope.sessionId = captureAlias(envelope.sessionId, "SESSION", aliases);
+    if ("toolCallId" in envelope.update) {
+      envelope.update.toolCallId = captureAlias(envelope.update.toolCallId, "CALL", aliases);
+    }
+  } else if (envelope.kind === "ext-method" && envelope.method === "cursor/task" && envelope.params) {
+    envelope.params.toolCallId = captureAlias(envelope.params.toolCallId, "CALL", aliases);
+  }
+  return envelope;
+}
+
+function captureAlias(value: string, prefix: string, aliases: Map<string, string>): string {
+  const key = `${prefix}:${value}`;
+  const existing = aliases.get(key);
+  if (existing) return existing;
+  const alias = `${prefix}_${[...aliases.keys()].filter((entry) => entry.startsWith(`${prefix}:`)).length + 1}`;
+  aliases.set(key, alias);
+  return alias;
 }
 
 function sanitizeRawRow(value: unknown, sequence: number): SanitizedTraceEvent {
