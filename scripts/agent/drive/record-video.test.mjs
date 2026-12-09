@@ -1,6 +1,43 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeStream from "node:stream";
 
-import { createFramePacer } from "./record-video.mjs";
+import { createFramePacer, startVideoRecording } from "./record-video.mjs";
+
+test("records an openSession page through its Playwright context", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-recording-"));
+  const frames = [];
+  const ffmpeg = new NodeEvents.EventEmitter();
+  ffmpeg.exitCode = 0;
+  ffmpeg.stdin = new NodeStream.Writable({
+    write(chunk, encoding, callback) { frames.push(chunk); callback(); },
+  });
+  const spawn = spyOn(NodeChildProcess, "spawn").mockReturnValue(ffmpeg);
+  const cdp = new NodeEvents.EventEmitter();
+  cdp.send = async (method) => {
+    if (method === "Page.startScreencast") {
+      cdp.emit("Page.screencastFrame", {
+        sessionId: 1, data: Buffer.from("captured frame").toString("base64"),
+        metadata: { timestamp: Date.now() / 1000 },
+      });
+    }
+  };
+  const page = { context: () => ({ newCDPSession: async () => cdp }) };
+  const output = NodePath.join(root, "clip.mp4");
+  try {
+    const recording = await startVideoRecording({ host: "electron", page }, { outPath: output, ffmpegPath: "ffmpeg" });
+    expect(await recording.stop()).toBe(output);
+    expect(frames[0]).toEqual(Buffer.from("captured frame"));
+    expect(await recording.stop()).toBe(output);
+  } finally {
+    spawn.mockRestore();
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("holds the previous frame across an idle gap", () => {
   const pacer = createFramePacer(25);
