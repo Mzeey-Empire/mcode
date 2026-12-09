@@ -54,7 +54,7 @@ export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
   private readonly checkouts = new Map<string, StartupFixCheckout>();
   private readonly parentOperations = new Map<string, Promise<unknown>>();
-  private readonly deletingParents = new Set<string>();
+  private readonly deletingParents = new Map<string, number>();
   constructor(private readonly deps: StartupFixDeps) {}
 
   /** Replay a pending claim through Setup's serialized expected-attempt guard. */
@@ -242,7 +242,7 @@ export class StartupFixService {
 
   /** Fence new claims before draining claims already queued for this parent. */
   async beginParentDeletion(parentThreadId: string): Promise<void> {
-    this.deletingParents.add(parentThreadId);
+    this.deletingParents.set(parentThreadId, (this.deletingParents.get(parentThreadId) ?? 0) + 1);
     try {
       await this.runParentOperation(parentThreadId, () => this.stop(parentThreadId, "thread-deleted"));
     } catch (error) {
@@ -253,7 +253,9 @@ export class StartupFixService {
 
   /** Release the fence after deletion finishes or aborts. */
   finishParentDeletion(parentThreadId: string): void {
-    this.deletingParents.delete(parentThreadId);
+    const remaining = (this.deletingParents.get(parentThreadId) ?? 0) - 1;
+    if (remaining > 0) this.deletingParents.set(parentThreadId, remaining);
+    else this.deletingParents.delete(parentThreadId);
   }
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */

@@ -117,6 +117,33 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it("keeps a concurrent deletion fenced when the first stop fails", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    let busy = true;
+    let stops = 0;
+    const stopping = deferred();
+    const rejectStop = deferred();
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "running" : undefined;
+    h.deps.cancellation.agentService.stopSession = async () => {
+      stops++;
+      if (stops === 1) {
+        stopping.resolve();
+        await rejectStop.promise;
+        throw new Error("Temporary stop failure");
+      }
+      busy = false;
+    };
+    const first = expect(h.service.beginParentDeletion(h.parent.id)).rejects.toThrow("Temporary stop failure");
+    await stopping.promise;
+    const second = h.service.beginParentDeletion(h.parent.id);
+    rejectStop.resolve();
+    await Promise.all([first, second]);
+    await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    h.service.finishParentDeletion(h.parent.id);
+    await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).resolves.toMatchObject({ state: "running" });
+  });
+
   it("retries a failed stop before admitting a parent Turn", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);
