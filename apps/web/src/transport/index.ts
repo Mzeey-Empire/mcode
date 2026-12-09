@@ -4,6 +4,12 @@ import { Data, Effect, Layer, ManagedRuntime } from "effect";
 import { DesktopPower, makeDesktopPowerLayer, type DesktopPowerControl } from "@/lib/desktop-power";
 import { PreviewNoteSnapshots, makePreviewNoteSnapshotsLayer, type PreviewNoteSnapshotsControl } from "@/features/preview/notes/previewNoteSnapshotsService";
 import { ThreadSubscriptions, makeThreadSubscriptionsLayer, type ThreadSubscriptionsControl } from "./threadSubscriptionsLayer";
+import { ConversationHydration, makeConversationHydrationLayer, type ConversationHydrationControl } from "./conversationHydrationLayer";
+import { DraftSubmissions, makeDraftSubmissionsLayer, type DraftSubmissionsControl } from "./draftSubmissionsLayer";
+import { PullRequestSavedCopySync, makePullRequestSavedCopySyncLayer, type PullRequestSavedCopySyncControl } from "./pullRequestSavedCopySyncLayer";
+import { ShikiWorkers, makeShikiWorkerLayer, type ShikiWorkersControl } from "./shikiWorkerLayer";
+import { MaterialIcons, makeMaterialIconsLayer, type MaterialIconsControl } from "./materialIconsLayer";
+import { PlanDraftSessions, makePlanDraftSessionsLayer, type PlanDraftSessionsControl } from "./planDraftSessionsLayer";
 import { TerminalClients, type TerminalClientControl } from "./terminalClientLayer";
 import { BrowserAutomationHosts, makeBrowserAutomationHostLayer, type BrowserAutomationHostsControl } from "./browserAutomationHostLayer";
 import { BrowserSurfaceWaitOwners, makeBrowserSurfaceHostLayer } from "./browserSurfaceHostLayer";
@@ -153,10 +159,16 @@ async function readSingleInstanceServerUrl(signal?: AbortSignal): Promise<string
 const CONNECT_TIMEOUT_MS = 5000;
 
 let transport: WsTransportFacade | null = null;
-let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> | null = null;
+let transportRuntime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> | null = null;
 let desktopPower: DesktopPowerControl | null = null;
 let previewNoteSnapshots: PreviewNoteSnapshotsControl | null = null;
 let threadSubscriptions: ThreadSubscriptionsControl | null = null;
+let hydration: ConversationHydrationControl | null = null;
+let planSessions: PlanDraftSessionsControl | null = null;
+let submissions: DraftSubmissionsControl | null = null;
+let savedCopySync: PullRequestSavedCopySyncControl | null = null;
+let shiki: ShikiWorkersControl | null = null;
+let icons: MaterialIconsControl | null = null;
 let terminalClients: TerminalClientControl | null = null;
 let browserAutomationHosts: BrowserAutomationHostsControl | null = null;
 let disposal: Promise<void> | null = null;
@@ -259,7 +271,7 @@ export async function initTransport(): Promise<McodeTransport> {
     const recheckCliProblems = () => void useProviderAvailabilityStore.getState().recheckCliProblems();
     window.addEventListener("focus", recheckCliProblems);
     onTransportDispose(() => window.removeEventListener("focus", recheckCliProblems));
-    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> = ManagedRuntime.make(Layer.mergeAll(makeBrowserSurfaceHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserAutomationHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDesktopPowerLayer({
+    const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners, never> = ManagedRuntime.make(Layer.mergeAll(makeMaterialIconsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeShikiWorkerLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makePullRequestSavedCopySyncLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserSurfaceHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDraftSubmissionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makePlanDraftSessionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeConversationHydrationLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeBrowserAutomationHostLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeDesktopPowerLayer({
       start: (program) => runner.start(program),
     }), makePreviewNoteSnapshotsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) }), makeThreadSubscriptionsLayer({ run: (program) => runner.run(program), start: (program) => runner.start(program) })).pipe(Layer.provideMerge(makeWsTransportLayer(url, {
       onStatusChange: (status) => {
@@ -280,12 +292,18 @@ export async function initTransport(): Promise<McodeTransport> {
       runner: { run: (program) => runner.run(program) },
       dispose: disposeTransport,
     }))));
-    const runner: BoundaryRunner<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners> = makeBoundaryRunner(runtime);
+    const runner: BoundaryRunner<WsTransportService | DesktopPower | PreviewNoteSnapshots | ThreadSubscriptions | ConversationHydration | PlanDraftSessions | DraftSubmissions | PullRequestSavedCopySync | ShikiWorkers | MaterialIcons | TerminalClients | BrowserAutomationHosts | BrowserSurfaceWaitOwners> = makeBoundaryRunner(runtime);
     transportRuntime = runtime;
     transport = { ...runtime.runSync(WsTransportService), dispose: disposeTransport };
     desktopPower = runtime.runSync(DesktopPower);
     previewNoteSnapshots = runtime.runSync(PreviewNoteSnapshots);
     threadSubscriptions = runtime.runSync(ThreadSubscriptions);
+    hydration = runtime.runSync(ConversationHydration);
+    planSessions = runtime.runSync(PlanDraftSessions);
+    submissions = runtime.runSync(DraftSubmissions);
+    savedCopySync = runtime.runSync(PullRequestSavedCopySync);
+    shiki = runtime.runSync(ShikiWorkers);
+    icons = runtime.runSync(MaterialIcons);
     terminalClients = runtime.runSync(TerminalClients);
     browserAutomationHosts = runtime.runSync(BrowserAutomationHosts);
     const initializedTransport = transport;
@@ -310,19 +328,28 @@ export function disposeTransport(): Promise<void> {
   const power = desktopPower;
   const snapshots = previewNoteSnapshots;
   const subscriptions = threadSubscriptions;
+  const conversation = hydration;
+  const plans = planSessions;
+  const drafts = submissions;
+  const savedCopies = savedCopySync;
+  const highlights = shiki;
+  const material = icons;
   const terminals = terminalClients;
   const browserHosts = browserAutomationHosts;
   const closingTransport = transport;
-  power?.closeAdmission();
-  snapshots?.closeAdmission();
-  subscriptions?.closeAdmission();
-  terminals?.closeAdmission();
-  browserHosts?.closeAdmission();
+  const features = [power, snapshots, subscriptions, conversation, plans, drafts, savedCopies, highlights, material, terminals, browserHosts];
+  for (const feature of features) feature?.closeAdmission();
   transport = null;
   transportRuntime = null;
   desktopPower = null;
   previewNoteSnapshots = null;
   threadSubscriptions = null;
+  hydration = null;
+  planSessions = null;
+  submissions = null;
+  savedCopySync = null;
+  shiki = null;
+  icons = null;
   terminalClients = null;
   browserAutomationHosts = null;
   initPromise = null;
@@ -330,7 +357,7 @@ export function disposeTransport(): Promise<void> {
   disposal = (async () => {
     // Feature finalizers may still need the connection for their last RPCs.
     if (runtime) {
-      for (const feature of [power, snapshots, subscriptions, terminals, browserHosts]) {
+      for (const feature of features) {
         if (feature) await makeBoundaryRunner(runtime).run(feature.dispose);
       }
     }

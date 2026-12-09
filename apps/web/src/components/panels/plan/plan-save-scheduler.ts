@@ -1,5 +1,6 @@
 import { PlanVersionSchema, type PlanImplement, type PlanSaveVersion, type PlanVersion } from "@mcode/contracts/models/plan";
 import { RpcError } from "@/transport/ws-transport";
+import { planDraftSessions, type PlanSaveSessionOwner } from "@/transport/planDraftSessionsLayer";
 
 /** Quiet period after the last keystroke before a plan draft saves. */
 export const PLAN_SAVE_DEBOUNCE_MS = 500;
@@ -152,8 +153,9 @@ function sessionAfterImplement(state: ImplementingState, outcome: ImplementOutco
 export class PlanSaveScheduler {
   #state: PlanDraftState = IDLE;
   readonly #listeners = new Set<() => void>();
-  #debounce: TimerHandle | null = null;
-  #retry: TimerHandle | null = null;
+  readonly #owner: PlanSaveSessionOwner;
+  #debounce: (() => void) | null = null;
+  #retry: (() => void) | null = null;
   #retryAttempt = 0;
   #paused = false;
   #lastSaved: PlanVersion | null = null;
@@ -162,7 +164,9 @@ export class PlanSaveScheduler {
   constructor(
     private readonly threadId: string,
     private readonly deps: PlanSaveSchedulerDeps,
-  ) {}
+  ) {
+    this.#owner = planDraftSessions().openSaveSession(deps);
+  }
 
   /** `useSyncExternalStore` subscription. */
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -175,6 +179,7 @@ export class PlanSaveScheduler {
 
   /** Records the editor's text. The first edit opens a session against `latest`. */
   edit(text: string, latest: PlanVersion): void {
+    if (this.#owner.closed) return;
     const state = this.#state;
     if (state.kind === "conflict" || state.kind === "implementing") return;
     if (state.kind === "editing" && state.text === text) return;
@@ -241,6 +246,7 @@ export class PlanSaveScheduler {
     this.#clearDebounce();
     this.#lastSaved = null;
     await this.#untilNoSaveInFlight();
+    if (this.#owner.closed) return null;
     const state = this.getSnapshot();
     const picked = pickAfterSave(pressed, pick(), this.#lastSaved);
     if (!canHandOff(state) || picked === null) {
@@ -271,7 +277,7 @@ export class PlanSaveScheduler {
   #untilNoSaveInFlight(): Promise<void> {
     const state = this.#state;
     if (state.kind !== "editing" || state.inFlight === null) return Promise.resolve();
-    return new Promise((resolve) => this.#settled.add(resolve));
+    return this.#owner.untilSettled(this.#settled);
   }
 
   #resumeAutosave(): void {
@@ -284,6 +290,7 @@ export class PlanSaveScheduler {
   }
 
   #set(next: PlanDraftState): void {
+    if (this.#owner.closed) return;
     this.#state = next;
     for (const listener of this.#listeners) listener();
     if (next.kind === "editing" && next.inFlight !== null) return;
@@ -294,19 +301,20 @@ export class PlanSaveScheduler {
 
   #armDebounce(): void {
     this.#clearDebounce();
-    this.#debounce = this.deps.setTimeout(() => {
+    this.#debounce = this.#owner.delay(PLAN_SAVE_DEBOUNCE_MS, () => {
       this.#debounce = null;
       this.#sendIfDue();
-    }, PLAN_SAVE_DEBOUNCE_MS);
+    });
   }
 
   #clearDebounce(): void {
     if (this.#debounce === null) return;
-    this.deps.clearTimeout(this.#debounce);
+    this.#debounce();
     this.#debounce = null;
   }
 
   #sendIfDue(): void {
+    if (this.#owner.closed) return;
     const state = this.#state;
     if (this.#paused || state.kind !== "editing" || state.inFlight !== null || this.#retry !== null) return;
     if (state.text === state.ackedText) return;
@@ -316,7 +324,7 @@ export class PlanSaveScheduler {
   }
 
   #transmit(payload: PlanSaveVersion): void {
-    this.deps.save(payload).then(
+    this.#owner.save(payload,
       (version) => this.#onSaved(payload, version),
       (error: unknown) => this.#onFailed(payload, classifyPlanSaveFailure(error)),
     );
@@ -368,10 +376,10 @@ export class PlanSaveScheduler {
   #scheduleRetry(run: () => void): void {
     const delay = Math.min(RETRY_BASE_MS * 2 ** this.#retryAttempt, RETRY_MAX_MS);
     this.#retryAttempt += 1;
-    this.#retry = this.deps.setTimeout(() => {
+    this.#retry = this.#owner.delay(delay, () => {
       this.#retry = null;
       run();
-    }, delay);
+    });
   }
 
   #enterConflict(text: string, latest: PlanVersion): void {
