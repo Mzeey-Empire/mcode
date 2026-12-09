@@ -524,9 +524,31 @@ describe("StartupStepsTrail", () => {
     expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setupthread running here$/);
   });
 
-  it("keeps skipped setup visible after the first turn starts", () => {
-    renderTrail({
+  it.each(["thread-running-here", "plan-implement", "not-configured", "delegation", undefined] as const)("hides a completed startup whose setup skip reason is %s", (skipReason) => {
+    const { container } = renderTrail({
       startup: startup({
+        kind: "attached-worktree",
+        state: "completed",
+        phase: "agent",
+        steps: [
+          { phase: "thread", state: "completed" },
+          { phase: "worktree", state: "completed", detail: { phase: "worktree", mode: "opened", folderName: "mcode-9c1d", path: "/w/mcode-9c1d" } },
+          { phase: "setup", state: "skipped", detail: { phase: "setup", skipReason } },
+          { phase: "agent", state: "completed" },
+        ],
+      }),
+      kind: "attached-worktree",
+    });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("keeps setup visible after Continue without setup releases a failed setup and the first turn starts", async () => {
+    const { rerender } = renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
+    await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
+    expect(startupTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
+
+    rerender(<TooltipProvider><StartupStepsTrail
+      startup={startup({
         state: "completed",
         phase: "agent",
         steps: [
@@ -535,9 +557,9 @@ describe("StartupStepsTrail", () => {
           { phase: "setup", state: "skipped", detail: { phase: "setup", skipReason: "user-skipped" } },
           { phase: "agent", state: "completed" },
         ],
-      }),
-      kind: "managed-worktree",
-    });
+      })}
+      kind="managed-worktree"
+    /></TooltipProvider>);
     expect(screen.getByTestId("startup-step-worktree")).toHaveTextContent(/^Created worktreemcode-3f2a$/);
     expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setup$/);
     expect(screen.getByTestId("startup-step-agent")).toHaveTextContent(/^Started thread$/);

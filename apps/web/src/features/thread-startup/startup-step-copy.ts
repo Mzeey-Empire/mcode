@@ -2,9 +2,10 @@ import { getThreadStartupPhases, type ThreadStartup, type ThreadStartupAction, t
 import { type WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import { formatDuration } from "@/lib/time";
 
-/** Keeps skipped setup visible in history, while ordinary completed startups leave the conversation. */
+/** Keeps the user's setup bypass visible after startup completes. */
 export function startupTrailVisible(startup: ThreadStartup): boolean {
-  return startup.state !== "completed" || startup.steps.some((step) => step.phase === "setup" && step.state === "skipped");
+  return startup.state !== "completed" || startup.steps.some((step) => step.phase === "setup" && step.state === "skipped"
+    && step.detail?.phase === "setup" && step.detail.skipReason === "user-skipped");
 }
 
 /** Startup phases the trail draws. The "thread" phase is bookkeeping and never renders. */
