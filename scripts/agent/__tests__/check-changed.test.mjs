@@ -16,6 +16,36 @@ const WORKSPACES = [
 ];
 const everyFileExists = () => true;
 
+for (const { source, specifier, marker, expected } of [
+  { source: "apps/web/src/helper.ts", specifier: "@/helper", marker: "if (isElectron) helper();", expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
+  { source: "apps/web/src/helper.ts", specifier: "@/helper", marker: "helper();", expected: ["verify-mcode-web"] },
+  { source: "packages/shared/src/index.ts", specifier: "@mcode/shared", marker: "window.desktopBridge.open(helper());", expected: ["verify-mcode-api", "verify-mcode-desktop", "verify-mcode"] },
+]) {
+  NodeTest.test(`direct importer ${specifier}: ${marker}`, { timeout: 60_000 }, () => {
+    const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-changed-importer-"));
+    const git = (...args) => NodeChildProcess.execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const write = (file, content) => {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(repo, file)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(repo, file), content);
+    };
+    try {
+      git("init", "--quiet");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      write(source, "export const helper = () => true;\n");
+      write("packages/shared/package.json", JSON.stringify({ name: "@mcode/shared", exports: { ".": "./src/index.ts" } }));
+      write("apps/web/src/view.ts", `import { helper } from '${specifier}';\n${marker}\n`);
+      git("add", ".");
+      git("commit", "--quiet", "-m", "fixture");
+      write(source, "export const helper = () => false;\n");
+      NodeAssertStrict.deepEqual(selectVerificationSkills([source],
+        (file) => NodeFS.readFileSync(NodePath.join(repo, file), "utf8"), () => "", repo), expected);
+    } finally {
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const { after, expected } of [
   { after: "apps/web/src/after.ts", expected: ["verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
   { after: "packages/shared/src/after.ts", expected: ["verify-mcode-api", "verify-mcode-web", "verify-mcode-desktop", "verify-mcode"] },
