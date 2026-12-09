@@ -77,6 +77,9 @@ interface ThreadDraftState {
    */
   saveDraft: (payload: ThreadDraftPayload) => string | null;
 
+  /** Moves a draft to another project and replaces its repository-specific target. */
+  moveDraft: (id: string, workspaceId: string, target: ThreadDraftTarget) => void;
+
   /** Removes a draft and releases its attachment resources. */
   removeDraft: (id: string) => void;
 
@@ -226,6 +229,17 @@ export const useThreadDraftStore = create<ThreadDraftState>()(
           },
         });
         return id;
+      },
+
+      moveDraft: (id, workspaceId, target) => {
+        const existing = get().drafts[id];
+        if (!existing || existing.workspaceId === workspaceId) return;
+        set({
+          drafts: {
+            ...get().drafts,
+            [id]: { ...existing, workspaceId, target, updatedAt: Date.now() },
+          },
+        });
       },
 
       removeDraft: (id) => {

@@ -872,6 +872,8 @@ interface WorkspaceState {
   beginNewThread: (workspaceId?: string | null) => void;
   /** Enter a clean pending-thread composer on No project: no active workspace, thread, or draft. */
   beginNoProjectThread: () => void;
+  /** Moves the open draft to the chosen project, or starts a fresh composer when none is open. */
+  chooseNewThreadProject: (workspaceId: string | null) => void;
   /**
    * Makes a hidden No project workspace under a fresh id for one first send, so a retry or an overlapping send
    * never shares a folder. Selects it only when the user is still on that canvas. `nameHint` names the folder.
@@ -2060,6 +2062,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     get().setActiveThread(null);
     get().setPendingNewThread(true);
     set({ activeDraftId: null, newThreadTarget: NO_PROJECT_NEW_THREAD_TARGET });
+  },
+
+  chooseNewThreadProject: (workspaceId) => {
+    const draftId = get().activeDraftId;
+    const draft = draftId ? useThreadDraftStore.getState().drafts[draftId] : undefined;
+    if (!draft) {
+      if (workspaceId === null) get().beginNoProjectThread();
+      else get().beginNewThread(workspaceId);
+      return;
+    }
+    const targetWorkspaceId = workspaceId ?? NO_PROJECT_DRAFT_WORKSPACE_ID;
+    if (draft.workspaceId === targetWorkspaceId) return;
+    useThreadDraftStore.getState().moveDraft(draft.id, targetWorkspaceId, {
+      mode: readRememberedComposerMode(),
+      branch: "",
+      branchSource: "branch",
+      branchRemote: null,
+      startFromOrigin: readRememberedStartFromOrigin(workspaceId),
+      selectedWorktree: null,
+    });
+    get().openThreadDraft(targetWorkspaceId, draft.id);
   },
 
   activateNoProjectWorkspace: async (nameHint) => {

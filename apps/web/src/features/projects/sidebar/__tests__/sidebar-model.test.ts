@@ -269,15 +269,20 @@ describe("deriveSidebarModel No project group", () => {
     ]);
   });
 
-  it("has no group while no thread is in scope, even with a draft waiting", () => {
-    const drafts = new Map([[NO_PROJECT_GROUP_KEY, ["d1"]]]);
-    const open = deriveSidebarModel(noProjectInputs({ facts: [fact("a")], draftsByWorkspace: drafts })).items;
+  it("has no group while neither a thread nor a draft is in scope", () => {
+    const empty = deriveSidebarModel(noProjectInputs({ facts: [fact("a")] })).items;
     const closedOnly = [fact("n-closed", { workspaceId: "ws-h1", completedMs: NOW - 1000 })];
     const openWithClosedThread = deriveSidebarModel(noProjectInputs({ facts: closedOnly })).items;
 
-    expect(keys(open)).not.toContain(`project:${NO_PROJECT_GROUP_KEY}`);
-    expect(keys(open)).not.toContain("draft:d1");
+    expect(keys(empty)).not.toContain(`project:${NO_PROJECT_GROUP_KEY}`);
     expect(keys(openWithClosedThread)).not.toContain(`project:${NO_PROJECT_GROUP_KEY}`);
+  });
+
+  it("shows the group for a draft alone, so a draft moved to No project stays reachable", () => {
+    const drafts = new Map([[NO_PROJECT_GROUP_KEY, ["d1"]]]);
+    const items = deriveSidebarModel(noProjectInputs({ facts: [fact("a")], draftsByWorkspace: drafts })).items;
+
+    expect(keys(items).slice(0, 2)).toEqual([`project:${NO_PROJECT_GROUP_KEY}`, "draft:d1"]);
   });
 
   it("files a No project draft under the group's threads", () => {
