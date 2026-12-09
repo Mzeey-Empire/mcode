@@ -63,8 +63,8 @@ export class InMemoryTerminalDataChannel implements TerminalDataChannel {
   }
 
   /** Sends a terminal's exit after its output. */
-  exited(ptyId: string, exitCode: number | null): void {
-    this.plane.exited(ptyId, exitCode);
+  exited(ptyId: string, exitCode: number | null, runSeq: number): void {
+    this.plane.exited(ptyId, exitCode, runSeq);
   }
 
   /** Drops a terminal's output state. */

@@ -61,7 +61,7 @@ export const TerminalDataServerFrameSchema = lazySchema(() =>
     /** One write was rejected; subsequent writes may still be attempted. */
     z.object({ t: z.literal("inputRejected"), ptyId }).strict(),
     /** Follows the terminal's final output frame on the same socket. */
-    z.object({ t: z.literal("exit"), ptyId, code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
+    z.object({ t: z.literal("exit"), ptyId, runSeq: z.number().int().nonnegative(), code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
   ]),
 );
 

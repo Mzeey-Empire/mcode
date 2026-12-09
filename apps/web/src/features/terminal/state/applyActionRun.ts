@@ -24,21 +24,14 @@ function removeStaleRecords(run: WorkspaceEnvironmentActionRun): void {
 
 interface ShowRecordOptions {
   readonly focus: boolean;
-  /** A new run took over the terminal, as opposed to another update of the run already there. */
-  readonly relaunched: boolean;
 }
 
-const REUSABLE_STATES: ReadonlySet<string | undefined> = new Set(["exited", "failed", "pending"]);
-
-function showRecord(run: WorkspaceEnvironmentActionRun, terminalId: string, { focus, relaunched }: ShowRecordOptions): void {
+function showRecord(run: WorkspaceEnvironmentActionRun, terminalId: string, { focus }: ShowRecordOptions): void {
   const terminals = useTerminalStore.getState();
   const existing = (terminals.terminals[run.threadId] ?? []).find((record) => record.id === terminalId);
   if (existing) {
-    // The server reuses a terminal whose shell the user exited, and starts an approved run in the
-    // terminal that was waiting for it. A delayed update of the run that was running when the shell
-    // exited must not undo that exit, so only a new run clears it.
-    if (relaunched && run.status === "running" && REUSABLE_STATES.has(existing.state)) {
-      terminals.recordTerminalRestart(terminalId);
+    if (run.status === "running") {
+      terminals.recordTerminalRestart(terminalId, run.runSeq ?? 0);
     }
     if (focus) terminals.setActiveTerminal(run.threadId, terminalId);
     return;
@@ -49,7 +42,7 @@ function showRecord(run: WorkspaceEnvironmentActionRun, terminalId: string, { fo
     run.threadId,
     terminalId,
     run.actionName,
-    { kind: "action", actionId: run.actionId, state: run.status === "awaiting-approval" ? "pending" : "running", createdAt: run.startedAt ?? run.createdAt },
+    { kind: "action", actionId: run.actionId, runSeq: run.runSeq ?? 0, state: run.status === "awaiting-approval" ? "pending" : "running", createdAt: run.startedAt ?? run.createdAt },
     focus,
   );
 }
@@ -65,19 +58,17 @@ function showRecord(run: WorkspaceEnvironmentActionRun, terminalId: string, { fo
  * same terminal, so they only change the run, never the record.
  */
 export function applyActionRun(run: WorkspaceEnvironmentActionRun, { focus }: ApplyActionRunOptions): void {
-  const previous = useProjectActionStore.getState().runsByThread[run.threadId]?.[run.actionId];
   useProjectActionStore.getState().applyRun(run);
   const newer = newerRun(run);
   if (newer) {
     // The push event can beat the start response, which still carries the user's focus request.
     if (focus && newer.runId === run.runId && newer.terminalSessionId !== null) {
-      showRecord(newer, newer.terminalSessionId, { focus: true, relaunched: false });
+      showRecord(newer, newer.terminalSessionId, { focus: true });
     }
     return;
   }
   removeStaleRecords(run);
   if (run.terminalSessionId !== null) {
-    const relaunched = previous !== undefined && previous.runId !== run.runId;
-    showRecord(run, run.terminalSessionId, { focus, relaunched });
+    showRecord(run, run.terminalSessionId, { focus });
   }
 }

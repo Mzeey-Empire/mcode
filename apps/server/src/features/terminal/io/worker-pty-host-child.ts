@@ -249,8 +249,8 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   }
 
   /** Asks the worker to send a terminal's exit after its remaining output. */
-  exited(ptyId: string, exitCode: number | null): void {
-    this.postData({ kind: "exited", ptyId, code: exitCode });
+  exited(ptyId: string, exitCode: number | null, runSeq: number): void {
+    this.postData({ kind: "exited", ptyId, code: exitCode, runSeq });
   }
 
   /** Drops a closed terminal's output state. */

@@ -7,6 +7,7 @@ export interface PtyDataPayload {
 
 /** Payload delivered to a registered PTY exit listener. */
 export interface PtyExitPayload {
+  readonly runSeq: number;
   readonly ptyId: string;
   readonly code: number;
   readonly exitCode?: number | null;

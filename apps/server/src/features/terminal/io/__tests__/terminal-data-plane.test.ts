@@ -62,7 +62,7 @@ describe("TerminalDataPlane", () => {
     const { plane } = createPlane();
     plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
       hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" });
-    const route = { ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" } as const;
+    const route = { ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" } as const;
     expect(plane.route(route)).toBe(false);
     expect(plane.route(route)).toBe(false);
   });
@@ -71,14 +71,14 @@ describe("TerminalDataPlane", () => {
     const { plane } = createPlane();
     expect(plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
       hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" })).toBe(false);
-    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
     plane.unroute("terminal", FIRST_SESSION);
     expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
   });
 
   it("does not recreate an abandoned session after host generation cleanup", () => {
     const { plane } = createPlane();
-    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
     plane.hostExited("1");
     plane.unroute("terminal", FIRST_SESSION);
     expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
@@ -86,7 +86,7 @@ describe("TerminalDataPlane", () => {
 
   it("forgets completed sessions when main unroutes them", () => {
     const { plane } = createPlane();
-    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
     plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
       hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" });
     plane.unroute("terminal", FIRST_SESSION);
@@ -117,13 +117,13 @@ describe("TerminalDataPlane", () => {
     const { plane, delivered } = createPlane();
     plane.open("terminal");
     plane.resume("terminal");
-    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" });
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "a"));
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 2, "b"));
     // The first generation dies; the replacement host numbers its output from 1 again.
     plane.hostExited("1");
     plane.unroute("terminal", FIRST_SESSION);
-    plane.route({ ptyId: "terminal", hostSessionId: SECOND_SESSION, hostGeneration: "2", phase: "shell" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SECOND_SESSION, hostGeneration: "2", phase: "shell" });
     plane.hostOutput(hostOutput(SECOND_SESSION, "2", 1, "c"));
     // A late batch from the dead generation must not land in the new session.
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 3, "stale"));
@@ -145,7 +145,7 @@ describe("TerminalDataPlane", () => {
     const { plane, delivered } = createPlane();
     plane.open("terminal");
     plane.resume("terminal");
-    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" });
+    plane.route({ ptyId: "terminal", runSeq: 1, hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "shell" });
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "a"));
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "a"));
     expect(delivered).toEqual([{ seq: 1, text: "a" }]);

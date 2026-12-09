@@ -51,7 +51,7 @@ export interface TerminalDataSocketOptions {
   /** Opens a WebSocket; replaced by tests. */
   readonly connect?: (url: string) => TerminalDataWebSocket;
   /** Called when a terminal exits, after its view has been told. */
-  readonly onExit?: (exit: PtyExitPayload) => void;
+  readonly onExit?: (exit: PtyExitPayload) => boolean | void | Promise<boolean | void>;
   /** Called on every successful connection so retained records can be reconciled. */
   readonly onReconnect?: () => void;
 }
@@ -276,7 +276,7 @@ export class TerminalDataSocket implements TerminalDataClient {
       emitPtyData(frame);
       lastSeq = frame.seq;
     }
-    if (output.exit) this.emitExit(output.exit);
+    if (output.exit) void this.emitExit(output.exit);
   }
 
   private handleClose(socket: TerminalDataWebSocket): void {
@@ -338,11 +338,10 @@ export class TerminalDataSocket implements TerminalDataClient {
       return;
     }
     if (frame.t === "exit") {
-      this.flow.delete(frame.ptyId);
-      const exit: PtyExitPayload = { ptyId: frame.ptyId, code: frame.code, exitCode: frame.exitCode };
+      const exit: PtyExitPayload = { ptyId: frame.ptyId, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };
       const output = this.reconnectOutput.get(frame.ptyId);
       if (output) output.exit = exit;
-      else this.emitExit(exit);
+      else void this.emitExit(exit);
       return;
     }
     const request = this.pending.get(frame.id);
@@ -354,8 +353,9 @@ export class TerminalDataSocket implements TerminalDataClient {
     else request.reject(new Error(frame.error));
   }
 
-  private emitExit(exit: PtyExitPayload): void {
+  private async emitExit(exit: PtyExitPayload): Promise<void> {
+    if (this.options.onExit && (await this.options.onExit(exit)) === false) return;
+    this.flow.delete(exit.ptyId);
     emitPtyExit(exit);
-    this.options.onExit?.(exit);
   }
 }

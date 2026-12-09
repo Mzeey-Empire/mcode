@@ -6,6 +6,7 @@ import { getTransport } from "@/transport";
 /** A single PTY-backed terminal instance displayed in the terminal panel. */
 export interface TerminalInstance {
   readonly id: string;
+  readonly runSeq?: number;
   readonly threadId: string;
   readonly label: string;
   readonly state?: TerminalSessionState | "pending";
@@ -87,9 +88,9 @@ interface TerminalState {
   /** Replaces an exited terminal in its existing slot after Retry succeeds. */
   replaceTerminal: (ptyId: string, replacement: LegacyTerminalRecord) => void;
   /** Retains terminal output metadata after a natural or failed session exit. */
-  recordTerminalExit: (ptyId: string, exit: TerminalExitMetadata) => void;
+  recordTerminalExit: (ptyId: string, exit: TerminalExitMetadata, runSeq?: number) => void;
   /** Clears an exit once the server relaunches a command in the same terminal. */
-  recordTerminalRestart: (ptyId: string) => void;
+  recordTerminalRestart: (ptyId: string, runSeq: number) => void;
   /** Replaces stale client identities with the server's active PTY set. */
   reconcileActiveSessions: (sessions: readonly ActiveTerminalSession[]) => void;
   removeTerminal: (ptyId: string) => void;
@@ -156,9 +157,10 @@ function reconcileTerminalInstance(
   scopeTerminals: readonly TerminalInstance[],
 ): TerminalInstance {
   const terminal = existing ?? { id: session.ptyId, label: session.shell ?? generateLabel(scopeTerminals) };
-  return {
+  return reduceTerminalLifecycle(existing, {
     ...terminal,
     threadId: session.threadId,
+    runSeq: session.runSeq ?? 0,
     label: session.shell ?? terminal.label,
     state: session.state ?? "running",
     exitCode: session.exitCode,
@@ -169,7 +171,18 @@ function reconcileTerminalInstance(
     exit: session.state === "exited"
       ? { code: session.exitCode ?? null, signal: null, reason: "natural" }
       : undefined,
-  };
+  });
+}
+
+function reduceTerminalLifecycle(existing: TerminalInstance | undefined, incoming: TerminalInstance): TerminalInstance {
+  if (!existing) return incoming;
+  const currentSeq = existing.runSeq ?? 0;
+  const incomingSeq = incoming.runSeq ?? 0;
+  if (incomingSeq < currentSeq) return existing;
+  const ended = existing.state === "exited" || existing.state === "failed";
+  const incomingEnded = incoming.state === "exited" || incoming.state === "failed";
+  if (incomingSeq === currentSeq && ended && !incomingEnded) return existing;
+  return incoming;
 }
 
 function reconcileActiveTerminals(
@@ -325,7 +338,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       };
     }),
 
-  recordTerminalExit: (ptyId, exit) =>
+  recordTerminalExit: (ptyId, exit, runSeq) =>
     set((state) => {
       const ownerThreadId = state.ptyToThread[ptyId];
       if (!ownerThreadId) return state;
@@ -341,14 +354,14 @@ export const useTerminalStore = create<TerminalState>((set) => ({
           ...state.terminals,
           [ownerThreadId]: ownerInstances.map((terminal) =>
             terminal.id === ptyId
-              ? { ...terminal, state: nextState, exit, exitCode: exit.code }
+              ? reduceTerminalLifecycle(terminal, { ...terminal, runSeq: runSeq ?? terminal.runSeq ?? 0, state: nextState, exit, exitCode: exit.code })
               : terminal,
           ),
         },
       };
     }),
 
-  recordTerminalRestart: (ptyId) =>
+  recordTerminalRestart: (ptyId, runSeq) =>
     set((state) => {
       const ownerThreadId = state.ptyToThread[ptyId];
       const ownerInstances = ownerThreadId ? state.terminals[ownerThreadId] : undefined;
@@ -358,7 +371,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
           ...state.terminals,
           [ownerThreadId]: ownerInstances.map((terminal) =>
             terminal.id === ptyId
-              ? { ...terminal, state: "running" as const, exit: undefined, exitCode: undefined }
+              ? reduceTerminalLifecycle(terminal, { ...terminal, runSeq, state: "running", exit: undefined, exitCode: undefined })
               : terminal,
           ),
         },

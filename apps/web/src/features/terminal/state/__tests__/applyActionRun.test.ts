@@ -22,6 +22,7 @@ function actionRun(overrides: Partial<WorkspaceEnvironmentActionRun> = {}): Work
     actionId: "web",
     runId: "run-1",
     revision: 0,
+    runSeq: 1,
     terminalSessionId: "pty-1",
     trigger: "manual",
     port: null,
@@ -56,7 +57,7 @@ describe("applyActionRun", () => {
   });
 
   it("adopts a run awaiting approval as a pending record, then starts it in the same record on approval", () => {
-    const pending = actionRun({ status: "awaiting-approval", startedAt: null });
+    const pending = actionRun({ status: "awaiting-approval", startedAt: null, runSeq: 0 });
     applyActionRun(pending, { focus: true });
     expect(useTerminalStore.getState().terminals["thread-1"]?.[0]?.state).toBe("pending");
 
@@ -107,7 +108,7 @@ describe("applyActionRun", () => {
   it("keeps one record across a restart in the same terminal", () => {
     applyActionRun(actionRun({ status: "failed", exitCode: 1 }), { focus: true });
 
-    applyActionRun(actionRun({ runId: "run-2", createdAt: "2026-08-22T12:00:02.000Z" }), { focus: false });
+    applyActionRun(actionRun({ runId: "run-2", runSeq: 2, createdAt: "2026-08-22T12:00:02.000Z" }), { focus: false });
 
     expect(recordIds()).toEqual(["pty-1"]);
     expect(useProjectActionStore.getState().runsByThread["thread-1"]?.web?.runId).toBe("run-2");
@@ -117,7 +118,7 @@ describe("applyActionRun", () => {
     applyActionRun(actionRun({ status: "failed", exitCode: 1 }), { focus: true });
     useTerminalStore.getState().recordTerminalExit("pty-1", { code: 0, signal: null, reason: "natural" });
 
-    applyActionRun(actionRun({ runId: "run-2", createdAt: "2026-08-22T12:00:02.000Z" }), { focus: false });
+    applyActionRun(actionRun({ runId: "run-2", runSeq: 2, createdAt: "2026-08-22T12:00:02.000Z" }), { focus: false });
 
     expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ id: "pty-1", state: "running" });
     expect(useTerminalStore.getState().terminals["thread-1"]?.[0]?.exit).toBeUndefined();

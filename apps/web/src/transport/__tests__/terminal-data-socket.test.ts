@@ -92,6 +92,7 @@ describe("terminal data socket", () => {
   beforeEach(async () => {
     vi.useFakeTimers();
     FakeSocket.instances = [];
+    useTerminalStore.setState({ terminals: {}, ptyToThread: {}, activeTerminalByScope: {} });
     vi.stubGlobal("WebSocket", FakeSocket);
     transport = createWsTransport("ws://fixture.invalid:4000/?token=secret");
     main = FakeSocket.instances[0]!;
@@ -110,6 +111,28 @@ describe("terminal data socket", () => {
 
   it("keeps the configured remote endpoint and authentication query", () => {
     expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4000/?token=secret&terminalData=1"]);
+  });
+
+  it("keeps a newer run's reader paused when an old exit arrives", async () => {
+    useTerminalStore.setState({
+      terminals: { thread: [{ id: "pty-a", threadId: "thread", label: "shell", runSeq: 2, state: "running" }] },
+      ptyToThread: { "pty-a": "thread" },
+    });
+    const exits: number[] = [];
+    transport.terminalSubscribe("pty-a", { onExit: ({ code }) => exits.push(code) });
+    transport.terminalData.pause("pty-a");
+    const data = dataSockets()[0]!;
+    data.open();
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 7 }));
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 2, state: "running" });
+    expect(exits).toEqual([]);
+    data.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(replacement.frames().filter((frame) => frame.t === "pause")).toEqual([{ t: "pause", ptyId: "pty-a" }]);
   });
 
   it.each(["ws://localhost:4000/", "wss://fixture.invalid:443/"])("keeps a browser's tunnel or TLS endpoint at %s", async (endpoint) => {
@@ -212,7 +235,7 @@ describe("terminal data socket", () => {
     replacement.open();
     const request = replacement.frames().find((frame) => frame.t === "reattach");
     replacement.deliver(binaryFrame("pty-a", 0, "final output"));
-    replacement.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", code: 0 }));
+    replacement.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-a", code: 0 }));
     expect(seen).toEqual([]);
     replacement.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta" } }));
     await vi.advanceTimersByTimeAsync(0);
@@ -349,7 +372,7 @@ describe("terminal data socket", () => {
     data.open();
     await vi.advanceTimersByTimeAsync(0);
     const request = main.frames().filter((frame) => frame.method === "terminal.listActive").at(-1);
-    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-1", code: 7 }));
+    data.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-1", code: 7 }));
     await vi.advanceTimersByTimeAsync(0);
     main.reply(String(request?.id), [{ ptyId: "pty-1", threadId: "thread-1", state: "running" }]);
     await vi.advanceTimersByTimeAsync(0);
@@ -368,8 +391,9 @@ describe("terminal data socket", () => {
     const data = dataSockets()[0]!;
     data.open();
 
-    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-1", code: 7 }));
+    data.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-1", code: 7 }));
 
+    await vi.advanceTimersByTimeAsync(0);
     expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ ptyId: "pty-1", code: 7, state: "exited" }));
     await vi.waitFor(() => {
       expect(useTerminalStore.getState().terminals["thread-1"]).toEqual([

@@ -1107,7 +1107,7 @@ export const TerminalView = memo(function TerminalView({
         // Exit turns the renderer into a read-only tombstone, so a future mount
         // starts from the server checkpoint instead of an obsolete scroll anchor.
         dropRemountAnchor(ptyId);
-        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit);
+        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit, detail.runSeq);
       }});
 
       // The clear is queued behind output already handed to xterm, so it also

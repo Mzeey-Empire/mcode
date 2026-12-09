@@ -128,7 +128,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const client = new TerminalDataSocket({ resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) });
     try {
       await vi.waitFor(() => expect(ready).toBe(true));
-      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const paste = "a".repeat(65_535) + "😀" + "é".repeat(32_768) + "終\r";
       await client.reattach("terminal", -1);
       client.write("terminal", paste);
@@ -157,7 +157,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     try {
       await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
       terminalIo.open("terminal");
-      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const barrier = new Promise<void>((resolve) => {
         socket.onmessage = (event) => { if (typeof event.data === "string" && JSON.parse(event.data).t === "reattached") resolve(); };
       });
@@ -197,11 +197,11 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "gap" }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
       frames.length = 0;
-      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
+      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous", more: true }));
       socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } }));
-      terminalIo.route({ ptyId: "terminal", hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
+      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
       // A main-thread command result proves the new route has been installed.
       await terminalIo.resize("terminal", 80, 24);
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "discarded-middle", more: true }));
@@ -274,7 +274,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
         protectedEnv: protectedEnv(), cols: 100, rows: 30,
       });
-      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      supervisor.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const output: string[] = [];
       const decoder = new TextDecoder();
       reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(decoder.decode(bytes)));
@@ -307,7 +307,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const write = (data: string) => socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data }));
     try {
       await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
-      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       write("stall");
       await vi.waitFor(() => expect(received).toEqual(["stall"]));
       for (let index = 0; index < 32; index += 1) write("x".repeat(65_536));
@@ -364,7 +364,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
         protectedEnv: protectedEnv(), cols: 80, rows: 24,
       });
-      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      supervisor.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       // Nothing is awaited between sends, so each is stamped while the previous one is still in flight.
       await Promise.all([
         supervisor.resize("terminal", 100, 30),
@@ -397,7 +397,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       for (const sessionId of [SESSION_ID, secondSession]) {
         await supervisor.create({ sessionId, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
           protectedEnv: protectedEnv(), cols: 80, rows: 24 });
-        supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
+        supervisor.route({ ptyId: sessionId, runSeq: 1, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
       }
       await terminalIo.input(SESSION_ID, "exit\r");
       await vi.waitFor(() => expect(events.filter((event) => event.kind === "exit").map((event) => event.sessionId)).toEqual([SESSION_ID]), { timeout: 5_000 });
@@ -406,7 +406,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         terminalIo.input(SESSION_ID, "late\r"), terminalIo.resize(SESSION_ID, 100, 30),
       ]);
       expect((await lateCommands()).map((result) => result.status)).toEqual(["rejected", "rejected"]);
-      terminalIo.route({ ptyId: SESSION_ID, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      terminalIo.route({ ptyId: SESSION_ID, runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       expect((await lateCommands()).map((result) => result.status)).toEqual(["rejected", "rejected"]);
       await terminalIo.input(secondSession, "echo still-running\r");
       await vi.waitFor(() => expect(events.filter((event) => event.kind === "commandAck" && event.sessionId === secondSession)
@@ -439,7 +439,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         }),
         cols: 80, rows: 24,
       });
-      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      supervisor.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
 
       const { port } = await terminalIo.dataChannelReady();
       const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
@@ -518,7 +518,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         sessionId: SESSION_ID, hostGeneration: "1", launch: shellLaunch(), cwd: process.cwd(),
         protectedEnv: protectedEnv(), cols: 80, rows: 24,
       });
-      supervisor.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      supervisor.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const { port } = await terminalIo.dataChannelReady();
       // Wait for the prompt, so the shell is reading input before the clock starts.
       const shellOutput: string[] = [];

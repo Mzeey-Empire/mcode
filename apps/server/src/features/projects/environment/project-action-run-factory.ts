@@ -62,6 +62,7 @@ export class ProjectActionRunFactory {
       trigger: input.trigger,
       port: input.port,
       terminalSessionId: input.session.terminalSessionId,
+      runSeq: input.session.runSeq,
       actionName: input.actionName,
       status: "running",
       snapshot: input.snapshot,

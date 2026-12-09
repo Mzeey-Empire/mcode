@@ -510,7 +510,7 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
       dataPlane.inject(message.ptyId, message.bytes);
       return;
     case "exited":
-      dataPlane.exited(message.ptyId, message.code);
+      dataPlane.exited(message.ptyId, message.code, message.runSeq);
       return;
     case "remove":
       dataPlane.remove(message.ptyId);

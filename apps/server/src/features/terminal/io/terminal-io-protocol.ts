@@ -39,6 +39,7 @@ export const MainToIoMessageSchema = lazySchema(() => z.discriminatedUnion("kind
   }).strict(),
   z.object({
     kind: z.literal("route"),
+    runSeq: nonnegative,
     ptyId,
     hostSessionId,
     hostGeneration,
@@ -58,7 +59,7 @@ export const MainToIoMessageSchema = lazySchema(() => z.discriminatedUnion("kind
   /** Output main synthesized; posted before the create it precedes, so it lands first. */
   z.object({ kind: z.literal("inject"), ptyId, bytes }).strict(),
   /** The terminal ended; the worker releases its held output, then sends the exit. */
-  z.object({ kind: z.literal("exited"), ptyId, code: z.number().int().nullable() }).strict(),
+  z.object({ kind: z.literal("exited"), ptyId, runSeq: nonnegative, code: z.number().int().nullable() }).strict(),
   z.object({ kind: z.literal("remove"), ptyId }).strict(),
   z.object({ kind: z.literal("settings"), scrollback: nonnegative, highBytes: nonnegative, lowBytes: nonnegative }).strict(),
 ]));

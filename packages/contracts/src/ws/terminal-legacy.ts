@@ -3,6 +3,7 @@ import { lazySchema } from "../utils/lazySchema.js";
 
 /** Additive metadata shared by retained terminal records and create responses. */
 const terminalMetadata = () => ({
+  runSeq: z.number().int().nonnegative().optional(),
   shell: z.string().max(64).optional(),
   cwd: z.string().max(32_768).optional(),
   kind: z.enum(["shell", "action"]).optional(),

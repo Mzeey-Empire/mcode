@@ -35,6 +35,7 @@ export function defaultTerminalDataSettings(): TerminalDataSettings {
 
 /** The exit a client receives after a terminal's final output. */
 export interface TerminalExitFrame {
+  readonly runSeq: number;
   readonly ptyId: string;
   readonly code: number;
   readonly exitCode?: null;
@@ -252,9 +253,9 @@ export class TerminalDataPlane {
   }
 
   /** Releases held output, then sends the exit after it. */
-  exited(ptyId: string, exitCode: number | null): void {
+  exited(ptyId: string, exitCode: number | null, runSeq: number): void {
     this.terminals.get(ptyId)?.flow.resume();
-    this.sinks.exit({ ptyId, code: exitCode ?? 0, ...(exitCode === null ? { exitCode: null } : {}) });
+    this.sinks.exit({ ptyId, runSeq, code: exitCode ?? 0, ...(exitCode === null ? { exitCode: null } : {}) });
   }
 
   /** Holds a terminal's output for its client. Idempotent. */

@@ -275,7 +275,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         reader = socketReader;
         // The corpus uses the host session id as the terminal id; the worker stamps commandSeq from 1.
         function routeShell(sessionId: string): void {
-          supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell" });
+          supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell", runSeq: 1 });
           socketReader.resume(sessionId);
         }
         await expect(supervisor.start()).resolves.toMatchObject({

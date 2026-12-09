@@ -60,6 +60,7 @@ interface ActionState {
 }
 
 interface PtySession {
+  runSeq: number;
   readonly id: string;
   readonly threadId: string;
   readonly shell: string;
@@ -169,7 +170,7 @@ export class TerminalService {
     this.assertCapacity(scopeId, action !== null);
     const session: PtySession = {
       id: uuid(), threadId: scopeId, shell: launch.executable, cwd,
-      createdAt: createdAt ?? new Date().toISOString(), action, phase: { kind: "pending" },
+      createdAt: createdAt ?? new Date().toISOString(), action, phase: { kind: "pending" }, runSeq: 0,
       cols: DEFAULT_COLS, rows: DEFAULT_ROWS,
       transition: Promise.resolve(), operation: Promise.resolve(), closePromise: null,
     };
@@ -203,6 +204,7 @@ export class TerminalService {
     const { hostGeneration } = await this.host.start();
     this.assertOpen(session);
     let resolveExit = (): void => {};
+    session.runSeq += 1;
     const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
     const process: PtyProcess = {
       id: hostId, hostGeneration, status: "creating",
@@ -218,7 +220,7 @@ export class TerminalService {
       process.status = "running";
       // An exit that raced ahead of this continuation already ended the phase; routing it would resurrect it.
       if (currentProcess(session) === process) {
-        this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind });
+        this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind, runSeq: session.runSeq });
       }
     } catch (error) {
       this.host.unroute(session.id, hostId);
@@ -308,6 +310,7 @@ export class TerminalService {
       });
     const terminal: ActionTerminal = {
       terminalSessionId: session.id, run,
+      get runSeq() { return session.runSeq; },
       get snapshot() { return snapshot; },
       stopCommand: (afterExit) => this.serializeAction(session, () => this.stopActionProcess(session, afterExit === "replace")),
       onCommandOutput: events.onCommandOutput, onCommandExit: events.onCommandExit, onClosed: events.onClosed,
@@ -507,6 +510,7 @@ export class TerminalService {
       kind: session.action ? "action" : "shell",
       ...(session.action ? { actionId: session.action.actionId } : {}),
       state: this.recordState(phase),
+      runSeq: session.runSeq,
       exitCode: phase.kind === "exited" ? phase.exitCode : null, createdAt: session.createdAt,
     };
   }
@@ -586,7 +590,7 @@ export class TerminalService {
   }
 
   private notifyTerminalExit(session: PtySession, exitCode: number | null): void {
-    this.host.terminalData.exited(session.id, exitCode);
+    this.host.terminalData.exited(session.id, exitCode, session.runSeq);
   }
 
   private removePty(ptyId: string): void {

@@ -40,6 +40,7 @@ export interface PtyHostRunning {
 
 /** Binds a terminal id to the running host session its input, resize and close reach. */
 export interface PtyHostRoute {
+  readonly runSeq: number;
   readonly ptyId: string;
   readonly hostSessionId: string;
   readonly hostGeneration: string;
@@ -73,7 +74,7 @@ export interface TerminalDataChannel {
   /** Records output main synthesized; call it before the create whose output follows it. */
   inject(ptyId: string, bytes: Uint8Array): void;
   /** Releases the terminal's held output, then sends its exit after it. */
-  exited(ptyId: string, exitCode: number | null): void;
+  exited(ptyId: string, exitCode: number | null, runSeq: number): void;
   /** Drops a closed terminal's output state. */
   remove(ptyId: string): void;
   updateSettings(settings: TerminalDataSettings): void;

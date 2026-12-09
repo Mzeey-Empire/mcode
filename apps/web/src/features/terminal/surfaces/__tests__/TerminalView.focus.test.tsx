@@ -170,6 +170,7 @@ beforeEach(() => {
   vi.mocked(mockTransport.terminalSubscribe).mockReset().mockImplementation((ptyId: string, subscription: {
     onData?: (event: { ptyId: string; payload: Uint8Array; seq: number }) => void;
     onExit?: (event: {
+      runSeq: number;
       ptyId: string;
       code: number;
       state: "exited" | "failed";
@@ -182,6 +183,7 @@ beforeEach(() => {
       subscription.onExit
         ? onPtyExit(ptyId, (detail) => subscription.onExit?.({
           ptyId: detail.ptyId,
+          runSeq: detail.runSeq,
           code: detail.code,
           state: "exited",
           exit: { code: detail.code, signal: null, reason: "natural" },
@@ -633,7 +635,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     );
     await settle();
     act(() => {
-      emitPtyExit({ ptyId: "pty-exit", code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", runSeq: 1, code: 1 });
     });
 
     view.unmount();
@@ -1004,7 +1006,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     transport.dataWrite.mockClear();
 
     await act(async () => {
-      emitPtyExit({ ptyId: "pty-exit", code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", runSeq: 1, code: 1 });
       onDataListener?.("echo after exit\r");
     });
 

@@ -45,6 +45,7 @@ export interface TerminalDataEvent {
 
 /** Exit delivered to a Terminal renderer controller. */
 export interface TerminalExitEvent {
+  readonly runSeq: number;
   readonly ptyId: string;
   readonly code: number;
   readonly state: "exited" | "failed";

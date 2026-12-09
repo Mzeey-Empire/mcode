@@ -18,6 +18,30 @@ beforeEach(() => {
 import { useTerminalStore } from "../terminalStore";
 
 describe("terminalStore pause/resume wiring", () => {
+  it("keeps an exit when an equal running snapshot arrives later", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("ignores snapshots and exits from before a restart", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 7, signal: null, reason: "natural" }, 1);
+    store.recordTerminalRestart("ordered", 2);
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "exited" }]);
+    store.recordTerminalExit("ordered", { code: 9, signal: null, reason: "natural" }, 1);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 2, state: "running", exit: undefined });
+  });
+
+  it("applies the first data socket exit after an earlier snapshot", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 3, signal: null, reason: "natural" }, 1);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 3 });
+  });
   beforeEach(() => {
     terminalPause.mockClear();
     terminalResume.mockClear();

@@ -291,13 +291,13 @@ describe("TerminalService host ownership", () => {
       const created = await service.create(scope, launch);
       expect(created).toEqual({
         ptyId: created.ptyId, threadId: scope, shell: "pwsh", cwd: process.cwd(),
-        kind: "shell", state: "running", exitCode: null, createdAt: "2026-10-08T12:00:00.000Z",
+        kind: "shell", runSeq: 1, state: "running", exitCode: null, createdAt: "2026-10-08T12:00:00.000Z",
       });
       host.emitOutput(created.ptyId, new TextEncoder().encode("retained output\r\n"));
       host.emitExit(created.ptyId, 7);
       expect(service.listActiveSessions()).toEqual([{
         ptyId: created.ptyId, threadId: scope, shell: "pwsh", cwd: process.cwd(),
-        kind: "shell", state: "exited", exitCode: 7, createdAt: "2026-10-08T12:00:00.000Z",
+        kind: "shell", runSeq: 1, state: "exited", exitCode: 7, createdAt: "2026-10-08T12:00:00.000Z",
       }]);
       expect(() => service.write(created.ptyId, "echo bad")).toThrow(/PTY not found/);
       expect(() => service.resize(created.ptyId, 100, 30)).toThrow(/PTY not found/);
@@ -331,11 +331,11 @@ describe("TerminalService host ownership", () => {
       expect(service.listActiveSessions()).toEqual([
         {
           ptyId: replacement.ptyId, threadId: scope, shell: "pwsh", cwd: process.cwd(),
-          kind: "shell", state: "running", exitCode: null, createdAt: "2026-10-08T12:00:00.000Z",
+          kind: "shell", runSeq: 1, state: "running", exitCode: null, createdAt: "2026-10-08T12:00:00.000Z",
         },
         {
           ptyId: second.ptyId, threadId: scope, shell: "pwsh", cwd: process.cwd(),
-          kind: "shell", state: "running", exitCode: null, createdAt: "2026-10-08T12:01:00.000Z",
+          kind: "shell", runSeq: 1, state: "running", exitCode: null, createdAt: "2026-10-08T12:01:00.000Z",
         },
       ]);
       expect(() => socketClient(host).reattach(first.ptyId, -1)).toThrow(/PTY not found/);
@@ -544,7 +544,7 @@ describe("TerminalService host ownership", () => {
       service.resize(created.ptyId, 120, 30),
     ]);
 
-    expect(host.routes.get(created.ptyId)).toEqual({ ptyId: created.ptyId, hostSessionId, hostGeneration: "1", phase: "shell" });
+    expect(host.routes.get(created.ptyId)).toEqual({ ptyId: created.ptyId, runSeq: 1, hostSessionId, hostGeneration: "1", phase: "shell" });
     expect(host.sent).toEqual([`input:${hostSessionId}:input`, `resize:${hostSessionId}:120x30`]);
   });
 
@@ -608,7 +608,7 @@ describe("TerminalService host ownership", () => {
     host.emit(exit(created.ptyId, 11));
     host.emit(exit(created.ptyId, 11));
 
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 11 }]);
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 11 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 11 }]);
   });
 
@@ -626,7 +626,7 @@ describe("TerminalService host ownership", () => {
       code: "HOST_UNHEALTHY",
     });
 
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 1 }]);
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 1 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 1 }]);
   });
 
@@ -635,7 +635,7 @@ describe("TerminalService host ownership", () => {
     const client = socketClient(host);
     const created = await service.create("thread", launch);
     await service.kill(created.ptyId);
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, code: 0, exitCode: null }]);
+    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 0, exitCode: null }]);
     expect(service.listActiveSessions()).toEqual([]);
     await service.shutdown();
   });
@@ -651,7 +651,7 @@ describe("TerminalService host ownership", () => {
     if (method === "start") vi.spyOn(host, "start").mockRejectedValueOnce(new Error("host unavailable"));
     else create.mockRejectedValueOnce(new Error("host unavailable"));
     await expect(action.run({ script: "echo rerun" })).rejects.toThrow("host unavailable");
-    expect(client.exits).toEqual([{ ptyId: action.terminalSessionId, code: 0, exitCode: null }]);
+    expect(client.exits).toEqual([{ ptyId: action.terminalSessionId, runSeq: method === "start" ? 2 : 3, code: 0, exitCode: null }]);
     expect(Buffer.concat(client.data.map(([, , bytes]) => bytes)).toString()).toContain("echo rerun");
     expect(service.listActiveSessions()).toEqual([expect.objectContaining({
       ptyId: action.terminalSessionId, state: "exited", exitCode: null,
@@ -712,7 +712,7 @@ describe("TerminalService host ownership", () => {
     expect(commandId).not.toBe(action.terminalSessionId);
     expect(service.listActiveSessions()).toEqual([{
       ptyId: action.terminalSessionId, threadId: scope, shell: "pwsh", cwd: process.cwd(),
-      kind: "action", actionId: "build", state: "running", exitCode: null,
+      kind: "action", runSeq: 1, actionId: "build", state: "running", exitCode: null,
       createdAt: expect.any(String),
     }]);
     host.emitOutput(commandId, Buffer.from("command output\r\n"));

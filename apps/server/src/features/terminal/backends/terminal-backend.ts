@@ -41,6 +41,7 @@ export interface PreparedActionLaunch {
 
 /** One attachable terminal whose command process is followed by an interactive shell. */
 export interface ActionTerminal {
+  readonly runSeq: number;
   readonly terminalSessionId: string;
   /** Actual latest launch facts, or null before the first command starts. */
   readonly snapshot: WorkspaceEnvironmentActionLaunchSnapshot | null;
