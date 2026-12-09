@@ -94,7 +94,7 @@ it.each(["startup", "manual"] as const)("records successor failures after a %s r
   h.update(successor);
   await h.recorder.stop();
   expect(h.notes().map((note) => note.id)).toEqual(["action-stop:run-2", "action-stop:run-3"]);
-  expect(h.notes()[1]?.actionStop).toMatchObject({ runId: "run-3", causeLine: "Successor failed", tail: "Successor failed\n" });
+  expect(h.notes()[1]?.actionStop).toMatchObject({ runId: "run-3", causeLine: "Successor failed", tail: "Successor failed" });
   expect(h.published).toEqual(h.notes());
 });
 
