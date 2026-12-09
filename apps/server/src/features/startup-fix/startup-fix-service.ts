@@ -286,6 +286,8 @@ export class StartupFixService {
       else this.deletingParents.delete(parentThreadId);
     };
     try {
+      // A paused launch owns the parent queue until cancellation lets it finish.
+      if (this.heldCheckout(parentThreadId)?.launch) await this.stop(parentThreadId, "thread-deleted");
       await this.runParentOperation(parentThreadId, () => this.stop(parentThreadId, "thread-deleted"));
       return release;
     } catch (error) {
