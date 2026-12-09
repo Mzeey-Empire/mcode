@@ -201,6 +201,22 @@ describe("terminal data socket", () => {
     expect(main.frames().map((frame) => frame.method)).not.toContain("terminal.write");
   });
 
+  it("restores the view's replay cursor when a paused reader resumes", async () => {
+    const seen: string[] = [];
+    transport.terminalSubscribe("pty-a", { onData: ({ payload }) => seen.push(new TextDecoder().decode(payload)) });
+    transport.ptySetLastSeq("pty-a", 7);
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.pause("pty-a");
+    transport.terminalData.resume("pty-a");
+    const reattach = data.frames().find((frame) => frame.t === "reattach");
+    expect(reattach).toMatchObject({ ptyId: "pty-a", lastSeq: 7 });
+    data.deliver(binaryFrame("pty-a", 8, "missed"));
+    data.deliver(JSON.stringify({ t: "reattached", id: reattach?.id, result: { mode: "delta", replayThrough: 8 } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(["missed"]);
+  });
+
   it("splits a large paste into ordered valid frames without splitting a surrogate pair", () => {
     const data = dataSockets()[0]!;
     data.open();

@@ -82,13 +82,18 @@ const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
 const sockets = new Set<Bun.ServerWebSocket<unknown>>();
+const subscriptions = new Map<Bun.ServerWebSocket<unknown>, Set<string>>();
+const pausedReaders = new WeakMap<Bun.ServerWebSocket<unknown>, Set<string>>();
 const partialInput = new WeakMap<Bun.ServerWebSocket<unknown>, { inputs: Map<string, PartialInput>; bytes: number }>();
 // Reject one logical write, then discard only its remaining continuation frames.
 const discardedInput = new WeakMap<Bun.ServerWebSocket<unknown>, Set<string>>();
 
 const dataPlane = new TerminalDataPlane({
   output: (ptyId, seq, bytes) => {
-    broadcast(encodeTerminalDataFrame(ptyId, seq, bytes));
+    const frame = encodeTerminalDataFrame(ptyId, seq, bytes);
+    for (const socket of sockets) {
+      if (subscriptions.get(socket)?.has(ptyId) && !pausedReaders.get(socket)?.has(ptyId)) sendFrame(socket, frame);
+    }
   },
   exit: (frame) => broadcast(JSON.stringify({ t: "exit", ...frame } satisfies TerminalDataServerFrame)),
   actionOutput: (ptyId, bytes) => post({ kind: "actionOutput", ptyId, bytes: copyBytes(bytes) }),
@@ -270,11 +275,32 @@ function broadcast(frame: string | Uint8Array): void {
   for (const socket of sockets) sendFrame(socket, frame);
 }
 
+function updateReaderPause(ptyId: string): void {
+  let readers = 0;
+  let paused = 0;
+  for (const [socket, terminals] of subscriptions) {
+    if (!terminals.has(ptyId)) continue;
+    readers += 1;
+    if (pausedReaders.get(socket)?.has(ptyId)) paused += 1;
+  }
+  if (readers > 0 && readers === paused) dataPlane.pause(ptyId);
+  else dataPlane.resume(ptyId);
+}
+
+function removeReader(socket: Bun.ServerWebSocket<unknown>): void {
+  sockets.delete(socket);
+  const terminals = subscriptions.get(socket);
+  subscriptions.delete(socket);
+  pausedReaders.delete(socket);
+  partialInput.delete(socket);
+  for (const ptyId of terminals ?? []) updateReaderPause(ptyId);
+}
+
 /** Sends one frame, cutting off a client too slow to drain what it already has. */
 function sendFrame(socket: Bun.ServerWebSocket<unknown>, frame: string | Uint8Array): void {
   const bytes = typeof frame === "string" ? NodeBuffer.Buffer.byteLength(frame, "utf8") : frame.byteLength;
   if (socket.getBufferedAmount() + bytes > MAX_QUEUED_SOCKET_BYTES) {
-    sockets.delete(socket);
+    removeReader(socket);
     socket.terminate();
     return;
   }
@@ -303,7 +329,7 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
   switch (frame.t) {
     case "pause":
     case "resume":
-      receiveFlowFrame(frame);
+      receiveFlowFrame(socket, frame);
       return;
     case "checkpoint":
       receiveCheckpointFrame(socket, frame);
@@ -314,10 +340,13 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
   }
 }
 
-function receiveFlowFrame(frame: Extract<TerminalDataClientFrame, { t: "pause" | "resume" }>): void {
+function receiveFlowFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "pause" | "resume" }>): void {
+  const paused = pausedReaders.get(socket) ?? new Set<string>();
+  if (frame.t === "pause") paused.add(frame.ptyId);
+  else paused.delete(frame.ptyId);
+  pausedReaders.set(socket, paused);
   try {
-    if (frame.t === "pause") dataPlane.pause(frame.ptyId);
-    else dataPlane.resume(frame.ptyId);
+    updateReaderPause(frame.ptyId);
   } catch {
     // The terminal closed; its view unmounts once it reads the exit.
   }
@@ -413,10 +442,16 @@ function receiveCheckpointFrame(socket: Bun.ServerWebSocket<unknown>, frame: Ext
 function receiveReattachFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "reattach" }>): void {
   try {
     const { chunks, result } = dataPlane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
+    const terminals = subscriptions.get(socket) ?? new Set<string>();
+    terminals.add(frame.ptyId);
+    subscriptions.set(socket, terminals);
     // One socket carries the replay and then the reply, so the client
     // reads every replayed chunk before it learns the replay is done.
-    for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
+    if (!pausedReaders.get(socket)?.has(frame.ptyId)) {
+      for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
+    }
     sendFrame(socket, JSON.stringify({ t: "reattached", id: frame.id, result } satisfies TerminalDataServerFrame));
+    updateReaderPause(frame.ptyId);
   } catch (error) {
     sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
   }
@@ -449,8 +484,7 @@ function listen(config: TerminalDataChannelConfig): void {
       },
       message: receiveClientFrame,
       close: (socket: Bun.ServerWebSocket<unknown>) => {
-        sockets.delete(socket);
-        partialInput.delete(socket);
+        removeReader(socket);
       },
     },
   });
@@ -489,6 +523,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
 
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
   const running = dataPlane.route(message);
+  updateReaderPause(message.ptyId);
   routes.set(message.ptyId, {
     hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
     phase: message.phase, commandSeq: 0n, closing: !running,
@@ -505,6 +540,7 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
   switch (message.kind) {
     case "open":
       dataPlane.open(message.ptyId);
+      updateReaderPause(message.ptyId);
       return;
     case "inject":
       dataPlane.inject(message.ptyId, message.bytes);
@@ -513,6 +549,10 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
       dataPlane.exited(message.ptyId, message.code, message.runSeq);
       return;
     case "remove":
+      for (const socket of sockets) {
+        subscriptions.get(socket)?.delete(message.ptyId);
+        pausedReaders.get(socket)?.delete(message.ptyId);
+      }
       dataPlane.remove(message.ptyId);
       return;
     case "settings":

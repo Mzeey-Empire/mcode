@@ -24,6 +24,7 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/server/src/features/terminal/io/terminal-data-plane.ts",
   "apps/server/src/features/terminal/io/terminal-io.worker.ts",
   "apps/server/src/features/terminal/io/__tests__/data-socket-reader.ts",
+  "apps/server/src/features/terminal/io/__tests__/worker-pty-host-child.real.test.ts",
   "apps/server/src/features/terminal/io/__tests__/terminal-data-client.worker.ts",
   "apps/web/src/features/terminal/adapters/terminal-data-socket.ts",
   "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",

@@ -189,8 +189,12 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   private requestFlow(ptyId: string, state: "pause" | "resume"): void {
+    const previous = this.flow.get(ptyId);
     this.flow.set(ptyId, state);
-    if (this.isOpen()) this.socket?.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
+    if (this.isOpen()) {
+      this.socket?.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
+      if (state === "resume" && previous === "pause") this.reattachViews([ptyId]);
+    }
     else this.connect();
   }
 
@@ -232,13 +236,13 @@ export class TerminalDataSocket implements TerminalDataClient {
     this.hasOpened = true;
     this.attempts = 0;
     this.reconnectDelay = RECONNECT_MIN_MS;
+    // Restore pause intent before subscribing; a hidden view must not receive replay yet.
+    for (const [ptyId, state] of this.flow) socket.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
     if (reconnecting) {
-      this.reattachOpenViews();
+      this.reattachViews(ptyIdsWithDataListener());
     }
     this.options.onReconnect?.();
     if (!this.isOpen()) return;
-    // A pause or resume asked for during the outage still holds.
-    for (const [ptyId, state] of this.flow) socket.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
     for (const send of this.onOpen.splice(0)) send();
   }
 
@@ -246,8 +250,8 @@ export class TerminalDataSocket implements TerminalDataClient {
    * Replays what a view missed. The server saw no reattach for these views on
    * the new connection, and a view that painted nothing asks for everything.
    */
-  private reattachOpenViews(): void {
-    for (const ptyId of ptyIdsWithDataListener()) {
+  private reattachViews(ptyIds: Iterable<string>): void {
+    for (const ptyId of ptyIds) {
       const output: ReconnectOutput = { frames: [] };
       this.reconnectOutput.set(ptyId, output);
       void this.reattach(ptyId, this.lastSeq.get(ptyId) ?? -1).then((result) => {

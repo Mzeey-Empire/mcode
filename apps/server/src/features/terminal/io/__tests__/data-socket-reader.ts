@@ -30,7 +30,10 @@ export function connectDataSocket(
     };
     socket.onerror = () => reject(new Error("Terminal data socket refused the connection"));
     socket.onopen = () => resolve({
-      resume: (ptyId) => socket.send(JSON.stringify({ t: "resume", ptyId })),
+      resume: (ptyId) => {
+        socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId, lastSeq: -1 }));
+        socket.send(JSON.stringify({ t: "resume", ptyId }));
+      },
       write: (ptyId, data) => socket.send(JSON.stringify({ t: "write", ptyId, data })),
       close: () => socket.close(),
     });

@@ -12,6 +12,7 @@ import type { SpawnPtyHostChildOptions } from "../../host/pty-host-child.js";
 import { TerminalIoWorker, createTerminalIoWorker } from "../worker-pty-host-child.js";
 import { connectDataSocket, type DataSocketReader } from "./data-socket-reader.js";
 import { TerminalDataSocket } from "../../../../../../web/src/features/terminal/adapters/terminal-data-socket.js";
+import { decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 
 const DATA_TOKEN = "data-socket-token";
 
@@ -91,6 +92,61 @@ function socketOpens(url: string): Promise<boolean> {
 }
 
 describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY host run through the terminal I/O worker", () => {
+  it("keeps output flowing to B when A pauses and reconnects paused, then replays A's missed output", async () => {
+    const terminalIo = createTestTerminalIo();
+    const { port } = await terminalIo.dataChannelReady();
+    terminalIo.open("terminal");
+    const readers: WebSocket[] = [];
+    async function reader() {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+      readers.push(socket);
+      socket.binaryType = "arraybuffer";
+      const output: string[] = [];
+      let nextId = 1;
+      const replies = new Map<number, () => void>();
+      socket.onmessage = (event: MessageEvent<unknown>) => {
+        if (event.data instanceof ArrayBuffer) {
+          output.push(new TextDecoder().decode(decodeTerminalDataFrame(new Uint8Array(event.data)).payload));
+        } else if (typeof event.data === "string") {
+          const frame = JSON.parse(event.data);
+          replies.get(frame.id)?.();
+        }
+      };
+      await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+      return {
+        socket, output,
+        flow: (t: "pause" | "resume") => socket.send(JSON.stringify({ t, ptyId: "terminal" })),
+        reattach: (lastSeq = -1) => new Promise<void>((resolve) => {
+          const id = nextId++;
+          replies.set(id, resolve);
+          socket.send(JSON.stringify({ t: "reattach", id, ptyId: "terminal", lastSeq }));
+        }),
+      };
+    }
+    try {
+      const a = await reader();
+      const b = await reader();
+      await a.reattach();
+      await b.reattach();
+      a.flow("pause");
+      await a.reattach();
+      terminalIo.inject("terminal", new TextEncoder().encode("first"));
+      await vi.waitFor(() => expect(b.output).toEqual(["first"]));
+      expect(a.output).toEqual([]);
+      await new Promise<void>((resolve) => { a.socket.onclose = () => resolve(); a.socket.close(); });
+      const replacement = await reader();
+      replacement.flow("pause");
+      await replacement.reattach();
+      terminalIo.inject("terminal", new TextEncoder().encode("second"));
+      await vi.waitFor(() => expect(b.output).toEqual(["first", "second"]));
+      expect(replacement.output).toEqual([]);
+      replacement.flow("resume");
+      await replacement.reattach();
+      expect(replacement.output).toEqual(["first", "second"]);
+    } finally {
+      for (const socket of readers) socket.close();
+    }
+  });
   beforeAll(async () => {
     const devDir = NodePath.resolve(process.cwd(), "../../.dev");
     NodeFS.mkdirSync(devDir, { recursive: true });

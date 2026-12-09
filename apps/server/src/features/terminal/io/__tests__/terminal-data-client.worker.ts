@@ -17,6 +17,7 @@ globalThis.onmessage = (event: MessageEvent<ClientCommand>): void => {
   let echoed = "";
   socket.onopen = () => {
     globalThis.postMessage({ kind: "open", at: Date.now() });
+    socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId, lastSeq: -1 }));
     // Every terminal starts paused for its client, as a mounting view does.
     socket.send(JSON.stringify({ t: "resume", ptyId }));
     typedAt = Date.now();
