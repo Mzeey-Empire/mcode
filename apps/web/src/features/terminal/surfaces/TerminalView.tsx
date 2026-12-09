@@ -26,6 +26,7 @@ import { ClientTerminalFlowControl } from "./terminalFlowControl";
 import {
   TERMINAL_CLEANUP_TIMEOUT_MS,
   type TerminalDataEvent,
+  type TerminalExitEvent,
 } from "@/features/terminal/adapters/terminal-client";
 import { terminalScroll } from "./terminalScrollController";
 import {
@@ -943,7 +944,7 @@ export const TerminalView = memo(function TerminalView({
       // shows scrollback-then-tail, not a garbled tail-then-scrollback.
       let replaying = true;
       let replayMode: "cold" | "warm" = "cold";
-      const replayPending: TerminalDataEvent[] = [];
+      const replayPending: Array<TerminalDataEvent | TerminalExitEvent> = [];
       let replayPrefix: Uint8Array | null = null;
       // Highest seq actually written. seq is monotonic per PTY, so anything not
       // strictly newer has already been painted. Guards against double delivery:
@@ -1011,28 +1012,33 @@ export const TerminalView = memo(function TerminalView({
         });
       };
 
-      /**
-       * Closes the replay gate. Frames up to `silenceThrough` are history whose
-       * queries must not be answered again; later frames are written normally.
-       */
-      const flushReplayGate = (silenceThrough = -1) => {
-        replaying = false;
+      const writeExit = (detail: TerminalExitEvent) => {
+        exitedRef.current = true;
+        term.options.disableStdin = true;
+        trackedWrite(
+          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
+        );
+        // An exited view must remount from its checkpoint, not an old scroll anchor.
+        dropRemountAnchor(ptyId);
+        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit, detail.runSeq);
+      };
+
+      const flushReplayOutput = (frames: TerminalDataEvent[], silenceThrough: number) => {
         // Replayed frames (lower seq) and any live frames buffered during the
         // reattach (higher seq) are merged here; sort restores wire order and
         // the lastWrittenSeq guard drops anything already painted.
-        replayPending.sort((a, b) => a.seq - b.seq);
+        frames.sort((a, b) => a.seq - b.seq);
         const history: Uint8Array[] = [];
         const live: Uint8Array[] = [];
         if (replayPrefix) {
           history.push(replayPrefix);
           replayPrefix = null;
         }
-        for (const detail of replayPending) {
+        for (const detail of frames) {
           if (detail.seq <= lastWrittenSeq) continue;
           lastWrittenSeq = detail.seq;
           (detail.seq <= silenceThrough ? history : live).push(detail.payload);
         }
-        replayPending.length = 0;
 
         // #751: restore the prior scroll region if the user had scrolled up
         // before unmount; otherwise follow the tail. Record remount latency once
@@ -1063,6 +1069,23 @@ export const TerminalView = memo(function TerminalView({
           writeReplayFrames(history, silenceThrough >= 0, () => {});
           writeReplayFrames(live, false, finish);
         }
+      };
+
+      // Exit is a barrier in the replay stream: batch and sort the output before
+      // it, then enqueue its banner on xterm after those writes.
+      const flushReplayGate = (silenceThrough = -1) => {
+        replaying = false;
+        let frames: TerminalDataEvent[] = [];
+        for (const event of replayPending) {
+          if ("seq" in event) frames.push(event);
+          else {
+            flushReplayOutput(frames, silenceThrough);
+            frames = [];
+            writeExit(event);
+          }
+        }
+        replayPending.length = 0;
+        flushReplayOutput(frames, silenceThrough);
       };
 
       // Listen for PTY output via the direct callback registry. Attached BEFORE
@@ -1099,15 +1122,8 @@ export const TerminalView = memo(function TerminalView({
       // pre-renderer for the same reason as pty-data: an early exit should
       // not be silently lost).
       const unsubPtyExit = transport.terminalSubscribe(ptyId, { onExit: (detail) => {
-        exitedRef.current = true;
-        term.options.disableStdin = true;
-        trackedWrite(
-          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
-        );
-        // Exit turns the renderer into a read-only tombstone, so a future mount
-        // starts from the server checkpoint instead of an obsolete scroll anchor.
-        dropRemountAnchor(ptyId);
-        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit, detail.runSeq);
+        if (replaying) replayPending.push(detail);
+        else writeExit(detail);
       }});
 
       // The clear is queued behind output already handed to xterm, so it also
@@ -1251,7 +1267,7 @@ export const TerminalView = memo(function TerminalView({
             replayPending.splice(
               0,
               replayPending.length,
-              ...replayPending.filter((frame) => frame.seq > result.discardThrough),
+              ...replayPending.filter((frame) => !("seq" in frame) || frame.seq > result.discardThrough),
             );
             trackedWrite(
               "\r\n[Earlier output beyond the scrollback limit was trimmed]\r\n",

@@ -519,6 +519,24 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     expect(transport.dataResume).toHaveBeenCalledWith("pty-1");
   });
 
+  it("writes retained output before an exit received while reattach is pending", async () => {
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    await act(async () => {
+      render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    });
+    await settle();
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 0, payload: new TextEncoder().encode("final output") });
+      emitPtyExit({ ptyId: "pty-1", runSeq: 1, code: 0 });
+    });
+    expect(term.write.mock.calls).toEqual([]);
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    await settle();
+    const written = term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("");
+    expect(written).toBe("final output\r\n\x1b[90m[Process exited with code 0]\x1b[0m\r\n");
+  });
+
   it("submits serialized state at the last painted sequence before cold disposal", async () => {
     const view = render(
       <TerminalView ptyId="pty-cold" visible={true} threadActive={true} />,
