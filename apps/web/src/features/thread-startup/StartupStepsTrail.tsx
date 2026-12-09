@@ -134,7 +134,6 @@ function detailText(startup: ThreadStartup | undefined, pending: WorkspaceEnviro
   return reason?.detail ?? reason?.message;
 }
 
-/** A failed setup's cause is the one line the user must read, so it steps up from the caption rows to code-small in ink. */
 function StartupDetailLine({ startup, pending }: { readonly startup: ThreadStartup | undefined; readonly pending: WorkspaceEnvironmentActionRun | undefined }) {
   const detail = detailText(startup, pending);
   if (!detail) return null;
@@ -161,10 +160,6 @@ function blocksOtherActions(pending: SetupDecisionAction | null): (action: Setup
   return (action) => pending !== null && pending !== action;
 }
 
-/**
- * Show output sits directly under the cause line and the box opens below it, so the toggle does not move.
- * The chevron hangs into the mark column, like the rows above it.
- */
 function ShowOutputToggle({ open, onToggle }: { readonly open: boolean; readonly onToggle: () => void }) {
   return (
     <Button type="button" variant="ghost" size="compact" className="-ml-[7px] -mt-1 h-6 w-fit gap-2.5 px-2 text-caption text-muted hover:text-ink" aria-expanded={open} onClick={onToggle}>
@@ -240,7 +235,6 @@ function offersOwnDecision(startup: ThreadStartup | undefined): startup is Threa
   return (decision === "setup-failed" || decision === "setup-approval") && startup?.threadId !== undefined;
 }
 
-/** Whether a stopped setup offers Show output under its cause line, which also carries the output box below it. */
 function offersOutputToggle(startup: ThreadStartup | undefined): startup is ThreadStartup & { readonly threadId: string } {
   return startupDecision(startup) === "setup-failed" && startup?.threadId !== undefined;
 }
@@ -249,7 +243,6 @@ function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCar
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
   readonly onToggleOutput: () => void;
-  /** The output box, set under the setup row; absent when the stopped setup carries it under its toggle. */
   readonly outputCard: ReactNode;
   /** The step a stopped startup stopped at, which carries the decision under it. */
   readonly stopPhase: TrailPhase | undefined;
@@ -287,7 +280,6 @@ function TrailActions({ startup, view, actions, onCancel }: {
   );
 }
 
-/** The output box, indented to the label column; closed, or before the record arrives, it draws nothing. */
 function SetupOutputCard({ startup, view, open, onOpenTerminal, onEditScript }: Pick<StartupStepsTrailProps, "startup" | "onOpenTerminal" | "onEditScript"> & {
   readonly view: StartupSetupView;
   readonly open: boolean;
@@ -302,7 +294,6 @@ function SetupOutputCard({ startup, view, open, onOpenTerminal, onEditScript }: 
   );
 }
 
-/** The cause line, then for a stopped setup Show output with its box below it, then the actions. */
 function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outputCard, actions, onCancel }: {
   readonly startup: ThreadStartup | undefined;
   readonly view: StartupSetupView;

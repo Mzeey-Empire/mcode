@@ -110,7 +110,6 @@ function renderTrail(props: Parameters<typeof StartupStepsTrail>[0]) {
   return render(<TooltipProvider><StartupStepsTrail {...props} /></TooltipProvider>);
 }
 
-/** A run-before setup that failed with exit 1, stopped at the failed row with the cause line and the output transcript. */
 function blockedSetup(): ThreadStartup {
   return startup({
     state: "blocked",
