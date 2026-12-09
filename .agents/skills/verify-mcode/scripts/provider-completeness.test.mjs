@@ -351,7 +351,7 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     return { exitCode: 0, output: "all passed" };
   });
   NodeAssertStrict.deepEqual(failures, []);
-  NodeAssertStrict.equal(calls.length, 11);
+  NodeAssertStrict.equal(calls.length, 10);
   NodeAssertStrict.deepEqual(calls.slice(0, 4).map((call) => call.args.at(-1)), [
     "src/features/agents/turns/__tests__/turn-diff-service.test.ts",
     "src/features/agents/orchestration/__tests__/agent-service-turn-started.test.ts",
@@ -361,11 +361,10 @@ NodeTest.test("records focused gates once under their true owner and preserves t
   NodeAssertStrict.ok(calls[0].args.includes("src/features/agents/turns/__tests__/turn-diff-review.test.ts"));
   NodeAssertStrict.ok(calls[1].args.includes("src/features/agents/turns/__tests__/approval-review-policy.test.ts"));
   NodeAssertStrict.ok(calls[0].args.includes("--testTimeout=30000"));
-  NodeAssertStrict.ok(calls[4].args.includes("src/features/agents/orchestration/__tests__/agent-service-transient-retry.test.ts"));
-  NodeAssertStrict.ok(calls[6].args.includes("src/__tests__/codex/codex-provider-first-turn.test.ts"));
-  NodeAssertStrict.ok(calls[8].args.includes("src/transport/ws-events.test.ts"));
-  NodeAssertStrict.ok(calls[9].args.includes("src/__tests__/codex/codex-provider-permission.test.ts"));
-  NodeAssertStrict.deepEqual(calls[10].args.slice(-2), [
+  NodeAssertStrict.ok(calls[5].args.includes("src/__tests__/codex/codex-provider-first-turn.test.ts"));
+  NodeAssertStrict.ok(calls[7].args.includes("src/transport/ws-events.test.ts"));
+  NodeAssertStrict.ok(calls[8].args.includes("src/__tests__/codex/codex-provider-permission.test.ts"));
+  NodeAssertStrict.deepEqual(calls[9].args.slice(-2), [
     "src/private/opencode/__tests__/opencode-provider-turn-diff.test.ts",
     "src/private/opencode/__tests__/opencode-provider-approval-review.test.ts",
   ]);
@@ -374,7 +373,6 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     { control: "apps/server focused integration tests", rows: ["strictManual", "managedRequired", "fullAccessDispatch"], limitation: undefined },
     { control: "apps/server focused integration tests", rows: ["managedRequiredDispatch"], limitation: "Public Codex does not report required; this is focused server dispatch proof." },
     { control: "apps/server focused integration tests", rows: ["invalidationDelta", "nonGitScope", "noDeltaSilent"], limitation: undefined },
-    { control: "apps/server focused retry tests", rows: ["frozenRetryDecision"], limitation: undefined },
     { control: "packages/providers focused protocol tests", rows: ["warningsReroutes"], limitation: undefined },
     { control: "packages/providers focused retry event tests", rows: ["staleRetryReview", "staleRetryDiff"], limitation: undefined },
     { control: "apps/web focused component tests", rows: ["fullAccessControl", "fileSurfaces"], limitation: undefined },
@@ -382,7 +380,7 @@ NodeTest.test("records focused gates once under their true owner and preserves t
     { control: "packages/providers focused permission handoff tests", rows: ["providerResponseSettlementRemoval"], limitation: undefined },
     { control: "packages/providers focused OpenCode adapter tests", rows: ["opencodeNativeDiff", "opencodeReviewUnavailable"], limitation: "OpenCode reports approval review unavailable for every input, so Automatic resolves to manual; it never reports required, so the managed block is proven only by the provider-neutral server-approval-review-policy gate." },
   ]);
-  for (const row of ["empty", "invalidationDelta", "interruption", "warningsReroutes", "strictManual", "managedRequired", "managedRequiredDispatch", "fullAccessDispatch", "fullAccessControl", "fileSurfaces", "nonGitScope", "noDeltaSilent", "frozenRetryDecision", "staleRetryReview", "staleRetryDiff", "strictReviewNoticeOnly", "realProviderRequestCard", "providerResponseSettlementRemoval", "opencodeNativeDiff", "opencodeReviewUnavailable"]) {
+  for (const row of ["empty", "invalidationDelta", "interruption", "warningsReroutes", "strictManual", "managedRequired", "managedRequiredDispatch", "fullAccessDispatch", "fullAccessControl", "fileSurfaces", "nonGitScope", "noDeltaSilent", "staleRetryReview", "staleRetryDiff", "strictReviewNoticeOnly", "realProviderRequestCard", "providerResponseSettlementRemoval", "opencodeNativeDiff", "opencodeReviewUnavailable"]) {
     NodeAssertStrict.equal(receipt.matrix[row], undefined, `${row} only belongs to its focused-test owner`);
     NodeAssertStrict.equal(receipt.electron.matrix[row], undefined, `${row} is not copied to Electron`);
   }
@@ -393,8 +391,8 @@ NodeTest.test("records focused gates once under their true owner and preserves t
   };
   applyProviderPrerequisites(receipt.matrix, prerequisites);
   applyProviderPrerequisites(receipt.electron.matrix, prerequisites);
-  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.kind), ["focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof"]);
-  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.exitCode), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.kind), ["focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof", "focused-proof"]);
+  NodeAssertStrict.deepEqual(receipt.focusedGates.map((gate) => gate.exitCode), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   NodeAssertStrict.equal(receipt.matrix.reviewApproved.kind, "coverage-gap");
   NodeAssertStrict.equal(receipt.electron.matrix.electronRightPanel.kind, "blocked");
   NodeAssertStrict.equal(receipt.matrix.codexNative.provider, "codex");
@@ -477,20 +475,18 @@ NodeTest.test("keeps focused permission handoff evidence separate from the unava
   });
 });
 
-NodeTest.test("records retry freeze and stale retry events as focused evidence with a live trigger gap", () => {
+NodeTest.test("records stale retry events as focused evidence without the retired retry-freeze receipt", () => {
   const receipt = createReceipt(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-retry-")));
   NodeAssertStrict.deepEqual(
     receipt.focusedGates
-      .filter((gate) => ["server-retry-decision-freeze", "codex-stale-retry-events"].includes(gate.name))
+      .filter((gate) => gate.name === "codex-stale-retry-events")
       .map(({ name, control, rows }) => ({ name, control, rows })),
     [
-      { name: "server-retry-decision-freeze", control: "apps/server focused retry tests", rows: ["frozenRetryDecision"] },
       { name: "codex-stale-retry-events", control: "packages/providers focused retry event tests", rows: ["staleRetryReview", "staleRetryDiff"] },
     ],
   );
-  NodeAssertStrict.equal(receipt.matrix.retryFreeze.kind, "coverage-gap");
-  NodeAssertStrict.match(receipt.matrix.retryFreeze.reason, /no deterministic public trigger for a native transient retry/);
-  NodeAssertStrict.deepEqual(receipt.matrix.retryFreeze.focusedEvidence, { frozenRetryDecision: "server-retry-decision-freeze" });
+  NodeAssertStrict.equal(Object.hasOwn(receipt.matrix, "retryFreeze"), false);
+  NodeAssertStrict.equal(Object.hasOwn(receipt.electron.matrix, "retryFreeze"), false);
   NodeAssertStrict.equal(receipt.matrix.staleRetryEvents.kind, "coverage-gap");
   NodeAssertStrict.match(receipt.matrix.staleRetryEvents.reason, /no deterministic public trigger for stale native retry events/);
   NodeAssertStrict.deepEqual(receipt.matrix.staleRetryEvents.focusedEvidence, {
@@ -519,12 +515,12 @@ NodeTest.test("ignores unrelated files.changed pushes and waits for the owned fi
 NodeTest.test("retains all focused gate evidence before reporting nonzero gates", async () => {
   const receipt = createReceipt(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-gates-")));
   let calls = 0;
-  const failures = await runFocusedEvidenceGates("root", receipt, async () => ({ exitCode: calls++ === 5 ? 1 : 0, output: "failed C:\\secret\\token" }));
+  const failures = await runFocusedEvidenceGates("root", receipt, async () => ({ exitCode: calls++ === 4 ? 1 : 0, output: "failed C:\\secret\\token" }));
   NodeAssertStrict.deepEqual(failures, ["codex-protocol exited 1"]);
-  NodeAssertStrict.equal(receipt.focusedGates.length, 11);
-  NodeAssertStrict.equal(receipt.focusedGates[5].control, "packages/providers focused protocol tests");
-  NodeAssertStrict.equal(receipt.focusedGates[5].kind, "focused-proof-failed");
-  NodeAssertStrict.equal(receipt.focusedGates[5].exitCode, 1);
+  NodeAssertStrict.equal(receipt.focusedGates.length, 10);
+  NodeAssertStrict.equal(receipt.focusedGates[4].control, "packages/providers focused protocol tests");
+  NodeAssertStrict.equal(receipt.focusedGates[4].kind, "focused-proof-failed");
+  NodeAssertStrict.equal(receipt.focusedGates[4].exitCode, 1);
   NodeAssertStrict.doesNotMatch(receipt.focusedGates[1].output, /C:\\secret/);
 });
 

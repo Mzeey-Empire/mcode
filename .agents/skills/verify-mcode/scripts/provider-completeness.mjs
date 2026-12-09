@@ -31,7 +31,6 @@ const FOCUSED_GATES = [
   { name: "server-approval-review-policy", control: "apps/server focused integration tests", workspace: "apps/server", options: ["--no-file-parallelism"], files: ["src/features/agents/turns/__tests__/approval-review-policy.test.ts", "src/features/agents/orchestration/__tests__/agent-service-turn-started.test.ts"], rows: ["strictManual", "managedRequired", "fullAccessDispatch"] },
   { name: "server-managed-required-dispatch", control: "apps/server focused integration tests", workspace: "apps/server", options: ["--no-file-parallelism"], files: ["src/features/agents/orchestration/__tests__/agent-service-gate.test.ts"], rows: ["managedRequiredDispatch"], limitation: "Public Codex does not report required; this is focused server dispatch proof." },
   { name: "server-file-refresh", control: "apps/server focused integration tests", workspace: "apps/server", options: ["--no-file-parallelism"], files: ["src/features/projects/files/__tests__/file-service.test.ts", "src/features/projects/files/transport/__tests__/file-rpc.test.ts"], rows: ["invalidationDelta", "nonGitScope", "noDeltaSilent"] },
-  { name: "server-retry-decision-freeze", control: "apps/server focused retry tests", workspace: "apps/server", options: ["--no-file-parallelism"], files: ["src/features/agents/orchestration/__tests__/agent-service-transient-retry.test.ts"], rows: ["frozenRetryDecision"] },
   { name: "codex-protocol", control: "packages/providers focused protocol tests", workspace: "packages/providers", files: ["src/__tests__/codex/codex-notification-validation.test.ts", "src/__tests__/codex/codex-protocol-coverage.test.ts", "src/__tests__/codex/codex-event-mapper.test.ts"], rows: ["warningsReroutes"] },
   { name: "codex-stale-retry-events", control: "packages/providers focused retry event tests", workspace: "packages/providers", files: ["src/__tests__/codex/codex-event-mapper.test.ts", "src/__tests__/codex/codex-provider-first-turn.test.ts"], rows: ["staleRetryReview", "staleRetryDiff"] },
   { name: "web-composer-and-files", control: "apps/web focused component tests", workspace: "apps/web", files: ["src/features/conversation/composer/capsule/__tests__/ComposerCapsuleSplit.test.tsx", "src/features/projects/files/useWorkspaceFileRefresh.test.tsx", "src/components/diff/__tests__/DiffPanel.files.test.tsx"], rows: ["fullAccessControl", "fileSurfaces"] },
@@ -2641,13 +2640,6 @@ function providerMatrix(surface) { return {
           realProviderRequestCard: "web-permission-handoff",
           providerResponseSettlementRemoval: "codex-permission-handoff",
         },
-      }),
-      retryFreeze: informationalEvidence({
-        kind: "coverage-gap",
-        control: "web Composer Automatic approval review retry",
-        prerequisite: "a deterministic native transient failure after an Automatic Composer dispatch",
-        reason: "Mcode has no deterministic public trigger for a native transient retry, so the verifier records focused retry-dispatch evidence instead of claiming a live retry.",
-        focusedEvidence: { frozenRetryDecision: "server-retry-decision-freeze" },
       }),
       opencodeReviewRoute: informationalEvidence({
         kind: "coverage-gap",
