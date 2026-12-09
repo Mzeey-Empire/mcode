@@ -54,6 +54,8 @@ export const TERMINAL_SEARCH_STATE_DEFAULT: TerminalSearchState = {
   resultCount: 0,
 } as const;
 
+type TerminalLifecycle = Pick<TerminalInstance, "runSeq" | "state" | "exit" | "exitCode">;
+
 interface TerminalState {
   readonly hasHydrated: boolean;
   readonly terminals: Record<string, readonly TerminalInstance[]>;
@@ -61,6 +63,7 @@ interface TerminalState {
   /** Reverse index: ptyId → threadId for O(1) owner lookup in removeTerminal. */
   readonly ptyToThread: Record<string, string>;
   readonly terminalSearchByPty: Record<string, TerminalSearchState>;
+  readonly pendingExitsByPty: Record<string, TerminalLifecycle>;
   readonly splitMode: boolean;
 
   setActiveTerminal: (threadId: string, ptyId: string | null) => void;
@@ -118,24 +121,26 @@ function generateLabel(existing: readonly TerminalInstance[]): string {
 }
 
 function reconcileActiveTerminalSessions(
-  state: Pick<TerminalState, "terminals" | "ptyToThread" | "activeTerminalByScope" | "terminalSearchByPty">,
+  state: Pick<TerminalState, "terminals" | "ptyToThread" | "activeTerminalByScope" | "terminalSearchByPty" | "pendingExitsByPty">,
   sessions: readonly ActiveTerminalSession[],
 ) {
   const existingById = new Map(
     Object.values(state.terminals).flat().map((terminal) => [terminal.id, terminal] as const),
   );
-  const { terminals, ptyToThread } = reconcileTerminalInstances(sessions, existingById);
+  const { terminals, ptyToThread } = reconcileTerminalInstances(sessions, existingById, state.pendingExitsByPty);
   return {
     terminals,
     ptyToThread,
     activeTerminalByScope: reconcileActiveTerminals(state, terminals),
     terminalSearchByPty: reconcileTerminalSearch(state.terminalSearchByPty, sessions),
+    pendingExitsByPty: {},
   };
 }
 
 function reconcileTerminalInstances(
   sessions: readonly ActiveTerminalSession[],
   existingById: ReadonlyMap<string, TerminalInstance>,
+  pendingExitsByPty: Readonly<Record<string, TerminalLifecycle>>,
 ): {
   readonly terminals: Record<string, readonly TerminalInstance[]>;
   readonly ptyToThread: Record<string, string>;
@@ -144,7 +149,7 @@ function reconcileTerminalInstances(
   const ptyToThread: Record<string, string> = {};
   for (const session of [...sessions].sort((left, right) => (left.createdAt ?? "").localeCompare(right.createdAt ?? ""))) {
     const scopeTerminals = terminals[session.threadId] ?? [];
-    const terminal = reconcileTerminalInstance(session, existingById.get(session.ptyId), scopeTerminals);
+    const terminal = reconcileTerminalInstance(session, existingById.get(session.ptyId), scopeTerminals, pendingExitsByPty[session.ptyId]);
     terminals[session.threadId] = [...scopeTerminals, terminal];
     ptyToThread[session.ptyId] = session.threadId;
   }
@@ -155,9 +160,10 @@ function reconcileTerminalInstance(
   session: ActiveTerminalSession,
   existing: TerminalInstance | undefined,
   scopeTerminals: readonly TerminalInstance[],
+  pendingExit?: TerminalLifecycle,
 ): TerminalInstance {
   const terminal = existing ?? { id: session.ptyId, label: session.shell ?? generateLabel(scopeTerminals) };
-  return reduceTerminalLifecycle(existing, {
+  const reconciled = reduceTerminalLifecycle(existing, {
     ...terminal,
     threadId: session.threadId,
     runSeq: session.runSeq ?? 0,
@@ -172,9 +178,10 @@ function reconcileTerminalInstance(
       ? { code: session.exitCode ?? null, signal: null, reason: "natural" }
       : undefined,
   });
+  return pendingExit ? reduceTerminalLifecycle(reconciled, { ...reconciled, ...pendingExit }) : reconciled;
 }
 
-function reduceTerminalLifecycle(existing: TerminalInstance | undefined, incoming: TerminalInstance): TerminalInstance {
+function reduceTerminalLifecycle<T extends TerminalLifecycle>(existing: T | undefined, incoming: T): T {
   if (!existing) return incoming;
   const currentSeq = existing.runSeq ?? 0;
   const incomingSeq = incoming.runSeq ?? 0;
@@ -220,6 +227,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
   activeTerminalByScope: {},
   ptyToThread: {},
   terminalSearchByPty: {},
+  pendingExitsByPty: {},
   splitMode: true,
 
   setActiveTerminal: (threadId, ptyId) =>
@@ -322,11 +330,14 @@ export const useTerminalStore = create<TerminalState>((set) => ({
     set((state) => {
       const existing = state.terminals[threadId] ?? [];
       if (existing.some((terminal) => terminal.id === ptyId) || existing.length >= TERMINAL_MAX_PER_SCOPE) return state;
-      const instance = reconcileTerminalInstance({ ...metadata, ptyId, threadId, shell }, undefined, existing);
+      const instance = reconcileTerminalInstance({ ...metadata, ptyId, threadId, shell }, undefined, existing, state.pendingExitsByPty[ptyId]);
+      const pendingExitsByPty = { ...state.pendingExitsByPty };
+      delete pendingExitsByPty[ptyId];
       const previous = state.activeTerminalByScope[threadId] ?? null;
       const keepsActive = !activate && previous !== null;
       if (!keepsActive) pauseReplacedTerminal(previous, ptyId);
       return {
+        pendingExitsByPty,
         terminals: {
           ...state.terminals,
           [threadId]: [...existing, instance],
@@ -341,20 +352,27 @@ export const useTerminalStore = create<TerminalState>((set) => ({
   recordTerminalExit: (ptyId, exit, runSeq) =>
     set((state) => {
       const ownerThreadId = state.ptyToThread[ptyId];
-      if (!ownerThreadId) return state;
-      const ownerInstances = state.terminals[ownerThreadId];
-      if (!ownerInstances) return state;
+      const ownerInstances = ownerThreadId ? state.terminals[ownerThreadId] : undefined;
       const nextState = exit.reason === "host-crash" ||
           exit.reason === "containment-failure" ||
           exit.reason === "protocol-failure"
         ? "failed"
         : "exited";
+      const lifecycle = { runSeq: runSeq ?? 0, state: nextState, exit, exitCode: exit.code } satisfies TerminalLifecycle;
+      if (!ownerThreadId || !ownerInstances) {
+        return {
+          pendingExitsByPty: {
+            ...state.pendingExitsByPty,
+            [ptyId]: reduceTerminalLifecycle(state.pendingExitsByPty[ptyId], lifecycle),
+          },
+        };
+      }
       return {
         terminals: {
           ...state.terminals,
           [ownerThreadId]: ownerInstances.map((terminal) =>
             terminal.id === ptyId
-              ? reduceTerminalLifecycle(terminal, { ...terminal, runSeq: runSeq ?? terminal.runSeq ?? 0, state: nextState, exit, exitCode: exit.code })
+              ? reduceTerminalLifecycle(terminal, { ...terminal, ...lifecycle, runSeq: runSeq ?? terminal.runSeq ?? 0 })
               : terminal,
           ),
         },
@@ -387,13 +405,18 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       ptyToThread[replacement.ptyId] = scopeId;
       const terminalSearchByPty = { ...state.terminalSearchByPty };
       delete terminalSearchByPty[ptyId];
+      const pendingExitsByPty = { ...state.pendingExitsByPty };
+      const pendingExit = pendingExitsByPty[replacement.ptyId];
+      delete pendingExitsByPty[ptyId];
+      delete pendingExitsByPty[replacement.ptyId];
       return {
         ptyToThread,
         terminalSearchByPty,
+        pendingExitsByPty,
         terminals: {
           ...state.terminals,
           [scopeId]: state.terminals[scopeId].map((terminal) => terminal.id === ptyId
-            ? reconcileTerminalInstance(replacement, undefined, [])
+            ? reconcileTerminalInstance(replacement, undefined, [], pendingExit)
             : terminal),
         },
         activeTerminalByScope: { ...state.activeTerminalByScope, [scopeId]: replacement.ptyId },

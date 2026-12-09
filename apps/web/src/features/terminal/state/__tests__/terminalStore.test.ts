@@ -18,6 +18,30 @@ beforeEach(() => {
 import { useTerminalStore } from "../terminalStore";
 
 describe("terminalStore pause/resume wiring", () => {
+  it.each([1, 2])("applies an early exit only to its own run when snapshot run %i arrives", (runSeq) => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([{ ptyId: "early", threadId: "thread", runSeq, state: "running" }]);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject(runSeq === 1
+      ? { runSeq: 1, state: "exited", exitCode: 7 }
+      : { runSeq: 2, state: "running", exitCode: undefined });
+  });
+
+  it("applies an early exit when creation supplies the terminal record", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("drops an early exit when a snapshot omits its terminal", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([]);
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "running", exitCode: undefined });
+  });
+
   it("keeps an exit when an equal running snapshot arrives later", () => {
     const store = useTerminalStore.getState();
     store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
@@ -51,6 +75,7 @@ describe("terminalStore pause/resume wiring", () => {
       activeTerminalByScope: {},
       ptyToThread: {},
       terminalSearchByPty: {},
+      pendingExitsByPty: {},
       splitMode: false,
     });
   });
