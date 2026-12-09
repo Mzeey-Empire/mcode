@@ -197,6 +197,30 @@ describe("Setup follow-up after a fix", () => {
     expect(f.projectActions.get(slot)).toEqual(failedRun);
   });
 
+  it("dispatches the held first Turn through Continue after an unbound fix launch fails", async () => {
+    const f = await failedSetup();
+    const threads = new ThreadRepo(f.reader, f.owned.writer);
+    const store = new StartupFixStore(f.reader, f.owned.writer);
+    const service = new StartupFixService({
+      store, threads, startups: f.startups, environment: f.service, actions: f.projectActions,
+      canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => undefined,
+      commands: { createAndSend: async () => { throw new Error("Provider unavailable"); } },
+      cancellation: {
+        threadStartupService: f.startups, threadStartupFetchDecisions: new ThreadStartupFetchDecisions(),
+        workspaceEnvironmentService: f.service, agentService: { stopSession: async () => {} },
+      },
+    });
+    f.service.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
+    await expect(service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } }))
+      .rejects.toThrow("Provider unavailable");
+    expect(store.listAsParent(ACTION_TEST_THREAD)).toMatchObject([{ state: "failed", fixThreadId: null }]);
+    expect(f.dispatched).toEqual([]);
+    await f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD });
+    expect(f.dispatched).toEqual(["first-message"]);
+    expect(f.gate()).toMatchObject({ gate: "released-by-continue", queuedTurns: [{ state: "dispatched" }] });
+    expect(threads.listAll()).toHaveLength(1);
+  });
+
   it("keeps the parent held until the stopped fix finishes finalizing", async () => {
     const f = await failedSetup();
     const h = await setupFix(f);
