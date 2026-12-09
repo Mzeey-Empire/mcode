@@ -40,6 +40,12 @@ export function readableFiller(digest: (domain: string, value: string) => string
     return executables.includes(basename) ? basename : choose(executables, "executable", basename);
   }
   function shellArgument(argument: string): string {
+    if (/^(?:"[^"\n]*"|'[^'\n]*')$/.test(argument)) {
+      const quote = argument[0]!;
+      return quote + shellArgument(argument.slice(1, -1)) + quote;
+    }
+    const flagValue = argument.match(/^(--?[a-z][\w-]*)=([\s\S]*)$/i);
+    if (flagValue) return shellArgument(flagValue[1]!) + "=" + shellArgument(flagValue[2]!);
     if (/^--?[a-z][\w-]*$/i.test(argument)) {
       return flags.has(argument) ? argument : argument.replace(/[a-z]+/gi, word);
     }
@@ -47,31 +53,41 @@ export function readableFiller(digest: (domain: string, value: string) => string
   }
   function command(source: string): string {
     let executable = true;
-    return source.replace(/\s+|&&|\|\||[|;<>]|"[^"\n]*"|'[^'\n]*'|[^\s|;&<>]+|&/g, (token) => {
+    let redirectTarget = false;
+    return source.replace(/\s+|(?:\d*(?:>>?|<<?|<>)|&>>?)(?:&(?:\d+|-))?|&&|\|\||[|;&]|(?:\\[^\n]|"[^"\n]*"|'[^'\n]*'|[^\s|;&<>"'\\])+|\\/g, (token) => {
       if (/^\s+$/.test(token)) {
-        if (token.includes("\n")) executable = true;
+        if (token.includes("\n")) {
+          executable = true;
+          redirectTarget = false;
+        }
         return token;
       }
-      if (/^(?:&&|\|\||[|;<>]|&)$/.test(token)) {
-        executable = token !== ">" && token !== "<";
+      if (/^(?:\d*(?:>>?|<<?|<>)|&>>?)(?:&(?:\d+|-))?$/.test(token)) {
+        redirectTarget = !/&(?:\d+|-)$/.test(token);
         return token;
       }
-      const quote = /^["']/.test(token) ? token[0]! : "";
+      if (/^(?:&&|\|\||[|;&])$/.test(token)) {
+        executable = true;
+        redirectTarget = false;
+        return token;
+      }
+      const quote = /^(?:"[^"\n]*"|'[^'\n]*')$/.test(token) ? token[0]! : "";
       const argument = quote ? token.slice(1, -1) : token;
       let replacement: string;
-      if (executable) {
+      if (executable && !redirectTarget) {
         replacement = executableName(argument);
         executable = false;
       } else {
         replacement = shellArgument(argument);
       }
+      redirectTarget = false;
       return quote + replacement + quote;
     }).replace(/\b[A-Z][A-Z0-9_]*(?==)/g, (value) => value.toLowerCase());
   }
   function text(source: string, offsets?: number[]): string {
     let previousEnd = 0;
     let delta = 0;
-    const output = source.replace(/(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\1|`([^`\n]*)`|https?:\/\/[^\s)\]>]+|[\w.+%-]+@[\w.-]+\.[a-z]+|(?:[A-Za-z]:[\\/]|[\\/]|[\w.-]+[\\/])[^\s`"'<>|)\][*]*|\b[A-Z][A-Z0-9_]*[ \t]*=[ \t]*[^\s]+|[\p{L}]+|\d+|[^\x00-\x7f]/gu,
+    const output = source.replace(/(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\1|`([^`\n]*)`|https?:\/\/[^\s)\]>]+|[\w.+%-]+@[\w.-]+\.[a-z]+|(?:[A-Za-z]:[\\/]|[\\/]|[a-zA-Z0-9.-][\w.-]*[\\/])[^\s`"'<>|)\][*]*|\b[A-Z][A-Z0-9_]*[ \t]*=[ \t]*[^\s]+|[\p{L}]+|\d+|[^\x00-\x7f]/gu,
       (token: string, fence: string | undefined, language: string | undefined, body: string | undefined, inline: string | undefined, offset: number) => {
         const replacement = replaceToken(token, fence, language, body, inline);
         if (offsets) {
@@ -97,9 +113,11 @@ export function readableFiller(digest: (domain: string, value: string) => string
   function replaceToken(token: string, fence: string | undefined, language: string | undefined, body: string | undefined, inline: string | undefined): string {
         if (fence !== undefined) return `${fence}${fenceLanguage(language)}\n${command(body ?? "")}${fence}`;
         if (inline !== undefined) return `\`${command(inline)}\``;
-        if (/^https?:/.test(token)) return `https://example.test/${word("sample")}`;
+        const delimiters = token.match(/[*_]+$/)?.[0] ?? "";
+        const content = token.slice(0, token.length - delimiters.length);
+        if (/^https?:/.test(token)) return `https://example.test/${word("sample")}${delimiters}`;
         if (token.includes("@") || token.includes("=")) return token.split(/(\s+)/).map((part) => /^\s+$/.test(part) ? part : word("sample")).join("");
-        if (/[\\/]/.test(token)) return path(token);
+        if (/[\\/]/.test(token)) return path(content) + delimiters;
         if (/^\d+$/.test(token)) return token.split("").map((digit, index) => String((Number(digit) + 1 + Number.parseInt(digest("digit", `${token}:${index}`).slice(0, 2), 16) % 9) % 10)).join("");
         return /\p{L}/u.test(token) ? word(token) : "o".repeat(token.length);
   }
