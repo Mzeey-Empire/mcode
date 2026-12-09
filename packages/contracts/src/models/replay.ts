@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentThreadIdSchema, CanonicalAgentEventEnvelopeSchema } from "../compat/agent-model.js";
+import { lazySchema } from "../utils/lazySchema.js";
 
 const ReplayThreadSchema = z.object({
   id: AgentThreadIdSchema,
@@ -14,7 +15,7 @@ const ReplayEventSchema = z.object({
 }).strict();
 
 /** Versioned recording of a thread family and its deterministically ordered canonical history. */
-export const ReplayFixtureV1Schema = z.object({
+export const ReplayFixtureV1Schema = lazySchema(() => z.object({
   version: z.literal(1),
   id: z.string().min(1).max(256),
   title: z.string().min(1).max(256),
@@ -42,6 +43,8 @@ export const ReplayFixtureV1Schema = z.object({
     }
   }
 
+}).superRefine((fixture, context) => {
+  const threadIds = new Set(fixture.threads.map((thread) => thread.id));
   const eventIds = new Set<string>();
   const executionSequences = new Map<string, number>();
   let previousTime = 0;
@@ -67,7 +70,7 @@ export const ReplayFixtureV1Schema = z.object({
     }
     executionSequences.set(envelope.routing.executionId, envelope.acceptedSequence);
   }
-});
+}));
 
 /** Validated version-one replay fixture. */
 export type ReplayFixtureV1 = z.infer<typeof ReplayFixtureV1Schema>;
