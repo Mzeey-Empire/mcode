@@ -7,6 +7,18 @@
   display: none;
 }
 
+.overview-recap-enter {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+@starting-style {
+  .overview-recap-enter {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
 .overview-section:has([data-overview-entry] > *) ~ .overview-section:has([data-overview-entry] > *) {
   border-top-width: 1px;
   border-top-style: solid;

@@ -101,7 +101,7 @@ describe("overview registry", () => {
       .filter(id => ["thread-overview-card-header", "workspace-menu-changes", "thread-overview-local", "workspace-menu-branch", "thread-overview-recap"].includes(id ?? ""));
     expect(rowIds).toEqual([
       "thread-overview-card-header", "thread-overview-local", "workspace-menu-branch",
-      "workspace-menu-changes", "thread-overview-recap",
+      "workspace-menu-changes",
     ]);
   });
 
@@ -270,13 +270,17 @@ describe("overview registry", () => {
     expect(mockTransport.getRemoteUrl).toHaveBeenLastCalledWith(thread.workspace_id, nextThread.id);
   });
 
-  it("keeps a pending Recap and its eventual error across card unmounts", async () => {
+  it("keeps an existing Recap while refreshing and after an error across card unmounts", async () => {
     let rejectRequest: (reason: Error) => void;
     const request = new Promise<{ text: string }>((_resolve, reject) => { rejectRequest = reject; });
     vi.mocked(mockTransport.generateRecap).mockReturnValueOnce(request);
     const record = createEmptyThreadRecord();
     record.messages = [createMockMessage({ thread_id: thread.id, content: "Summarise this thread" })];
     useThreadStore.setState({ records: new Map([[thread.id, record]]) });
+    useThreadStore.setState({ recapByThread: { [thread.id]: {
+      text: "Existing recap.", signature: "cached", coveredMessageId: record.messages[0]!.id,
+      generatedAt: new Date().toISOString(),
+    } } });
     render(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
     fireEvent.click(screen.getByTestId("thread-overview-recap-refresh"));
     expect(screen.getByTestId("thread-overview-recap-skeleton")).toBeInTheDocument();
@@ -291,23 +295,56 @@ describe("overview registry", () => {
     fireEvent.click(screen.getByTestId("header-overview-toggle"));
     await settleMountReads();
     expect(screen.queryByTestId("thread-overview-recap-skeleton")).not.toBeInTheDocument();
-    expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Couldn't generate recap");
+    expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Existing recap.");
     expect(screen.getByTestId("thread-overview-recap-refresh")).toBeEnabled();
     expect(mockTransport.generateRecap).toHaveBeenCalledTimes(1);
   });
 
-  it("retries a failed Recap from the inline Retry action", async () => {
-    vi.mocked(mockTransport.generateRecap)
-      .mockRejectedValueOnce(new Error("Recap request failed"))
-      .mockResolvedValueOnce({ text: "Recovered recap." });
+  it.each(["success", "error"])("hides the first Recap while generating, then handles %s", async (outcome) => {
+    let resolveRequest: (value: { text: string }) => void;
+    let rejectRequest: (reason: Error) => void;
+    vi.mocked(mockTransport.generateRecap).mockReturnValueOnce(new Promise((resolve, reject) => {
+      resolveRequest = resolve;
+      rejectRequest = reject;
+    }));
     const record = createEmptyThreadRecord();
-    record.messages = [createMockMessage({ thread_id: thread.id, content: "Summarise this thread" })];
+    const roles: Array<"user" | "assistant"> = ["user", "assistant", "user"];
+    record.messages = roles.map((role, index) => createMockMessage({
+      id: `recap-message-${index}`, thread_id: thread.id, role, sequence: index,
+      content: "Summarise this thread", timestamp: new Date(Date.now() - 600_000).toISOString(),
+    }));
     useThreadStore.setState({ records: new Map([[thread.id, record]]) });
     render(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
-    fireEvent.click(screen.getByTestId("thread-overview-recap-refresh"));
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Recovered recap."));
-    expect(mockTransport.generateRecap).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
+    await waitFor(() => expect(mockTransport.generateRecap).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+    expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
+    await act(async () => {
+      if (outcome === "success") resolveRequest({ text: "Generated recap." });
+      else rejectRequest(new Error("Recap request failed"));
+    });
+    if (outcome === "success") {
+      expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Generated recap.");
+    } else {
+      expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    }
+  });
+
+  it("shows only the selected thread's cached Recap when switching away and back", async () => {
+    const nextThread = createMockThread({ ...thread, id: "no-recap-thread" });
+    useThreadStore.setState({ recapByThread: { [thread.id]: {
+      text: "Cached recap.", signature: "cached", coveredMessageId: "message",
+      generatedAt: new Date().toISOString(),
+    } } });
+    const { rerender } = render(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
+    await settleMountReads();
+    expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Cached recap.");
+    rerender(<ThreadOverview thread={nextThread} threadPaneWidth={1400} />);
+    await settleMountReads();
+    expect(screen.queryByTestId("thread-overview-recap")).not.toBeInTheDocument();
+    rerender(<ThreadOverview thread={thread} threadPaneWidth={1400} />);
+    await settleMountReads();
+    expect(screen.getByTestId("thread-overview-recap-text")).toHaveTextContent("Cached recap.");
   });
 
   it("hides Recap on a thread with no messages and no recap", async () => {

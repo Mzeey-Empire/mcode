@@ -2,21 +2,20 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { OverviewSubject } from "@/features/thread-overview/overview-subject";
 import { useOverviewContext } from "@/features/thread-overview/overview-state";
-import { OVERVIEW_INLINE_ACTION_CLASS } from "@/features/thread-overview/overview-row";
 import { createOverviewEntryState } from "@/features/thread-overview/overview-entry-state";
 import { useOverviewMessages } from "@/features/thread-overview/use-overview-messages";
 import { useThreadRecap } from "@/hooks/useThreadRecap";
 import { cn } from "@/lib/utils";
 import { type Thread } from "@/transport";
 import { RefreshCw } from "lucide-react";
+import { useState } from "react";
 
 interface ThreadOverviewRecapRowProps {
-  recapText: string | null;
+  recapText: string;
   hasCoverageGap: boolean;
   coveredThrough: string | null;
   latestActivityAt: string | null;
   isGenerating: boolean;
-  error: string | null;
   onRefresh: () => void;
 }
 
@@ -126,7 +125,6 @@ function ThreadOverviewRecapRow({
   coveredThrough,
   latestActivityAt,
   isGenerating,
-  error,
   onRefresh,
 }: ThreadOverviewRecapRowProps) {
   const refreshLabel = isGenerating ? "Refreshing recap" : "Refresh recap";
@@ -165,32 +163,19 @@ function ThreadOverviewRecapRow({
             <span
               key={i}
               aria-hidden
-              className="h-2.5 rounded-full bg-hover/80 animate-[plan-fade_1.8s_ease-in-out_infinite]"
+              className="h-2.5 rounded-full bg-hover/80"
               style={{
                 width: `${[88, 76, 48][i]}%`,
-                animationDelay: `${i * 0.16}s`,
               }}
             />
           ))}
         </div>
-      ) : !recapText && error ? (
-        <p data-testid="thread-overview-recap-text" className="text-muted">
-          Couldn't generate recap{" "}
-          <button
-            type="button"
-            data-testid="thread-overview-recap-retry"
-            onClick={onRefresh}
-            className={OVERVIEW_INLINE_ACTION_CLASS}
-          >
-            Retry
-          </button>
-        </p>
       ) : (
         <p
           data-testid="thread-overview-recap-text"
-          className={cn("whitespace-normal break-words", recapText ? "text-ink" : "text-muted")}
+          className="whitespace-normal break-words text-ink"
         >
-          {recapText ?? "No recap yet"}
+          {recapText}
         </p>
       )}
     </div>
@@ -205,7 +190,7 @@ function useRecapState(thread: Thread) {
     messages: sourceMessages,
     overviewOpen: open,
   });
-  return { ...recap, hasMessages: sourceMessages.length > 0 };
+  return recap;
 }
 
 /** Preserves Recap request state and refs while the overview is closed. */
@@ -213,23 +198,26 @@ export const { Provider: RecapEntryState, useEntryState: useRecapEntryState } = 
 
 function RecapEntry() {
   const threadRecap = useRecapEntryState();
-  // An empty thread has nothing to summarise, so an idle Recap block there is only noise.
-  const hasRecapContent = threadRecap.hasMessages || threadRecap.recapText !== null
-    || threadRecap.isGenerating || threadRecap.error !== null;
-  if (!hasRecapContent) return null;
-  return (<>
-    <ThreadOverviewRecapRow
-      recapText={threadRecap.recapText}
-      hasCoverageGap={threadRecap.hasCoverageGap}
-      coveredThrough={threadRecap.coveredThrough}
-      latestActivityAt={threadRecap.latestActivityAt}
-      isGenerating={threadRecap.isGenerating}
-      error={threadRecap.error}
-      onRefresh={() => void threadRecap.refresh()}
-    /></>);
+  // The keyed entry remembers arrival, so cached recaps never replay the entrance on a switch.
+  const [hadRecapOnArrival] = useState(() => Boolean(threadRecap.recapText));
+  if (!threadRecap.recapText) return null;
+  return (
+    <div className={cn("grid", !hadRecapOnArrival && "overview-recap-enter transition-[grid-template-rows,opacity] duration-(--duration-standard) ease-(--ease-standard) motion-reduce:transition-none")}>
+      <div className="min-h-0 overflow-hidden">
+        <ThreadOverviewRecapRow
+          recapText={threadRecap.recapText}
+          hasCoverageGap={threadRecap.hasCoverageGap}
+          coveredThrough={threadRecap.coveredThrough}
+          latestActivityAt={threadRecap.latestActivityAt}
+          isGenerating={threadRecap.isGenerating}
+          onRefresh={() => void threadRecap.refresh()}
+        />
+      </div>
+    </div>
+  );
 }
 
 /** Recap block in the thread overview, preserving its existing row position. */
 export function RecapEntryBlock({ subject }: { subject: OverviewSubject }) {
-  return subject.kind === "thread" ? <RecapEntry /> : null;
+  return subject.kind === "thread" ? <RecapEntry key={subject.thread.id} /> : null;
 }
