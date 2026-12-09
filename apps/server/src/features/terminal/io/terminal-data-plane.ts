@@ -65,6 +65,7 @@ interface RoutedSession {
 }
 
 interface TerminalOutput {
+  lifecycle: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number];
   sequence: number;
   readonly replay: TerminalReplayBuffer;
   readonly flow: TerminalFlowControl;
@@ -104,7 +105,12 @@ export class TerminalDataPlane {
     });
     flow.pause("client-request");
     const replay = new TerminalReplayBuffer(replayCapBytesForScrollback(this.settings.scrollback));
-    this.terminals.set(ptyId, { sequence: 0, replay, flow, route: null });
+    this.terminals.set(ptyId, { sequence: 0, replay, flow, route: null, lifecycle: { ptyId, runSeq: 0, state: "running", exitCode: null } });
+  }
+
+  /** Every retained terminal's lifecycle, sent before any live frames on connect. */
+  lifecycleSnapshot(): Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }> {
+    return { t: "lifecycleSnapshot", terminals: [...this.terminals.values()].map(({ lifecycle }) => lifecycle) };
   }
 
   /** Drops a closed terminal's output state. */
@@ -140,6 +146,9 @@ export class TerminalDataPlane {
     // without an open from holding its output, and its exit, forever.
     this.open(route.ptyId);
     const terminal = this.require(route.ptyId);
+    if (route.runSeq > terminal.lifecycle.runSeq) {
+      terminal.lifecycle = { ptyId: route.ptyId, runSeq: route.runSeq, state: "running", exitCode: null };
+    }
     const alreadyCompleted = terminal.route?.hostSessionId === route.hostSessionId &&
       terminal.route.hostGeneration === route.hostGeneration && terminal.route.completed;
     if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
@@ -250,6 +259,7 @@ export class TerminalDataPlane {
   exited(ptyId: string, exitCode: number | null, runSeq: number): void {
     const terminal = this.terminals.get(ptyId);
     if (!terminal) return;
+    if (runSeq >= terminal.lifecycle.runSeq) terminal.lifecycle = { ptyId, runSeq, state: "exited", exitCode };
     const seq = ++terminal.sequence;
     const exit = { t: "exit", ptyId, seq, runSeq, code: exitCode ?? 0, exitCode } satisfies TerminalDataServerFrame;
     this.record(terminal, seq, new TextEncoder().encode(JSON.stringify(exit)));

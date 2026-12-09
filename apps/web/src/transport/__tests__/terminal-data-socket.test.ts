@@ -453,16 +453,21 @@ describe("terminal data socket", () => {
       terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell", state: "running" }] },
       ptyToThread: { "pty-1": "thread-1" },
     });
-    dataSockets()[0]!.open();
-    await vi.advanceTimersByTimeAsync(0);
-    const request = main.frames().filter((frame) => frame.method === "terminal.listActive").at(-1);
-    expect(request?.id).toEqual(expect.any(String));
-    main.reply(String(request?.id), [{
-      ptyId: "pty-1", threadId: "thread-1", state: "exited", exitCode: 7,
-      exit: { code: 7, signal: null, reason: "natural" },
-    }]);
+    const data = dataSockets()[0]!;
+    data.open();
+    data.deliver(JSON.stringify({ t: "lifecycleSnapshot", terminals: [
+      { ptyId: "pty-1", runSeq: 1, state: "exited", exitCode: 7 },
+    ] }));
     await vi.advanceTimersByTimeAsync(0);
     expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ state: "exited", exitCode: 7 });
+    data.deliver(JSON.stringify({ t: "lifecycleSnapshot", terminals: [
+      { ptyId: "pty-1", runSeq: 1, state: "running", exitCode: null },
+    ] }));
+    expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ state: "exited", exitCode: 7 });
+    data.deliver(JSON.stringify({ t: "lifecycleSnapshot", terminals: [
+      { ptyId: "pty-1", runSeq: 2, state: "running", exitCode: null },
+    ] }));
+    expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ state: "running", runSeq: 2 });
   });
 
   it("preserves a data-socket exit when an older running snapshot arrives later", async () => {

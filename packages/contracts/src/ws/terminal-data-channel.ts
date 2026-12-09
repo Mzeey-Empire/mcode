@@ -64,8 +64,12 @@ export const TerminalDataServerFrameSchema = lazySchema(() =>
     z.object({ t: z.literal("written"), id: requestId }).strict(),
     /** Follows the terminal's final output frame on the same socket. */
     z.object({ t: z.literal("exit"), ptyId, seq: z.number().int().nonnegative(), runSeq: z.number().int().nonnegative(), code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
-    /** Lifecycle only, delivered even to paused readers. Never rendered. */
+    /** Lifecycle only, delivered to every authenticated socket. Never rendered. */
     z.object({ t: z.literal("lifecycle"), ptyId, runSeq: z.number().int().nonnegative(), exitCode: z.number().int().nullable() }).strict(),
+    /** The first frame on every connection, including reconnects. */
+    z.object({ t: z.literal("lifecycleSnapshot"), terminals: z.array(z.object({
+      ptyId, runSeq: z.number().int().nonnegative(), state: z.enum(["running", "exited"]), exitCode: z.number().int().nullable(),
+    }).strict()) }).strict(),
   ]),
 );
 

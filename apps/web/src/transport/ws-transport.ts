@@ -803,18 +803,16 @@ export function createWsTransport(
       return dataUrl.toString();
     },
     onLifecycle: import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) =>
-      (exit: Extract<TerminalDataServerFrame, { t: "lifecycle" }>) => {
-        useTerminalStore.getState().recordTerminalExit(exit.ptyId, {
-          code: exit.exitCode, signal: null, reason: "natural",
-        }, exit.runSeq);
+      (entry: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number]) => {
+        if (entry.state === "running") {
+          useTerminalStore.getState().recordTerminalRestart(entry.ptyId, entry.runSeq);
+          return;
+        }
+        useTerminalStore.getState().recordTerminalExit(entry.ptyId, {
+          code: entry.exitCode, signal: null, reason: "natural",
+        }, entry.runSeq);
       },
     ),
-    // Exits that happened while the socket was down never reached the store.
-    onReconnect: () => {
-      void reconcileTerminalRecords().catch((error: unknown) => {
-        console.warn("[terminal] Could not restore terminal records", error);
-      });
-    },
   });
 
   const terminalClient = new LegacyTerminalClient(

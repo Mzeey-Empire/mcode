@@ -100,6 +100,54 @@ function socketOpens(url: string): Promise<boolean> {
 }
 
 describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY host run through the terminal I/O worker", () => {
+  it.each([false, true])("delivers unviewed lifecycle with an outage: %s", async (outage) => {
+    const terminalIo = createTestTerminalIo();
+    const { port } = await terminalIo.dataChannelReady();
+    terminalIo.open("unviewed");
+    useTerminalStore.setState({ terminals: {}, ptyToThread: {}, activeTerminalByScope: {}, pendingExitsByPty: {} });
+    const snapshot = [{ ptyId: "unviewed", threadId: "thread", runSeq: 1, state: "running" as const }];
+    useTerminalStore.getState().reconcileActiveSessions(snapshot);
+    const sockets: WebSocket[] = [];
+    const adapter = new TerminalDataSocket({
+      resolveUrl: async () => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`,
+      connect: (url) => {
+        const socket = new WebSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      onLifecycle: (entry) => {
+        if (entry.state === "running") {
+          useTerminalStore.getState().recordTerminalRestart(entry.ptyId, entry.runSeq);
+        } else {
+          useTerminalStore.getState().recordTerminalExit(entry.ptyId, { code: entry.exitCode, signal: null, reason: "natural" }, entry.runSeq);
+        }
+      },
+    });
+    try {
+      // A checkpoint fences connection setup without subscribing to output.
+      await adapter.checkpoint("unviewed", 0, "");
+      if (outage) {
+        await new Promise<void>((resolve) => {
+          sockets[0]!.addEventListener("close", () => resolve(), { once: true });
+          sockets[0]!.close();
+        });
+      }
+      terminalIo.exited("unviewed", 7, 1);
+      if (outage) {
+        await adapter.checkpoint("unviewed", 0, "");
+      }
+      await vi.waitFor(() => expect(useTerminalStore.getState().terminals.thread).toMatchObject([
+        { id: "unviewed", state: "exited", runSeq: 1, exitCode: 7 },
+      ]));
+      useTerminalStore.getState().reconcileActiveSessions(snapshot);
+      expect(useTerminalStore.getState().terminals.thread).toMatchObject([
+        { id: "unviewed", state: "exited", runSeq: 1, exitCode: 7 },
+      ]);
+    } finally {
+      adapter.dispose();
+      terminalIo.remove("unviewed");
+    }
+  });
   it("restores a hidden terminal's lifecycle after reconnect without resuming output", async () => {
     const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();
@@ -110,7 +158,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const stopData = onPtyData("hidden", ({ payload }) => viewEvents.push(new TextDecoder().decode(payload)));
     const stopExit = onPtyExit("hidden", ({ code }) => viewEvents.push(`exit:${code}`));
     const sockets: WebSocket[] = [];
-    let snapshots = 0;
+    useTerminalStore.getState().reconcileActiveSessions(snapshot);
     const adapter = new TerminalDataSocket({
       resolveUrl: async () => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`,
       connect: (url) => {
@@ -118,12 +166,12 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         sockets.push(socket);
         return socket;
       },
-      onLifecycle: ({ ptyId, runSeq, exitCode }) => {
+      onLifecycle: ({ ptyId, runSeq, exitCode, state }) => {
+        if (state === "running") {
+          useTerminalStore.getState().recordTerminalRestart(ptyId, runSeq);
+          return;
+        }
         useTerminalStore.getState().recordTerminalExit(ptyId, { code: exitCode, signal: null, reason: "natural" }, runSeq);
-      },
-      onReconnect: () => {
-        useTerminalStore.getState().reconcileActiveSessions(snapshot);
-        snapshots += 1;
       },
     });
     try {
@@ -131,8 +179,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       adapter.pause("hidden");
       await adapter.checkpoint("hidden", 0, "");
       sockets[0]?.close();
-      await vi.waitFor(() => expect(snapshots).toBe(2));
-      // A reply on the replacement socket fences the restored pause and snapshot.
+      await vi.waitFor(() => expect(sockets[1]?.readyState).toBe(WebSocket.OPEN));
+      useTerminalStore.getState().reconcileActiveSessions(snapshot);
+      // A reply on the replacement socket fences the restored output pause.
       await adapter.checkpoint("hidden", 0, "");
       terminalIo.inject("hidden", new TextEncoder().encode("final output"));
       terminalIo.exited("hidden", 7, 1);
@@ -376,12 +425,22 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       const { port } = await terminalIo.dataChannelReady();
       expect(workers).toHaveLength(2);
       const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+      const frames: unknown[] = [];
       const reply = new Promise<unknown>((resolve, reject) => {
         socket.onopen = () => socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
-        socket.onmessage = (event) => { socket.close(); resolve(JSON.parse(String(event.data))); };
+        socket.onmessage = (event) => {
+          const frame = JSON.parse(String(event.data));
+          frames.push(frame);
+          if (frame.t !== "reattached") return;
+          socket.close();
+          resolve(frame);
+        };
         socket.onerror = reject;
       });
       expect(await reply).toEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } });
+      expect(frames[0]).toEqual({ t: "lifecycleSnapshot", terminals: [
+        { ptyId: "terminal", runSeq: 0, state: "running", exitCode: null },
+      ] });
     } finally {
       for (const worker of workers) worker.terminate();
     }

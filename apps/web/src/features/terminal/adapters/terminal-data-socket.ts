@@ -47,7 +47,7 @@ export type TerminalDataWebSocket = Pick<
   "binaryType" | "readyState" | "onopen" | "onclose" | "onmessage" | "send" | "close"
 >;
 
-type LifecycleHandler = (exit: Extract<TerminalDataServerFrame, { t: "lifecycle" }>) => void;
+type LifecycleHandler = (entry: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number]) => void;
 
 /** How a data socket finds its server and reports what the rest of the app must hear. */
 export interface TerminalDataSocketOptions {
@@ -57,8 +57,6 @@ export interface TerminalDataSocketOptions {
   readonly connect?: (url: string) => TerminalDataWebSocket;
   /** Updates lifecycle immediately, including while the view is paused or absent. */
   readonly onLifecycle?: LifecycleHandler | Promise<LifecycleHandler>;
-  /** Called on every successful connection so retained records can be reconciled. */
-  readonly onReconnect?: () => void;
 }
 
 interface PendingRequest {
@@ -273,7 +271,6 @@ export class TerminalDataSocket implements TerminalDataClient {
     if (reconnecting) {
       this.reattachViews(ptyIdsWithDataListener());
     }
-    this.options.onReconnect?.();
     if (!this.isOpen()) return;
     for (const send of this.onOpen.splice(0)) send();
   }
@@ -371,7 +368,11 @@ export class TerminalDataSocket implements TerminalDataClient {
       return;
     }
     if (frame.t === "lifecycle") {
-      this.onLifecycle?.(frame);
+      this.onLifecycle?.({ ...frame, state: "exited" });
+      return;
+    }
+    if (frame.t === "lifecycleSnapshot") {
+      for (const entry of frame.terminals) this.onLifecycle?.(entry);
       return;
     }
     if (frame.t === "written" || frame.t === "inputRejected") {
@@ -393,7 +394,7 @@ export class TerminalDataSocket implements TerminalDataClient {
 
   private handleExit(frame: Extract<TerminalDataServerFrame, { t: "exit" }>): void {
     this.onLifecycle?.({
-      t: "lifecycle", ptyId: frame.ptyId, runSeq: frame.runSeq,
+      state: "exited", ptyId: frame.ptyId, runSeq: frame.runSeq,
       exitCode: frame.exitCode === undefined ? frame.code : frame.exitCode,
     });
     const exit: PtyExitPayload = { ptyId: frame.ptyId, seq: frame.seq, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };

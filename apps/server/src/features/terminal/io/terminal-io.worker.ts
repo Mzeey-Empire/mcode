@@ -525,6 +525,7 @@ function listen(config: TerminalDataChannelConfig): void {
     websocket: {
       open: (socket: Bun.ServerWebSocket<unknown>) => {
         sockets.add(socket);
+        sendFrame(socket, JSON.stringify(dataPlane.lifecycleSnapshot()));
       },
       message: receiveClientFrame,
       close: (socket: Bun.ServerWebSocket<unknown>) => {
@@ -610,9 +611,7 @@ function sendLifecycleNotice(message: Extract<MainToIoMessage, { kind: "exited" 
   const notice = JSON.stringify({
     t: "lifecycle", ptyId: message.ptyId, runSeq: message.runSeq, exitCode: message.code,
   } satisfies TerminalDataServerFrame);
-  for (const [socket, terminals] of subscriptions) {
-    if (terminals.has(message.ptyId)) sendFrame(socket, notice);
-  }
+  for (const socket of sockets) sendFrame(socket, notice);
 }
 
 const workerData = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
