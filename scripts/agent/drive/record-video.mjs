@@ -46,11 +46,7 @@ export function createFramePacer(fps) {
  * docs/research/electron-video-capture.md.
  */
 export async function startVideoRecording(session, { outPath, ffmpegPath } = {}) {
-  const context = session?.context ?? session?.page?.context();
-  if (!context || !session?.page) {
-    throw new Error("Pass the session returned by openSession or connectElectronSession");
-  }
-  const root = session.repoRoot ?? process.cwd();
+  const { context, root } = recordingTarget(session);
   const output = NodePath.resolve(root, outPath ?? defaultOutPath(root));
   NodeFS.mkdirSync(NodePath.dirname(output), { recursive: true });
   const ffmpeg = spawnFfmpeg(ffmpegPath ?? ensureFfmpeg(root), output);
@@ -80,6 +76,14 @@ export async function startVideoRecording(session, { outPath, ffmpegPath } = {})
       return finished;
     },
   };
+}
+
+function recordingTarget(session) {
+  const context = session?.context ?? session?.page?.context();
+  if (!context || !session?.page) {
+    throw new Error("Pass the session returned by openSession or connectElectronSession");
+  }
+  return { context, root: session.repoRoot ?? process.cwd() };
 }
 
 function defaultOutPath(root) {
