@@ -83,8 +83,9 @@ function fail(path: string): never {
 function discriminatedFields(record: Record<string, unknown>, policy: string, path: string): Policy {
   const type = record.type;
   if (typeof type !== "string") fail(`${path}.type`);
-  const fields = (policy === "canonical" ? canonicalFields : eventFields)[type];
-  if (!fields) fail(`${path}.type`);
+  const fieldPolicies = policy === "canonical" ? canonicalFields : eventFields;
+  const fields = fieldPolicies[type];
+  if (!Object.hasOwn(fieldPolicies, type) || !fields) fail(`${path}.type`);
   return { ...fields, type: "discriminant", ...(policy === "event" ? { threadId: "id", turnExecutionId: "id" } : {}) };
 }
 
@@ -93,11 +94,11 @@ function fieldsFor(record: Record<string, unknown>, policy: string, path: string
   if (policy === "itemPayload") {
     if (typeof record.projection !== "string") fail(`${path}.projection`);
     const fields = projectionFields[record.projection];
-    if (!fields) fail(`${path}.projection`);
+    if (!Object.hasOwn(projectionFields, record.projection) || !fields) fail(`${path}.projection`);
     return fields;
   }
   const fields = policies[policy];
-  if (!fields) fail(path);
+  if (!Object.hasOwn(policies, policy) || !fields) fail(path);
   return fields;
 }
 
@@ -199,7 +200,7 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
     const result: Record<string, unknown> = {};
     for (const [field, entry] of Object.entries(record.data)) {
       const action = fields[field];
-      if (!action) fail(`${path}.<unknown-field>`);
+      if (!Object.hasOwn(fields, field) || !action) fail(`${path}.<unknown-field>`);
       result[field] = transform(entry, action, `${path}.${field}`);
     }
     return result;
