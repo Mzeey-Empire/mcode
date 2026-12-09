@@ -29,3 +29,9 @@ Warm each measured path and report sample count, median, minimum, and maximum. F
 Capture only on the default empty database: after `bun run db:seed`, run `bun run agent:reset` first. A capture taken with `--usage-fixture` shows invented quota readings, not live data; say so wherever it appears, including the PR body.
 
 Rebuild and cleanly relaunch after main-process or preload changes. Final lifecycle evidence also needs a clean relaunch. Stop the runtime only if this workflow started it; stop hand-launched Electron with its stop script. Never kill Electron by process name.
+
+## Replay a recorded thread
+
+For thread, timeline or subagent UI checks without a provider, open the dev-only Replays project and select a recording. Recordings include subagent threads. Use play/pause, restart, previous/next event, seek, speed (0.5x to 8x), and A/B loop controls.
+
+Before a capture, run `bun run agent:replay list`, then `bun run agent:replay seek <fixtureId> <ms|m:ss>` to pause at an exact point. Use `bun run agent:replay step <fixtureId> <+1|-1>` to select an event among timestamp ties; `bun run agent:replay status <fixtureId>` reports the cursor. Reset before opening the recording. Replay captures are an exception to the empty-database rule; label them fixture-driven. See [the catalogue](../../../fixtures/replays/catalogue.md) for recordings and capture commands.
