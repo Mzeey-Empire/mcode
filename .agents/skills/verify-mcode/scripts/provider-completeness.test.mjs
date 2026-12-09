@@ -1881,7 +1881,7 @@ NodeTest.test("manual cleanup rewrites a redacted receipt at its run path", asyn
     NodeFS.mkdirSync(directory, { recursive: true });
     NodeFS.mkdirSync(fixtureDirectory, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(fixtureDirectory, "target.txt"), "owned");
-    NodeFS.writeFileSync(path, JSON.stringify({ runId, path: "[path]", directory: "[path]", fixtureDirectory: "[path]", fixtureFile: "[path]", run: { ownedFixtureDirectory: "[path]" }, cleanup: { complete: false, failures: [] } }));
+    NodeFS.writeFileSync(path, JSON.stringify({ runtimeScope: "managed-desktop", runId, path: "[path]", directory: "[path]", fixtureDirectory: "[path]", fixtureFile: "[path]", run: { ownedFixtureDirectory: "[path]" }, cleanup: { complete: false, failures: [] } }));
     await cleanup(root);
     NodeAssertStrict.equal(NodeFS.existsSync(path), true);
     NodeAssertStrict.equal(NodeFS.existsSync(NodePath.join(root, "[path]")), false);
@@ -1901,13 +1901,35 @@ NodeTest.test("manual cleanup accepts the bounded denied-review fixture", async 
     NodeFS.mkdirSync(fixtureDirectory, { recursive: true });
     NodeFS.mkdirSync(directory, { recursive: true });
     NodeFS.writeFileSync(deniedFile, "BASELINE_MARKER\n");
-    NodeFS.writeFileSync(path, JSON.stringify({ runId, path, directory, fixtureDirectory, fixtureFile, run: { ownedFixtureDirectory: fixtureDirectory, ownedFiles: [deniedFile] }, cleanup: { complete: false, failures: [] } }));
+    NodeFS.writeFileSync(path, JSON.stringify({ runtimeScope: "managed-desktop", runId, path, directory, fixtureDirectory, fixtureFile, run: { ownedFixtureDirectory: fixtureDirectory, ownedFiles: [deniedFile] }, cleanup: { complete: false, failures: [] } }));
 
     await cleanup(root);
 
     NodeAssertStrict.equal(NodeFS.existsSync(deniedFile), false);
     NodeAssertStrict.equal(NodeFS.existsSync(fixtureDirectory), false);
   } finally { NodeFS.rmSync(root, { recursive: true, force: true }); }
+});
+
+NodeTest.test("manual cleanup reports and ignores old separate-runtime receipts", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-legacy-"));
+  const receipt = createReceipt(root);
+  NodeFS.mkdirSync(receipt.fixtureDirectory, { recursive: true });
+  NodeFS.writeFileSync(receipt.fixtureFile, "preserve legacy fixture");
+  receipt.run.ownedFixtureDirectory = receipt.fixtureDirectory;
+  receipt.run.ownedWorkspaceId = "legacy-workspace";
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  try {
+    await writeReceipt(NodeFS.promises, receipt);
+    await cleanup(root, { openSocket: async () => { throw new Error("must not attach for old receipt"); } });
+    NodeAssertStrict.equal(NodeFS.readFileSync(receipt.fixtureFile, "utf8"), "preserve legacy fixture");
+    NodeAssertStrict.equal(warnings.length, 1);
+    NodeAssertStrict.match(warnings[0], /came from a separate runtime/);
+  } finally {
+    console.warn = originalWarn;
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test("manual cleanup ignores a receipt that names resources outside its exact run directory", async () => {

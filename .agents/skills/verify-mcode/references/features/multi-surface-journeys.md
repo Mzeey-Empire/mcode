@@ -45,7 +45,7 @@ successful follow-ups or renderer state while switching during streaming.
 
 ## Provider completeness
 
-This journey launches Electron on a separate runtime. It proves provider completeness, not shared-runtime behaviour. Shared-runtime provider coverage is a known gap tracked in [App verification followups](../../../../../docs/plans/2026-12-08-app-verification-followups.md).
+This journey attaches to the managed desktop runtime started with `bun run --shell system agent:up --desktop`. Before creating fixtures it checks that Electron and its RPC socket use the worktree runtime's server. Cleanup removes only its fixture data and disconnects its clients; it leaves the runtime running. Receipts from older separate-runtime proofs are reported and ignored during cleanup.
 
 Use this journey when a change affects turn diffs, Review, provider events, automatic review, or workspace invalidation. Resolve the upstream Codex source with the OpenSrc command in the repository instructions before a Codex run. Record the resolved upstream commit in the receipt. The cache is read-only.
 

@@ -6,10 +6,11 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeChildProcess from "node:child_process";
-import { getRuntimePaths, readPortsFile, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
+import { getRuntimePaths, readPortsFile, readRecordedRuntimeMode, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
 import { assertRuntimeFreshness, deleteLiveWorkspace, openRuntimeVerificationSocket, openVerificationSocketUrl } from "./runtime.mjs";
 import { resolveUpstreamOpenCode } from "./opencode-serve.mjs";
 import { openWebSession } from "../../../../scripts/agent/drive/session.mjs";
+import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
 
 const MODEL = "gpt-5.6-terra";
 // Codex must use the Terra model the Codex journeys were tuned for; OpenCode prefers its free model so an account without paid access still runs.
@@ -81,6 +82,7 @@ export function parseArguments(args) {
 function sameOptions(actual, expected) { return actual.length === expected.length && expected.every((option) => actual.includes(option)); }
 
 async function health(repoRoot) {
+  assertManagedDesktop(repoRoot, { mode: readRecordedRuntimeMode(repoRoot) });
   assertRuntimeFreshness(repoRoot);
   const ports = readPortsFile(repoRoot);
   if (!pathsMatch(ports.worktreeIdentity, repoRoot)) throw new Error("Condition: ports.json belongs to another worktree. Next action: start this worktree runtime with bun run --shell system agent:up.");
@@ -150,7 +152,8 @@ export async function proof(repoRoot, dependencies = {}) {
   const receipt = createReceipt(repoRoot);
   receipt.applicationCommit = resolveApplicationCommit(repoRoot);
   const io = dependencies.io ?? NodeFS.promises;
-  const state = { socket: null, electronSocket: null, web: null, desktop: null, electronOwner: false };
+  receipt.runtimeScope = "managed-desktop";
+  const state = { socket: null, electronSocket: null, web: null, desktop: null };
   let failure;
   try {
     const focusedFailures = await prepareProofEnvironment(repoRoot, receipt, dependencies);
@@ -178,17 +181,19 @@ async function prepareProofEnvironment(repoRoot, receipt, dependencies) {
 
 async function openProofClients(repoRoot, receipt, dependencies, state) {
   receipt.phase = "clients";
+  const ports = dependencies.ports ?? readPortsFile(repoRoot);
+  const playwright = dependencies.playwright ?? requirePlaywright(repoRoot);
+  const desktopResult = await openProofDesktop(repoRoot, playwright, ports, dependencies);
+  state.desktop = desktopResult.desktop;
+  const desktopServerUrl = await getDesktopServerUrl(state.desktop);
+  assertRuntimeEndpoint(desktopServerUrl, ports);
   state.socket = dependencies.socket ?? await openRuntimeVerificationSocket(repoRoot);
+  state.electronSocket = dependencies.electronSocket ?? await openVerificationSocketUrl(repoRoot, desktopServerUrl);
   const workspace = await createOwnedFixtureWorkspace(state.socket, repoRoot, receipt);
   receipt.workspace = workspaceIdentity(workspace);
   applyProviderPrerequisites(receipt.matrix, await inspectProviderPrerequisites(state.socket, workspace));
   receipt.upstreamOpenCode = await (dependencies.resolveUpstreamOpenCode ?? resolveProofUpstreamOpenCode)(state.socket);
-  const ports = readPortsFile(repoRoot);
-  const playwright = dependencies.playwright ?? requirePlaywright(repoRoot);
   state.web = dependencies.web ?? await openWeb(playwright, ports, findChromiumPath());
-  const desktopResult = await openProofDesktop(repoRoot, playwright, ports, dependencies);
-  state.desktop = desktopResult.desktop;
-  state.electronOwner = desktopResult.owner;
   assertSeparateClients(state.web, state.desktop);
   await reloadClient(state.web);
   await assertWorkspace(state.web.page, workspace, state.socket);
@@ -196,14 +201,12 @@ async function openProofClients(repoRoot, receipt, dependencies, state) {
 }
 
 async function openProofDesktop(repoRoot, playwright, ports, dependencies) {
-  if (dependencies.desktop) return { desktop: dependencies.desktop, owner: false };
+  if (dependencies.desktop) return { desktop: dependencies.desktop };
   return openDesktop(repoRoot, playwright, ports, dependencies.electron);
 }
 
 async function runProofJourneys(repoRoot, receipt, dependencies, state, runs, io) {
   receipt.phase = "electron-runtime";
-  const desktopServerUrl = await getDesktopServerUrl(state.desktop);
-  state.electronSocket = dependencies.electronSocket ?? await openVerificationSocketUrl(repoRoot, desktopServerUrl);
   const electronRun = await createSurfaceRunForProof(repoRoot, receipt, state);
   receipt.watcherOwnership = await runWorkspaceInvalidationJourney({
     repoRoot,
@@ -290,7 +293,6 @@ async function finalizeProof(repoRoot, receipt, dependencies, state, io, failure
     electronSocket: state.electronSocket,
     web: state.web,
     desktop: state.desktop,
-    electronOwner: state.electronOwner,
     io,
     receipt,
     repoRoot,
@@ -304,7 +306,9 @@ async function finalizeProof(repoRoot, receipt, dependencies, state, io, failure
 }
 
 async function reconnectProofElectronSocket(repoRoot, desktop) {
-  return openVerificationSocketUrl(repoRoot, await getDesktopServerUrl(desktop));
+  const serverUrl = await getDesktopServerUrl(desktop);
+  assertRuntimeEndpoint(serverUrl, readPortsFile(repoRoot));
+  return openVerificationSocketUrl(repoRoot, serverUrl);
 }
 
 export function createReceipt(repoRoot) {
@@ -2076,22 +2080,35 @@ async function openWeb(playwright, ports, executablePath) {
   });
   return { ...client, disconnect };
 }
+function assertManagedDesktop(repoRoot, ports, sessionExists = NodeFS.existsSync) {
+  if (ports.mode !== "desktop" || !sessionExists(NodePath.join(repoRoot, ".dev", MANAGED_DESKTOP_SESSION_FILE))) {
+    throw new Error("Condition: managed desktop runtime is not ready. Next action: bun run --shell system agent:up --desktop, then bun run agent:ready.");
+  }
+}
+
+function assertRuntimeEndpoint(serverUrl, ports) {
+  const actual = new URL(serverUrl);
+  const expected = new URL(`ws://127.0.0.1:${ports.serverPort}/`);
+  if (actual.protocol !== expected.protocol || actual.hostname !== expected.hostname || actual.port !== expected.port || actual.pathname !== expected.pathname) {
+    throw new Error(`Condition: Electron server ${actual.origin}${actual.pathname} differs from worktree runtime ${expected.origin}${expected.pathname}.`);
+  }
+}
+
+/** Attaches to the coordinator's desktop without taking ownership of its process or authentication. */
 export async function openDesktop(repoRoot, playwright, ports, dependencies = {}) {
+  assertManagedDesktop(repoRoot, ports, dependencies.sessionExists);
   const root = NodePath.join(repoRoot, "scripts", "agent", "drive");
-  const { startElectron } = dependencies.startElectron ? dependencies : await import(NodeURL.pathToFileURL(NodePath.join(root, "start-electron.mjs")).href);
   const sessionHelper = dependencies.sessionHelper ?? await import(NodeURL.pathToFileURL(NodePath.join(root, "electron-session.mjs")).href);
-  const stopElectron = dependencies.stopElectron ?? (await import(NodeURL.pathToFileURL(NodePath.join(root, "stop-electron.mjs")).href)).stopElectron;
-  const sessionPath = NodePath.join(repoRoot, ".dev", "electron-live-testing.json");
-  const owner = !(dependencies.sessionExists ?? NodeFS.existsSync)(sessionPath);
-  await startElectron(repoRoot);
+  const session = await sessionHelper.connectElectronSession({ playwright, repoRoot, sessionFileName: MANAGED_DESKTOP_SESSION_FILE });
   try {
-  const session = await sessionHelper.connectElectronSession({ playwright, repoRoot });
-  const disconnect = await installWebSocketDisconnect(session.context, await getDesktopServerUrl({ page: session.page }));
-  await session.page.evaluate((token) => localStorage.setItem("mcode-auth-token", token), ports.seedLogin.token);
-  const page = await sessionHelper.reloadElectronAppPage(session.context, session.page, ports.appUrl);
-  await page.getByText("Connecting to server...").waitFor({ state: "hidden", timeout: 30_000 });
-  return { desktop: { page, session, sessionHelper, disconnect }, owner };
-  } catch (error) { if (owner) stopElectron(repoRoot); throw error; }
+    const serverUrl = await getDesktopServerUrl({ page: session.page });
+    assertRuntimeEndpoint(serverUrl, ports);
+    const disconnect = await installWebSocketDisconnect(session.context, serverUrl);
+    return { desktop: { page: session.page, session, sessionHelper, disconnect } };
+  } catch (error) {
+    await sessionHelper.disconnectElectronSession(session);
+    throw error;
+  }
 }
 async function reloadClient(client) { if (client.session?.context) client.page = await client.sessionHelper.reloadElectronAppPage(client.session.context, client.page, client.session.appUrl); else await client.page.reload({ waitUntil: "domcontentloaded" }); }
 /** Installs a bounded disconnect control for the client runtime WebSocket. */
@@ -2236,14 +2253,14 @@ export async function readRenderedReview(page, filePath) {
 function escapeAttributeValue(value) { return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"'); }
 async function captureFailure(page, receipt, name) { if (!page) return; const screenshot = NodePath.join(receipt.directory, `${name}.png`); try { await page.screenshot({ path: screenshot }); receipt.screenshots.push(screenshot); receipt.renderedEvidence.push(screenshot); } catch (error) { receipt.cleanup.failures.push(`screenshot ${name}: ${safeError(error)}`); } }
 
-export async function cleanupOwned({ socket, electronSocket = null, web, desktop, electronOwner = false, io, receipt, repoRoot, deleteWorkspace = deleteLiveWorkspace, closeSockets = true, closeClients = true, reconnectElectronSocket }) {
+export async function cleanupOwned({ socket, electronSocket = null, web, desktop, io, receipt, repoRoot, deleteWorkspace = deleteLiveWorkspace, closeSockets = true, closeClients = true, reconnectElectronSocket }) {
   const failures = [];
   let activeElectronSocket = electronSocket;
   await cleanupOwnedThreads(ownedRuns(socket, activeElectronSocket, receipt), failures);
   await closeOwnedWebClient(web, closeClients, failures);
   await cleanupElectronWorkspaces(ownedRuns(socket, activeElectronSocket, receipt), deleteWorkspace, failures);
   activeElectronSocket = await retryElectronCleanup(activeElectronSocket, receipt, deleteWorkspace, reconnectElectronSocket, failures);
-  await closeOwnedDesktopClient(desktop, electronOwner, closeClients, repoRoot, failures);
+  await closeOwnedDesktopClient(desktop, closeClients, failures);
   await cleanupOwnedArtifacts(ownedRuns(socket, activeElectronSocket, receipt), deleteWorkspace, io, failures);
   await closeOwnedSockets(socket, activeElectronSocket, closeSockets, failures);
   return { complete: failures.length === 0, failures };
@@ -2318,10 +2335,9 @@ function removeElectronFailures(failures) {
   }
 }
 
-async function closeOwnedDesktopClient(desktop, electronOwner, closeClients, repoRoot, failures) {
+async function closeOwnedDesktopClient(desktop, closeClients, failures) {
   if (!closeClients || !desktop) return;
   await disconnectOwnedDesktop(desktop, failures);
-  if (electronOwner) await stopOwnedElectron(repoRoot, failures);
 }
 
 async function disconnectOwnedDesktop(desktop, failures) {
@@ -2329,16 +2345,6 @@ async function disconnectOwnedDesktop(desktop, failures) {
     await withinCleanupLimit(desktop.sessionHelper.disconnectElectronSession(desktop.session));
   } catch (error) {
     failures.push(`electron disconnect: ${safeError(error)}`);
-  }
-}
-
-async function stopOwnedElectron(repoRoot, failures) {
-  try {
-    const path = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
-    const { stopElectron } = await import(NodeURL.pathToFileURL(path).href);
-    stopElectron(repoRoot);
-  } catch (error) {
-    failures.push(`electron stop: ${safeError(error)}`);
   }
 }
 
@@ -2448,7 +2454,7 @@ export async function cleanup(repoRoot, dependencies = {}) {
   try {
     await cleanPendingReceipts(repoRoot, pending, connections, failures);
   } finally {
-    await closeCleanupConnections(repoRoot, connections);
+    await closeCleanupConnections(connections);
   }
   if (failures.length) throw new Error(`Condition: provider-completeness cleanup failed: ${failures.join("; ")}`);
   return { receipts: receiptPaths.length, cleanup: "complete" };
@@ -2465,34 +2471,28 @@ function collectPendingReceipts(repoRoot) {
 
 function readPendingReceipt(path, repoRoot) {
   const receipt = JSON.parse(NodeFS.readFileSync(path, "utf8"));
-  if (!isOwnedReceipt(receipt, repoRoot, path) || receipt.cleanup?.complete) return null;
+  if (!isOwnedReceipt(receipt, repoRoot, path)) return null;
+  if (receipt.runtimeScope !== "managed-desktop") {
+    console.warn(`Ignoring provider-completeness receipt ${receipt.runId}: it came from a separate runtime.`);
+    return null;
+  }
+  if (receipt.cleanup?.complete) return null;
   return { path, receipt: hydrateOwnedReceipt(receipt, repoRoot) };
 }
 
 async function openCleanupConnections(repoRoot, pending, dependencies) {
   const socket = await openCleanupSocket(repoRoot, pending, dependencies);
-  const electron = await openCleanupElectronSocket(repoRoot, pending, dependencies);
-  return { socket, ...electron };
+  return { socket, electronSocket: socket };
 }
 
 async function openCleanupSocket(repoRoot, pending, dependencies) {
-  if (!pending.some(({ receipt }) => runNeedsSocket(receipt.run))) return undefined;
+  if (!pending.some(({ receipt }) => runNeedsSocket(receipt.run) || runNeedsSocket(receipt.electron?.run))) return undefined;
   return dependencies.socket ?? (dependencies.openSocket ?? openRuntimeVerificationSocket)(repoRoot);
 }
 
 function runNeedsSocket(run) {
   if (!run) return false;
   return Boolean(run.threadId || run.ownedWorkspaceId || run.ownedThreadIds?.length);
-}
-
-async function openCleanupElectronSocket(repoRoot, pending, dependencies) {
-  if (!pending.some(({ receipt }) => runNeedsSocket(receipt.electron?.run))) {
-    return { electronSocket: undefined, desktop: undefined, electronOwner: false };
-  }
-  if (dependencies.electronSocket) return { electronSocket: dependencies.electronSocket, desktop: undefined, electronOwner: false };
-  const opened = await openDesktop(repoRoot, requirePlaywright(repoRoot), readPortsFile(repoRoot), dependencies.electron);
-  const electronSocket = await openVerificationSocketUrl(repoRoot, await getDesktopServerUrl(opened.desktop));
-  return { electronSocket, desktop: opened.desktop, electronOwner: opened.owner };
 }
 
 async function cleanPendingReceipts(repoRoot, pending, connections, failures) {
@@ -2503,33 +2503,19 @@ async function cleanPendingReceipt(repoRoot, { path, receipt }, connections, fai
   const result = await cleanupOwned({
     socket: connections.socket,
     electronSocket: connections.electronSocket,
-    desktop: connections.desktop,
-    electronOwner: connections.electronOwner,
     io: NodeFS.promises,
     receipt,
     repoRoot,
     closeSockets: false,
     closeClients: false,
-    reconnectElectronSocket: connections.desktop ? () => reconnectProofElectronSocket(repoRoot, connections.desktop) : undefined,
   });
   failures.push(...result.failures.map((failure) => `${NodePath.basename(NodePath.dirname(path))}: ${failure}`));
   receipt.cleanup = result;
   await writeReceipt(NodeFS.promises, receipt);
 }
 
-async function closeCleanupConnections(repoRoot, connections) {
-  if (connections.desktop) {
-    await connections.desktop.sessionHelper.disconnectElectronSession(connections.desktop.session);
-    if (connections.electronOwner) await stopCleanupElectron(repoRoot);
-  }
+async function closeCleanupConnections(connections) {
   if (connections.socket) await connections.socket.close();
-  if (connections.electronSocket) await connections.electronSocket.close();
-}
-
-async function stopCleanupElectron(repoRoot) {
-  const path = NodePath.join(repoRoot, "scripts", "agent", "drive", "stop-electron.mjs");
-  const { stopElectron } = await import(NodeURL.pathToFileURL(path).href);
-  stopElectron(repoRoot);
 }
 
 function isOwnedReceipt(receipt, repoRoot, receiptPath) {
