@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReplayStatusSchema } from "../models/replay.js";
 import { TurnFileEvidenceEventSchema } from "../models/turn-file-evidence.js";
 import { ThreadPullRequestSchema } from "../models/thread-pull-request.js";
 import { TurnRevertedEventSchema } from "../models/turn-revert.js";
@@ -39,6 +40,7 @@ export const CANONICAL_AGENT_EVENT_BATCH_MAX = 256;
 
 /** All push channel definitions keyed by channel name. */
 export const WS_CHANNELS = {
+  "replay.status": ReplayStatusSchema(),
   /** Directs an offscreen HTML render to a connected desktop host. */
   "visualPreview.request": VisualPreviewRequestSchema(),
   "thread.resumeScheduled": ThreadResumeScheduledSchema(),

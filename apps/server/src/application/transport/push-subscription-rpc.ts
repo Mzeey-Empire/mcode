@@ -17,6 +17,7 @@ type PushSubscriptionMethod =
 
 /** Defines dependencies required to route connection-owned push subscription RPC calls. */
 export interface PushSubscriptionRouterDeps {
+  replay?: import("../../features/replay/replay-runtime.js").ReplayRuntime;
   canonicalSink: CanonicalAgentBoundary;
   canonicalProgress?: Pick<CanonicalAcceptedProgress, "recover">;
 }
@@ -46,6 +47,11 @@ const pushSubscriptionHandlers: PushSubscriptionHandlerMap = {
 
 function recoverSubscriptions(deps: PushSubscriptionRouterDeps, params: SetThreadSubscriptionsInput): CanonicalAgentProgressRecovery[] {
   return params.threadIds.map((threadId) => {
+    const replay = deps.replay?.engine.generationForThread(threadId);
+    if (replay) return { phase: "recovery", threadId, replay, epoch: `replay:${replay.fixtureId}:${replay.generation}`,
+      acceptedThrough: 0, savedThrough: 0,
+      durable: deps.canonicalSink.recoverThread(threadId, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 }),
+      retained: [], loss: "none" };
     const revision = params.revisions?.[threadId] ?? { conversationRevision: 0, rosterRevision: 0 };
     if (deps.canonicalProgress) return deps.canonicalProgress.recover(threadId, revision, params.progressCursors?.[threadId]);
     return { phase: "recovery", threadId, epoch: `durable:${threadId}`, acceptedThrough: 0, savedThrough: 0,

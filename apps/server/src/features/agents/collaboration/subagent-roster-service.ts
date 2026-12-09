@@ -198,7 +198,7 @@ export class SubagentRosterService {
           .where(eq(threads.id, threadId)).get()?.id;
         if (owner) this.changed(owner);
       }
-    });
+    }, { includeReplays: true });
   }
 
   /** Refresh terminal outcomes after narrative persistence completes. */
