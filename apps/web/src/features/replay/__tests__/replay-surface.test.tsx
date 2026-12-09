@@ -49,6 +49,20 @@ describe("replay transport", () => {
     expect(commands).toEqual([{ type: "seek", offsetMs: 30_000 }]);
   });
 
+  it("returns to the server's position when a committed seek fails", async () => {
+    const commands: ReplayCommand[] = [];
+    const { rerender } = render(<ReplayTransportBar status={initial} command={(command) => commands.push(command)} />);
+    const slider = screen.getByRole("slider", { name: "Seek replay" });
+    fireEvent.keyDown(slider, { key: "End" });
+    fireEvent.keyUp(slider, { key: "End" });
+    await painted();
+    expect(commands).toEqual([{ type: "seek", offsetMs: 60_000 }]);
+    // A failed rebuild keeps the generation, so only the new status can release the preview.
+    rerender(<ReplayTransportBar status={{ ...initial, offsetMs: 12_000, cursor: 3, error: "Seek failed" }} command={(command) => commands.push(command)} />);
+    rerender(<ReplayTransportBar status={{ ...initial, offsetMs: 12_000, cursor: 3 }} command={(command) => commands.push(command)} />);
+    expect(screen.getByText("0:12 / 1:00")).toBeVisible();
+  });
+
   it("commits a keyboard seek without also running the toolbar shortcut", async () => {
     const { commands } = mount({ ...initial, offsetMs: 12_000, cursor: 3 });
     const slider = screen.getByRole("slider", { name: "Seek replay" });

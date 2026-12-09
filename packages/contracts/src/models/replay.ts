@@ -13,28 +13,30 @@ const ReplayDelegatedTaskSchema = lazySchema(() => z.object({
   stateChanges: z.array(z.object({ atMs: z.number().int().safe(), state: z.enum(["pending", "running", "completed", "cancelled", "interrupted", "errored"]) }).strict()).min(1),
 }).strict());
 
-const ReplayThreadSchema = z.object({
+// Every schema here is a pure lazy factory so production bundles that import only the
+// generation tag can drop the fixture, command and status schemas.
+const ReplayThreadSchema = /* @__PURE__ */ lazySchema(() => z.object({
   id: AgentThreadIdSchema,
   parentThreadId: AgentThreadIdSchema.nullable(),
   delegationCoordinatorThreadId: AgentThreadIdSchema.nullable(),
   savedStatus: ThreadStatusSchema.optional(),
-}).strict();
+}).strict());
 
-const ReplayEventSchema = z.object({
+const ReplayEventSchema = /* @__PURE__ */ lazySchema(() => z.object({
   atMs: z.number().int().nonnegative().safe(),
   order: z.number().int().nonnegative().safe(),
   envelope: CanonicalAgentEventEnvelopeSchema,
-}).strict();
+}).strict());
 
 /** Versioned recording of a thread family and its deterministically ordered canonical history. */
-export const ReplayFixtureV1Schema = lazySchema(() => z.object({
+export const ReplayFixtureV1Schema = /* @__PURE__ */ lazySchema(() => z.object({
   version: z.literal(1),
   id: z.string().min(1).max(256),
   title: z.string().min(1).max(256),
   rootThreadId: AgentThreadIdSchema,
   durationMs: z.number().int().nonnegative().safe(),
-  threads: z.array(ReplayThreadSchema).min(1),
-  events: z.array(ReplayEventSchema),
+  threads: z.array(ReplayThreadSchema()).min(1),
+  events: z.array(ReplayEventSchema()),
   delegatedTasks: z.array(ReplayDelegatedTaskSchema()).default([]),
 }).strict().superRefine((fixture, context) => {
   const threadIds = new Set<string>();
@@ -123,37 +125,37 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
 /** Validated version-one replay fixture. */
 export type ReplayFixtureV1 = z.infer<ReturnType<typeof ReplayFixtureV1Schema>>;
 
-const replayCursor = z.number().int().nonnegative().safe();
-const replayTime = z.number().nonnegative().finite();
-const replayBoundary = z.object({ cursor: replayCursor, offsetMs: replayTime }).strict();
+const replayCursor = () => z.number().int().nonnegative().safe();
+const replayTime = () => z.number().nonnegative().finite();
+const ReplayBoundarySchema = /* @__PURE__ */ lazySchema(() => z.object({ cursor: replayCursor(), offsetMs: replayTime() }).strict());
 
 /** Exclusive end cursor disambiguates events that share a timestamp. */
-export const ReplayLoopSchema = lazySchema(() => z.object({ a: replayBoundary, b: replayBoundary }).strict()
+export const ReplayLoopSchema = /* @__PURE__ */ lazySchema(() => z.object({ a: ReplayBoundarySchema(), b: ReplayBoundarySchema() }).strict()
   .refine(({ a, b }) => a.cursor < b.cursor && a.offsetMs <= b.offsetMs, "Loop A must precede B"));
 
 /** Validated commands for the server-owned replay clock. */
-export const ReplayCommandSchema = lazySchema(() => z.discriminatedUnion("type", [
+export const ReplayCommandSchema = /* @__PURE__ */ lazySchema(() => z.discriminatedUnion("type", [
   z.object({ type: z.literal("play") }).strict(),
   z.object({ type: z.literal("pause") }).strict(),
   z.object({ type: z.literal("setSpeed"), speed: z.number().finite().min(0.5).max(8) }).strict(),
   z.object({ type: z.literal("seek"), offsetMs: z.number().finite() }).strict(),
   z.object({ type: z.literal("step"), direction: z.union([z.literal(1), z.literal(-1)]) }).strict(),
   z.object({ type: z.literal("restart") }).strict(),
-  z.object({ type: z.literal("setLoop"), a: replayBoundary, b: replayBoundary }).strict(),
+  z.object({ type: z.literal("setLoop"), a: ReplayBoundarySchema(), b: ReplayBoundarySchema() }).strict(),
   z.object({ type: z.literal("clearLoop") }).strict(),
 ]));
 
 /** Playback state shared by all clients; cursor is the number of applied event ordinals. */
-export const ReplayStatusSchema = lazySchema(() => z.object({
+export const ReplayStatusSchema = /* @__PURE__ */ lazySchema(() => z.object({
   fixtureId: z.string().min(1).max(256),
   title: z.string(),
   rootThreadId: AgentThreadIdSchema,
   threadIds: z.array(AgentThreadIdSchema).min(1),
   generation: z.number().int().positive().safe(),
-  cursor: replayCursor,
-  eventCount: replayCursor,
-  offsetMs: replayTime,
-  durationMs: replayTime,
+  cursor: replayCursor(),
+  eventCount: replayCursor(),
+  offsetMs: replayTime(),
+  durationMs: replayTime(),
   playing: z.boolean(),
   speed: z.number().min(0.5).max(8),
   loop: ReplayLoopSchema().nullable(),
@@ -162,7 +164,7 @@ export const ReplayStatusSchema = lazySchema(() => z.object({
 }).strict());
 
 /** Generation attached to replay-owned replies and canonical progress. */
-export const ReplayGenerationSchema = lazySchema(() => z.object({
+export const ReplayGenerationSchema = /* @__PURE__ */ lazySchema(() => z.object({
   fixtureId: z.string().min(1).max(256), generation: z.number().int().positive().safe(),
 }).strict());
 
