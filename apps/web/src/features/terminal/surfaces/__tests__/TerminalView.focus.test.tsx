@@ -509,14 +509,22 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     expect(transport.dataReattach).toHaveBeenCalledWith("pty-1", -1, true);
   });
 
-  // Newly created PTYs are paused server-side; the view releases them on mount.
-  it("resumes the PTY after the view mounts", async () => {
+  it("shows replayed output and subsequent live output after mounting", async () => {
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
     await act(async () => {
       render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
     });
     await settle();
-
-    expect(transport.dataResume).toHaveBeenCalledWith("pty-1");
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 0, payload: new TextEncoder().encode("replayed") });
+    });
+    expect(term.write.mock.calls).toEqual([]);
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 1, payload: new TextEncoder().encode("live") });
+    });
+    expect(term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data))).toEqual(["replayed", "live"]);
   });
 
   it("writes retained output before an exit received while reattach is pending", async () => {
@@ -811,7 +819,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       render(<TerminalView ptyId="pty-batch" visible={true} threadActive={true} />);
     });
     await settle(); // mounted with listeners attached; reattach still pending
-    expect(transport.dataResume).not.toHaveBeenCalled();
+    expect(term.write.mock.calls).toEqual([]);
 
     // Replay and live frames can arrive out of order while the gate is open;
     // a repeated frame may also be redelivered when the paused stream resumes.
@@ -831,10 +839,6 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     );
     expect(dataWrites.length).toBe(1);
     expect(Array.from(dataWrites[0][0] as Uint8Array)).toEqual([66, 67]);
-    expect(transport.dataResume).toHaveBeenCalledWith("pty-batch");
-    expect(
-      transport.dataReattach.mock.invocationCallOrder[0],
-    ).toBeLessThan(transport.dataResume.mock.invocationCallOrder[0]!);
 
     term.write.mockClear();
     act(() => {
