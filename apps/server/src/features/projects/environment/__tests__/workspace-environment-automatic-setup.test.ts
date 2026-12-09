@@ -20,6 +20,7 @@ import { WorkspaceEnvironmentService } from "../workspace-environment-service.js
 import { StartupFixService, type StartupFixDeps } from "../../../startup-fix/startup-fix-service.js";
 import { StartupFixStore } from "../../../startup-fix/startup-fix-store.js";
 import { CanonicalAgentStore } from "../../../agents/canonical/canonical-agent-store.js";
+import { MessageRepo } from "../../../agents/conversation/persistence/message-repo.js";
 import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
 import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import { StartupFixOutcomeObserver } from "../../../startup-fix/startup-fix-outcome-observer.js";
@@ -203,6 +204,7 @@ describe("Setup follow-up after a fix", () => {
     const store = new StartupFixStore(f.reader, f.owned.writer);
     const service = new StartupFixService({
       store, threads, startups: f.startups, environment: f.service, actions: f.projectActions,
+      messages: new MessageRepo(f.reader, f.owned.writer),
       canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => undefined,
       commands: { createAndSend: async () => { throw new Error("Provider unavailable"); } },
       cancellation: {
