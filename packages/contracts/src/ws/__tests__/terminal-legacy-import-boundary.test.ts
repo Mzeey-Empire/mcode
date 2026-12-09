@@ -22,6 +22,9 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/web/src/transport/ws-transport.ts",
   // The data socket's output frame is the legacy binary frame, and the worker's replay buffer is the legacy one.
   "apps/server/src/features/terminal/io/terminal-data-plane.ts",
+  "apps/server/src/features/terminal/io/__tests__/terminal-data-plane.test.ts",
+  "apps/server/src/features/terminal/testing/in-memory-terminal-data-channel.ts",
+  "apps/server/src/features/projects/environment/__tests__/project-action-service.test.ts",
   "apps/server/src/features/terminal/io/terminal-io.worker.ts",
   "apps/server/src/features/terminal/io/__tests__/data-socket-reader.ts",
   "apps/server/src/features/terminal/io/__tests__/worker-pty-host-child.real.test.ts",

@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { logger } from "@mcode/shared";
+import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -244,7 +245,9 @@ describe("ProjectActionService port reachability", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const run = await f.actions.start(actionSlot);
     if (!run.terminalSessionId) throw new Error("Missing action terminal");
-    replay.push(...f.host.terminalData.reattach(run.terminalSessionId, -1).chunks.map(({ bytes }) => bytes));
+    replay.push(...f.host.terminalData.reattach(run.terminalSessionId, -1).chunks
+      .filter(({ bytes }) => bytes[0] === TERMINAL_DATA_TAG)
+      .map(({ bytes }) => decodeTerminalDataFrame(bytes).payload));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(Buffer.concat(replay).toString()).toContain(url);
     expect(f.actions.get(actionSlot)?.port).toBeNull();
@@ -335,7 +338,9 @@ describe("ProjectActionService with the in-memory PTY host", () => {
     /** Reattaches the way the data socket does: the replayed chunks, then the reply. */
     const reattach = (ptyId: string) => {
       const { chunks, result } = f.host.terminalData.reattach(ptyId, -1);
-      bytes.push(...chunks.map((chunk) => chunk.bytes));
+      bytes.push(...chunks
+        .filter(({ bytes }) => bytes[0] === TERMINAL_DATA_TAG)
+        .map(({ bytes }) => decodeTerminalDataFrame(bytes).payload));
       return result;
     };
     const run = await f.actions.start(actionSlot);

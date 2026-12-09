@@ -123,7 +123,7 @@ describe("terminal data socket", () => {
     transport.terminalData.pause("pty-a");
     const data = dataSockets()[0]!;
     data.open();
-    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 7 }));
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", seq: 1, runSeq: 1, code: 7 }));
     expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 2, state: "running" });
     expect(exits).toEqual([]);
     data.serverClose();
@@ -275,7 +275,7 @@ describe("terminal data socket", () => {
     const data = dataSockets()[0]!;
     data.open();
     transport.terminalData.pause("pty-a");
-    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 0 }));
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", seq: 9, runSeq: 1, code: 0 }));
     await vi.advanceTimersByTimeAsync(0);
     expect(seen).toEqual([]);
 
@@ -284,7 +284,7 @@ describe("terminal data socket", () => {
     const request = data.frames().find((frame) => frame.t === "reattach");
     expect(request).toMatchObject({ ptyId: "pty-a", lastSeq: 7 });
     data.deliver(binaryFrame("pty-a", 8, "final output"));
-    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 0 }));
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", seq: 9, runSeq: 1, code: 0 }));
     data.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta", replayThrough: 8 } }));
     await replay;
     await vi.advanceTimersByTimeAsync(0);
@@ -325,7 +325,7 @@ describe("terminal data socket", () => {
     replacement.open();
     const request = replacement.frames().find((frame) => frame.t === "reattach");
     replacement.deliver(binaryFrame("pty-a", 0, "final output"));
-    replacement.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-a", code: 0 }));
+    replacement.deliver(JSON.stringify({ t: "exit", seq: 1, runSeq: 1, ptyId: "pty-a", code: 0 }));
     expect(seen).toEqual([]);
     replacement.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta" } }));
     await vi.advanceTimersByTimeAsync(0);
@@ -462,7 +462,7 @@ describe("terminal data socket", () => {
     data.open();
     await vi.advanceTimersByTimeAsync(0);
     const request = main.frames().filter((frame) => frame.method === "terminal.listActive").at(-1);
-    data.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-1", code: 7 }));
+    data.deliver(JSON.stringify({ t: "exit", seq: 1, runSeq: 1, ptyId: "pty-1", code: 7 }));
     await vi.advanceTimersByTimeAsync(0);
     main.reply(String(request?.id), [{ ptyId: "pty-1", threadId: "thread-1", state: "running" }]);
     await vi.advanceTimersByTimeAsync(0);
@@ -481,7 +481,7 @@ describe("terminal data socket", () => {
     const data = dataSockets()[0]!;
     data.open();
 
-    data.deliver(JSON.stringify({ t: "exit", runSeq: 1, ptyId: "pty-1", code: 7 }));
+    data.deliver(JSON.stringify({ t: "exit", seq: 1, runSeq: 1, ptyId: "pty-1", code: 7 }));
 
     await vi.advanceTimersByTimeAsync(0);
     expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ ptyId: "pty-1", code: 7, state: "exited" }));

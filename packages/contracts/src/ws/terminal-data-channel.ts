@@ -63,7 +63,7 @@ export const TerminalDataServerFrameSchema = lazySchema(() =>
     /** A correlated write was admitted to its host session. */
     z.object({ t: z.literal("written"), id: requestId }).strict(),
     /** Follows the terminal's final output frame on the same socket. */
-    z.object({ t: z.literal("exit"), ptyId, runSeq: z.number().int().nonnegative(), code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
+    z.object({ t: z.literal("exit"), ptyId, seq: z.number().int().nonnegative(), runSeq: z.number().int().nonnegative(), code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
   ]),
 );
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TerminalDataPlane, type TerminalDataSinks } from "../terminal-data-plane.js";
+import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
 
 const FIRST_SESSION = "abcdef12-abcd-4abc-8abc-abcdefabcdef";
 const SECOND_SESSION = "12345678-abcd-4abc-8abc-abcdefabcdef";
@@ -19,8 +20,11 @@ function createPlane() {
   const delivered: Array<{ seq: number; text: string }> = [];
   const releasedExits: string[] = [];
   const sinks: TerminalDataSinks = {
-    output: (_ptyId, seq, bytes) => delivered.push({ seq, text: Buffer.from(bytes).toString() }),
-    exit: () => undefined,
+    frame: (_ptyId, bytes) => {
+      if (bytes[0] !== TERMINAL_DATA_TAG) return;
+      const { seq, payload } = decodeTerminalDataFrame(bytes);
+      delivered.push({ seq, text: Buffer.from(payload).toString() });
+    },
     actionOutput: () => undefined,
     releaseExit: (event) => releasedExits.push(`${event.sessionId}:${event.code}`),
     overflow: () => {
@@ -32,6 +36,24 @@ function createPlane() {
 }
 
 describe("TerminalDataPlane", () => {
+  it("sequences exit after output and covers it with lastSeq and checkpoints", () => {
+    const { plane } = createPlane();
+    plane.open("terminal");
+    plane.inject("terminal", new TextEncoder().encode("final output"));
+    plane.exited("terminal", 7, 1);
+    const replay = plane.reattach("terminal", -1);
+    expect(replay.chunks.map(({ seq }) => seq)).toEqual([1, 2]);
+    expect(JSON.parse(new TextDecoder().decode(replay.chunks[1]!.bytes))).toEqual({
+      t: "exit", ptyId: "terminal", seq: 2, runSeq: 1, code: 7, exitCode: 7,
+    });
+    expect(replay.result).toEqual({ mode: "delta", replayThrough: 2 });
+    expect(plane.reattach("terminal", 2).chunks).toEqual([]);
+    expect(plane.checkpoint("terminal", 2, "final output\r\n[Process exited with code 7]")).toEqual({ accepted: true });
+    expect(plane.reattach("terminal", -1, true)).toEqual({
+      chunks: [],
+      result: { mode: "checkpoint", checkpoint: "final output\r\n[Process exited with code 7]", checkpointThrough: 2, replayThrough: 2 },
+    });
+  });
   it("retains no abandonment state when validation prevented host creation", () => {
     const { plane } = createPlane();
     plane.unroute("terminal", FIRST_SESSION);
@@ -134,7 +156,7 @@ describe("TerminalDataPlane", () => {
       { seq: 3, text: "c" },
     ]);
     const { chunks, result } = plane.reattach("terminal", 1);
-    expect(chunks.map(({ seq, bytes }) => ({ seq, text: Buffer.from(bytes).toString() }))).toEqual([
+    expect(chunks.map(({ seq, bytes }) => ({ seq, text: Buffer.from(decodeTerminalDataFrame(bytes).payload).toString() }))).toEqual([
       { seq: 2, text: "b" },
       { seq: 3, text: "c" },
     ]);

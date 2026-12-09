@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import * as NodeOS from "node:os";
+import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { TerminalDataServerFrameSchema } from "@mcode/contracts/ws/terminal-data-channel";
 import { describe, expect, it, vi } from "vitest";
 import type {
   PtyHostAdapter,
@@ -206,7 +208,13 @@ function socketClient(host: { readonly terminalData: InMemoryTerminalDataChannel
     checkpoint: (ptyId: string, seq: number, text: string) => host.terminalData.checkpoint(ptyId, seq, text),
     reattach(ptyId: string, lastSeq: number, cold = false) {
       const { chunks, result } = host.terminalData.reattach(ptyId, lastSeq, cold);
-      for (const { seq, bytes } of chunks) data.push([ptyId, seq, bytes]);
+      for (const { seq, bytes } of chunks) {
+        if (bytes[0] === TERMINAL_DATA_TAG) data.push([ptyId, seq, decodeTerminalDataFrame(bytes).payload]);
+        else {
+          const frame = TerminalDataServerFrameSchema().parse(JSON.parse(new TextDecoder().decode(bytes)));
+          if (frame.t === "exit") exits.push(frame);
+        }
+      }
       return result;
     },
   };
@@ -215,7 +223,7 @@ function socketClient(host: { readonly terminalData: InMemoryTerminalDataChannel
 describe("TerminalService home scope", () => {
   it("uses threshold-only settings edits for terminals created afterward", async () => {
     const { service, launch, host, updateFlowControl } = createService();
-    updateFlowControl(2, 1);
+    updateFlowControl(16, 8);
     const created = await service.create("home", launch);
     const client = socketClient(host);
     host.emit(output(created.ptyId, "first!", "1"));
@@ -303,8 +311,8 @@ describe("TerminalService host ownership", () => {
       expect(() => service.resize(created.ptyId, 100, 30)).toThrow(/PTY not found/);
       await expect(service.hasChildren(created.ptyId)).resolves.toEqual({ hasChildren: false });
       client.data.length = 0;
-      expect(client.reattach(created.ptyId, -1, true)).toEqual({ mode: "delta", replayThrough: 1 });
-      expect(client.data).toEqual([[created.ptyId, 1, Buffer.from("retained output\r\n")]]);
+      expect(client.reattach(created.ptyId, -1, true)).toEqual({ mode: "delta", replayThrough: 2 });
+      expect(client.data).toEqual([[created.ptyId, 1, new TextEncoder().encode("retained output\r\n")]]);
       await service.kill(created.ptyId);
       expect(service.listActiveSessions()).toEqual([]);
       expect(() => client.reattach(created.ptyId, -1, true)).toThrow(/PTY not found/);
@@ -607,8 +615,8 @@ describe("TerminalService host ownership", () => {
     await expect(service.kill(created.ptyId)).rejects.toThrow(Error);
     host.emit(exit(created.ptyId, 11));
     host.emit(exit(created.ptyId, 11));
-
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 11 }]);
+    client.reattach(created.ptyId, -1);
+    expect(client.exits).toEqual([{ t: "exit", ptyId: created.ptyId, seq: 1, runSeq: 1, code: 11, exitCode: 11 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 11 }]);
   });
 
@@ -626,7 +634,8 @@ describe("TerminalService host ownership", () => {
       code: "HOST_UNHEALTHY",
     });
 
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 1 }]);
+    client.reattach(created.ptyId, -1);
+    expect(client.exits).toEqual([{ t: "exit", ptyId: created.ptyId, seq: 1, runSeq: 1, code: 1, exitCode: 1 }]);
     expect(service.listActiveSessions()).toEqual([{ ...created, threadId: "thread", state: "exited", exitCode: 1 }]);
   });
 
@@ -634,13 +643,14 @@ describe("TerminalService host ownership", () => {
     const { service, host, launch } = createService();
     const client = socketClient(host);
     const created = await service.create("thread", launch);
+    client.resume(created.ptyId);
     await service.kill(created.ptyId);
-    expect(client.exits).toEqual([{ ptyId: created.ptyId, runSeq: 1, code: 0, exitCode: null }]);
+    expect(client.exits).toEqual([{ t: "exit", ptyId: created.ptyId, seq: 1, runSeq: 1, code: 0, exitCode: null }]);
     expect(service.listActiveSessions()).toEqual([]);
     await service.shutdown();
   });
 
-  it.each(["start", "create"] as const)("publishes a failed rerun exit and flushes paused output when host %s fails", async (method) => {
+  it.each(["start", "create"] as const)("replays paused output and a failed rerun exit when host %s fails", async (method) => {
     const host = new InMemoryPtyHostAdapter("1");
     const create = vi.spyOn(host, "create");
     const { service, launch } = createService({ host });
@@ -651,7 +661,8 @@ describe("TerminalService host ownership", () => {
     if (method === "start") vi.spyOn(host, "start").mockRejectedValueOnce(new Error("host unavailable"));
     else create.mockRejectedValueOnce(new Error("host unavailable"));
     await expect(action.run({ script: "echo rerun" })).rejects.toThrow("host unavailable");
-    expect(client.exits).toEqual([{ ptyId: action.terminalSessionId, runSeq: method === "start" ? 2 : 3, code: 0, exitCode: null }]);
+    client.reattach(action.terminalSessionId, -1);
+    expect(client.exits).toEqual([{ t: "exit", ptyId: action.terminalSessionId, seq: 3, runSeq: method === "start" ? 2 : 3, code: 0, exitCode: null }]);
     expect(Buffer.concat(client.data.map(([, , bytes]) => bytes)).toString()).toContain("echo rerun");
     expect(service.listActiveSessions()).toEqual([expect.objectContaining({
       ptyId: action.terminalSessionId, state: "exited", exitCode: null,

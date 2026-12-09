@@ -65,6 +65,7 @@ export class LegacyTerminalClient implements TerminalClient {
       subscription.onData ? onPtyData(ptyId, subscription.onData) : undefined,
       subscription.onExit
         ? onPtyExit(ptyId, (detail) => subscription.onExit?.({
+            seq: detail.seq,
             runSeq: detail.runSeq,
             ptyId: detail.ptyId,
             code: detail.code,

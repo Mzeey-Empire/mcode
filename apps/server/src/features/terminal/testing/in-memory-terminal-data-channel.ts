@@ -1,5 +1,7 @@
 import type { PtyHostRoute, TerminalDataChannel, TerminalDataEvent } from "../host/pty-host-adapter.js";
 import type { PtyHostEvent } from "../host/pty-host-protocol.js";
+import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { TerminalDataServerFrameSchema } from "@mcode/contracts/ws/terminal-data-channel";
 import { TerminalDataPlane, defaultTerminalDataSettings, type TerminalDataSettings, type TerminalExitFrame, type TerminalReattach } from "../io/terminal-data-plane.js";
 
 /**
@@ -19,8 +21,15 @@ export class InMemoryTerminalDataChannel implements TerminalDataChannel {
   /** `releaseExit` receives a held exit once its session's output is recorded or dropped. */
   constructor(releaseExit: (event: PtyHostEvent) => void) {
     this.plane = new TerminalDataPlane({
-      output: (ptyId, seq, bytes) => { for (const listener of this.outputListeners) listener(ptyId, seq, bytes); },
-      exit: (frame) => { for (const listener of this.exitListeners) listener(frame); },
+      frame: (ptyId, bytes) => {
+        if (bytes[0] === TERMINAL_DATA_TAG) {
+          const { seq, payload } = decodeTerminalDataFrame(bytes);
+          for (const listener of this.outputListeners) listener(ptyId, seq, payload);
+        } else {
+          const frame = TerminalDataServerFrameSchema().parse(JSON.parse(new TextDecoder().decode(bytes)));
+          if (frame.t === "exit") for (const listener of this.exitListeners) listener(frame);
+        }
+      },
       actionOutput: (ptyId, bytes) => this.publish({ kind: "actionOutput", ptyId, bytes }),
       releaseExit,
       overflow: () => {

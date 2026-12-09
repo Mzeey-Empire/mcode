@@ -66,8 +66,7 @@ interface PendingRequest {
 }
 
 interface ReconnectOutput {
-  readonly frames: PtyDataPayload[];
-  exit?: PtyExitPayload;
+  readonly frames: Array<PtyDataPayload | PtyExitPayload>;
 }
 
 const OPEN = 1;
@@ -303,10 +302,10 @@ export class TerminalDataSocket implements TerminalDataClient {
     let lastSeq = this.lastSeq.get(ptyId) ?? -1;
     for (const frame of output.frames) {
       if (frame.seq <= lastSeq) continue;
-      emitPtyData(frame);
+      if ("payload" in frame) emitPtyData(frame);
+      else void this.emitExit(frame);
       lastSeq = frame.seq;
     }
-    if (output.exit) void this.emitExit(output.exit);
   }
 
   private handleClose(socket: TerminalDataWebSocket): void {
@@ -370,10 +369,10 @@ export class TerminalDataSocket implements TerminalDataClient {
       return;
     }
     if (frame.t === "exit") {
-      const exit: PtyExitPayload = { ptyId: frame.ptyId, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };
+      const exit: PtyExitPayload = { ptyId: frame.ptyId, seq: frame.seq, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };
       const output = this.reconnectOutput.get(frame.ptyId);
-      if (output) output.exit = exit;
-      else void this.emitExit(exit);
+      if (output) output.frames.push(exit);
+      else if (exit.seq > (this.lastSeq.get(exit.ptyId) ?? -1)) void this.emitExit(exit);
       return;
     }
     const request = this.pending.get(frame.id);

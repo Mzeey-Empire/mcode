@@ -7,9 +7,10 @@
  */
 
 import * as NodeBuffer from "node:buffer";
+import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import type { PtyHostEvent } from "../host/pty-host-protocol.js";
 import type { PtyHostRoute } from "../host/pty-host-adapter.js";
-import type { TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
+import type { TerminalDataServerFrame, TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 import { TerminalReplayBuffer, replayCapBytesForScrollback } from "../backends/legacy/terminal-replay-buffer.js";
 import { TerminalFlowControl } from "./terminal-flow-control.js";
 import { getDefaultTerminalSettingsDocument } from "@mcode/contracts/models/terminal-settings";
@@ -33,20 +34,13 @@ export function defaultTerminalDataSettings(): TerminalDataSettings {
   return { scrollback: behavior.scrollback, highBytes: flowControl.serverHighBytes, lowBytes: flowControl.serverLowBytes };
 }
 
-/** The exit a client receives after a terminal's final output. */
-export interface TerminalExitFrame {
-  readonly runSeq: number;
-  readonly ptyId: string;
-  readonly code: number;
-  readonly exitCode?: null;
-}
+/** An exit retained and replayed at its position in the terminal stream. */
+export type TerminalExitFrame = Extract<TerminalDataServerFrame, { t: "exit" }>;
 
 /** Where the data plane delivers what it produces. */
 export interface TerminalDataSinks {
-  /** One output chunk released by flow control, for every reading client. */
-  output(ptyId: string, seq: number, bytes: Uint8Array): void;
-  /** A terminal's exit, after its final output. */
-  exit(frame: TerminalExitFrame): void;
+  /** One encoded stream record released by flow control, for every reading client. */
+  frame(ptyId: string, bytes: Uint8Array): void;
   /** Command-phase output for main's action terminal events. */
   actionOutput(ptyId: string, bytes: Uint8Array): void;
   /** A host exit that waited behind its session's held output, now recorded. */
@@ -104,7 +98,7 @@ export class TerminalDataPlane {
   open(ptyId: string): void {
     if (this.terminals.has(ptyId)) return;
     const flow = new TerminalFlowControl({
-      sink: (sequence, bytes) => this.sinks.output(ptyId, sequence, bytes),
+      sink: (_sequence, bytes) => this.sinks.frame(ptyId, bytes),
       highBytes: this.settings.highBytes,
       lowBytes: this.settings.lowBytes,
     });
@@ -249,13 +243,16 @@ export class TerminalDataPlane {
   /** Records output main synthesized, such as an action's command echo. */
   inject(ptyId: string, bytes: Uint8Array): void {
     const terminal = this.terminals.get(ptyId);
-    if (terminal) this.record(terminal, ++terminal.sequence, bytes);
+    if (terminal) this.record(terminal, ++terminal.sequence, encodeTerminalDataFrame(ptyId, terminal.sequence, bytes));
   }
 
-  /** Releases held output, then sends the exit after it. */
+  /** Appends exit to the same replay and flow-control stream as output. */
   exited(ptyId: string, exitCode: number | null, runSeq: number): void {
-    this.terminals.get(ptyId)?.flow.resume();
-    this.sinks.exit({ ptyId, runSeq, code: exitCode ?? 0, ...(exitCode === null ? { exitCode: null } : {}) });
+    const terminal = this.terminals.get(ptyId);
+    if (!terminal) return;
+    const seq = ++terminal.sequence;
+    const exit = { t: "exit", ptyId, seq, runSeq, code: exitCode ?? 0, exitCode } satisfies TerminalDataServerFrame;
+    this.record(terminal, seq, new TextEncoder().encode(JSON.stringify(exit)));
   }
 
   /** Holds a terminal's output for its client. Idempotent. */
@@ -314,7 +311,7 @@ export class TerminalDataPlane {
     if (sequence <= terminal.sequence) return;
     terminal.sequence = sequence;
     const bytes = NodeBuffer.Buffer.from(event.dataBase64, "base64");
-    this.record(terminal, sequence, bytes);
+    this.record(terminal, sequence, encodeTerminalDataFrame(ptyId, sequence, bytes));
     if (route.phase === "command") this.sinks.actionOutput(ptyId, bytes);
   }
 

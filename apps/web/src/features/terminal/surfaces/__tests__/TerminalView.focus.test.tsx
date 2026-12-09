@@ -170,6 +170,7 @@ beforeEach(() => {
   vi.mocked(mockTransport.terminalSubscribe).mockReset().mockImplementation((ptyId: string, subscription: {
     onData?: (event: { ptyId: string; payload: Uint8Array; seq: number }) => void;
     onExit?: (event: {
+      seq: number;
       runSeq: number;
       ptyId: string;
       code: number;
@@ -182,6 +183,7 @@ beforeEach(() => {
       subscription.onData ? onPtyData(ptyId, subscription.onData) : undefined,
       subscription.onExit
         ? onPtyExit(ptyId, (detail) => subscription.onExit?.({
+          seq: detail.seq,
           ptyId: detail.ptyId,
           runSeq: detail.runSeq,
           code: detail.code,
@@ -536,7 +538,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     await settle();
     act(() => {
       emitPtyData({ ptyId: "pty-1", seq: 0, payload: new TextEncoder().encode("final output") });
-      emitPtyExit({ ptyId: "pty-1", runSeq: 1, code: 0 });
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 0 });
     });
     expect(term.write.mock.calls).toEqual([]);
     await act(async () => { finishReattach({ mode: "delta" }); });
@@ -661,7 +663,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     );
     await settle();
     act(() => {
-      emitPtyExit({ ptyId: "pty-exit", runSeq: 1, code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", seq: 1, runSeq: 1, code: 1 });
     });
 
     view.unmount();
@@ -1028,7 +1030,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     transport.dataWrite.mockClear();
 
     await act(async () => {
-      emitPtyExit({ ptyId: "pty-exit", runSeq: 1, code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", seq: 1, runSeq: 1, code: 1 });
       onDataListener?.("echo after exit\r");
     });
 
