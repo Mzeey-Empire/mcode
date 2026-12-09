@@ -200,6 +200,7 @@ describe("Copilot SDK staging", () => {
     expect(sources.platformPkg).toBe(copilotSdkPlatformPackageName(process.platform, process.arch));
   });
 
+  // Stages and hashes the installed SDK several times, including its platform binary.
   it("stages both complete package trees for dev and packaged destinations", async () => {
     const tmpDir = await NodeFSPromises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "copilot-sdk-stage-"));
     try {
@@ -250,5 +251,5 @@ describe("Copilot SDK staging", () => {
     } finally {
       await NodeFSPromises.rm(tmpDir, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, 60_000);
 });

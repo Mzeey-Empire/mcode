@@ -531,6 +531,10 @@ export class TerminalService {
   }
 
   private handleTerminalData(event: TerminalDataEvent): void {
+    if (event.kind === "lost") {
+      this.removePty(event.ptyId);
+      return;
+    }
     if (event.kind === "resized") {
       const session = this.sessions.get(event.ptyId);
       if (session) { session.cols = event.cols; session.rows = event.rows; }

@@ -9,6 +9,7 @@ import type {
   PtyHostHealth,
   PtyHostRoute,
   PtyHostRunning,
+  TerminalDataEvent,
 } from "../../../host/pty-host-adapter.js";
 import {
   PtyHostEventSchema,
@@ -243,6 +244,20 @@ describe("TerminalService home scope", () => {
 });
 
 describe("TerminalService host ownership", () => {
+  it("removes terminal records when the worker loses their output state", async () => {
+    const host = new FakeHost();
+    let report: (event: TerminalDataEvent) => void = () => undefined;
+    vi.spyOn(host.terminalData, "subscribeTerminalData").mockImplementation((listener) => {
+      report = listener;
+      return () => undefined;
+    });
+    const { service, launch } = createService({ host });
+    const created = await service.create("thread", launch);
+    report({ kind: "lost", ptyId: created.ptyId });
+    expect(service.listActiveSessions()).toEqual([]);
+    await service.shutdown();
+  });
+
   it("counts host-start reservations and cancels them when their scope is torn down", async () => {
     const host = new InMemoryPtyHostAdapter("1");
     const start = host.start.bind(host);

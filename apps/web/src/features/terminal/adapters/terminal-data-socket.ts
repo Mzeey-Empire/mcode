@@ -193,7 +193,8 @@ export class TerminalDataSocket implements TerminalDataClient {
   private sendInputFrame(frame: InputFrame): void {
     if (frame.more) this.partialInput.add(frame.ptyId);
     this.socket?.send(frame.raw);
-    if (!frame.more) this.partialInput.delete(frame.ptyId);
+    // send() only queues bytes. Without a delivery acknowledgement a split
+    // paste stays uncertain, even after its final frame was queued.
   }
 
   private rejectInput(ptyId: string): void {

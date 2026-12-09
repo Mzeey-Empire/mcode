@@ -72,6 +72,8 @@ interface Route {
 }
 
 interface PartialInput {
+  readonly hostSessionId: string;
+  readonly hostGeneration: string;
   readonly chunks: string[];
   bytes: number;
 }
@@ -322,22 +324,35 @@ function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<
     });
     return;
   }
-  const reject = () => {
-    const held = partialInput.get(socket);
-    if (held) {
-      held.bytes -= held.inputs.get(frame.ptyId)?.bytes ?? 0;
-      held.inputs.delete(frame.ptyId);
-    }
-    const route = routes.get(frame.ptyId);
-    if (route) route.inputRejected = true;
-    const notice = JSON.stringify({ t: "inputRejected", ptyId: frame.ptyId } satisfies TerminalDataServerFrame);
-    // All clients must stop sending suffixes to a terminal with incomplete input.
-    if (route) broadcast(notice);
-    else sendFrame(socket, notice);
-  };
+  receiveWriteFrame(socket, frame);
+}
+
+function rejectInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string): void {
+  const held = partialInput.get(socket);
+  if (held) {
+    held.bytes -= held.inputs.get(ptyId)?.bytes ?? 0;
+    held.inputs.delete(ptyId);
+  }
+  const route = routes.get(ptyId);
+  if (route) route.inputRejected = true;
+  const notice = JSON.stringify({ t: "inputRejected", ptyId } satisfies TerminalDataServerFrame);
+  // All clients must stop sending suffixes to a terminal with incomplete input.
+  if (route) broadcast(notice);
+  else sendFrame(socket, notice);
+}
+
+function receiveWriteFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "write" }>): void {
+  const reject = () => rejectInput(socket, frame.ptyId);
   if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return reject();
+  const target = commandTarget({ kind: "input", ptyId: frame.ptyId, data: "" });
+  if (typeof target === "string") return reject();
   const held = partialInput.get(socket) ?? { inputs: new Map<string, PartialInput>(), bytes: 0 };
-  const partial = held.inputs.get(frame.ptyId) ?? { chunks: [], bytes: 0 };
+  const partial = held.inputs.get(frame.ptyId) ?? {
+    hostSessionId: target.route.hostSessionId,
+    hostGeneration: target.route.hostGeneration,
+    chunks: [], bytes: 0,
+  };
+  if (partial.hostSessionId !== target.route.hostSessionId || partial.hostGeneration !== target.route.hostGeneration) return reject();
   // Count frame overhead too, so even empty continuation frames have a bound.
   const bytes = NodeBuffer.Buffer.byteLength(JSON.stringify(frame), "utf8");
   if (held.bytes + bytes > MAX_COMMAND_QUEUE_BYTES) return reject();
@@ -351,22 +366,24 @@ function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<
   }
   held.inputs.delete(frame.ptyId);
   held.bytes -= partial.bytes;
-  const target = commandTarget({ kind: "input", ptyId: frame.ptyId, data: "" });
-  if (typeof target === "string") return reject();
-  const commandBytesNeeded = partial.chunks.reduce((total, data, index) => {
-    const command = hostCommand({ kind: "input", ptyId: frame.ptyId, data }, target.route, (target.route.commandSeq + BigInt(index) + 1n).toString());
+  sendBufferedInput(socket, frame.ptyId, partial.chunks, target);
+}
+
+function sendBufferedInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string, chunks: string[], target: CommandTarget): void {
+  const commandBytesNeeded = chunks.reduce((total, data, index) => {
+    const command = hostCommand({ kind: "input", ptyId, data }, target.route, (target.route.commandSeq + BigInt(index) + 1n).toString());
     return total + NodeBuffer.Buffer.byteLength(JSON.stringify(command), "utf8");
   }, 0);
-  if ((commandBytes.get(target.hostId) ?? 0) + commandBytesNeeded > MAX_COMMAND_QUEUE_BYTES) return reject();
+  if ((commandBytes.get(target.hostId) ?? 0) + commandBytesNeeded > MAX_COMMAND_QUEUE_BYTES) return rejectInput(socket, ptyId);
   // The host still needs bounded frames. Release them together only after the
   // whole paste arrived and the pipe has room, so a dropped socket sends none.
   let failed = false;
-  for (const data of partial.chunks) {
+  for (const data of chunks) {
     if (failed) break;
-    sendCommand({ kind: "input", ptyId: frame.ptyId, data }, (error) => {
+    sendCommand({ kind: "input", ptyId, data }, (error) => {
       if (error !== undefined) {
         failed = true;
-        reject();
+        rejectInput(socket, ptyId);
       }
     });
   }

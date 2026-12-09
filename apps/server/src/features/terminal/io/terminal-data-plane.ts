@@ -61,6 +61,7 @@ export interface TerminalReattach {
 }
 
 interface RoutedSession {
+  completed: boolean;
   readonly hostSessionId: string;
   readonly hostGeneration: string;
   readonly phase: "command" | "shell";
@@ -138,6 +139,7 @@ export class TerminalDataPlane {
     const terminal = this.require(route.ptyId);
     if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
     terminal.route = {
+      completed: false,
       hostSessionId: route.hostSessionId, hostGeneration: route.hostGeneration,
       phase: route.phase, outputOffset: terminal.sequence,
     };
@@ -145,23 +147,30 @@ export class TerminalDataPlane {
     const fence = this.takeFence(route.hostSessionId);
     if (!fence) return;
     for (const event of fence.outputs) this.recordHostOutput(route.ptyId, event);
-    if (fence.exit) this.sinks.releaseExit(fence.exit);
+    if (fence.exit) {
+      terminal.route.completed = true;
+      this.sinks.releaseExit(fence.exit);
+    }
   }
 
   /** Stops recording one host session; a later phase's route is left alone. */
   unroute(ptyId: string, hostSessionId: string): void {
     const terminal = this.terminals.get(ptyId);
-    const generation = terminal?.route?.hostGeneration;
-    if (terminal?.route?.hostSessionId === hostSessionId) terminal.route = null;
+    const route = terminal?.route;
     if (this.routedSessions.get(hostSessionId) === ptyId) this.routedSessions.delete(hostSessionId);
-    this.abandon(hostSessionId, generation);
+    if (terminal && route?.hostSessionId === hostSessionId) {
+      terminal.route = null;
+      if (!route.completed) this.abandon(hostSessionId, route.hostGeneration);
+      return;
+    }
+    this.abandon(hostSessionId, undefined);
   }
 
   private abandon(hostSessionId: string, hostGeneration: string | undefined): void {
     // A session main gave up on before routing it: its output has no terminal
     // to land in, but main still needs its exit.
     const fence = this.takeFence(hostSessionId);
-    this.abandonedSessions.set(hostSessionId, fence?.hostGeneration ?? hostGeneration ?? "");
+    if (!fence?.exit) this.abandonedSessions.set(hostSessionId, fence?.hostGeneration ?? hostGeneration ?? "");
     if (fence?.exit) this.sinks.releaseExit(fence.exit);
   }
 
@@ -194,6 +203,9 @@ export class TerminalDataPlane {
    */
   holdExit(event: HostExit): boolean {
     this.abandonedSessions.delete(event.sessionId);
+    const ptyId = this.routedSessions.get(event.sessionId);
+    const route = ptyId === undefined ? undefined : this.terminals.get(ptyId)?.route;
+    if (route?.hostSessionId === event.sessionId && route.hostGeneration === event.hostGeneration) route.completed = true;
     const fence = this.fences.get(event.sessionId);
     if (!fence) return false;
     fence.exit = event;

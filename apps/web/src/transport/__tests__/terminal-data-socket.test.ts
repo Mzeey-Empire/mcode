@@ -232,6 +232,22 @@ describe("terminal data socket", () => {
     unsubscribe();
   });
 
+  it("rejects Enter when closure arrives after every paste send returned", async () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.write("pty-a", "x".repeat(131_072));
+    expect(data.frames().filter((frame) => frame.t === "write")).toHaveLength(2);
+    // send() only queues bytes: the peer may have received just the first frame.
+    data.serverClose();
+    transport.terminalData.write("pty-a", "\r");
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([]);
+  });
+
   it("delivers final reconnect output before exit when the reattach reply arrives last", async () => {
     const seen: string[] = [];
     transport.terminalSubscribe("pty-a", {

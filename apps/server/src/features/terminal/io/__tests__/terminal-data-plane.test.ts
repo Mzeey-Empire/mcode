@@ -32,6 +32,15 @@ function createPlane() {
 }
 
 describe("TerminalDataPlane", () => {
+  it("forgets completed sessions when main unroutes them", () => {
+    const { plane } = createPlane();
+    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
+      hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" });
+    plane.unroute("terminal", FIRST_SESSION);
+    // Inspect retention because completed session IDs must not accumulate on a live host.
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+  });
   it("releases an already-held exit when its failed session is abandoned", () => {
     const { plane, releasedExits } = createPlane();
     plane.hostOutput(hostOutput(FIRST_SESSION, "1", 1, "early"));

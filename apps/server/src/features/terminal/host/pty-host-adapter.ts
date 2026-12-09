@@ -56,6 +56,7 @@ export interface PtyHostClose {
 
 /** What the terminal I/O worker reports to main about terminal output. */
 export type TerminalDataEvent =
+  | { readonly kind: "lost"; readonly ptyId: string }
   | { readonly kind: "actionOutput"; readonly ptyId: string; readonly bytes: Uint8Array }
   | { readonly kind: "resized"; readonly ptyId: string; readonly cols: number; readonly rows: number };
 

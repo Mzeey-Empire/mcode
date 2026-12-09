@@ -313,6 +313,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           const sessionId = corpusSessionId(index);
           const scriptPath = NodePath.join(tempDir, `${workload.id}.cjs`);
           NodeFS.writeFileSync(scriptPath, workload.program.source, "utf8");
+          // Match TerminalService: opening before create keeps a socket resume
+          // from overtaking the route and being discarded for an unknown terminal.
+          terminalIo.open(sessionId);
           const running = await supervisor.create({
             sessionId,
             hostGeneration: "1",
@@ -509,6 +512,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         if (!cleanupWorkload) throw new Error("Process cleanup corpus is missing");
         const cleanupScriptPath = NodePath.join(tempDir, "crash-process-cleanup.cjs");
         NodeFS.writeFileSync(cleanupScriptPath, cleanupWorkload.program.source, "utf8");
+        terminalIo.open(SECOND_SESSION_ID);
         await supervisor.create({
           sessionId: SECOND_SESSION_ID,
           hostGeneration: "1",

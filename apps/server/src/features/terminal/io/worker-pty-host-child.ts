@@ -186,7 +186,9 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private worker: Worker | null = null;
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
-  private readonly listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
+  private listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
+  private readonly terminals = new Set<string>();
+  private settings: TerminalDataSettings | null = null;
   private nextHostId = 1;
   private nextRequestId = 1;
   private readonly hosts = new Map<number, WorkerPtyHostChild>();
@@ -211,6 +213,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Routes a running host session's commands and output; postMessage order keeps it ahead of them. */
   route(route: PtyHostRoute): void {
+    this.terminals.add(route.ptyId);
     this.worker?.postMessage({ kind: "route", ...route } satisfies MainToIoMessage);
   }
 
@@ -236,6 +239,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Starts a terminal's output state in the worker, paused for its client. */
   open(ptyId: string): void {
+    this.terminals.add(ptyId);
     this.postData({ kind: "open", ptyId });
   }
 
@@ -251,11 +255,13 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Drops a closed terminal's output state. */
   remove(ptyId: string): void {
+    this.terminals.delete(ptyId);
     this.postData({ kind: "remove", ptyId });
   }
 
   /** Forwards the replay window and flow-control marks. */
   updateSettings(settings: TerminalDataSettings): void {
+    this.settings = settings;
     this.postData({ kind: "settings", ...settings });
   }
 
@@ -292,10 +298,13 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     // An idle worker must not keep a stopping server alive. Bun's Worker has
     // unref; the DOM Worker type the server compiles against omits it.
     if ("unref" in worker && typeof worker.unref === "function") worker.unref();
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => this.receive(worker, event.data));
+    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (this.worker === worker) this.receive(worker, event.data);
+    });
     worker.addEventListener("error", (event) => this.fail(worker, new Error(`Terminal I/O worker failed: ${event.message}`)));
     worker.addEventListener("close", () => this.fail(worker, new Error("Terminal I/O worker exited")));
     this.worker = worker;
+    if (this.settings) worker.postMessage({ kind: "settings", ...this.settings } satisfies MainToIoMessage);
     return worker;
   }
 
@@ -357,12 +366,20 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     if (this.worker !== worker) return;
     this.worker = null;
     this.port = null;
+    this.listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
     worker.terminate();
+    // Replay and checkpoints lived only in this worker. Invalidate main's
+    // retained records as well, so clients can open a fresh terminal.
+    const lostTerminals = [...this.terminals];
+    this.terminals.clear();
     const hosts = [...this.hosts.values()];
     this.hosts.clear();
     const requests = [...this.pendingRequests.values()];
     this.pendingRequests.clear();
     for (const host of hosts) host.loseWorker(error);
+    for (const ptyId of lostTerminals) {
+      for (const listener of this.dataListeners) listener({ kind: "lost", ptyId });
+    }
     for (const request of requests) request.reject(error);
   }
 }

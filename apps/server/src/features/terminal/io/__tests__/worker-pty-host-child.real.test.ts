@@ -9,7 +9,7 @@ import type { PtyHostCreate } from "../../host/pty-host-adapter.js";
 import type { PtyHostEvent } from "../../host/pty-host-protocol.js";
 import { PtyHostSupervisor } from "../../host/pty-host-supervisor.js";
 import type { SpawnPtyHostChildOptions } from "../../host/pty-host-child.js";
-import { TerminalIoWorker } from "../worker-pty-host-child.js";
+import { TerminalIoWorker, createTerminalIoWorker } from "../worker-pty-host-child.js";
 import { connectDataSocket, type DataSocketReader } from "./data-socket-reader.js";
 import { TerminalDataSocket } from "../../../../../../web/src/features/terminal/adapters/terminal-data-socket.js";
 
@@ -173,6 +173,127 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       replacement?.close();
       child.kill("SIGKILL");
       child.disposeContainment?.();
+    }
+  }, 20_000);
+
+  it("rejects a paste when its command session changes to a following shell", async () => {
+    const terminalIo = createTestTerminalIo();
+    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
+    const received: string[] = [];
+    let ready = false;
+    child.on("message", (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("kind" in message)) return;
+      if (message.kind === "ready") ready = true;
+      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+    const frames: unknown[] = [];
+    socket.onmessage = (event) => { if (typeof event.data === "string") frames.push(JSON.parse(event.data)); };
+    try {
+      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
+      terminalIo.open("terminal");
+      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous", more: true }));
+      socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
+      await vi.waitFor(() => expect(frames).toContainEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } }));
+      terminalIo.route({ ptyId: "terminal", hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
+      // A main-thread command result proves the new route has been installed.
+      await terminalIo.resize("terminal", 80, 24);
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "\r" }));
+      await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
+      expect(received).toEqual([]);
+    } finally {
+      socket.close();
+      child.kill("SIGKILL");
+      child.disposeContainment?.();
+    }
+  }, 20_000);
+
+  it("blocks Enter after all paste sends return but the worker receives only a prefix", async () => {
+    const terminalIo = createTestTerminalIo();
+    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
+    const received: string[] = [];
+    let ready = false;
+    child.on("message", (message: unknown) => {
+      if (typeof message !== "object" || message === null || !("kind" in message)) return;
+      if (message.kind === "ready") ready = true;
+      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
+    });
+    const { port } = await terminalIo.dataChannelReady();
+    const sockets: WebSocket[] = [];
+    let writes = 0;
+    const client = new TerminalDataSocket({
+      resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`),
+      connect: (url) => {
+        const socket = new WebSocket(url);
+        if (sockets.length === 0) {
+          const send = socket.send.bind(socket);
+          vi.spyOn(socket, "send").mockImplementation((raw) => {
+            if (typeof raw === "string" && JSON.parse(raw).t === "write" && ++writes > 1) return;
+            send(raw);
+          });
+        }
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(ready).toBe(true));
+      terminalIo.open("terminal");
+      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      client.connect();
+      await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(WebSocket.OPEN));
+      client.write("terminal", "x".repeat(131_072));
+      expect(writes).toBe(2);
+      // This ordered reply proves the actual worker consumed the prefix.
+      await client.reattach("terminal", -1);
+      sockets[0]!.close();
+      await vi.waitFor(() => expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED));
+      client.write("terminal", "\r");
+      await vi.waitFor(() => expect(sockets[1]?.readyState).toBe(WebSocket.OPEN));
+      await client.reattach("terminal", -1);
+      await terminalIo.input("terminal", "barrier");
+      await vi.waitFor(() => expect(received).toContain("barrier"));
+      expect(received).toEqual(["barrier"]);
+    } finally {
+      client.dispose();
+      child.kill("SIGKILL");
+      child.disposeContainment?.();
+    }
+  }, 20_000);
+
+  it("invalidates lost terminals before reopening after an actual worker replacement", async () => {
+    const workers: Worker[] = [];
+    const terminalIo = new TerminalIoWorker({
+      authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }, (data) => {
+      const worker = createTerminalIoWorker(data);
+      workers.push(worker);
+      return worker;
+    });
+    const lost: string[] = [];
+    terminalIo.subscribeTerminalData((event) => {
+      if (event.kind === "lost") lost.push(event.ptyId);
+    });
+    try {
+      terminalIo.open("terminal");
+      await terminalIo.dataChannelReady();
+      workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker failure" }));
+      expect(lost).toEqual(["terminal"]);
+      terminalIo.open("terminal");
+      const { port } = await terminalIo.dataChannelReady();
+      expect(workers).toHaveLength(2);
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);
+      const reply = new Promise<unknown>((resolve, reject) => {
+        socket.onopen = () => socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
+        socket.onmessage = (event) => { socket.close(); resolve(JSON.parse(String(event.data))); };
+        socket.onerror = reject;
+      });
+      expect(await reply).toEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } });
+    } finally {
+      for (const worker of workers) worker.terminate();
     }
   }, 20_000);
 
