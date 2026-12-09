@@ -2,7 +2,10 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { delay, isProcessAlive, type ServerLock } from "./lock.js";
+import { runServerOperation, ServerProcessStartFailed, StartupLockUnavailable } from "./supervision-errors.js";
 
 /**
  * Time to wait for another Electron instance to finish starting the server.
@@ -68,49 +71,70 @@ export function createStartupLockDependencies(
 }
 
 /** Wait for a lock-owned server, then reclaim an abandoned startup lock. */
-export async function acquireStartupLock(
+export function acquireStartupLock(
   dependencies: StartupLockDependencies,
   timeoutMs = STARTUP_LOCK_TIMEOUT_MS,
 ): Promise<StartupLockResult> {
-  const owner = dependencies.createLock();
-  if (owner) return { kind: "acquired", owner };
-  console.log(
-    "[server-manager] Startup lock held by another process, waiting for server",
-  );
-  return waitForStartupLock(dependencies, timeoutMs);
+  return runServerOperation(acquireStartupLockEffect(dependencies, timeoutMs));
 }
 
-/**
- * Wait out a live owner's startup. A lock owner that stays alive may still be
- * mid-startup for several minutes, so keep polling until it publishes a
- * healthy server, releases the sentinel, or outlives the deadline.
- */
-async function waitForStartupLock(
+/** Acquire the cross-process sentinel, preserving its owner-token and reclaim rules. */
+export function acquireStartupLockEffect(
   dependencies: StartupLockDependencies,
-  timeoutMs: number,
-): Promise<StartupLockResult> {
-  const deadline = dependencies.now() + timeoutMs;
-  let ownerlessSince: number | null = null;
-  for (;;) {
-    const existing = await dependencies.findExistingServer();
-    if (existing) return { kind: "existing", lock: existing };
-    const owner = dependencies.readLockOwner();
-    if (owner && !dependencies.isOwnerAlive(owner.pid)) {
-      dependencies.releaseLock(owner);
+  timeoutMs = STARTUP_LOCK_TIMEOUT_MS,
+): Effect.Effect<StartupLockResult, StartupLockUnavailable> {
+  const attempt = <A>(evaluate: () => A) => Effect.try({
+    try: evaluate,
+    catch: (cause) => new StartupLockUnavailable({ cause }),
+  });
+  return Effect.gen(function* () {
+    const owner = yield* attempt(dependencies.createLock);
+    if (owner) return { kind: "acquired", owner };
+    console.log("[server-manager] Startup lock held by another process, waiting for server");
+    const deadline = dependencies.now() + timeoutMs;
+    let ownerlessSince: number | null = null;
+    for (;;) {
+      // Scoped acquisition masks the token handoff, but never the waits on another owner.
+      const existing = yield* Effect.interruptible(Effect.tryPromise({
+        try: dependencies.findExistingServer,
+        catch: (cause) => new StartupLockUnavailable({ cause }),
+      }));
+      if (existing) return { kind: "existing", lock: existing };
+      const acquired = yield* attempt(() => {
+        const currentOwner = dependencies.readLockOwner();
+        if (currentOwner && !dependencies.isOwnerAlive(currentOwner.pid)) {
+          dependencies.releaseLock(currentOwner);
+        }
+        const nextOwner = dependencies.createLock();
+        if (nextOwner) return nextOwner;
+        ownerlessSince = reclaimOwnerlessSentinel(dependencies, currentOwner, ownerlessSince);
+        if (dependencies.now() >= deadline) {
+          if (currentOwner && dependencies.isOwnerAlive(currentOwner.pid)) {
+            throw new Error(`Server startup lock owner ${currentOwner.pid} is still running`);
+          }
+          throw new Error("Server startup lock owner is unavailable after timeout");
+        }
+        return null;
+      });
+      if (acquired) return { kind: "acquired", owner: acquired };
+      yield* Effect.interruptible(Effect.tryPromise({
+        try: () => dependencies.wait(STARTUP_LOCK_POLL_INTERVAL_MS),
+        catch: (cause) => new StartupLockUnavailable({ cause }),
+      }));
     }
-    const acquired = dependencies.createLock();
-    if (acquired) return { kind: "acquired", owner: acquired };
-    ownerlessSince = reclaimOwnerlessSentinel(dependencies, owner, ownerlessSince);
-    if (dependencies.now() >= deadline) {
-      if (owner && dependencies.isOwnerAlive(owner.pid)) {
-        throw new Error(
-          `Server startup lock owner ${owner.pid} is still running`,
-        );
+  });
+}
+
+/** Release only this acquisition's token when its startup scope ends. */
+export function acquireStartupLockScoped(dependencies: StartupLockDependencies) {
+  return Effect.acquireRelease(
+    acquireStartupLockEffect(dependencies),
+    (result) => Effect.sync(() => {
+      if (result.kind === "acquired") {
+        dependencies.releaseLock(result.owner);
       }
-      throw new Error("Server startup lock owner is unavailable after timeout");
-    }
-    await dependencies.wait(STARTUP_LOCK_POLL_INTERVAL_MS);
-  }
+    }),
+  );
 }
 
 /**
@@ -234,24 +258,40 @@ function removeEmptyStartupDirectory(sentinelPath: string): void {
 }
 
 /** Find an available TCP port in a half-open range. */
-export async function findAvailablePort(
+export function findAvailablePort(
   min: number,
   max: number,
+  runner?: BoundaryRunner<never>,
 ): Promise<number> {
-  for (let port = min; port < max; port += 1) {
-    if (await isPortAvailable(port)) return port;
-  }
-  throw new Error(`No available port found in range ${min}-${max}`);
+  return runServerOperation(findAvailablePortEffect(min, max), runner);
 }
 
-/** Ask the operating system whether a port is available for the server. */
-async function isPortAvailable(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
+/** Find a free port, closing the current probe if the search is interrupted. */
+export function findAvailablePortEffect(min: number, max: number) {
+  return Effect.gen(function* () {
+    for (let port = min; port < max; port += 1) {
+      if (yield* isPortAvailable(port)) return port;
+    }
+    return yield* Effect.fail(new ServerProcessStartFailed({
+      cause: new Error(`No available port found in range ${min}-${max}`),
+    }));
+  });
+}
+
+/** Own the temporary listening socket until its close callback completes. */
+function isPortAvailable(port: number): Effect.Effect<boolean, ServerProcessStartFailed> {
+  return Effect.callback<boolean, ServerProcessStartFailed>((resume) => {
     const server = NodeNet.createServer();
-    server.once("error", () => resolve(false));
-    server.listen(port, "127.0.0.1", () => {
-      const address = server.address() as NodeNet.AddressInfo;
-      server.close(() => resolve(address.port === port));
-    });
+    server.once("error", () => resume(Effect.succeed(false)));
+    try {
+      server.listen(port, "127.0.0.1", () => {
+        const address = server.address();
+        server.close(() => resume(Effect.succeed(typeof address === "object" && address !== null && address.port === port)));
+      });
+    } catch (cause) {
+      server.close(() => {});
+      resume(Effect.fail(new ServerProcessStartFailed({ cause })));
+    }
+    return Effect.sync(() => { server.close(() => {}); });
   });
 }

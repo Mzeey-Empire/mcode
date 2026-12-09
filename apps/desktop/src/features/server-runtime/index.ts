@@ -153,7 +153,7 @@ export class ServerRuntime {
 
   constructor(dependencies: ServerRuntimeDependencies) {
     this.dependencies = dependencies;
-    this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch);
+    this.serverManager = dependencies.manager ?? new ServerManager(dependencies.platform, dependencies.launch, dependencies.runner);
     this.serverManager.onStartupEvent = (event) => {
       if (event.type === "spawned") this.latestStartup = { startupId: event.startupId, work: null };
       else if (event.type === "work" && event.startupId === this.latestStartup?.startupId) this.latestStartup = { ...this.latestStartup, work: event.work };

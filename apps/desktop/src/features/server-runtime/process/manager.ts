@@ -5,6 +5,8 @@
  */
 
 import { app } from "electron";
+import { Effect } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { LaunchEvent } from "../../launch-window/launch-state.js";
 import { readStartupWork } from "../../launch-window/progress-reader.js";
 import { SERVER_STARTUP_TIMEOUT_MS, type LaunchRecord, type MainLaunchMark } from "@mcode/contracts/launch-telemetry";
@@ -16,6 +18,7 @@ import { getMcodeDir } from "@mcode/shared";
 import { STARTUP_DISK_FULL_EXIT_CODE } from "@mcode/contracts/startup-failure";
 import {
   getServerPortBand,
+  resolveServerPathsEffect,
   SERVER_LOG_PATH,
   spawnServerProcess,
 } from "./child.js";
@@ -35,11 +38,11 @@ import {
   type ServerLock,
 } from "./lock.js";
 import {
-  acquireStartupLock,
+  acquireStartupLockScoped,
   createStartupLockDependencies,
   findAvailablePort,
-  releaseStartupLock,
 } from "./startup.js";
+import { runServerOperation, ServerProcessStartFailed } from "./supervision-errors.js";
 import { forceKillServerProcessTree, stopServerHeldByLock } from "./shutdown.js";
 import { serverLogTail } from "./server-log-tail.js";
 import { diskFullRefusalError, isDiskFullError, readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
@@ -99,7 +102,11 @@ export class ServerManager {
   /** Callback invoked when the current server exits without a planned shutdown. */
   onUnexpectedExit: ((code: number | null) => void) | null = null;
 
-  constructor(private readonly platform: NodeJS.Platform, private readonly launch?: ServerLaunchHooks) {}
+  constructor(
+    private readonly platform: NodeJS.Platform,
+    private readonly launch?: ServerLaunchHooks,
+    private readonly runner?: BoundaryRunner<never>,
+  ) {}
 
   /** The port the server is listening on. */
   get port(): number {
@@ -157,11 +164,21 @@ export class ServerManager {
           await this.tryReuseExistingServer(replacedProcesses);
         if (reusableServer) return reusableServer;
         const sentinelPath = NodePath.join(getMcodeDir(), "server.starting");
-        const startupLock = await acquireStartupLock(
-          createStartupLockDependencies(sentinelPath, () =>
-            tryExistingServer(lockFilePath(getMcodeDir()), PORT_MIN, PORT_MAX),
-          ),
-        );
+        const startup = Effect.gen({ self: this }, function* () {
+          const startupLock = yield* acquireStartupLockScoped(
+            createStartupLockDependencies(sentinelPath, () =>
+              tryExistingServer(lockFilePath(getMcodeDir()), PORT_MIN, PORT_MAX),
+            ),
+          );
+          if (startupLock.kind === "existing") return startupLock;
+          // Until child acquisition moves into this scope, finish legacy startup before releasing its token.
+          const server = yield* Effect.uninterruptible(Effect.tryPromise({
+            try: () => this.startNewServer(),
+            catch: (cause) => new ServerProcessStartFailed({ cause }),
+          }));
+          return { kind: "started" as const, server };
+        });
+        const startupLock = await runServerOperation(Effect.scoped(startup), this.runner);
         if (startupLock.kind === "existing") {
           const existingServer = await this.useExistingServer(
             startupLock.lock,
@@ -170,11 +187,7 @@ export class ServerManager {
           if (existingServer) return existingServer;
           continue;
         }
-        try {
-          return await this.startNewServer();
-        } finally {
-          releaseStartupLock(sentinelPath, startupLock.owner);
-        }
+        return startupLock.server;
       }
     } catch (error) {
       this.clearPlannedExits(replacedProcesses);
@@ -332,11 +345,12 @@ export class ServerManager {
     this.serverExitCode = null;
     const launchId = this.launchServerSpawned ? undefined : this.launch?.launchId;
     this.launchServerSpawned = true;
-    // The quit can arrive while the port search is pending.
+    const paths = await runServerOperation(resolveServerPathsEffect(this.platform), this.runner);
+    // The quit can arrive while port or binary resolution is pending.
     if (this.startCancelled) {
       throw new Error("Server start was cancelled because the app is quitting");
     }
-    const spawned = spawnServerProcess(this._port, this.platform, this.startupId, launchId);
+    const spawned = spawnServerProcess(this._port, this.platform, this.startupId, launchId, paths);
     this.reportSpawned();
     this.launch?.mark("serverSpawned");
     const generation = this.assignServerProcess(spawned.child);
@@ -374,11 +388,11 @@ export class ServerManager {
       PORT_MIN,
       PORT_MAX,
     );
-    if (preferredPort === null) return findAvailablePort(PORT_MIN, PORT_MAX);
+    if (preferredPort === null) return findAvailablePort(PORT_MIN, PORT_MAX, this.runner);
     try {
-      return await findAvailablePort(preferredPort, preferredPort + 1);
+      return await findAvailablePort(preferredPort, preferredPort + 1, this.runner);
     } catch {
-      return findAvailablePort(PORT_MIN, PORT_MAX);
+      return findAvailablePort(PORT_MIN, PORT_MAX, this.runner);
     }
   }
 
