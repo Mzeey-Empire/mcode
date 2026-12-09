@@ -35,8 +35,13 @@ export class ThreadService {
     this.finishStartupFixDeletion = finish;
   }
 
-  private async containStartupFix(threadId: string): Promise<void> {
+  private async containStartupFix(threadId: string, deleteThread: () => Promise<boolean>): Promise<boolean> {
     await this.stopStartupFix?.(threadId);
+    try {
+      return await deleteThread();
+    } finally {
+      this.finishStartupFixDeletion?.(threadId);
+    }
   }
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
     "discardThreads" | "finishThreadDeletion" | "assertThreadDeletionSupported"> | undefined;
@@ -137,8 +142,7 @@ export class ThreadService {
     const thread = this.threadRepo.findById(threadId);
     if (!thread || thread.deleted_at !== null) return false;
     this.acceptedProgress?.assertThreadDeletionSupported(threadId);
-    await this.containStartupFix(threadId);
-    try {
+    return this.containStartupFix(threadId, async () => {
       await this.deleteDelegatedChildren(thread, cleanupWorktree);
 
       if (cleanupWorktree && thread.worktree_path) {
@@ -164,9 +168,7 @@ export class ThreadService {
       });
       // Disarm any resume scheduled during teardown or persistent deletion.
       return this.finishDeletion(threadId, deleted);
-    } finally {
-      this.finishStartupFixDeletion?.(threadId);
-    }
+    });
   }
 
   private async finishDeletion(threadId: string, deleted: boolean): Promise<boolean> {
