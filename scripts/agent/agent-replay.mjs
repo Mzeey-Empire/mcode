@@ -88,6 +88,8 @@ async function requestReplay(request) {
   return new Promise((resolve, reject) => {
     const url = new URL(`ws://127.0.0.1:${ports.serverPort}/`);
     url.searchParams.set("token", ports.seedLogin.token);
+    url.searchParams.set("instanceToken", ports.instanceToken);
+    url.searchParams.set("worktree", ports.worktreeIdentity);
     const socket = new WebSocket(url);
     const timeout = setTimeout(() => finish(new Error("Replay server timed out")), 10_000);
     let settled = false;
