@@ -7,7 +7,7 @@ export function scanReplay(value: unknown, privateStrings: readonly string[] = [
     /\/(?:home|Users|usr|var|tmp|etc)\//,
     /(?:^|[\s"'(])\/[a-z0-9_.-]+(?:\/|$)/i,
     /\\\\\\\\[a-z0-9]/i,
-    /https?:\/\/(?!example\.test\/[a-z]+(?:[\\"\s)\]>'`]|$))/i,
+    /https?:\/\/(?!example\.test\/[a-z]+(?:[\\"\s)\]>'`*_]|$))/i,
     /\b(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{12,}|AKIA[A-Z0-9]{16})/i,
     /\b[A-Z][A-Z0-9_]*(?:=|\\u003d)[^\s"}]+/,
     /\b(?:bearer|password|api[_-]?key|secret)\s*[:=]\s*[^\s"}]+/i,
