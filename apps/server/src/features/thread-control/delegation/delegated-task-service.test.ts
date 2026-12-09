@@ -1,4 +1,7 @@
 import "reflect-metadata";
+import { ReplayFixtureV1Schema } from "@mcode/contracts/models/replay";
+import { ReplayEngine } from "../../replay/replay-engine.js";
+import { ReplayScratchWriter } from "../../replay/scratch-writer.js";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { PullRequestLinkFunnel, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
@@ -257,6 +260,51 @@ function requireTask(result: DelegateTaskResult | TaskStatusResult) {
 }
 
 type Fixture = Awaited<ReturnType<typeof harness>>;
+
+it("replays delegated roster states without recovery, notices or provider dispatch", async () => {
+  const f = await harness();
+  const recording = ReplayFixtureV1Schema().parse({ version: 1, id: "task-replay", title: "Synthetic",
+    rootThreadId: "parent", durationMs: 100, events: [],
+    threads: [{ id: "parent", parentThreadId: null, delegationCoordinatorThreadId: null },
+      { id: "child", parentThreadId: null, delegationCoordinatorThreadId: "parent" }],
+    delegatedTasks: [{ taskId: "task", coordinatorThreadId: "parent", childThreadId: "child", clientRequestId: "request",
+      title: "Review", prompt: "Synthetic task", providerId: "codex", modelId: "gpt-test", reasoningLevel: null,
+      creatorTurnId: "creator", sourceToolCallId: null, sourceMessageId: null, createdAtMs: 10, endedAtMs: 80,
+      stateChanges: [{ atMs: 10, state: "pending" }, { atMs: 20, state: "running" }, { atMs: 80, state: "completed" }] }],
+  });
+  const scratch = new ReplayScratchWriter(f.runtime.database, () => {});
+  const engine = new ReplayEngine([recording], scratch);
+  disposables.push(() => engine.dispose());
+  await engine.initialize();
+  const parent = engine.threadId(recording.id, "parent");
+  await engine.command(recording.id, { type: "seek", offsetMs: 50 });
+  expect(f.service.rosterEntries(parent)).toMatchObject([{ title: "Review", status: "running",
+    childThreadId: engine.threadId(recording.id, "child") }]);
+  expect(f.service.noticeTasks()).toEqual([]);
+  expect([...f.service.coordinatorsWithUnfinishedTasks()]).toEqual([]);
+  expect(f.service.coordinatorsWithUncoveredNotices()).toEqual([]);
+  expect(f.service.hasUncoveredNotices(parent)).toBe(false);
+  expect(await f.service.claimNotices(parent, NodeCrypto.randomUUID())).toBeNull();
+  const task = f.tasks.listByCoordinator(parent)[0];
+  if (!task) throw new Error("Missing replay task");
+  await expect(f.service.launch(task.taskId)).rejects.toThrow();
+  expect(f.firstTurns).toEqual([]);
+  expect(f.startups.get(task.taskId)).toBeNull();
+  const restarted = new DelegatedTaskRepo(f.runtime.reader, f.runtime.writer);
+  expect(restarted.listAll()).toEqual([]);
+  expect(restarted.listUnfinishedCandidates()).toEqual([]);
+  expect(restarted.find(task.taskId, parent)).toBeNull();
+  expect(restarted.findByRequest(parent, task.clientRequestId)).toBeNull();
+  const recovery = await wakeHarness(f);
+  await recovery.wake.recoverAtStartup();
+  await recovery.tick();
+  expect(recovery.state.sends).toBe(0);
+  expect(recovery.timers.size).toBe(0);
+  await engine.command(recording.id, { type: "seek", offsetMs: 90 });
+  expect(f.service.rosterEntries(parent)).toMatchObject([{ status: "finished", endedAt: expect.any(String) }]);
+  await engine.command(recording.id, { type: "seek", offsetMs: 5 });
+  expect(f.service.rosterEntries(parent)).toEqual([]);
+});
 
 async function startCoordinator(f: Fixture) {
   const turnId = NodeCrypto.randomUUID();

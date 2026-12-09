@@ -29,6 +29,11 @@ export const DelegatedTaskPlanSchema = z.object({
   ]),
   messageId: z.string().uuid(), creatorTurnId: z.string(), creatorToolCallId: z.string(),
   creatorProviderId: ProviderIdSchema, userId: z.string(),
+  replay: z.object({
+    childThreadId: z.string().nullable(),
+    state: z.enum(["pending", "running", "completed", "cancelled", "interrupted", "errored"]),
+    endedAt: z.string().nullable(), sourceToolCallId: z.string().nullable(), sourceMessageId: z.string().nullable(),
+  }).optional(),
 });
 /** Pinned delegated-task launch plan. */
 export type DelegatedTaskPlan = z.infer<typeof DelegatedTaskPlanSchema>;
@@ -68,6 +73,7 @@ export class DelegatedTaskStore {
   find(taskId: string, coordinatorThreadId: string): DelegatedTask | null {
     const row = this.orm.select().from(delegatedTasks).where(and(
       eq(delegatedTasks.taskId, taskId), eq(delegatedTasks.coordinatorThreadId, coordinatorThreadId),
+      sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`,
     )).get();
     return row ? this.parse(row) : null;
   }
@@ -76,13 +82,15 @@ export class DelegatedTaskStore {
   findByRequest(coordinatorThreadId: string, clientRequestId: string): DelegatedTask | null {
     const row = this.orm.select().from(delegatedTasks).where(and(
       eq(delegatedTasks.coordinatorThreadId, coordinatorThreadId), eq(delegatedTasks.clientRequestId, clientRequestId),
+      sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`,
     )).get();
     return row ? this.parse(row) : null;
   }
 
   /** Trusted approval recovery reads the task by its durable approval identity. */
   get(taskId: string): DelegatedTask | null {
-    const row = this.orm.select().from(delegatedTasks).where(eq(delegatedTasks.taskId, taskId)).get();
+    const row = this.orm.select().from(delegatedTasks).where(and(eq(delegatedTasks.taskId, taskId),
+      sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`)).get();
     return row ? this.parse(row) : null;
   }
 
@@ -106,6 +114,7 @@ export class DelegatedTaskStore {
       .leftJoin(threadStartups, eq(threadStartups.startupId, delegatedTasks.taskId))
       .leftJoin(threadControlApprovals, eq(threadControlApprovals.id, delegatedTasks.taskId))
       .where(and(
+        sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`,
         coordinatorThreadId === undefined ? undefined : eq(delegatedTasks.coordinatorThreadId, coordinatorThreadId),
         sql`(EXISTS (SELECT 1 FROM ${canonicalAgentTurns} attempt WHERE attempt.attempt_of = ${delegatedTasks.taskId}
           AND attempt.status NOT IN ('Completed', 'Errored', 'Cancelled', 'Interrupted')) OR CASE
@@ -123,7 +132,8 @@ export class DelegatedTaskStore {
 
   /** Enumerate durable tasks for boot recovery, without acknowledging any results. */
   listAll(): DelegatedTask[] {
-    return this.orm.select().from(delegatedTasks).all().map((row) => this.parse(row));
+    return this.orm.select().from(delegatedTasks)
+      .where(sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`).all().map((row) => this.parse(row));
   }
 
   /** Reserve only snapshots whose delivered basis and empty claim still match. */
@@ -131,6 +141,7 @@ export class DelegatedTaskStore {
     return candidates.flatMap(({ taskId, key, basis }) => {
       const claimed = this.orm.update(delegatedTasks).set({ noticeClaim: JSON.stringify({ wakeId, key, basis }) })
         .where(and(eq(delegatedTasks.taskId, taskId), sql`${delegatedTasks.noticeClaim} IS NULL`,
+          sql`json_type(${delegatedTasks.planJson}, '$.replay') IS NULL`,
           sql`${delegatedTasks.noticeDelivered} IS ${basis}`)).returning({ taskId: delegatedTasks.taskId }).all();
       return claimed.map((row) => row.taskId);
     });

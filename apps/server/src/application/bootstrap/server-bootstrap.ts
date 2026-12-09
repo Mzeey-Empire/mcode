@@ -221,9 +221,11 @@ function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwn
   return new PlanService(writer, runtime.progress, files, implement);
 }
 
-async function createDevelopmentReplay(agentService: AgentService) {
+async function createDevelopmentReplay(agentService: AgentService, roster: SubagentRosterService) {
   if (process.env.NODE_ENV !== "development") return undefined;
-  const replay = await (await import("../../features/replay/replay-runtime.js")).createReplayRuntime();
+  const replay = await (await import("../../features/replay/replay-runtime.js")).createReplayRuntime({
+    rosterChanged: (threadId, generation) => roster.replayChanged(threadId, generation),
+  });
   if (replay) agentService.bindThreadMutationGuard((threadId) => replay.engine.assertMutable(threadId));
   return replay;
 }
@@ -1037,7 +1039,7 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
-const replay = await createDevelopmentReplay(agentService);
+const replay = await createDevelopmentReplay(agentService, subagentRosterService);
 const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   replay,
   threadAttentionService,

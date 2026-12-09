@@ -4,6 +4,7 @@ import { resolveDatabasePath } from "../../runtime/persistence/sqlite/database.j
 import { applySQLiteConnectionPolicy } from "../../runtime/persistence/sqlite/sqlite-connection-policy.js";
 import { broadcast, registerReplayChannels } from "../../application/transport/push.js";
 import { ReplayChannels } from "@mcode/contracts/ws/channels";
+import type { ReplayGeneration } from "@mcode/contracts/models/replay";
 import { notifyCommittedCanonicalEvents } from "../agents/canonical/committed-canonical-events.js";
 import { ReplayEngine } from "./replay-engine.js";
 import { ReplayScratchWriter } from "./scratch-writer.js";
@@ -15,6 +16,7 @@ export async function createReplayRuntime(options: {
   nodeEnv?: string;
   databasePath?: string;
   fixturesDirectory?: string;
+  rosterChanged?: (threadId: string, generation: ReplayGeneration) => void;
 } = {}) {
   if ((options.nodeEnv ?? process.env.NODE_ENV) !== "development") return undefined;
   const root = process.env.MCODE_WORKTREE_IDENTITY ?? process.cwd();
@@ -34,6 +36,8 @@ export async function createReplayRuntime(options: {
         revision: { conversationRevision: last.durableRevision, rosterRevision: last.rosterRevision ?? 0 },
         events: [...events], replay: { fixtureId: fixture.id, generation } });
       notifyCommittedCanonicalEvents(events, { replay: { fixtureId: fixture.id, generation } });
+    }, (fixtureId, generation, threadIds) => {
+      for (const threadId of threadIds) options.rosterChanged?.(threadId, { fixtureId, generation });
     });
     const engine = new ReplayEngine(fixtures, scratch, undefined, (status) => broadcast("replay.status", status));
     await engine.initialize();

@@ -432,7 +432,9 @@ async function routeStandardRequest(
 
   try {
     const replay = requestReplayGeneration(request, validatedParams.params, deps.replay);
-    const result = await dispatch(
+    const result = replay && request.method === "thread.goal.get"
+      ? { goal: null, authoritative: true, source: "unsupported", reason: "unsupported-provider" }
+      : await dispatch(
       request.method as WsMethodName,
       validatedParams.params,
       deps,
@@ -470,12 +472,6 @@ type ParsedWebSocketRequest =
   | { ok: true; request: WebSocketRequest }
   | { ok: false; response: WebSocketResponse };
 
-const REPLAY_READ_METHODS = new Set([
-  "subagent.roster", "subagent.detail", "conversation.page", "conversation.olderPage", "conversation.newerPage", "conversation.tail",
-  "message.list", "turn.load", "narrative.list", "thread.getTasks", "toolCallRecord.list", "toolCallRecord.listByParent",
-  "backgroundCommand.list", "approval.listPending", "thread.acknowledgeSeen", "push.subscribeThread", "push.unsubscribeThread",
-]);
-
 async function routeReplayRequest(request: WebSocketRequest, replay: ReplayRuntime | undefined): Promise<WebSocketResponse> {
   if (process.env.NODE_ENV !== "development" || !replay) {
     return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } };
@@ -488,15 +484,26 @@ function requestReplayGeneration(request: WebSocketRequest, params: unknown, rep
   if (!replay || !params || typeof params !== "object") return undefined;
   const generation = prepareReplayRequest(request, params, replay);
   if (generation) return generation;
-  for (const field of ["threadId", "owningParentThreadId", "childThreadId", "parentThreadId", "sourceThreadId"]) {
+  const read = replay.engine.isReadMethod(request.method);
+  if (!read) assertReplayWorkspaceAccess(request, params, replay);
+  for (const field of ["threadId", "owningParentThreadId", "childThreadId", "parentThreadId", "sourceThreadId", "coordinatorThreadId"]) {
     const value: unknown = Reflect.get(params, field);
     if (typeof value !== "string") continue;
     const generation = replay.engine.generationForThread(value);
     if (!generation) continue;
-    if (!REPLAY_READ_METHODS.has(request.method)) replay.engine.assertMutable(value);
+    if (!read) replay.engine.assertMutable(value);
     return generation;
   }
   return undefined;
+}
+
+function assertReplayWorkspaceAccess(request: WebSocketRequest, params: object, replay: ReplayRuntime): void {
+  const fields = ["workspaceId", "targetWorkspaceId"];
+  if (request.method.startsWith("workspace.")) fields.push("id");
+  for (const field of fields) {
+    const value: unknown = Reflect.get(params, field);
+    if (typeof value === "string") replay.engine.assertProjectMutable(value);
+  }
 }
 
 function prepareReplayRequest(request: WebSocketRequest, params: object, replay: ReplayRuntime) {
