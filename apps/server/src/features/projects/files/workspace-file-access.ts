@@ -5,6 +5,8 @@
 
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { filePromise, runFileEffect } from "./file-effects.js";
 
 /** Missing workspace file, preserved as a typed error by the RPC router. */
 export class WorkspaceFileNotFoundError extends Error {
@@ -63,6 +65,11 @@ export function workspaceImageMime(path: string): string | undefined {
 
 /** Reads at most limit + 1 bytes so callers can reject oversized or growing files. */
 export async function readWorkspaceFileBytes(path: string, limit: number): Promise<Buffer> {
+  // A read owns its handle until finally closes it, including on interruption.
+  return runFileEffect(filePromise(() => readFileBytes(path, limit)).pipe(Effect.uninterruptible));
+}
+
+async function readFileBytes(path: string, limit: number): Promise<Buffer> {
   try {
     const file = await NodeFS.promises.open(path, "r");
     try {

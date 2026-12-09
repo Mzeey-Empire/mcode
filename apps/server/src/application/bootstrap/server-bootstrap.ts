@@ -6,6 +6,7 @@
 import { setupContainer } from "../composition/container.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { makeServerServices } from "./server-services.js";
+import { ActionPortMonitors } from "../../features/projects/environment/action-port-monitor.js";
 import { createStartupInterval } from "./startup-interval.js";
 import { UtilityCompletionEffects } from "../../shared/completion/utility-completion-service.js";
 import { EnvironmentEffects } from "../../runtime/environment/env-service.js";
@@ -426,6 +427,7 @@ const { container, codexLifecycle } = await runStartupOrExit(
         utilityCompletionService: UtilityCompletionEffects,
         windowsProcessScopeFactory: WindowsProcessScopes,
         containmentPolling: ContainmentPollingEffects,
+        actionPortMonitors: ActionPortMonitors,
         diagnostics: ServerDiagnosticsEffects,
       })),
     });
@@ -969,6 +971,7 @@ async function removeExpiredSnapshots(): Promise<void> {
 await removeExpiredSnapshots();
 const turnRevertStore = new TurnRevertStore(db);
 const turnRevertService = new TurnRevertService({
+  effectRunner,
   snapshots: snapshotService, ranges: container.resolve(TurnSnapshotRangeReader), store: turnRevertStore,
   writer: databaseWriter, lock: container.resolve(RepositoryGitMutationLock), storeId: container.resolve<StoreId>(SNAPSHOT_STORE_ID),
   ...turnRevertContext(db, { turnSnapshotRepo, turnSnapshotRanges: container.resolve(TurnSnapshotRangeReader),

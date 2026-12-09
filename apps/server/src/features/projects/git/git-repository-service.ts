@@ -1,12 +1,25 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { inject, injectable } from "tsyringe";
+import { Data, Effect, Result } from "effect";
 import { logger, validateBranchName } from "@mcode/shared";
+import { runBoundary } from "@mcode/shared/effect";
 import type { GitBranch, GitRemoteUrl, GitRefsListParams, GitRefsListResult } from "@mcode/contracts/git";
 import { buildRefPage } from "./git-ref-targets.js";
 import { gitCommandFailureSchema, gitListError } from "./git-list-error.js";
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
-import type { GitExecOptions, GitExecutor } from "./execution/index.js";
+import type { GitExecOptions, GitExecutor, GitExecResult } from "./execution/index.js";
+
+/** Repository failure retaining the exact error exposed to Promise callers. */
+export class GitRepositoryError extends Data.TaggedError("GitRepositoryError")<{
+  readonly cause: unknown;
+}> {}
+
+async function runRepositoryEffect<A>(operation: Effect.Effect<A, GitRepositoryError>): Promise<A> {
+  const result = await runBoundary(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
 
 /** Normalized configured remote used for repository-identity matching. */
 export interface NormalizedGitRemote {
@@ -188,61 +201,51 @@ export class GitRepositoryService {
 
   /** Get the current branch name for an arbitrary repository path. */
   async getCurrentBranchAt(repoPath: string): Promise<string | null> {
-    try {
-      const { stdout } = await this.gitExecutor.exec(
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect(
         ["-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD"],
       );
       return stdout.trim() || null;
-    } catch {
-      return null;
-    }
+    }).pipe(Effect.catch(() => Effect.succeed(null))));
   }
 
   /** Get the abbreviated commit hash HEAD points at, or null when Git cannot resolve it. */
   async getHeadShaAt(repoPath: string): Promise<string | null> {
-    try {
-      const { stdout } = await this.gitExecutor.exec(
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect(
         ["-C", repoPath, "rev-parse", "--short", "HEAD"],
       );
       return stdout.trim() || null;
-    } catch {
-      return null;
-    }
+    }).pipe(Effect.catch(() => Effect.succeed(null))));
   }
 
   /** Get the repository's default branch, or null when Git cannot identify one. */
   async getDefaultBranchAt(repoPath: string): Promise<string | null> {
-    const cached = this.defaultBranchCache.get(repoPath);
-    if (cached !== undefined) return cached;
-    const branch = await this.resolveDefaultBranch(repoPath);
-    this.defaultBranchCache.set(repoPath, branch);
-    return branch;
+    return runRepositoryEffect(this.getDefaultBranchEffect(repoPath));
   }
 
   /** Checkout an existing branch in a workspace repository. */
   async checkout(workspaceId: string, branch: string): Promise<void> {
     validateBranchName(branch);
-    await this.gitExecutor.exec(["-C", this.requireWorkspace(workspaceId).path, "checkout", branch]);
+    await runRepositoryEffect(this.execEffect(["-C", this.requireWorkspace(workspaceId).path, "checkout", branch]));
   }
 
   /** Create and checkout a new branch in the repository at the supplied path. */
   async createBranch(repoPath: string, name: string): Promise<string> {
     assertSafeBranchCreationName(name);
-    await this.gitExecutor.exec(["-C", repoPath, "checkout", "-b", name]);
+    await runRepositoryEffect(this.execEffect(["-C", repoPath, "checkout", "-b", name]));
     return name;
   }
 
   /** Resolve the origin remote as a normalized HTTPS URL and UI label. */
   async getRemoteUrl(repoPath: string): Promise<GitRemoteUrl> {
-    try {
-      const { stdout } = await this.gitExecutor.exec(
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect(
         ["-C", repoPath, "remote", "get-url", "origin"],
         { timeout: 5_000 },
       );
       return normalizeRemoteUrl(stdout) ?? fallbackRemoteUrl(repoPath);
-    } catch {
-      return fallbackRemoteUrl(repoPath);
-    }
+    }).pipe(Effect.catch(() => Effect.succeed(fallbackRemoteUrl(repoPath)))));
   }
 
   /** List bounded configured remotes normalized to repository identities. */
@@ -250,43 +253,37 @@ export class GitRepositoryService {
     repoPath: string,
     output?: Pick<GitExecOptions, "onStdout" | "onStderr">,
   ): Promise<NormalizedGitRemote[]> {
-    let stdout: string;
-    try {
-      ({ stdout } = await this.gitExecutor.exec(
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect(
         ["-C", repoPath, "config", "--get-regexp", "^remote\\..*\\.url$"],
         { timeout: 5_000, ...output },
-      ));
-    } catch {
-      return [];
-    }
+      );
 
-    const remotes: NormalizedGitRemote[] = [];
-    for (const line of stdout.split("\n").slice(0, 64)) {
-      const separator = line.search(/\s/);
-      if (separator <= 0) continue;
-      const key = line.slice(0, separator);
-      const rawUrl = line.slice(separator).trim();
-      const match = /^remote\.([A-Za-z0-9._-]{1,100})\.url$/.exec(key);
-      if (!match?.[1] || rawUrl.length === 0 || rawUrl.length > 2_048) continue;
-      const normalized = normalizeRemoteIdentity(rawUrl);
-      if (!normalized) continue;
-      remotes.push({ name: match[1], rawUrl, ...normalized });
-    }
-    return remotes;
+      const remotes: NormalizedGitRemote[] = [];
+      for (const line of stdout.split("\n").slice(0, 64)) {
+        const separator = line.search(/\s/);
+        if (separator <= 0) continue;
+        const key = line.slice(0, separator);
+        const rawUrl = line.slice(separator).trim();
+        const match = /^remote\.([A-Za-z0-9._-]{1,100})\.url$/.exec(key);
+        if (!match?.[1] || rawUrl.length === 0 || rawUrl.length > 2_048) continue;
+        const normalized = normalizeRemoteIdentity(rawUrl);
+        if (!normalized) continue;
+        remotes.push({ name: match[1], rawUrl, ...normalized });
+      }
+      return remotes;
+    }).pipe(Effect.catch(() => Effect.succeed([]))));
   }
 
   /** Resolve the GitHub repository `origin` points at, with the URL to fetch it from. Null when origin is not GitHub. */
   async resolveOriginRepository(repoPath: string): Promise<OriginRepository | null> {
-    let rawUrl: string;
-    try {
-      ({ stdout: rawUrl } = await this.gitExecutor.exec(["-C", repoPath, "remote", "get-url", "origin"], { timeout: 5_000 }));
-    } catch {
-      return null;
-    }
-    const remoteUrl = rawUrl.trim();
-    const identity = normalizeRemoteIdentity(remoteUrl);
-    if (!identity || identity.host !== "github.com" || identity.repositoryPath.split("/").length !== 2) return null;
-    return { repository: identity.repositoryPath, remoteUrl };
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout: rawUrl } = yield* this.execEffect(["-C", repoPath, "remote", "get-url", "origin"], { timeout: 5_000 });
+      const remoteUrl = rawUrl.trim();
+      const identity = normalizeRemoteIdentity(remoteUrl);
+      if (!identity || identity.host !== "github.com" || identity.repositoryPath.split("/").length !== 2) return null;
+      return { repository: identity.repositoryPath, remoteUrl };
+    }).pipe(Effect.catch(() => Effect.succeed(null))));
   }
 
   /** Fetch a pull request's head for a workspace and settle the local branch on it. */
@@ -298,32 +295,29 @@ export class GitRepositoryService {
   async fetchOriginTrackingBranch(repoPath: string, branch: string): Promise<string> {
     validateBranchName(branch);
     const trackingRef = `refs/remotes/origin/${branch}`;
-    try {
-      await this.gitExecutor.exec(["-C", repoPath, "remote", "get-url", "origin"]);
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      yield* this.execEffect(["-C", repoPath, "remote", "get-url", "origin"]);
       // Ignore configured fetch mappings and tag following: neither may write other refs.
-      await this.gitExecutor.exec([
+      yield* this.execEffect([
         "-C", repoPath, "fetch", "--no-tags", "--refmap=", "origin", `+refs/heads/${branch}:${trackingRef}`,
       ], { timeout: 60_000, env: { GIT_TERMINAL_PROMPT: "0" } });
-      const result = await this.gitExecutor.exec(["-C", repoPath, "rev-parse", "--verify", trackingRef]);
+      const result = yield* this.execEffect(["-C", repoPath, "rev-parse", "--verify", trackingRef]);
       return result.stdout.trim();
-    } catch (error) {
-      throw originFetchError(error, branch);
-    }
+    }).pipe(Effect.mapError((error) => new GitRepositoryError({ cause: originFetchError(error.cause, branch) }))));
   }
 
   /** Resolve only a local branch, returning null when its ref does not exist. */
   async resolveLocalBranchCommit(repoPath: string, branch: string): Promise<string | null> {
     validateBranchName(branch);
-    try {
-      const { stdout } = await this.gitExecutor.exec([
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect([
         "-C", repoPath, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`,
       ]);
       return stdout.trim();
-    } catch (error) {
-      const failure = gitCommandFailureSchema.safeParse(error);
-      if (failure.success && failure.data.code === 1) return null;
-      throw error;
-    }
+    }).pipe(Effect.catch((error) => {
+      const failure = gitCommandFailureSchema.safeParse(error.cause);
+      return failure.success && failure.data.code === 1 ? Effect.succeed(null) : Effect.fail(error);
+    })));
   }
 
   /**
@@ -335,75 +329,68 @@ export class GitRepositoryService {
   async fetchPullRequestHeadAt(repoPath: string, request: PullRequestHeadFetch): Promise<string> {
     validateBranchName(request.branch);
     const attemptRef = `refs/mcode/pull-request-fetch/${NodeCrypto.randomUUID()}`;
-    try {
+    // Finalizers are uninterruptible: cancellation must still delete this attempt's ref.
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
       // Fetch only the attempt ref: other configured refspecs and tag following may not write refs here.
-      await this.gitExecutor.exec([
+      yield* this.execEffect([
         "-C", repoPath, "fetch", "--no-tags", "--",
         request.remoteUrl, `refs/pull/${request.number}/head:${attemptRef}`,
       ], { timeout: 60_000, env: { GIT_TERMINAL_PROMPT: "0" } });
-      const { stdout } = await this.gitExecutor.exec(["-C", repoPath, "rev-parse", "--verify", `${attemptRef}^{commit}`]);
+      const { stdout } = yield* this.execEffect(["-C", repoPath, "rev-parse", "--verify", `${attemptRef}^{commit}`]);
       const commit = stdout.trim();
-      await this.settleBranchOnFetchedHead(repoPath, request.branch, commit, attemptRef);
+      yield* this.settleBranchOnFetchedHead(repoPath, request.branch, commit, attemptRef);
       return commit;
-    } finally {
-      await this.gitExecutor.exec(["-C", repoPath, "update-ref", "-d", attemptRef]).catch((error: unknown) => {
-        logger.warn("Could not delete a pull request fetch ref", { attemptRef, error: String(error) });
-      });
-    }
+    }).pipe(Effect.ensuring(
+      this.execEffect(["-C", repoPath, "update-ref", "-d", attemptRef]).pipe(Effect.catch((error) => Effect.sync(() => {
+        logger.warn("Could not delete a pull request fetch ref", { attemptRef, error: String(error.cause) });
+      }))),
+    )));
   }
 
   /** Create the branch at the fetched commit, or move it forward only when no local-only commit would be lost. */
-  private async settleBranchOnFetchedHead(repoPath: string, branch: string, commit: string, attemptRef: string): Promise<void> {
-    const localRef = `refs/heads/${branch}`;
-    if (!(await this.branchExists(repoPath, localRef))) {
-      await this.gitExecutor.exec(["-C", repoPath, "branch", branch, commit]);
-      return;
-    }
-    // Ahead or equal: the local tip already contains the fetched head.
-    if (await this.isAncestor(repoPath, commit, localRef)) return;
-    if (!(await this.isAncestor(repoPath, localRef, commit))) {
-      throw new Error(
-        `Local branch "${branch}" has diverged from the pull request head; refusing to overwrite local-only commits`,
-      );
-    }
-    // Strictly behind: a non-forced refspec moves the branch atomically. It applies only a fast-forward and
-    // refuses a ref checked out in any worktree, so a concurrent local commit rejects instead of being dropped.
-    await this.gitExecutor.exec(["-C", repoPath, "fetch", "--no-tags", ".", `${attemptRef}:${localRef}`]);
+  private settleBranchOnFetchedHead(repoPath: string, branch: string, commit: string, attemptRef: string) {
+    return Effect.gen({ self: this }, function* () {
+      const localRef = `refs/heads/${branch}`;
+      if (!(yield* this.branchExistsEffect(repoPath, localRef))) {
+        yield* this.execEffect(["-C", repoPath, "branch", branch, commit]);
+        return;
+      }
+      // Ahead or equal: the local tip already contains the fetched head.
+      if (yield* this.isAncestor(repoPath, commit, localRef)) return;
+      if (!(yield* this.isAncestor(repoPath, localRef, commit))) {
+        return yield* Effect.fail(new GitRepositoryError({ cause: new Error(
+          `Local branch "${branch}" has diverged from the pull request head; refusing to overwrite local-only commits`,
+        ) }));
+      }
+      // Strictly behind: a non-forced refspec moves the branch atomically. It applies only a fast-forward and
+      // refuses a ref checked out in any worktree, so a concurrent local commit rejects instead of being dropped.
+      yield* this.execEffect(["-C", repoPath, "fetch", "--no-tags", ".", `${attemptRef}:${localRef}`]);
+    });
   }
 
   /** Check whether `ancestor` is an ancestor commit of `descendant`. */
-  private async isAncestor(
+  private isAncestor(
     repoPath: string,
     ancestor: string,
     descendant: string,
-  ): Promise<boolean> {
-    try {
-      await this.gitExecutor.exec(
-        ["-C", repoPath, "merge-base", "--is-ancestor", ancestor, descendant],
-      );
-      return true;
-    } catch {
-      return false;
-    }
+  ) {
+    return this.execEffect(
+      ["-C", repoPath, "merge-base", "--is-ancestor", ancestor, descendant],
+    ).pipe(Effect.as(true), Effect.catch(() => Effect.succeed(false)));
   }
 
   /** Push a branch to origin and establish its upstream tracking ref. */
   async push(repoPath: string, branch: string): Promise<void> {
     validateBranchName(branch);
-    await this.gitExecutor.exec(
+    await runRepositoryEffect(this.execEffect(
       ["-C", repoPath, "push", "--set-upstream", "origin", branch],
       { timeout: 60_000 },
-    );
+    ));
   }
 
   /** Check whether a branch ref exists in the repository. */
   async branchExists(repoPath: string, branch: string): Promise<boolean> {
-    try {
-      await this.gitExecutor.exec(["-C", repoPath, "rev-parse", "--verify", branch]);
-      return true;
-    } catch {
-      return false;
-    }
+    return runRepositoryEffect(this.branchExistsEffect(repoPath, branch));
   }
 
   /** List qualified targets in the supplied checkout, preserving Git failures. */
@@ -411,87 +398,108 @@ export class GitRepositoryService {
     repoPath: string,
     options: Omit<GitRefsListParams, "workspaceId" | "threadId">,
   ): Promise<GitRefsListResult> {
-    try {
-      const [refs, worktrees, defaultBranch] = await Promise.all([
-        this.gitExecutor.exec([
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const [refs, worktrees, defaultBranch] = yield* Effect.all([
+        this.execEffect([
           "-C", repoPath, "for-each-ref",
           "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(HEAD)%00%(worktreepath)%00%(committerdate:iso-strict)%00%(symref)",
           "refs/heads", "refs/remotes",
         ]),
-        this.gitExecutor.exec(["-C", repoPath, "worktree", "list", "--porcelain", "-z"]),
-        this.getDefaultBranchAt(repoPath),
-      ]);
-      if (refs.stderr.trim()) throw Object.assign(new Error("Git could not list every ref"), { stderr: refs.stderr });
-      return buildRefPage(refs.stdout, worktrees.stdout, repoPath, options, defaultBranch);
-    } catch (error) {
-      return { ok: false, error: gitListError(error) };
-    }
+        this.execEffect(["-C", repoPath, "worktree", "list", "--porcelain", "-z"]),
+        this.getDefaultBranchEffect(repoPath),
+      ], { concurrency: "unbounded" });
+      if (refs.stderr.trim()) return yield* Effect.fail(new GitRepositoryError({
+        cause: Object.assign(new Error("Git could not list every ref"), { stderr: refs.stderr }),
+      }));
+      return yield* Effect.try({
+        try: () => buildRefPage(refs.stdout, worktrees.stdout, repoPath, options, defaultBranch),
+        catch: (cause) => new GitRepositoryError({ cause }),
+      });
+    }).pipe(Effect.catch((error) => Effect.succeed<GitRefsListResult>({ ok: false, error: gitListError(error.cause) }))));
   }
 
   /** List all branches for an arbitrary repository path. */
   async listBranchesAt(repoPath: string): Promise<GitBranch[]> {
-    let output: string;
-    try {
-      const { stdout } = await this.gitExecutor.exec([
+    return runRepositoryEffect(Effect.gen({ self: this }, function* () {
+      const { stdout } = yield* this.execEffect([
         "-C",
         repoPath,
         "branch",
         "-a",
         "--format=%(refname)|||%(refname:short)|||%(objectname:short)|||%(HEAD)|||%(worktreepath)",
       ]);
-      output = stdout;
-    } catch {
-      return [];
-    }
 
-    const branches: GitBranch[] = [];
-    for (const line of output.split("\n")) {
-      const branch = parseBranchLine(line);
-      if (branch) branches.push(branch);
-    }
-    return branches.sort(compareBranches);
+      const branches: GitBranch[] = [];
+      for (const line of stdout.split("\n")) {
+        const branch = parseBranchLine(line);
+        if (branch) branches.push(branch);
+      }
+      return branches.sort(compareBranches);
+    }).pipe(Effect.catch(() => Effect.succeed([]))));
   }
 
-  private async resolveDefaultBranch(repoPath: string): Promise<string | null> {
-    try {
-      return (await this.gitExecutor.exec(
+  private getDefaultBranchEffect(repoPath: string) {
+    return Effect.gen({ self: this }, function* () {
+      const cached = this.defaultBranchCache.get(repoPath);
+      if (cached !== undefined) return cached;
+      const branch = yield* this.resolveDefaultBranch(repoPath);
+      this.defaultBranchCache.set(repoPath, branch);
+      return branch;
+    });
+  }
+
+  private branchExistsEffect(repoPath: string, branch: string) {
+    return this.execEffect(["-C", repoPath, "rev-parse", "--verify", branch]).pipe(
+      Effect.as(true), Effect.catch(() => Effect.succeed(false)),
+    );
+  }
+
+  private execEffect(args: string[], options?: GitExecOptions): Effect.Effect<GitExecResult, GitRepositoryError> {
+    // Promise-only injected executors remain valid for existing consumers and tests.
+    return this.gitExecutor.execEffect
+      ? this.gitExecutor.execEffect(args, options).pipe(Effect.mapError((error) => new GitRepositoryError({ cause: error.cause })))
+      : Effect.tryPromise({
+        try: () => options === undefined ? this.gitExecutor.exec(args) : this.gitExecutor.exec(args, options),
+        catch: (cause) => new GitRepositoryError({ cause }),
+      });
+  }
+
+  private resolveDefaultBranch(repoPath: string) {
+    return Effect.gen({ self: this }, function* () {
+      const initial = yield* Effect.result(this.execEffect(
         ["-C", repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
         { timeout: 5_000 },
-      )).stdout.trim().replace(/^[^/]+\//, "");
-    } catch (error) {
+      ));
+      if (Result.isSuccess(initial)) return initial.success.stdout.trim().replace(/^[^/]+\//, "");
       logger.debug("[getDefaultBranchAt] origin/HEAD not set, trying set-head", {
         repoPath,
-        err: error,
+        err: initial.failure.cause,
       });
-    }
-    try {
-      await this.gitExecutor.exec(
-        ["-C", repoPath, "remote", "set-head", "origin", "--auto"],
-        { timeout: 1_500 },
-      );
-      return (await this.gitExecutor.exec(
-        ["-C", repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        { timeout: 5_000 },
-      )).stdout.trim().replace(/^[^/]+\//, "");
-    } catch (error) {
+      const resolved = yield* Effect.result(Effect.gen({ self: this }, function* () {
+        yield* this.execEffect(
+          ["-C", repoPath, "remote", "set-head", "origin", "--auto"],
+          { timeout: 1_500 },
+        );
+        return (yield* this.execEffect(
+          ["-C", repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+          { timeout: 5_000 },
+        )).stdout.trim().replace(/^[^/]+\//, "");
+      }));
+      if (Result.isSuccess(resolved)) return resolved.success;
       logger.debug("[getDefaultBranchAt] set-head failed, trying local defaults", {
         repoPath,
-        err: error,
+        err: resolved.failure.cause,
       });
-    }
-    for (const branchName of ["main", "master", "develop", "trunk"]) {
-      try {
-        await this.gitExecutor.exec(
+      for (const branchName of ["main", "master", "develop", "trunk"]) {
+        const found = yield* Effect.result(this.execEffect(
           ["-C", repoPath, "show-ref", "--verify", "--quiet", `refs/heads/${branchName}`],
           { timeout: 5_000 },
-        );
-        return branchName;
-      } catch {
-        continue;
+        ));
+        if (Result.isSuccess(found)) return branchName;
       }
-    }
-    logger.debug("[getDefaultBranchAt] no default branch detected", { repoPath });
-    return null;
+      logger.debug("[getDefaultBranchAt] no default branch detected", { repoPath });
+      return null;
+    });
   }
 
   private requireWorkspace(workspaceId: string) {

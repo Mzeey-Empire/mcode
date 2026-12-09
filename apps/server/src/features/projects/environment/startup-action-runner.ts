@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Result, Scope } from "effect";
 import type { StartupGate, WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import type { ThreadStartupAction } from "@mcode/contracts/thread-startup";
 import { TerminalPlainTextDecoder } from "../../terminal/output/terminal-plain-text.js";
@@ -26,6 +28,17 @@ export interface StartupActionPlan {
   readonly gate?: StartupGate;
 }
 
+/** Startup operation failure retaining the error exposed to Promise callers. */
+export class StartupActionError extends Data.TaggedError("StartupActionError")<{
+  readonly cause: unknown;
+}> {}
+
+async function runStartupActionEffect<A>(operation: Effect.Effect<A, StartupActionError>): Promise<A> {
+  const result = await runBoundary(Effect.result(operation));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
+}
+
 /**
  * Runs a frozen startup sequence through normal action terminals.
  *
@@ -41,7 +54,7 @@ export class StartupActionRunner {
   private launching = false;
   private stopped: "skip" | "cancel" | null = null;
   private work = Promise.resolve();
-  private readonly unsubscribe: (() => void)[] = [];
+  private readonly scope = Scope.makeUnsafe();
   private readonly headers = new Set<string>();
   private readonly tail: StartupActionTail;
 
@@ -54,16 +67,18 @@ export class StartupActionRunner {
     passed: () => Promise<void>;
     onError: (error: unknown) => void;
   }) {
-    this.tail = new StartupActionTail(options.appendOutput, (operation) => this.enqueue(operation));
-    this.unsubscribe.push(options.projectActions.onUpdate(({ run }) => {
+    this.tail = new StartupActionTail(options.appendOutput, (operation) => this.enqueue(operation), this.scope);
+    const removeUpdate = options.projectActions.onUpdate(({ run }) => {
       if (run.threadId === options.threadId) void this.enqueue(() => this.observe(run));
-    }));
-    this.unsubscribe.push(options.projectActions.onCommandOutput((run, bytes) => {
+    });
+    startBoundary(Scope.addFinalizer(this.scope, Effect.sync(removeUpdate)));
+    const removeOutput = options.projectActions.onCommandOutput((run, bytes) => {
       if (run.threadId !== options.threadId || run.actionId !== this.current?.actionId
         || this.stopped || (!this.launching && !this.awaitingApproval && run.runId !== this.current.runId)) return;
       this.addHeader(run);
       this.tail.write(bytes);
-    }));
+    });
+    startBoundary(Scope.addFinalizer(this.scope, Effect.sync(removeOutput)));
   }
 
   /**
@@ -111,7 +126,10 @@ export class StartupActionRunner {
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
-    const next = this.work.then(operation);
+    const next = this.work.then(() => runStartupActionEffect(Effect.tryPromise({
+      try: operation,
+      catch: (cause) => new StartupActionError({ cause }),
+    })));
     this.work = next.catch((error: unknown) => {
       this.detach();
       this.options.onError(error);
@@ -225,8 +243,7 @@ export class StartupActionRunner {
   }
 
   private detach(): void {
-    for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
-    this.tail.clearTimer();
+    startBoundary(Scope.close(this.scope, Exit.void));
   }
 }
 
@@ -235,12 +252,13 @@ class StartupActionTail {
   private pending: string[] = [];
   private currentLine = "";
   private publishedLine = "";
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: Scope.Closeable | undefined;
   lastLine = "";
 
   constructor(
     private readonly append: (entries: string[]) => Promise<void>,
     private readonly enqueue: (operation: () => Promise<void>) => Promise<void>,
+    private readonly scope: Scope.Scope,
   ) {}
 
   header(line: string): void {
@@ -284,16 +302,24 @@ class StartupActionTail {
   }
 
   clearTimer(): void {
-    clearTimeout(this.timer);
+    if (this.timer) startBoundary(Scope.close(this.timer, Exit.void));
     this.timer = undefined;
   }
 
   private schedule(): void {
     if (this.timer) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.enqueue(() => this.flush()).catch(() => undefined);
-    }, 250);
-    this.timer.unref();
+    this.timer = Scope.forkUnsafe(this.scope);
+    // Keep the Node timer so existing fake-clock callers still control the 250 ms output flush.
+    startBoundary(Effect.acquireRelease(
+      Effect.sync(() => {
+        const timer = setTimeout(() => {
+          this.clearTimer();
+          void this.enqueue(() => this.flush()).catch(() => undefined);
+        }, 250);
+        timer.unref();
+        return timer;
+      }),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ).pipe(Scope.provide(this.timer)));
   }
 }

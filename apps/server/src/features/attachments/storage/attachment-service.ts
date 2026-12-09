@@ -5,6 +5,7 @@
  */
 
 import { injectable } from "tsyringe";
+import { Effect, Exit } from "effect";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
@@ -12,6 +13,7 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { getMcodeDir } from "@mcode/shared";
 import { DraftImageMissingError } from "./draft-image-missing-error.js";
+import { AttachmentStorageError, attachmentFileOperation, attachmentOperation, runAttachmentEffect } from "./attachment-effects.js";
 import type { AttachmentMeta, StoredAttachment } from "@mcode/contracts/models/attachment";
 import type { StagedDraftImage } from "@mcode/contracts/models/next-message-draft";
 import { StagedDraftImageSchema } from "@mcode/contracts/models/next-message-draft";
@@ -81,38 +83,53 @@ function displayNameFromPath(filePath: string): string {
   return name.length > 0 ? name : "generated-image";
 }
 
+function removeCreatedFiles(paths: readonly string[]) {
+  return Effect.forEach(paths, (path) => attachmentFileOperation(() => NodeFSPromises.rm(path, { force: true })), { discard: true });
+}
+
 /** Persists and reads file attachments for agent threads. */
 @injectable()
 export class AttachmentService {
   private readonly draftLeases = new Map<string, number>();
 
   /** Copy an image into durable draft storage, preserving its metadata across restarts. */
-  async stageDraft(threadId: string, attachment: AttachmentMeta): Promise<StagedDraftImage> {
-    assertSafeId("thread ID", threadId);
-    const stagingId = NodeCrypto.randomUUID();
-    const directory = NodePath.join(getAttachmentsDir(), threadId, "draft");
-    const destination = resolveStoredAttachmentPath(directory, stagingId, attachment.mimeType);
-    if (!imageMimeTypeFromPath(destination)) throw new Error("Draft attachments must be images");
-    const stat = await NodeFSPromises.stat(attachment.sourcePath);
-    if (!stat.isFile()) throw new Error("Draft image source is not a file");
-    if (stat.size > getAttachmentMaxSizeForMime(attachment.mimeType)) throw new Error("Draft image exceeds attachment size limit");
-    const image: StagedDraftImage = { stagingId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: stat.size };
-    await NodeFSPromises.mkdir(directory, { recursive: true });
-    try {
-      await NodeFSPromises.copyFile(attachment.sourcePath, destination);
-      // Retention ages a staged file from staging time; copyFile keeps the source mtime on some platforms.
-      const stagedAt = new Date();
-      await NodeFSPromises.utimes(destination, stagedAt, stagedAt);
-      await NodeFSPromises.writeFile(NodePath.join(directory, `${stagingId}.json`), JSON.stringify(image));
-    } catch (error) {
-      await NodeFSPromises.rm(destination, { force: true });
-      await NodeFSPromises.rm(NodePath.join(directory, `${stagingId}.json`), { force: true });
-      throw error;
-    }
-    if (isMcodeTempFile(attachment.sourcePath)) {
-      await NodeFSPromises.rm(attachment.sourcePath, { force: true });
-    }
-    return image;
+  stageDraft(threadId: string, attachment: AttachmentMeta): Promise<StagedDraftImage> {
+    return runAttachmentEffect(this.stageDraftEffect(threadId, attachment));
+  }
+
+  /** Stage an image with rollback owned by this operation, including on interruption. */
+  stageDraftEffect(threadId: string, attachment: AttachmentMeta) {
+    return Effect.suspend(() => {
+      const created: string[] = [];
+      return Effect.gen(function* () {
+        const { stagingId, directory, destination } = yield* attachmentOperation(() => {
+          assertSafeId("thread ID", threadId);
+          const stagingId = NodeCrypto.randomUUID();
+          const directory = NodePath.join(getAttachmentsDir(), threadId, "draft");
+          const destination = resolveStoredAttachmentPath(directory, stagingId, attachment.mimeType);
+          if (!imageMimeTypeFromPath(destination)) throw new Error("Draft attachments must be images");
+          return { stagingId, directory, destination };
+        });
+        const stat = yield* attachmentFileOperation(() => NodeFSPromises.stat(attachment.sourcePath));
+        yield* attachmentOperation(() => {
+          if (!stat.isFile()) throw new Error("Draft image source is not a file");
+          if (stat.size > getAttachmentMaxSizeForMime(attachment.mimeType)) throw new Error("Draft image exceeds attachment size limit");
+        });
+        const image: StagedDraftImage = { stagingId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: stat.size };
+        yield* attachmentFileOperation(() => NodeFSPromises.mkdir(directory, { recursive: true }));
+        const metadataPath = NodePath.join(directory, `${stagingId}.json`);
+        created.push(destination, metadataPath);
+        yield* attachmentFileOperation(() => NodeFSPromises.copyFile(attachment.sourcePath, destination));
+        // Retention ages a staged file from staging time; copyFile keeps the source mtime on some platforms.
+        const stagedAt = new Date();
+        yield* attachmentFileOperation(() => NodeFSPromises.utimes(destination, stagedAt, stagedAt));
+        yield* attachmentFileOperation(() => NodeFSPromises.writeFile(metadataPath, JSON.stringify(image)));
+        if (isMcodeTempFile(attachment.sourcePath)) {
+          yield* attachmentFileOperation(() => NodeFSPromises.rm(attachment.sourcePath, { force: true }));
+        }
+        return image;
+      }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? removeCreatedFiles(created) : Effect.void));
+    });
   }
 
   /** Lease images before admission reads them. Releasing a lease never removes files. */
@@ -138,50 +155,60 @@ export class AttachmentService {
    * the attachment id, so a copy that overwrote an admitted message's file is never rolled back.
    * `reused` names the images whose file already existed; the caller must not delete those when its own admission fails.
    */
-  async persistDraftImages(
+  persistDraftImages(
     threadId: string,
     stagingIds: readonly string[],
   ): Promise<Awaited<ReturnType<AttachmentService["persist"]>> & { readonly reused: readonly string[] }> {
-    const stored: StoredAttachment[] = [];
-    const persisted: AttachmentMeta[] = [];
-    const created: StoredAttachment[] = [];
-    const reused: string[] = [];
-    try {
-      for (const stagingId of new Set(stagingIds)) {
-        assertSafeId("staging ID", stagingId);
-        if (!this.draftLeases.has(`${threadId}/${stagingId}`)) throw new Error("Draft image must be leased before reading");
-        const attachment = await this.readDraftImage(threadId, stagingId);
-        const destination = resolveStoredAttachmentPath(NodePath.join(getAttachmentsDir(), threadId), stagingId, attachment.mimeType);
-        const existed = NodeFS.existsSync(destination);
-        const result = await this.persist(threadId, [attachment]).catch(async (error: unknown) => {
-          if (!existed) await this.removeStoredAttachments(threadId, [attachment]);
-          if (!NodeFS.existsSync(attachment.sourcePath)) throw new DraftImageMissingError(stagingId);
-          throw error;
-        });
-        stored.push(...result.stored);
-        persisted.push(...result.persisted);
-        if (existed) reused.push(stagingId);
-        else created.push(...result.stored);
-      }
-      return { stored, persisted, reused };
-    } catch (error) {
-      await this.removeStoredAttachments(threadId, created);
-      throw error;
-    }
+    return runAttachmentEffect(this.persistDraftImagesEffect(threadId, stagingIds));
   }
 
-  private async readDraftImage(threadId: string, stagingId: string): Promise<AttachmentMeta> {
-    const directory = NodePath.join(getAttachmentsDir(), threadId, "draft");
-    try {
-      const image = StagedDraftImageSchema().parse(JSON.parse(await NodeFSPromises.readFile(NodePath.join(directory, `${stagingId}.json`), "utf8")));
-      const sourcePath = resolveStoredAttachmentPath(directory, stagingId, image.mimeType);
-      await NodeFSPromises.access(sourcePath);
-      // The staging id stays the attachment id so a saved Browser note bundle can name its snapshot before Send.
+  /** Persist leased drafts while preserving files already used by admitted messages. */
+  persistDraftImagesEffect(threadId: string, stagingIds: readonly string[]) {
+    const service = this;
+    return Effect.suspend(() => {
+      const stored: StoredAttachment[] = [];
+      const persisted: AttachmentMeta[] = [];
+      const created: string[] = [];
+      const reused: string[] = [];
+      return Effect.gen(function* () {
+        for (const stagingId of new Set(stagingIds)) {
+          yield* attachmentOperation(() => {
+            assertSafeId("staging ID", stagingId);
+            if (!service.draftLeases.has(`${threadId}/${stagingId}`)) throw new Error("Draft image must be leased before reading");
+          });
+          const attachment = yield* service.readDraftImageEffect(threadId, stagingId);
+          const { destination, existed } = yield* attachmentOperation(() => {
+            const destination = resolveStoredAttachmentPath(NodePath.join(getAttachmentsDir(), threadId), stagingId, attachment.mimeType);
+            return { destination, existed: NodeFS.existsSync(destination) };
+          });
+          if (!existed) created.push(destination);
+          const result = yield* service.persistEffect(threadId, [attachment]).pipe(Effect.mapError((error) => {
+            if (!NodeFS.existsSync(attachment.sourcePath)) return new AttachmentStorageError({ cause: new DraftImageMissingError(stagingId) });
+            return error;
+          }));
+          stored.push(...result.stored);
+          persisted.push(...result.persisted);
+          if (existed) reused.push(stagingId);
+        }
+        return { stored, persisted, reused };
+      }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? removeCreatedFiles(created) : Effect.void));
+    });
+  }
+
+  private readDraftImageEffect(threadId: string, stagingId: string) {
+    return Effect.gen(function* () {
+      const directory = NodePath.join(getAttachmentsDir(), threadId, "draft");
+      const json = yield* attachmentFileOperation(() => NodeFSPromises.readFile(NodePath.join(directory, `${stagingId}.json`), "utf8"));
+      const { image, sourcePath } = yield* attachmentOperation(() => {
+        const image = StagedDraftImageSchema().parse(JSON.parse(json));
+        return { image, sourcePath: resolveStoredAttachmentPath(directory, stagingId, image.mimeType) };
+      });
+      yield* attachmentFileOperation(() => NodeFSPromises.access(sourcePath));
+      // Keep the staging id so Browser note bundles can name the snapshot before Send.
       return { id: stagingId, name: image.name, mimeType: image.mimeType, sizeBytes: image.sizeBytes, sourcePath };
-    } catch (error) {
-      if (isMissingFile(error)) throw new DraftImageMissingError(stagingId);
-      throw error;
-    }
+    }).pipe(Effect.mapError((error) => isMissingFile(error.cause)
+      ? new AttachmentStorageError({ cause: new DraftImageMissingError(stagingId) })
+      : error));
   }
 
   /** Remove draft files older than thirty days, without racing an admission lease. */
@@ -241,108 +268,105 @@ export class AttachmentService {
    * Copy and validate attachments for a thread.
    * Returns both stored metadata (for DB) and persisted metadata (with new paths).
    */
-  async persist(
+  persist(
     threadId: string,
     attachments: AttachmentMeta[],
   ): Promise<{
     stored: StoredAttachment[];
     persisted: AttachmentMeta[];
   }> {
-    if (attachments.length === 0) return { stored: [], persisted: [] };
-    assertSafeId("thread ID", threadId);
+    return runAttachmentEffect(this.persistEffect(threadId, attachments));
+  }
 
-    const baseDir = NodePath.join(getAttachmentsDir(), threadId);
-    await NodeFSPromises.mkdir(baseDir, { recursive: true });
-
-    const results = await Promise.all(
-      attachments.map(async (att) => {
-        if (shouldPersistAttachmentWithoutFile(att)) {
-          if (!SAFE_ID_PATTERN.test(att.id)) {
-            throw new Error(
-              `Invalid attachment ID: ${att.id}. Only alphanumerics, hyphens, and underscores are allowed.`,
-            );
+  /** Copy attachments with rollback of newly created files after failure or interruption. */
+  persistEffect(threadId: string, attachments: AttachmentMeta[]) {
+    return Effect.suspend(() => {
+      const created: string[] = [];
+      return Effect.gen(function* () {
+        if (attachments.length === 0) return { stored: [], persisted: [] };
+        const baseDir = yield* attachmentOperation(() => {
+          assertSafeId("thread ID", threadId);
+          return NodePath.join(getAttachmentsDir(), threadId);
+        });
+        yield* attachmentFileOperation(() => NodeFSPromises.mkdir(baseDir, { recursive: true }));
+        const results = yield* Effect.forEach(attachments, (att) => Effect.gen(function* () {
+          if (shouldPersistAttachmentWithoutFile(att)) {
+            yield* attachmentOperation(() => assertSafeId("attachment ID", att.id));
+            const mime = isVirtualBrowserContextAttachment(att.mimeType)
+              ? att.mimeType.trim()
+              : MCODE_BROWSER_CONTEXT_ATTACHMENT_MIME;
+            return {
+              stored: {
+                id: att.id,
+                name: att.name,
+                mimeType: mime,
+                sizeBytes: 0,
+              },
+              persisted: null,
+            };
           }
-          const mime = isVirtualBrowserContextAttachment(att.mimeType)
-            ? att.mimeType.trim()
-            : MCODE_BROWSER_CONTEXT_ATTACHMENT_MIME;
+
+          const { actualSize, destPath } = yield* attachmentOperation(() => {
+            if (!NodeFS.existsSync(att.sourcePath)) throw new Error(`Attachment file not found: ${att.sourcePath}`);
+            const actualSize = NodeFS.statSync(att.sourcePath).size;
+            const maxSize = getAttachmentMaxSizeForMime(att.mimeType);
+            if (actualSize > maxSize) throw new Error(`Attachment "${att.name}" exceeds ${maxSize} byte limit (actual: ${actualSize})`);
+            assertSafeId("attachment ID", att.id);
+            const destPath = resolveStoredAttachmentPath(baseDir, att.id, att.mimeType);
+            if (!NodeFS.existsSync(destPath)) created.push(destPath);
+            return { actualSize, destPath };
+          });
+          yield* attachmentFileOperation(() => NodeFSPromises.copyFile(att.sourcePath, destPath));
+
+          // Clean up temp file if it came from a known temp location
+          const tempDir = NodePath.resolve(getMcodeDir(), "temp", "attachments");
+          const resolvedSource = NodePath.resolve(att.sourcePath);
+          const tempRel = NodePath.relative(tempDir, resolvedSource);
+          if (!tempRel.startsWith("..") && !NodePath.resolve(tempDir, tempRel).includes("..")) {
+            yield* attachmentFileOperation(() => NodeFSPromises.unlink(att.sourcePath)).pipe(Effect.ignore);
+          }
+
           return {
             stored: {
               id: att.id,
               name: att.name,
-              mimeType: mime,
-              sizeBytes: 0,
-            } as StoredAttachment,
-            persisted: null as AttachmentMeta | null,
+              mimeType: att.mimeType,
+              sizeBytes: actualSize,
+            },
+            persisted: {
+              ...att,
+              sourcePath: destPath,
+              sizeBytes: actualSize,
+            },
           };
-        }
-
-        if (!NodeFS.existsSync(att.sourcePath)) {
-          throw new Error(`Attachment file not found: ${att.sourcePath}`);
-        }
-
-        const actualSize = NodeFS.statSync(att.sourcePath).size;
-        const maxSize = getAttachmentMaxSizeForMime(att.mimeType);
-        if (actualSize > maxSize) {
-          throw new Error(
-            `Attachment "${att.name}" exceeds ${maxSize} byte limit (actual: ${actualSize})`,
-          );
-        }
-
-        // Validate attachment ID to prevent path traversal
-        assertSafeId("attachment ID", att.id);
-        const destPath = resolveStoredAttachmentPath(baseDir, att.id, att.mimeType);
-
-        await NodeFSPromises.copyFile(att.sourcePath, destPath);
-
-        // Clean up temp file if it came from a known temp location
-        const tempDir = NodePath.resolve(getMcodeDir(), "temp", "attachments");
-        const resolvedSource = NodePath.resolve(att.sourcePath);
-        const tempRel = NodePath.relative(tempDir, resolvedSource);
-        if (!tempRel.startsWith("..") && !NodePath.resolve(tempDir, tempRel).includes("..")) {
-          try {
-            await NodeFSPromises.unlink(att.sourcePath);
-          } catch {
-            /* non-fatal */
-          }
-        }
-
+        }), { concurrency: "unbounded" });
         return {
-          stored: {
-            id: att.id,
-            name: att.name,
-            mimeType: att.mimeType,
-            sizeBytes: actualSize,
-          } as StoredAttachment,
-          persisted: {
-            ...att,
-            sourcePath: destPath,
-            sizeBytes: actualSize,
-          } as AttachmentMeta,
+          stored: results.map((r) => r.stored),
+          persisted: results.map((r) => r.persisted).filter((p): p is AttachmentMeta => p != null),
         };
-      }),
-    );
-
-    return {
-      stored: results.map((r) => r.stored),
-      persisted: results.map((r) => r.persisted).filter((p): p is AttachmentMeta => p != null),
-    };
+      }).pipe(Effect.onExit((exit) => Exit.isFailure(exit) ? removeCreatedFiles(created) : Effect.void));
+    });
   }
 
   /** Remove only the Mcode-owned files for the specified stored attachments. */
-  async removeStoredAttachments(threadId: string, attachments: readonly StoredAttachment[]): Promise<void> {
-    assertSafeId("thread ID", threadId);
-    const baseDir = NodePath.join(getAttachmentsDir(), threadId);
-    await Promise.all(attachments.map(async (attachment) => {
-      assertSafeId("attachment ID", attachment.id);
-      if (shouldPersistAttachmentWithoutFile({ ...attachment, sourcePath: "" })) return;
-      const storedPath = resolveStoredAttachmentPath(baseDir, attachment.id, attachment.mimeType);
-      try {
-        await NodeFSPromises.unlink(storedPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        throw error;
-      }
-    }));
+  removeStoredAttachments(threadId: string, attachments: readonly StoredAttachment[]): Promise<void> {
+    return runAttachmentEffect(this.removeStoredAttachmentsEffect(threadId, attachments));
+  }
+
+  /** Remove stored files without changing the synchronous thread-removal API. */
+  removeStoredAttachmentsEffect(threadId: string, attachments: readonly StoredAttachment[]) {
+    return Effect.gen(function* () {
+      const baseDir = yield* attachmentOperation(() => {
+        assertSafeId("thread ID", threadId);
+        return NodePath.join(getAttachmentsDir(), threadId);
+      });
+      yield* Effect.forEach(attachments, (attachment) => Effect.gen(function* () {
+        yield* attachmentOperation(() => assertSafeId("attachment ID", attachment.id));
+        if (shouldPersistAttachmentWithoutFile({ ...attachment, sourcePath: "" })) return;
+        const storedPath = yield* attachmentOperation(() => resolveStoredAttachmentPath(baseDir, attachment.id, attachment.mimeType));
+        yield* attachmentFileOperation(() => NodeFSPromises.unlink(storedPath)).pipe(Effect.catchIf((error) => isMissingFile(error.cause), () => Effect.void));
+      }), { concurrency: "unbounded", discard: true });
+    });
   }
 
   /** Copy a Codex-generated image into Mcode-managed attachment storage. */

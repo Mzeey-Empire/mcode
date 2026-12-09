@@ -1,9 +1,18 @@
 import "reflect-metadata";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttachmentService } from "../attachment-service.js";
+import { Clock, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const filesystem = await importOriginal<typeof NodeFSPromises>();
+  return { ...filesystem, copyFile: vi.fn(filesystem.copyFile) };
+});
 
 const day = 24 * 60 * 60 * 1000;
 let directory: string;
@@ -11,11 +20,13 @@ let service: AttachmentService;
 const threadId = "draft-test";
 
 beforeEach(() => {
+  vi.mocked(NodeFSPromises.copyFile).mockImplementation(NodeFS.promises.copyFile);
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-draft-test-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   service = new AttachmentService();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   NodeFS.rmSync(directory, { recursive: true, force: true });
 });
@@ -30,6 +41,59 @@ function stagedPath(id: string) {
 }
 
 describe("durable draft images", () => {
+  it("removes partial persistence and rejects with the original filesystem error", async () => {
+    const first = source("first.png");
+    const second = { ...source("second.png"), id: "second" };
+    const failure = Object.assign(new Error("storage full"), { code: "ENOSPC" });
+    const copied = Promise.withResolvers<void>();
+    vi.mocked(NodeFSPromises.copyFile).mockImplementation(async (from, to, mode) => {
+      if (from === second.sourcePath) {
+        await copied.promise;
+        throw failure;
+      }
+      await NodeFS.promises.copyFile(from, to, mode);
+      copied.resolve();
+    });
+
+    await expect(service.persist(threadId, [first, second])).rejects.toBe(failure);
+    expect(NodeFS.readdirSync(NodePath.join(directory, "attachments", threadId))).toEqual([]);
+    expect(NodeFS.readFileSync(first.sourcePath)).toEqual(Buffer.from([137, 80, 78, 71]));
+  });
+
+  it("interrupts a staging write without leaving a staged file or lease", async () => {
+    const attachment = source();
+    const started = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    let destination = "";
+    vi.mocked(NodeFSPromises.copyFile).mockImplementation(async (from, to, mode) => {
+      await NodeFS.promises.copyFile(from, to, mode);
+      destination = String(to);
+      started.resolve();
+      await finishWrite.promise;
+    });
+
+    const elapsed = await runWithLayer(Effect.gen(function* () {
+      const before = yield* Clock.currentTimeMillis;
+      const staging = yield* Effect.forkChild(service.stageDraftEffect(threadId, attachment));
+      yield* Effect.promise(() => started.promise);
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(staging), { startImmediately: true });
+      const writer = yield* Effect.forkChild(Effect.sleep("1 second").pipe(Effect.andThen(Effect.sync(() => finishWrite.resolve()))));
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(writer);
+      yield* Fiber.join(interruption);
+      return (yield* Clock.currentTimeMillis) - before;
+    }), TestClock.layer());
+
+    expect(elapsed).toBe(1000);
+    expect(NodeFS.readdirSync(NodePath.join(directory, "attachments", threadId, "draft"))).toEqual([]);
+    // A file with the interrupted staging id must remain eligible for the expiry sweep.
+    NodeFS.copyFileSync(attachment.sourcePath, destination);
+    const expired = new Date(Date.now() - 31 * day);
+    NodeFS.utimesSync(destination, expired, expired);
+    expect(service.removeExpiredDraftImages()).toBe(1);
+    expect(NodeFS.existsSync(destination)).toBe(false);
+  });
+
   it("survives source deletion and service restart; send and reference discard keep the staged file", async () => {
     const attachment = source();
     const staged = await service.stageDraft(threadId, attachment);

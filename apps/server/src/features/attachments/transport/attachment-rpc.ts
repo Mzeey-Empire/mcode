@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import { getExtension } from "@mcode/contracts/models/file-types";
 import { type WsMethodName, WS_METHODS } from "@mcode/contracts/ws/methods";
 import type { z } from "zod";
+import { Effect, Exit } from "effect";
+import { attachmentFileOperation, runAttachmentEffect } from "../storage/attachment-effects.js";
 import type { AttachmentService } from "../storage/attachment-service.js";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
@@ -68,14 +70,18 @@ async function saveClipboardFile(
   const extension = getExtension(params.fileName);
   const suffix = extension ? `.${extension}` : "";
   const tempDir = NodePath.join(NodeOS.tmpdir(), "mcode-attachments");
-  await NodeFSPromises.mkdir(tempDir, { recursive: true });
   const tempPath = NodePath.join(tempDir, `${id}${suffix}`);
-  await NodeFSPromises.writeFile(tempPath, buffer);
-  return {
-    id,
-    name: params.fileName,
-    mimeType: params.mimeType,
-    sizeBytes: buffer.byteLength,
-    sourcePath: tempPath,
-  };
+  return runAttachmentEffect(Effect.gen(function* () {
+    yield* attachmentFileOperation(() => NodeFSPromises.mkdir(tempDir, { recursive: true }));
+    yield* attachmentFileOperation(() => NodeFSPromises.writeFile(tempPath, buffer));
+    return {
+      id,
+      name: params.fileName,
+      mimeType: params.mimeType,
+      sizeBytes: buffer.byteLength,
+      sourcePath: tempPath,
+    };
+  }).pipe(Effect.onExit((exit) => Exit.isFailure(exit)
+    ? attachmentFileOperation(() => NodeFSPromises.rm(tempPath, { force: true }))
+    : Effect.void)));
 }

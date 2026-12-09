@@ -9,6 +9,7 @@ import { serverDiagnosticsLayer } from "../../runtime/diagnostics/server-diagnos
 import { ContainmentPolling } from "../../runtime/process/containment/containment-polling.js";
 import { ProcessStartWorkerClient, sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
 import { WindowsProcessScopeFactory } from "../../runtime/process/containment/windows-process-scope.js";
+import { ActionPortMonitorsLive } from "../../features/projects/environment/action-port-monitor.js";
 
 /** Builds the bootstrap's shared resource owners, with a late diagnostics scope. */
 export function makeServerServices(options: {
@@ -23,6 +24,7 @@ export function makeServerServices(options: {
     ProcessStartWorkerClient.layer(options.processStartClient ?? sharedProcessStartWorkerClient()),
     WindowsProcessScopeFactory.layer(hostRuntime),
     ContainmentPolling.layer(),
+    ActionPortMonitorsLive,
     (options.utilityCompletion ?? UtilityCompletionLive).pipe(Layer.provide(SettingsLive)),
     serverDiagnosticsLayer(options.telemetry ?? launchTelemetry, options.diagnosticsScope),
   );

@@ -1,9 +1,13 @@
-import { createMockThreadPullRequest } from "@mcode/contracts/testing";
+import { createMockThread, createMockThreadPullRequest } from "@mcode/contracts/testing";
 import "reflect-metadata";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import type * as NodeFS from "node:fs";
 import * as NodeEvents from "node:events";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
 
 const { watchMock, existsSyncMock, broadcastMock } = vi.hoisted(() => ({
   watchMock: vi.fn(),
@@ -213,5 +217,81 @@ describe("GitWatcherService", () => {
     await vi.advanceTimersByTimeAsync(200);
 
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unwatch", "debouncing"],
+    ["dispose", "debouncing"],
+    ["unwatch", "reading"],
+    ["dispose", "reading"],
+  ] as const)("%s closes both handles and suppresses checkout events while %s", async (stop, stage) => {
+    vi.useRealTimers();
+    const branch = Promise.withResolvers<string>();
+    const checkout = Promise.withResolvers<Awaited<ReturnType<HandoffCheckoutService["syncCheckoutFromHead"]>>>();
+    vi.mocked(gitService.getCurrentBranchAt).mockReturnValue(branch.promise);
+    vi.mocked(handoffCheckoutService.syncCheckoutFromHead).mockReturnValue(checkout.promise);
+    await runWithLayer(Effect.gen(function* () {
+      const context = yield* Effect.context();
+      const runner: BoundaryRunner<never> = {
+        run: (effect) => runBoundary(Effect.provide(effect, context)),
+        start: (effect) => startBoundary(Effect.provide(effect, context)),
+      };
+      service = new GitWatcherService(
+        workspaceRepo,
+        { exec: vi.fn().mockResolvedValue({ stdout: ".git\n" }) } as unknown as GitExecutor,
+        gitService,
+        handoffCheckoutService,
+        runner,
+      );
+      const listener = vi.fn();
+      service.setThreadCheckoutChangedListener(listener);
+      yield* Effect.promise(() => service.watchWorkspace("ws-1", "/repo"));
+      yield* Effect.promise(() => service.watchThreadWorktree("thread-1", "/repo-wt"));
+      callbacks[0]("change", "HEAD");
+      callbacks[1]("change", "HEAD");
+      yield* TestClock.testClockWith((clock) => Effect.sync(() => {
+        expect(clock.stateUnsafe().sleeps.map(([deadline]) => deadline)).toEqual([200, 200]);
+      }));
+      if (stage === "reading") {
+        yield* TestClock.adjust(200);
+        expect(gitService.getCurrentBranchAt).toHaveBeenCalledWith("/repo");
+        expect(handoffCheckoutService.syncCheckoutFromHead).toHaveBeenCalledWith("thread-1");
+      }
+
+      if (stop === "dispose") {
+        service.dispose();
+      } else {
+        service.unwatchWorkspace("ws-1");
+        service.unwatchThreadWorktree("thread-1");
+      }
+      expect(watchMock).toHaveBeenCalledTimes(2);
+      for (const result of watchMock.mock.results) {
+        expect(result.value.close).toHaveBeenCalledTimes(1);
+      }
+      yield* TestClock.testClockWith((clock) => Effect.sync(() => {
+        expect(clock.stateUnsafe().sleeps).toEqual([]);
+      }));
+      callbacks[0]("change", "HEAD");
+      callbacks[1]("change", "HEAD");
+      branch.resolve("main");
+      checkout.resolve({
+        changed: true,
+        thread: createMockThread({
+          id: "thread-1",
+          workspace_id: "ws-1",
+          branch: "feat/thread",
+          checkout_state: "named",
+          base_branch: null,
+          head_sha: null,
+          pull_requests: [],
+        }),
+      });
+      yield* Effect.promise(() => Promise.all([branch.promise, checkout.promise]));
+      yield* TestClock.adjust(201);
+      expect(gitService.getCurrentBranchAt).toHaveBeenCalledTimes(stage === "reading" ? 1 : 0);
+      expect(handoffCheckoutService.syncCheckoutFromHead).toHaveBeenCalledTimes(stage === "reading" ? 1 : 0);
+      expect(listener).not.toHaveBeenCalled();
+      expect(broadcastMock).not.toHaveBeenCalled();
+    }), TestClock.layer());
   });
 });

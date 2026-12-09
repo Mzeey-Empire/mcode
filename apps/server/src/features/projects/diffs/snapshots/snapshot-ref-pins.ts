@@ -4,6 +4,8 @@ import type { Database } from "bun:sqlite";
 import { and, asc, eq, gte, isNull } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import {
@@ -25,6 +27,7 @@ import { RepositoryGitMutationLock } from "../../git/repository-git-mutation-loc
 import { normalizePathForComparison } from "../../../../shared/filesystem/path-identity.js";
 import { SnapshotService } from "./snapshot-service.js";
 import { SNAPSHOT_STORE_ID, PIN_COMMIT_ENV, type StoreId } from "./snapshot-store-identity.js";
+import { diffPromise, runDiffEffect } from "../diff-effects.js";
 
 /** Pin of a turn's pre-turn tree while the turn has no snapshot row yet. */
 export type BaselinePin =
@@ -158,6 +161,8 @@ export class SnapshotRefPins {
     @inject(RepositoryGitMutationLock) private readonly lock: RepositoryGitMutationLock,
     @inject(SnapshotService) private readonly snapshots: SnapshotService,
     @inject("HostRuntime") private readonly hostRuntime: Pick<HostRuntime, "platform">,
+    @inject("EffectRunner", { isOptional: true })
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.orm = drizzle(db);
   }
@@ -167,7 +172,12 @@ export class SnapshotRefPins {
    * pin failures are logged so they never fail the turn.
    */
   captureBaseline(cwd: string, threadId: string, executionId: string | undefined): Promise<{ tree: string; pin: BaselinePin }> {
-    return this.lock.run(cwd, async () => {
+    return runDiffEffect(this.captureBaselineEffect(cwd, threadId, executionId), this.effectRunner);
+  }
+
+  /** Keep baseline capture and its ref pin in the same admitted mutation. */
+  captureBaselineEffect(cwd: string, threadId: string, executionId: string | undefined) {
+    return diffPromise(() => this.lock.run(cwd, async () => {
       const tree = await this.snapshots.captureRef(cwd);
       const pin = baselinePinFor(threadId, executionId, tree);
       await this.guard("pin baseline", { threadId }, async () => {
@@ -175,12 +185,17 @@ export class SnapshotRefPins {
         await this.exec(cwd, ["update-ref", formatPinRef(this.storeId, pin), commit]);
       });
       return { tree, pin };
-    });
+    })).pipe(Effect.uninterruptible);
   }
 
   /** Pin a snapshot row's trees as `A -> B`, then delete the baseline pin it replaces. */
   transferToSnapshot(cwd: string, snapshot: PinnableSnapshot, baseline: BaselinePin | null): Promise<boolean> {
-    return this.guard("pin snapshot", { snapshotId: snapshot.id }, () => this.lock.run(cwd, async () => {
+    return runDiffEffect(this.transferToSnapshotEffect(cwd, snapshot, baseline), this.effectRunner);
+  }
+
+  /** Complete the replacement pin before releasing the baseline or honoring interruption. */
+  transferToSnapshotEffect(cwd: string, snapshot: PinnableSnapshot, baseline: BaselinePin | null) {
+    return diffPromise(() => this.guard("pin snapshot", { snapshotId: snapshot.id }, () => this.lock.run(cwd, async () => {
       const refBefore = requireObjectId(snapshot.refBefore, "ref_before");
       const refAfter = requireObjectId(snapshot.refAfter, "ref_after");
       const parent = await this.baselineCommitFor(cwd, baseline, refBefore)
@@ -188,14 +203,19 @@ export class SnapshotRefPins {
       const commit = await this.commitTree(cwd, refAfter, parent);
       await this.exec(cwd, ["update-ref", formatPinRef(this.storeId, { kind: "snapshot", snapshotId: snapshot.id }), commit]);
       if (baseline) await this.exec(cwd, ["update-ref", "-d", formatPinRef(this.storeId, baseline)]);
-    }));
+    }))).pipe(Effect.uninterruptible);
   }
 
   /** Delete one pin this store owns. */
   release(cwd: string, pin: PinRef): Promise<boolean> {
-    return this.guard("release pin", { kind: pin.kind }, () => this.lock.run(cwd, async () => {
+    return runDiffEffect(this.releaseEffect(cwd, pin), this.effectRunner);
+  }
+
+  /** Finish releasing a ref under the existing repository lock. */
+  releaseEffect(cwd: string, pin: PinRef) {
+    return diffPromise(() => this.guard("release pin", { kind: pin.kind }, () => this.lock.run(cwd, async () => {
       await this.exec(cwd, ["update-ref", "-d", formatPinRef(this.storeId, pin)]);
-    }));
+    }))).pipe(Effect.uninterruptible);
   }
 
   /**
@@ -203,13 +223,20 @@ export class SnapshotRefPins {
    * and unresolved file observations keep their pins; restart never recaptures their workspace.
    */
   async settleExecution(threadId: string, executionId: string, options: SnapshotPinPassOptions = {}): Promise<void> {
-    await this.guard("settle execution", { threadId }, async () => {
-      const cwd = this.threadWorkingDirectory(threadId);
-      if (!cwd) return;
-      const ref = formatPinRef(this.storeId, { kind: "baseline", threadId, executionId });
-      const [listed] = await this.listPins(cwd, ref);
-      if (listed && isListedBaseline(listed)) await this.settleBaseline(cwd, listed, options);
-    });
+    return runDiffEffect(this.settleExecutionEffect(threadId, executionId, options), this.effectRunner);
+  }
+
+  /** Reconcile a baseline without interrupting the admitted ref changes. */
+  settleExecutionEffect(threadId: string, executionId: string, options: SnapshotPinPassOptions = {}) {
+    return diffPromise(async () => {
+      await this.guard("settle execution", { threadId }, async () => {
+        const cwd = this.threadWorkingDirectory(threadId);
+        if (!cwd) return;
+        const ref = formatPinRef(this.storeId, { kind: "baseline", threadId, executionId });
+        const [listed] = await this.listPins(cwd, ref);
+        if (listed && isListedBaseline(listed)) await this.settleBaseline(cwd, listed, options);
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /**
@@ -223,7 +250,14 @@ export class SnapshotRefPins {
 
   /** Wait for every background pass, including passes started while draining. */
   async drain(): Promise<void> {
-    while (this.background.size > 0) await Promise.allSettled(this.background);
+    return runDiffEffect(this.drainEffect(), this.effectRunner);
+  }
+
+  /** Await the already tracked background passes on the caller's fiber. */
+  drainEffect() {
+    return diffPromise(async () => {
+      while (this.background.size > 0) await Promise.allSettled(this.background);
+    });
   }
 
   /**
@@ -231,13 +265,20 @@ export class SnapshotRefPins {
    * are settled first; refs of other stores are never listed.
    */
   async sweep(options: SnapshotPinPassOptions = {}): Promise<void> {
-    let repositories: SweepRepository[] = [];
-    await this.guard("list repositories", {}, async () => { repositories = await this.listRepositories(); });
-    for (const repository of repositories) {
-      await this.guard("sweep repository", {}, () => this.lock.run(repository.cwd, () => (
-        this.sweepRepository(repository, options)
-      )));
-    }
+    return runDiffEffect(this.sweepEffect(options), this.effectRunner);
+  }
+
+  /** Keep deleted recovery refs and their recorded expiration in one admitted pass. */
+  sweepEffect(options: SnapshotPinPassOptions = {}) {
+    return diffPromise(async () => {
+      let repositories: SweepRepository[] = [];
+      await this.guard("list repositories", {}, async () => { repositories = await this.listRepositories(); });
+      for (const repository of repositories) {
+        await this.guard("sweep repository", {}, () => this.lock.run(repository.cwd, () => (
+          this.sweepRepository(repository, options)
+        )));
+      }
+    }).pipe(Effect.uninterruptible);
   }
 
   private async sweepRepository(repository: SweepRepository, options: SnapshotPinPassOptions): Promise<void> {
