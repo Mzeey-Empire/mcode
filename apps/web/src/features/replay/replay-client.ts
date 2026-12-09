@@ -36,8 +36,13 @@ export function createReplayClient(rpc: ReplayRpc) {
       for (const status of statuses) accept(status);
     },
     async command(fixtureId: string, command: ReplayCommand): Promise<void> {
-      const response = await rpc("replay.command", { fixtureId, command });
-      accept(ReplayStatusSchema().parse(response));
+      try {
+        const response = await rpc("replay.command", { fixtureId, command });
+        accept(ReplayStatusSchema().parse(response));
+      } catch {
+        const status = state.getStatuses().find((fixture) => fixture.fixtureId === fixtureId);
+        if (status) accept({ ...status, error: "Replay command failed" });
+      }
     },
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -49,8 +54,7 @@ export function createReplayClient(rpc: ReplayRpc) {
     },
     acceptsReply,
     acceptsPush(channel: unknown, payload: unknown): boolean {
-      if (channel !== "subagents.changed") return true;
-      if (typeof payload !== "object" || payload === null) return false;
+      if (typeof payload !== "object" || payload === null) return channel !== "subagents.changed";
       return acceptsReply(Reflect.get(payload, "replay"));
     },
     handlePush(channel: unknown, payload: unknown): boolean {
