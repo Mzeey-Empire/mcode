@@ -4,11 +4,9 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { isPidAlive } from "../agent-down.mjs";
-import { MANAGED_DESKTOP_SESSION_FILE } from "../managed-desktop.mjs";
 import { parsePidFile } from "../runtime-processes.mjs";
 import { assertRuntimeFileSafe, getRuntimePaths, resolveRepoRoot } from "../runtime-contract.mjs";
 import { openSession } from "./session.mjs";
-import { setElectronWindowState } from "./window-state.mjs";
 
 const USAGE = "Usage: bun scripts/agent/drive/open-for-user.mjs --host web|electron [--path /route]";
 
@@ -92,22 +90,17 @@ function removeOwnPidFile(pidFile) {
   }
 }
 
-async function openElectronForUser(repoRoot, path) {
-  const session = await openSession({ repoRoot, host: "electron", visible: true });
+/** Shows the managed desktop through its session and disconnects without stopping it. */
+export async function openElectronForUser(repoRoot, path, attach = openSession) {
+  const session = await attach({ repoRoot, host: "electron", visible: true });
   try {
-    setElectronWindowState(readManagedDesktopPid(repoRoot), "normal");
-    await session.page.bringToFront();
     // Keep the query string: Electron's app URL carries the server address it signs in with.
     if (path) await session.page.goto(appRouteUrl(session.page.url(), path).href, { waitUntil: "domcontentloaded" });
+    await session.showForUser();
     console.log("Restored the Mcode desktop window for you. It keeps running under the runtime.");
   } finally {
     await session.close();
   }
-}
-
-function readManagedDesktopPid(repoRoot) {
-  const sessionFile = NodePath.join(getRuntimePaths(repoRoot).devDir, MANAGED_DESKTOP_SESSION_FILE);
-  return JSON.parse(NodeFS.readFileSync(sessionFile, "utf8")).pid;
 }
 
 function appRouteUrl(currentUrl, path) {

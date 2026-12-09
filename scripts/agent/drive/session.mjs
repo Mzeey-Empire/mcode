@@ -42,6 +42,16 @@ export async function openSession({ repoRoot, host, visible = false }) {
     host,
     repoRoot: session.repoRoot,
     get page() { return session.page; },
+    /** Restores and activates the owned desktop window for a hand-off. */
+    async showForUser() {
+      setElectronWindowState(session.pid, "normal");
+      await session.page.bringToFront();
+      await session.page.evaluate(() => {
+        window.focus();
+      });
+      // Renderer focus can be true while another native window still owns the foreground.
+      setElectronWindowState(session.pid, "foreground");
+    },
     async reload() {
       session.page = await reloadElectronAppPage(session.context, session.page, session.appUrl);
       await waitForShell(session.page);

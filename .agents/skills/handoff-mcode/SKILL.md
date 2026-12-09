@@ -11,16 +11,14 @@ Hand-off leaves the app ready for the user to drive. It runs after proof and nev
 
 1. **Proof first.** Run `bun run check:changed --since main`. `--since main` includes committed changes from the merge base with main plus local edits, so a clean checkout still selects the branch's skills. Each skill named on its `Verify with:` line has passed at this commit. A skill still red stops the hand-off: report the failure instead.
 2. **Pick the host.** Use `electron` when `Verify with:` names `verify-mcode-desktop`. Use `web` otherwise. An API-only change still hands off in web mode, so the user sees the result in the app.
-3. **Converge the runtime** to that host's mode with an empty database. Run these four commands in order, whatever state the runtime is in:
+3. **Converge the runtime** to that host's mode with an empty database. Run these two commands in order, whatever state the runtime is in:
 
    ```
-   bun run --shell system agent:down
-   bun run --shell system agent:up            # electron host: agent:up --desktop
-   bun run agent:reset
+   bun run agent:reset --web                 # electron host: agent:reset --desktop
    bun run agent:ready
    ```
 
-   `agent:down` comes first because `agent:up` refuses to start while the other mode runs. It is a no-op when nothing runs, and it also closes a browser left by an earlier hand-off. `agent:up` records the chosen mode in `.dev/ports.json`. `agent:reset` then stops, empties the database, and restarts the mode it finds recorded there; `agent:down` leaves that record in place, so `agent:reset` alone would restart the old mode. `agent:up` registers `.dev/fixture-repo` as the project. Leave `db:seed` out: it copies the user's real conversations.
+   `agent:reset` stops the old runtime and any earlier hand-off browser, empties the database, and starts the selected mode once. With no mode flag it preserves the recorded mode. Startup registers `.dev/fixture-repo` as the project. Leave `db:seed` out: it copies the user's real conversations.
 4. **Seed only what the scenario needs.** Use public RPC or a fixture script that the feature file names, such as `bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs desktop transcript seed` for transcript history. Mutate only `.dev/fixture-repo`. Record every thread, file, and setting you create; the card lists them.
 5. **Open the app** for the user. Start the web opener in the background, because it stays alive until the user closes its window:
 
@@ -37,7 +35,7 @@ Hand-off leaves the app ready for the user to drive. It runs after proof and nev
 | Message | Cause | Fix |
 | --- | --- | --- |
 | `No runtime is running` | Step 3 did not finish. | Rerun step 3 and read `agent:ready`'s output. |
-| `Electron requires desktop mode` | The runtime runs in web mode. | Rerun step 3 with `agent:up --desktop`. |
+| `Electron requires desktop mode` | The runtime runs in web mode. | Rerun step 3 with `agent:reset --desktop`. |
 | `A handoff browser is already open` | An earlier hand-off window is still open. | Ask the user to close it, or run `bun run --shell system agent:down` and rerun step 3. |
 | `Expected one app window` | Electron shows no window, or a second one. | Run `bun run agent:ready`, then rerun the opener. |
 
