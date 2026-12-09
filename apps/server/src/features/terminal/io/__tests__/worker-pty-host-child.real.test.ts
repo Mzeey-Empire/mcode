@@ -187,7 +187,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const paste = "a".repeat(65_535) + "😀" + "é".repeat(32_768) + "終\r";
       await client.reattach("terminal", -1);
-      client.write("terminal", paste);
+      await expect(client.writeConfirmed("terminal", paste)).resolves.toBe(true);
       await vi.waitFor(() => expect(received.join("")).toBe(paste));
     } finally {
       client.dispose();
@@ -250,8 +250,8 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     try {
       await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
       terminalIo.open("terminal");
-      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "gap" }));
-      await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "gap", id: 37 }));
+      await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal", id: 37 }));
       frames.length = 0;
       terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous", more: true }));

@@ -201,6 +201,34 @@ describe("terminal data socket", () => {
     expect(main.frames().map((frame) => frame.method)).not.toContain("terminal.write");
   });
 
+  it("confirms a late rejection without a mounted terminal view", async () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    const result = transport.terminalData.writeConfirmed("pty-a", "login\r");
+    const write = data.frames().find((frame) => frame.t === "write");
+    expect(write).toMatchObject({ ptyId: "pty-a", data: "login\r", id: 1 });
+    data.deliver(JSON.stringify({ t: "inputRejected", ptyId: "pty-a", id: write?.id }));
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("confirms admitted input and fails pending writes when the socket closes", async () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    const admitted = transport.terminalData.writeConfirmed("pty-a", "first");
+    data.deliver(JSON.stringify({ t: "written", id: 1 }));
+    await expect(admitted).resolves.toBe(true);
+    const interrupted = transport.terminalData.writeConfirmed("pty-a", "second");
+    data.serverClose();
+    await expect(interrupted).resolves.toBe(false);
+  });
+
+  it("drops a confirmed write while disconnected without replaying it later", async () => {
+    await expect(transport.terminalData.writeConfirmed("pty-a", "unsafe")).resolves.toBe(false);
+    const data = dataSockets()[0]!;
+    data.open();
+    expect(data.frames().filter((frame) => frame.t === "write")).toEqual([]);
+  });
+
   it("restores the view's replay cursor when a paused reader resumes", async () => {
     const seen: string[] = [];
     transport.terminalSubscribe("pty-a", { onData: ({ payload }) => seen.push(new TextDecoder().decode(payload)) });

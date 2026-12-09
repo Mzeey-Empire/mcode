@@ -7,16 +7,29 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
 import { useProviderStatusStore } from "@/stores/providerStatusStore";
 import { closeSignInTerminal, signInToProvider, signInToSignedOutProvider } from "../sign-in";
-import { TerminalDataSocket } from "@/features/terminal/adapters/terminal-data-socket";
+import { TerminalDataSocket, type TerminalDataWebSocket } from "@/features/terminal/adapters/terminal-data-socket";
 import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
 
 vi.mock("@/transport", () => ({ getTransport: () => mockTransport }));
 
 const ARGV = ["devin", "auth", "login"] as const;
 
+class SignInSocket implements TerminalDataWebSocket {
+  readyState: TerminalDataWebSocket["readyState"] = 1;
+  binaryType: BinaryType = "arraybuffer";
+  onopen: ((event: Event) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  readonly writes: string[] = [];
+  send(raw: string): void {
+    this.writes.push(raw);
+  }
+  close(): void {}
+}
+
 beforeEach(() => {
   vi.mocked(mockTransport.terminalCreate).mockReset().mockResolvedValue({ ptyId: "pty-home-1", shell: "pwsh" });
-  vi.mocked(mockTransport.terminalData.write).mockReset();
+  vi.mocked(mockTransport.terminalData.writeConfirmed).mockReset().mockResolvedValue(true);
   vi.mocked(mockTransport.terminalKill).mockReset().mockResolvedValue(undefined);
   vi.mocked(mockTransport.listProviderStatus).mockClear();
   useWorkspaceStore.setState({ activeWorkspaceId: null, activeThreadId: null, threads: [], workspaces: [] });
@@ -45,7 +58,7 @@ describe("signInToSignedOutProvider", () => {
 
     signInToSignedOutProvider("claude");
 
-    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-live", "claude /login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.writeConfirmed).toHaveBeenCalledWith("pty-home-live", "claude /login\r"));
   });
 
   it("does nothing once the provider is no longer signed out", () => {
@@ -55,14 +68,32 @@ describe("signInToSignedOutProvider", () => {
     signInToSignedOutProvider("codex");
 
     expect(mockTransport.terminalCreate).not.toHaveBeenCalled();
-    expect(mockTransport.terminalData.write).not.toHaveBeenCalled();
+    expect(mockTransport.terminalData.writeConfirmed).not.toHaveBeenCalled();
   });
 });
 
 describe("signInToProvider", () => {
+  it("shows a late worker rejection before any terminal view mounts", async () => {
+    const socket = new SignInSocket();
+    const data = new TerminalDataSocket({ resolveUrl: () => Promise.resolve("ws://fixture.invalid"), connect: () => socket });
+    vi.mocked(mockTransport.terminalData.writeConfirmed).mockImplementation((ptyId, input) => data.writeConfirmed(ptyId, input));
+    useTerminalStore.getState().addTerminal("home", "pty-home-live", "pwsh", { state: "running" });
+    try {
+      data.connect();
+      await vi.waitFor(() => expect(socket.onmessage).not.toBeNull());
+      socket.onopen?.(new Event("open"));
+      signInToProvider(ARGV);
+      expect(useToastStore.getState().toasts).toEqual([]);
+      const write = socket.writes.map((raw) => JSON.parse(raw)).find((frame) => frame.t === "write");
+      socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ t: "inputRejected", ptyId: "pty-home-live", id: write?.id }) }));
+      await vi.waitFor(() => expect(useToastStore.getState().toasts.map(({ title }) => title)).toEqual(["Sign-in command wasn't sent"]));
+    } finally {
+      data.dispose();
+    }
+  });
   it("shows a retry notice when the data socket drops the command before the view mounts", async () => {
     const data = new TerminalDataSocket({ resolveUrl: () => new Promise<string>(() => {}) });
-    vi.mocked(mockTransport.terminalData.write).mockImplementation((ptyId, input) => data.write(ptyId, input));
+    vi.mocked(mockTransport.terminalData.writeConfirmed).mockImplementation((ptyId, input) => data.writeConfirmed(ptyId, input));
     try {
       signInToProvider(ARGV);
       await vi.waitFor(() => expect(useToastStore.getState().toasts).toContainEqual(
@@ -71,13 +102,13 @@ describe("signInToProvider", () => {
       expect(useTerminalStore.getState().terminals.home?.map(({ id }) => id)).toEqual(["pty-home-1"]);
     } finally {
       data.dispose();
-      vi.mocked(mockTransport.terminalData.write).mockReset();
+      vi.mocked(mockTransport.terminalData.writeConfirmed).mockReset().mockResolvedValue(true);
     }
   });
 
-  it("preserves the mounted view's rejection notices after a sign-in attempt", () => {
+  it("preserves the mounted view's rejection notices after a sign-in attempt", async () => {
     const data = new TerminalDataSocket({ resolveUrl: () => new Promise<string>(() => {}) });
-    vi.mocked(mockTransport.terminalData.write).mockImplementation((ptyId, input) => data.write(ptyId, input));
+    vi.mocked(mockTransport.terminalData.writeConfirmed).mockImplementation((ptyId, input) => data.writeConfirmed(ptyId, input));
     useTerminalStore.getState().addTerminal("home", "pty-home-live", "pwsh", { state: "running" });
     let notices = 0;
     const unsubscribe = onPtyInputRejected("pty-home-live", () => { notices += 1; });
@@ -85,7 +116,7 @@ describe("signInToProvider", () => {
       signInToProvider(ARGV);
       data.write("pty-home-live", "later input");
       expect(notices).toBe(2);
-      expect(useToastStore.getState().toasts.map(({ title }) => title)).toEqual(["Sign-in command wasn't sent"]);
+      await vi.waitFor(() => expect(useToastStore.getState().toasts.map(({ title }) => title)).toEqual(["Sign-in command wasn't sent"]));
     } finally {
       unsubscribe();
       data.dispose();
@@ -95,7 +126,7 @@ describe("signInToProvider", () => {
   it("opens a home-scope terminal with no project and types the login command", async () => {
     signInToProvider(ARGV);
 
-    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-1", "devin auth login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.writeConfirmed).toHaveBeenCalledWith("pty-home-1", "devin auth login\r"));
     expect(mockTransport.terminalCreate).toHaveBeenCalledWith("home");
     expect(useTerminalStore.getState().terminals.home?.map(({ id }) => id)).toEqual(["pty-home-1"]);
     expect(useTerminalStore.getState().activeTerminalByScope.home).toBe("pty-home-1");
@@ -105,7 +136,7 @@ describe("signInToProvider", () => {
     signInToProvider(ARGV);
     signInToProvider(ARGV);
 
-    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mockTransport.terminalData.writeConfirmed).toHaveBeenCalledTimes(1));
     expect(mockTransport.terminalCreate).toHaveBeenCalledTimes(1);
     expect(useTerminalStore.getState().terminals.home).toHaveLength(1);
   });
@@ -115,7 +146,7 @@ describe("signInToProvider", () => {
 
     signInToProvider(["codex", "login"]);
 
-    await vi.waitFor(() => expect(mockTransport.terminalData.write).toHaveBeenCalledWith("pty-home-live", "codex login\r"));
+    await vi.waitFor(() => expect(mockTransport.terminalData.writeConfirmed).toHaveBeenCalledWith("pty-home-live", "codex login\r"));
     expect(mockTransport.terminalCreate).not.toHaveBeenCalled();
   });
 });

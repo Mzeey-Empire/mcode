@@ -1,6 +1,7 @@
 import {
   TerminalDataServerFrameSchema,
   type TerminalDataClientFrame,
+  type TerminalDataServerFrame,
 } from "@mcode/contracts/ws/terminal-data-channel";
 import { TERMINAL_DATA_TAG, decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import {
@@ -26,6 +27,8 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 export interface TerminalDataClient {
   /** Sends keystrokes while connected; disconnected writes are dropped with a notice. */
   write(ptyId: string, data: string): void;
+  /** Resolves when the worker admits or rejects this write; disconnected input is dropped. */
+  writeConfirmed(ptyId: string, data: string): Promise<boolean>;
   /** Sends dimensions on the same ordered channel as subsequent input. */
   resize(ptyId: string, cols: number, rows: number): Promise<void>;
   /** Asks the server to hold a terminal's output. Idempotent; the latest request is replayed after a reconnect. */
@@ -85,6 +88,7 @@ export class TerminalDataSocket implements TerminalDataClient {
   private attempts = 0;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly confirmedWrites = new Map<number, (accepted: boolean) => void>();
   private readonly onOpen: Array<() => void> = [];
   private readonly reconnectOutput = new Map<string, ReconnectOutput>();
   private readonly flow = new Map<string, "pause" | "resume">();
@@ -131,6 +135,23 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   write(ptyId: string, data: string): void {
+    this.sendInput(ptyId, data);
+  }
+
+  writeConfirmed(ptyId: string, data: string): Promise<boolean> {
+    if (!this.isOpen()) {
+      emitPtyInputRejected(ptyId);
+      this.connect();
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      const id = this.nextRequestId++;
+      this.confirmedWrites.set(id, resolve);
+      this.sendInput(ptyId, data, id);
+    });
+  }
+
+  private sendInput(ptyId: string, data: string, id?: number): void {
     if (!this.isOpen()) {
       emitPtyInputRejected(ptyId);
       this.connect();
@@ -138,13 +159,14 @@ export class TerminalDataSocket implements TerminalDataClient {
     }
     const bytes = encoder.encode(data);
     const frames: TerminalDataClientFrame[] = [];
-    for (let start = 0; start < bytes.length;) {
+    let start = 0;
+    do {
       let end = Math.min(start + MAX_INPUT_FRAME_BYTES, bytes.length);
       // A continuation byte belongs to the character that starts in this frame.
       while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end -= 1;
-      frames.push({ t: "write", ptyId, data: decoder.decode(bytes.subarray(start, end)), ...(end < bytes.length ? { more: true } : {}) });
+      frames.push({ t: "write", ptyId, data: decoder.decode(bytes.subarray(start, end)), ...(end < bytes.length ? { more: true } : {}), id });
       start = end;
-    }
+    } while (start < bytes.length);
     const socket = this.socket;
     for (const frame of frames) {
       if (this.socket !== socket || !this.isOpen()) {
@@ -301,6 +323,8 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   private rejectPending(error: Error): void {
+    for (const resolve of this.confirmedWrites.values()) resolve(false);
+    this.confirmedWrites.clear();
     for (const request of this.pending.values()) {
       clearTimeout(request.timer);
       request.reject(error);
@@ -337,8 +361,8 @@ export class TerminalDataSocket implements TerminalDataClient {
     }
     if (!parsed.success) return;
     const frame = parsed.data;
-    if (frame.t === "inputRejected") {
-      emitPtyInputRejected(frame.ptyId);
+    if (frame.t === "written" || frame.t === "inputRejected") {
+      this.handleWriteResult(frame);
       return;
     }
     if (frame.t === "exit") {
@@ -361,5 +385,13 @@ export class TerminalDataSocket implements TerminalDataClient {
     if (this.options.onExit && (await this.options.onExit(exit)) === false) return;
     this.flow.delete(exit.ptyId);
     emitPtyExit(exit);
+  }
+
+  private handleWriteResult(frame: Extract<TerminalDataServerFrame, { t: "written" | "inputRejected" }>): void {
+    if (frame.id !== undefined) {
+      this.confirmedWrites.get(frame.id)?.(frame.t === "written");
+      this.confirmedWrites.delete(frame.id);
+    }
+    if (frame.t === "inputRejected") emitPtyInputRejected(frame.ptyId);
   }
 }

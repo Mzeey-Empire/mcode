@@ -37,7 +37,7 @@ export type TerminalReattachResult = z.infer<ReturnType<typeof TerminalReattachR
 export const TerminalDataClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("t", [
     // Continuations are held until a write with more omitted or false arrives.
-    z.object({ t: z.literal("write"), ptyId, data: z.string().max(65_536), more: z.boolean().optional() }).strict(),
+    z.object({ t: z.literal("write"), ptyId, data: z.string().max(65_536), more: z.boolean().optional(), id: requestId.optional() }).strict(),
     z.object({ t: z.literal("resize"), ptyId, cols: z.number().int().positive(), rows: z.number().int().positive() }).strict(),
     z.object({ t: z.literal("pause"), ptyId }).strict(),
     z.object({ t: z.literal("resume"), ptyId }).strict(),
@@ -59,7 +59,9 @@ export const TerminalDataServerFrameSchema = lazySchema(() =>
     /** A reattach or checkpoint the server could not serve, such as one for a closed terminal. */
     z.object({ t: z.literal("failed"), id: requestId, error: z.string() }).strict(),
     /** One write was rejected; subsequent writes may still be attempted. */
-    z.object({ t: z.literal("inputRejected"), ptyId }).strict(),
+    z.object({ t: z.literal("inputRejected"), ptyId, id: requestId.optional() }).strict(),
+    /** A correlated write was admitted to its host session. */
+    z.object({ t: z.literal("written"), id: requestId }).strict(),
     /** Follows the terminal's final output frame on the same socket. */
     z.object({ t: z.literal("exit"), ptyId, runSeq: z.number().int().nonnegative(), code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),
   ]),
