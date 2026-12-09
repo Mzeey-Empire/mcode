@@ -48,7 +48,8 @@ class Clock implements ReplayClock {
   }
 }
 
-function fixture() {
+// endAtMs ends both children and the recording at one instant, so the last events tie at durationMs.
+function fixture(endAtMs?: number) {
   const events: { atMs: number; order: number; envelope: CanonicalAgentEventEnvelope }[] = [];
   const sequences = new Map<string, number>();
   function add(threadId: string, atMs: number, payload: CanonicalAgentEvent, turnId?: string) {
@@ -86,10 +87,10 @@ function fixture() {
   start("parent", 0);
   start("left", 100);
   start("right", 200);
-  add("left", 300, { type: "turn.completed", endedAt: NOW }, "turn-left");
-  add("right", 400, { type: "turn.interrupted", endedAt: NOW, reason: "fixture" }, "turn-right");
+  add("left", endAtMs ?? 300, { type: "turn.completed", endedAt: NOW }, "turn-left");
+  add("right", endAtMs ?? 400, { type: "turn.interrupted", endedAt: NOW, reason: "fixture" }, "turn-right");
   return ReplayFixtureV1Schema().parse({ version: 1, id: "synthetic", title: "Synthetic replay",
-    rootThreadId: "parent", durationMs: 500,
+    rootThreadId: "parent", durationMs: endAtMs ?? 500,
     threads: ["parent", "left", "right"].map((id) => ({ id, parentThreadId: id === "parent" ? null : "parent",
       delegationCoordinatorThreadId: null, savedStatus: "interrupted" })), events,
   });
@@ -105,7 +106,7 @@ afterEach(async () => {
   await closeAgentStorageTestDatabases();
 });
 
-async function harness(onPublication: (clock: Clock) => void = () => {}) {
+async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs?: number) {
   const db = openAgentStorageTestDatabase();
   const clock = new Clock();
   const statuses: ReplayStatus[] = [];
@@ -115,7 +116,7 @@ async function harness(onPublication: (clock: Clock) => void = () => {}) {
     onPublication(clock);
     notifyCommittedCanonicalEvents(events, { replay: { fixtureId: "synthetic", generation } });
   });
-  const engine = new ReplayEngine([fixture()], scratch, clock, (status) => statuses.push(status));
+  const engine = new ReplayEngine([fixture(endAtMs)], scratch, clock, (status) => statuses.push(status));
   engines.push(engine);
   await engine.initialize();
   const writer = agentStorageTestWriter(db);
@@ -269,6 +270,17 @@ describe("server replay engine", () => {
     expect(await engine.status("synthetic")).toMatchObject({ cursor: 2, offsetMs: 0, playing: false, speed: 8 });
     expect(await engine.command("synthetic", { type: "step", direction: -1 })).toMatchObject({ cursor: 1, offsetMs: 0 });
     await expect(engine.command("synthetic", { type: "setSpeed", speed: 9 })).rejects.toThrow();
+  });
+
+  it("resumes the remaining tied final events on play instead of restarting", async () => {
+    const { engine, clock } = await harness(undefined, 400);
+    await engine.command("synthetic", { type: "seek", offsetMs: 399 });
+    const stepped = await engine.command("synthetic", { type: "step", direction: 1 });
+    expect(stepped).toMatchObject({ cursor: 13, offsetMs: 400, durationMs: 400 });
+    expect(await engine.command("synthetic", { type: "play" })).toMatchObject({ generation: stepped.generation, cursor: 13, playing: true });
+    clock.advance(1);
+    await engine.idle();
+    expect(await engine.status("synthetic")).toMatchObject({ generation: stepped.generation, cursor: 14, playing: false });
   });
 
   it("loops at an exclusive tied cursor and ignores a timer captured before restart", async () => {
