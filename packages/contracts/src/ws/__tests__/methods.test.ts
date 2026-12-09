@@ -1,5 +1,6 @@
 import { createMockThread } from "@mcode/contracts/testing";
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import { MAX_THREAD_SUBSCRIPTIONS, WS_METHODS, type WsMethodName } from "../methods.js";
 
 const automaticSetupMethod: WsMethodName = "workspace.environment.automaticSetup.retry";
@@ -7,6 +8,18 @@ const automaticSetupMethod: WsMethodName = "workspace.environment.automaticSetup
 const unknownMethod: WsMethodName = "workspace.environment.automaticSetup.unknown";
 void automaticSetupMethod;
 void unknownMethod;
+
+type WireParams<Method extends WsMethodName> = z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+
+// @ts-expect-error Management params must retain their concrete schema type through both contract helpers.
+const invalidProfileDelete: WireParams<"terminal.profile.delete"> = { profileIdd: "x" };
+// @ts-expect-error Classic Terminal params must reject misspelled session identifiers.
+const invalidTerminalWrite: WireParams<"terminal.write"> = { ptyIdd: "x", data: "input" };
+// @ts-expect-error Push subscriptions must require the contract's thread identifier.
+const invalidThreadSubscription: WireParams<"push.subscribeThread"> = { threadIdd: "x" };
+void invalidProfileDelete;
+void invalidTerminalWrite;
+void invalidThreadSubscription;
 
 describe("workspace move WebSocket contracts", () => {
   it("parses project move cancellation requests and results", () => {

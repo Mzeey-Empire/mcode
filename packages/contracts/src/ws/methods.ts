@@ -611,7 +611,7 @@ type TerminalV1WsMethodName = Extract<
     | `terminal.preferences.${string}`
 >;
 
-const terminalV1SessionMethods = (): Record<TerminalV1WsMethodName, { params: z.ZodTypeAny; result: z.ZodTypeAny }> => {
+const terminalV1SessionMethods = () => {
   return {
     "terminal.profile.list": TERMINAL_V1_METHODS["terminal.profile.list"],
     "terminal.profile.create": TERMINAL_V1_METHODS["terminal.profile.create"],
@@ -623,7 +623,7 @@ const terminalV1SessionMethods = (): Record<TerminalV1WsMethodName, { params: z.
     "terminal.workspacePreferences.reset": TERMINAL_V1_METHODS["terminal.workspacePreferences.reset"],
     "terminal.preferences.reset": TERMINAL_V1_METHODS["terminal.preferences.reset"],
     "terminal.preferences.update": TERMINAL_V1_METHODS["terminal.preferences.update"],
-  } satisfies Record<string, { params: z.ZodTypeAny; result: z.ZodTypeAny }>;
+  } satisfies Record<TerminalV1WsMethodName, { params: z.ZodTypeAny; result: z.ZodTypeAny }>;
 };
 
 type ThreadCleanupWsMethodName = "thread.cleanupBlockedCount" | "thread.retryCleanup";

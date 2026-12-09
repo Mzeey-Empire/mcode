@@ -685,6 +685,7 @@ function createRouteFamily<Method extends WsMethodName>(
     owns,
     route: (method, params, deps, context) => {
       if (!owns(method)) throw new Error(`Unsupported method: ${method}`);
+      // safeParse validated these params before dispatch; the family lookup erased their method correlation.
       return route(method, params as ValidatedRpcParams<Method>, deps, context);
     },
   };

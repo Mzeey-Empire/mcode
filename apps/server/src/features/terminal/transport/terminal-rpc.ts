@@ -1,5 +1,6 @@
+import type { z } from "zod";
 import type { TerminalProfileInUseData } from "@mcode/contracts/models/terminal";
-import type { WsMethodName } from "@mcode/contracts/ws/methods";
+import type { WS_METHODS, WsMethodName } from "@mcode/contracts/ws/methods";
 import type { WebSocket } from "ws";
 import { ZodError } from "zod";
 import { TerminalBackendError, type TerminalBackend } from "../backends/terminal-backend.js";
@@ -48,15 +49,19 @@ export interface TerminalRouterDeps {
   settingsService: SettingsService;
 }
 
-type TerminalManagementHandlers = Record<
-  TerminalManagementMethod,
-  (deps: TerminalRouterDeps, params: any) => Promise<unknown> | unknown
->;
+type TerminalParamsByMethod = {
+  [Method in TerminalRpcMethod]: z.output<ReturnType<typeof WS_METHODS>[Method]["params"]>;
+};
 
-type TerminalClassicHandlers = Record<
-  TerminalClassicMethod,
-  (deps: TerminalRouterDeps, params: any) => Promise<unknown> | unknown
->;
+type TerminalHandlerMap = {
+  [Method in TerminalRpcMethod]: (
+    deps: TerminalRouterDeps,
+    params: TerminalParamsByMethod[Method],
+  ) => Promise<unknown> | unknown;
+};
+
+type TerminalManagementHandlers = Pick<TerminalHandlerMap, TerminalManagementMethod>;
+type TerminalClassicHandlers = Pick<TerminalHandlerMap, TerminalClassicMethod>;
 
 const terminalManagementHandlers: TerminalManagementHandlers = {
   "terminal.profile.list": async (deps) => await deps.terminalProfileService.list(),
@@ -190,40 +195,31 @@ export function isTerminalRpcMethod(method: WsMethodName): method is TerminalRpc
   return method.startsWith("terminal.") && !method.startsWith("terminal.diagnostics.");
 }
 
+const terminalHandlers: TerminalHandlerMap = {
+  ...terminalManagementHandlers,
+  ...terminalClassicHandlers,
+};
+
 /** Routes validated Terminal RPC parameters to the Terminal feature. */
-export async function routeTerminalRpc(
-  method: WsMethodName,
-  params: any,
+export async function routeTerminalRpc<Method extends TerminalRpcMethod>(
+  method: Method,
+  params: TerminalParamsByMethod[Method],
   deps: TerminalRouterDeps,
   _client: WebSocket | undefined,
 ): Promise<unknown> {
-  if (isTerminalManagementMethod(method)) {
-    return await routeTerminalManagement(method, params, deps);
+  if (!Object.hasOwn(terminalHandlers, method)) {
+    throw new Error(`Unsupported Terminal method: ${method}`);
   }
-  if (isTerminalClassicMethod(method)) {
-    return await terminalClassicHandlers[method](deps, params);
+  try {
+    return await terminalHandlers[method](deps, params);
+  } catch (error) {
+    if (isTerminalManagementMethod(method)) return mapTerminalManagementError(method, error);
+    throw error;
   }
-  throw new Error(`Unsupported Terminal method: ${method}`);
 }
 
 function isTerminalManagementMethod(method: WsMethodName): method is TerminalManagementMethod {
   return Object.hasOwn(terminalManagementHandlers, method);
-}
-
-function isTerminalClassicMethod(method: WsMethodName): method is TerminalClassicMethod {
-  return Object.hasOwn(terminalClassicHandlers, method);
-}
-
-async function routeTerminalManagement(
-  method: TerminalManagementMethod,
-  params: any,
-  deps: TerminalRouterDeps,
-): Promise<unknown> {
-  try {
-    return await terminalManagementHandlers[method](deps, params);
-  } catch (error) {
-    return mapTerminalManagementError(method, error);
-  }
 }
 
 function mapTerminalManagementError(method: TerminalManagementMethod, error: unknown): never {
