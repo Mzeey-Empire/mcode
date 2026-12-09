@@ -2442,20 +2442,26 @@ function redactReceipt(receipt) {
     .replaceAll(/[A-Za-z]:\\\\[^"\r\n]*/g, "[path]")
     .replaceAll(/("(?:token|authorization|cookie)"\s*:\s*")[^"]+/gi, "$1[redacted]"));
 }
+/** Cleans owned managed-runtime resources and reports legacy runs requiring manual cleanup. */
 export async function cleanup(repoRoot, dependencies = {}) {
   const receipts = collectPendingReceipts(repoRoot);
   if (!receipts.rootExists) return { receipts: 0, cleanup: "nothing to clean" };
   const { receiptPaths, pending } = receipts;
-  if (pending.length === 0) return { receipts: receiptPaths.length, cleanup: "complete" };
-  const connections = await openCleanupConnections(repoRoot, pending, dependencies);
+  const manualCleanup = pending.filter(({ receipt }) => receipt.runtimeScope !== "managed-desktop").map(({ receipt }) => receipt.runId);
+  const result = manualCleanup.length
+    ? { receipts: receiptPaths.length, cleanup: "incomplete", manualCleanup, reason: "These receipts came from a separate runtime; their owned resources require manual cleanup." }
+    : { receipts: receiptPaths.length, cleanup: "complete" };
+  const managed = pending.filter(({ receipt }) => receipt.runtimeScope === "managed-desktop");
+  if (managed.length === 0) return result;
+  const connections = await openCleanupConnections(repoRoot, managed, dependencies);
   const failures = [];
   try {
-    await cleanPendingReceipts(repoRoot, pending, connections, failures);
+    await cleanPendingReceipts(repoRoot, managed, connections, failures);
   } finally {
     await closeCleanupConnections(connections);
   }
   if (failures.length) throw new Error(`Condition: provider-completeness cleanup failed: ${failures.join("; ")}`);
-  return { receipts: receiptPaths.length, cleanup: "complete" };
+  return result;
 }
 
 function collectPendingReceipts(repoRoot) {
@@ -2470,11 +2476,11 @@ function collectPendingReceipts(repoRoot) {
 function readPendingReceipt(path, repoRoot) {
   const receipt = JSON.parse(NodeFS.readFileSync(path, "utf8"));
   if (!isOwnedReceipt(receipt, repoRoot, path)) return null;
+  if (receipt.cleanup?.complete) return null;
   if (receipt.runtimeScope !== "managed-desktop") {
     console.warn(`Ignoring provider-completeness receipt ${receipt.runId}: it came from a separate runtime.`);
-    return null;
+    return { path, receipt };
   }
-  if (receipt.cleanup?.complete) return null;
   return { path, receipt: hydrateOwnedReceipt(receipt, repoRoot) };
 }
 

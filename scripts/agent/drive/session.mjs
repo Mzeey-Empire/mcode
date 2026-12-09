@@ -109,8 +109,13 @@ export async function openWebSession({ playwright, ports, visible = false, execu
   }
 }
 
-function waitForShell(page) {
-  return page.locator('[data-testid="sidebar"][data-hydrated="true"]').waitFor({ state: "visible", timeout: 30_000 });
+async function waitForShell(page) {
+  try {
+    await page.locator('[data-testid="sidebar"][data-hydrated="true"]').waitFor({ state: "visible", timeout: 30_000 });
+  } catch (cause) {
+    if (cause.name !== "TimeoutError") throw cause;
+    throw new Error("Mcode sidebar never finished loading its workspaces and threads (data-hydrated stayed false).", { cause });
+  }
 }
 
 function findChromiumPath() {
