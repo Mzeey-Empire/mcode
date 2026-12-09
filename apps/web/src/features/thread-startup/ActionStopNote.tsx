@@ -16,13 +16,11 @@ function showFailure(title: string, error: unknown): void {
   useToastStore.getState().show({ kind: "failed", title, meta: error instanceof Error ? error.message : String(error) });
 }
 
-/** "exit 1 · at 4m 12s"; a process that died without an exit code (a signal) has only the time. */
 function stopMeta(marker: ActionStopMarker): string {
   const at = `at ${formatStartupDuration(Date.parse(marker.stoppedAt) - Date.parse(marker.startedAt))}`;
   return marker.exitCode === null ? at : `exit ${marker.exitCode} · ${at}`;
 }
 
-/** A call that shows loading on its own button until it settles, and reports a failure as a toast. */
 function usePendingCall(call: () => Promise<void>, failureTitle: string): { readonly pending: boolean; readonly run: () => void } {
   const [pending, setPending] = useState(false);
   const run = useCallback(() => {
