@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Pencil, SquareTerminal } from "lucide-react";
 import type { ThreadStartup } from "@mcode/contracts/thread-startup";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -44,25 +44,31 @@ function CardIconButton({ label, onClick, children }: { readonly label: string; 
   );
 }
 
-/** Renders the startup commands and a bottom-anchored live tail of their output. */
+/** Renders the startup commands and a bounded, following tail of their output. */
 export function StartupSetupOutput({ commands, transcript, since = "", onOpenTerminal, onEditScript }: StartupSetupOutputProps) {
   const output = setupOutputLines(transcript, since);
+  const logRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [transcript, since]);
   return (
     <div data-testid="startup-setup-output" className="w-full max-w-[56rem] overflow-clip rounded-md border border-border bg-panel">
-      <div className="relative min-h-10 border-b border-border px-3 py-2.5 pr-16">
-        {commands.map((line, index) => <div key={index} className={cn(LINE_CLASS, "text-ink")}>$ {line}</div>)}
-        <div className="absolute right-2 top-2 flex items-center gap-0.5">
+      <div className="flex h-10 items-center gap-0.5 border-b border-border pl-3 pr-2">
+        <div className="min-w-0 flex-1">
+          {commands.map((line, index) => <div key={index} className={cn(LINE_CLASS, "text-fade text-ink")}>$ {line}</div>)}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
           {onOpenTerminal ? <CardIconButton label="Open terminal" onClick={onOpenTerminal}><SquareTerminal size={14} aria-hidden /></CardIconButton> : null}
           {onEditScript ? <CardIconButton label="Edit script" onClick={onEditScript}><Pencil size={14} aria-hidden /></CardIconButton> : null}
         </div>
       </div>
-      <div role="log" aria-label="Setup output" className="relative flex h-[16rem] flex-col justify-end overflow-clip px-3 pb-2.5">
+      <div ref={logRef} role="log" aria-label="Setup output" className="max-h-[16rem] overflow-y-auto px-3 py-2.5">
         {output.map((line, index) => (
           <div key={index} className={cn(LINE_CLASS, "shrink-0 whitespace-pre-wrap break-words", line.startsWith("$ ") ? "text-ink" : "text-muted")}>
             {line || " "}
           </div>
         ))}
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-panel to-transparent" />
       </div>
     </div>
   );

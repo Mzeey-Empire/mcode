@@ -13,8 +13,10 @@ export interface StartupTrailRow {
   readonly phase: TrailPhase;
   readonly tone: TrailRowTone;
   readonly label: string;
-  /** Mono muted segments after the label: the argument, then the duration. */
+  /** Mono arguments that may fade when the row runs out of room. */
   readonly meta: readonly string[];
+  /** Exit code and duration stay visible even when the argument fades. */
+  readonly metrics?: string;
   /** Full value behind a shortened argument, such as the worktree path. */
   readonly title?: string;
   /** Whether the row can expand into the setup output card. */
@@ -182,7 +184,7 @@ function setupArgument(step: ThreadStartupStep, setupCommand: string | undefined
   const detail = step.detail?.phase === "setup" ? step.detail : undefined;
   if (step.state === "skipped") return skipReasonCopy(detail);
   if ((step.state === "failed" || step.state === "blocked") && detail?.exitCode !== undefined) {
-    return [failedAction, `exit ${detail.exitCode}`].filter((part) => part !== undefined).join(" · ");
+    return failedAction;
   }
   return step.state === "pending" ? undefined : setupCommand;
 }
@@ -221,6 +223,11 @@ function awaitsApproval(step: ThreadStartupStep, block: ThreadStartup["block"]):
   return step.phase === "setup" && step.state === "blocked" && block?.code === SETUP_APPROVAL_REQUIRED;
 }
 
+function stepMetrics(step: ThreadStartupStep, tone: TrailRowTone, duration: string | undefined): string {
+  const exitCode = step.detail?.phase === "setup" && tone === "failed" ? step.detail.exitCode : undefined;
+  return [exitCode === undefined ? undefined : `exit ${exitCode}`, duration].filter((part): part is string => part !== undefined).join(" · ");
+}
+
 /** Builds the visible trail rows for one startup record at wall-clock time `now`. */
 export function startupTrailRows(
   startup: Pick<ThreadStartup, "kind" | "steps"> & Partial<Pick<ThreadStartup, "block">>,
@@ -232,13 +239,13 @@ export function startupTrailRows(
     const tone = TONE_BY_STATE[step.state];
     const argument = stepArgument(step, setupCommand, failedAction);
     const duration = stepDuration(startup.kind, step, now);
-    const segments = [argument, duration].filter((part): part is string => part !== undefined);
+    const metrics = stepMetrics(step, tone, duration);
     return {
       phase: step.phase,
       tone,
       label: startupStepLabel(startup.kind, step),
-      // Paper sets a failed row's action, exit code and duration as one "install · exit 1 · 14s" run.
-      meta: tone === "failed" && segments.length > 1 ? [segments.join(" · ")] : segments,
+      meta: argument === undefined ? [] : [argument],
+      ...(metrics ? { metrics } : {}),
       title: step.detail?.phase === "worktree" ? step.detail.path : undefined,
       // A stopped setup offers Show output in its action row instead of the chevron.
       expandable: step.phase === "setup" && step.state === "running",

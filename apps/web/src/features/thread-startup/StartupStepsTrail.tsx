@@ -96,6 +96,7 @@ function TrailRow({ row, expanded, onToggle }: {
       <MarkSlot><StatusMark tone={row.tone} /></MarkSlot>
       <span className={cn("shrink-0", LABEL_CLASS[row.tone])}>{row.label}</span>
       {row.meta.map((part, index) => <MetaText key={index} fullValue={index === 0 ? row.title : undefined}>{part}</MetaText>)}
+      {row.metrics ? <span className="shrink-0 whitespace-nowrap font-mono text-caption tabular-nums text-muted">{row.tone === "failed" && row.meta.length > 0 ? " · " : null}{row.metrics}</span> : null}
       {row.expandable ? (
         <button
           type="button"
@@ -163,7 +164,7 @@ function blocksOtherActions(pending: SetupDecisionAction | null): (action: Setup
 function ShowOutputToggle({ open, onToggle }: { readonly open: boolean; readonly onToggle: () => void }) {
   return (
     <Button type="button" variant="ghost" size="compact" className="-ml-[7px] -mt-1 h-6 w-fit gap-2.5 px-2 text-caption text-muted hover:text-ink" aria-expanded={open} onClick={onToggle}>
-      {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
+      {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
       {open ? "Hide output" : "Show output"}
     </Button>
   );
@@ -179,7 +180,7 @@ function SetupFailedActions({ threadId, view }: { readonly threadId: string; rea
   return (
     <>
       <Button type="button" variant="ghost" size="compact" className={FIX_ACTION_CLASS} disabled>
-        <Wrench size={14} aria-hidden />
+        <Wrench className="size-3.5" aria-hidden />
         Fix with agent
       </Button>
       <div className="-ml-[9px] flex flex-wrap items-center gap-1">
@@ -345,7 +346,7 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
   );
   if (startup?.state === "completed") return null;
   return (
-    <section aria-label="Thread startup" data-testid="startup-trail" className="flex flex-col gap-0.5">
+    <section aria-label="Thread startup" data-testid="startup-trail" className="mt-6 flex flex-col gap-0.5 pl-2">
       <p role="status" className="sr-only">{startupTrailAnnouncement(startup)}</p>
       <TrailSteps startup={startup} kind={kind} view={view} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
       {stopPhase ? null : decision}
