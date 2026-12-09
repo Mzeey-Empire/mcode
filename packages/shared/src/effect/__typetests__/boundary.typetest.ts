@@ -1,4 +1,4 @@
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { makeBoundaryRunner, runBoundary } from "../boundary.js";
 import { EffectProbeLive, probeSurface } from "../probe.js";
 
@@ -30,3 +30,12 @@ export const unmappedRejected: Promise<string> = boundary.run(unmappedError);
 
 // @ts-expect-error EffectProbe is not provided, so runBoundary cannot run it.
 export const missingServiceRejected: Promise<string> = runBoundary(missingService);
+
+/** Accepted: cancellation preserves the boundary's mapped-error contract. */
+export const acceptedWithSignal: Promise<string> = boundary.runWithSignal(missingService, new AbortController().signal);
+
+// @ts-expect-error ProbeUnavailable still needs mapping when a signal is supplied.
+export const unmappedSignalRejected: Promise<string> = boundary.runWithSignal(unmappedError, new AbortController().signal);
+
+// @ts-expect-error The signal does not provide the service required by the effect.
+export const missingSignalServiceRejected: Promise<string> = makeBoundaryRunner(ManagedRuntime.make(Layer.empty)).runWithSignal(missingService, new AbortController().signal);
