@@ -190,11 +190,6 @@ export class StartupFixService {
     await this.stop(parentThreadId, "continued");
   }
 
-  /** Release an action repair's checkout before admitting a parent message. */
-  async beforeParentSend(parentThreadId: string): Promise<void> {
-    await this.admitParentTurn(parentThreadId, () => undefined);
-  }
-
   /** Keep fix claims excluded until the parent has reserved its runtime slot. */
   admitParentTurn<T>(parentThreadId: string, admit: () => T): Promise<T> {
     return this.runParentOperation(parentThreadId, async () => {

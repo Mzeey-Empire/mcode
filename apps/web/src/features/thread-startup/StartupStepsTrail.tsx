@@ -267,7 +267,6 @@ function offersOutputToggle(startup: ThreadStartup | undefined): startup is Thre
   return startupDecision(startup) === "setup-failed" && startup?.threadId !== undefined;
 }
 
-/** What a fix repaired: Setup, or a stopped action named in mono. */
 function FixSubject({ actionName }: { readonly actionName: string | undefined }) {
   return actionName === undefined ? <>setup</> : <span className="font-mono">{actionName}</span>;
 }

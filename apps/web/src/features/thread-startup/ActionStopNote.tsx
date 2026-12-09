@@ -58,7 +58,6 @@ function DismissButton({ pending, onDismiss }: { readonly pending: boolean; read
   );
 }
 
-/** Fix with agent in the Setup failed step's variant and copy; it starts a fix thread for this note's action. */
 function FixWithAgentButton({ threadId, messageId }: { readonly threadId: string; readonly messageId: string }) {
   const fix = useStartFix(threadId, messageId);
   return (
@@ -107,7 +106,6 @@ function NoteFrame({ children }: { readonly children: ReactNode }) {
   return <div role="note" data-testid="action-stop-note" className="flex flex-col gap-0.5 py-2 pl-1.5">{children}</div>;
 }
 
-/** The note while a fix runs: the live Fixing row and Stop fix take the place of the cause and the action buttons. */
 function FixingNote({ threadId, marker, fix }: { readonly threadId: string; readonly marker: ActionStopMarker; readonly fix: StartupFix }) {
   const now = useLiveNow(true);
   const stop = useStopFix(threadId);

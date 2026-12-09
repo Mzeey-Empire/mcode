@@ -1077,7 +1077,7 @@ describe("action startup fixes", () => {
     h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "running" : undefined;
     h.deps.cancellation.agentService.stopSession = async () => { stopped(); };
     let proceeded = false;
-    const send = h.service.beforeParentSend(h.parent.id).then(() => { proceeded = true; });
+    const send = h.service.admitParentTurn(h.parent.id, () => { proceeded = true; });
     await stopping;
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
     expect(proceeded).toBe(false);
@@ -1101,9 +1101,9 @@ describe("action startup fixes", () => {
       busy = false;
     };
     const admitted: string[] = [];
-    const first = h.service.beforeParentSend(h.parent.id).then(() => { admitted.push("first"); });
+    const first = h.service.admitParentTurn(h.parent.id, () => { admitted.push("first"); });
     await stopping.promise;
-    const second = h.service.beforeParentSend(h.parent.id).then(() => { admitted.push("second"); });
+    const second = h.service.admitParentTurn(h.parent.id, () => { admitted.push("second"); });
     await Promise.resolve();
     expect(admitted).toEqual([]);
     h.environment.bindSetupRecoveryGuard((threadId, kind, recover) => h.service.recoverSetup(threadId, kind, recover));
@@ -1133,18 +1133,23 @@ describe("action startup fixes", () => {
   it("leaves messages in the fix thread alone and blocks parent sends if release times out", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);
-    await h.service.beforeParentSend(fix.fixThreadId!);
+    let admissions = 0;
+    const admit = () => { admissions += 1; };
+    await h.service.admitParentTurn(fix.fixThreadId!, admit);
+    expect(admissions).toBe(1);
     expect(h.store.get(fix.fixId)?.state).toBe("running");
     h.deps.runtimeReleaseTimeoutMs = 0;
     h.deps.runtimePhase = () => "running";
-    await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    await expect(h.service.admitParentTurn(h.parent.id, admit)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
-    await expect(h.service.beforeParentSend(h.parent.id)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE",
+    await expect(h.service.admitParentTurn(h.parent.id, admit)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE",
       message: expect.stringContaining("still stopping") });
+    expect(admissions).toBe(1);
     expect(() => h.service.requireInactive(h.parent.id)).toThrow(StartupFixServiceError);
     h.deps.runtimePhase = () => undefined;
     h.deps.runtimeReleaseTimeoutMs = 60_000;
-    await h.service.beforeParentSend(h.parent.id);
+    await h.service.admitParentTurn(h.parent.id, admit);
+    expect(admissions).toBe(2);
     expect(() => h.service.requireInactive(h.parent.id)).not.toThrow();
   });
 
@@ -1155,7 +1160,8 @@ describe("action startup fixes", () => {
     await h.service.onRuntimeReleased(fix.fixThreadId!);
     h.deps.runtimeReleaseTimeoutMs = 0;
     h.deps.runtimePhase = (id) => id === fix.fixThreadId ? "running" : undefined;
-    await h.service.beforeParentSend(h.parent.id);
+    const admitted = await h.service.admitParentTurn(h.parent.id, () => "parent-reserved");
+    expect(admitted).toBe("parent-reserved");
     await h.service.stopForContinue(h.parent.id);
     expect(await h.service.stop(h.parent.id)).toBeNull();
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", stopCause: null, followUp: "done" });
