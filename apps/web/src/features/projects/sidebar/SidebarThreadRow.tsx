@@ -25,6 +25,7 @@ import { reactProfilingEnabled } from "@/performance/ReactPerformanceProfiler";
 import { cn } from "@/lib/utils";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
 import { draftHasNoSendableContent, useComposerDraftStore } from "@/stores/composerDraftStore";
+import { useThreadStore } from "@/stores/threadStore";
 import type { Thread, Workspace } from "@/transport/types";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { selectThreadIndex } from "../state/thread-index";
@@ -93,22 +94,25 @@ function isDragSource(thread: WorkspaceThread, workspace: Workspace | undefined,
   return offersMoveToProject(thread, workspace) && !isEditing && !completing;
 }
 
-function useSetupRepairRowState(threadId: string, attentionState: ThreadRowState): ThreadRowState {
+function useRepairRowState(threadId: string, attentionState: ThreadRowState): ThreadRowState {
   const fix = useStartupFixStore((state) => fixForThread(state.fixesById, threadId));
   const turnCompleted = threadAttentionStore((state) => state.byThreadId[threadId]?.lastTurn?.outcome === "completed");
   // A repair's outcome remains useful while reading it, after its unseen-turn badge clears.
-  return attentionState.kind === "quiet" && fix?.target.kind === "setup" && fix.state === "completed" && turnCompleted
+  return attentionState.kind === "quiet" && fix?.state === "completed" && turnCompleted
     ? { kind: "finished" } : attentionState;
 }
 
-function useSetupRepairStatusWord(threadId: string, startupHeld: boolean): boolean {
-  const setupFixLinked = useStartupFixStore((state) => Object.values(state.fixesById).some((fix) =>
-    fix.target.kind === "setup" && (fix.parentThreadId === threadId || fix.fixThreadId === threadId),
+function useRepairStatusWord(threadId: string, startupHeld: boolean): boolean {
+  const fixLinked = useStartupFixStore((state) => Object.values(state.fixesById).some((fix) =>
+    fix.parentThreadId === threadId || fix.fixThreadId === threadId,
   ));
   const userSkippedSetup = useThreadStartupStore((state) => threadStartupRecord(state, threadId)?.steps.some((step) =>
     step.phase === "setup" && step.state === "skipped" && step.detail?.phase === "setup" && step.detail.skipReason === "user-skipped",
   ) ?? false);
-  return setupFixLinked || (startupHeld && userSkippedSetup);
+  const actionStopped = useThreadStore((state) => state.records.get(threadId)?.messages.some((message) =>
+    message.actionStop?.dismissedAt === null,
+  ) ?? false);
+  return fixLinked || actionStopped || (startupHeld && userSkippedSetup);
 }
 
 function ThreadRow({ thread, workspace, depth, treeLine, showProject, ctx }: { thread: WorkspaceThread; workspace: Workspace | undefined; depth: number; treeLine: ThreadTreeLine; showProject: boolean; ctx: SidebarRowContext }) {
@@ -120,12 +124,12 @@ function ThreadRow({ thread, workspace, depth, treeLine, showProject, ctx }: { t
   const isRunning = activity.turnRunning;
   const startupHeld = startupHolds(activity);
   const attentionState = useThreadRowState(thread.id, thread.clientPreparing === true, thread.clientError != null);
-  const rowState = useSetupRepairRowState(thread.id, attentionState);
-  const setupRepair = useSetupRepairStatusWord(thread.id, startupHeld);
+  const rowState = useRepairRowState(thread.id, attentionState);
+  const repair = useRepairStatusWord(thread.id, startupHeld);
   const completion = useCompletionStore((s) => s.entries.get(thread.id));
   const hasDraft = useDraftTagShown(thread.id, isActive);
   const closedScope = useSidebarUiStore(selectClosedScope);
-  const presentation = createThreadRowPresentation(thread, rowState, ctx, { startupHeld, isActive, closedScope, setupRepair }, completion);
+  const presentation = createThreadRowPresentation(thread, rowState, ctx, { startupHeld, isActive, closedScope, repair }, completion);
   const lifecycle = useThreadLifecycleActions({
     thread,
     isEditing,
@@ -247,13 +251,13 @@ function createThreadRowPresentation(
   thread: WorkspaceThread,
   rowState: ThreadRowState,
   ctx: Pick<SidebarRowContext, "worktreeListing" | "availableProviders">,
-  { startupHeld, isActive, closedScope, setupRepair }: { startupHeld: boolean; isActive: boolean; closedScope: boolean; setupRepair: boolean },
+  { startupHeld, isActive, closedScope, repair }: { startupHeld: boolean; isActive: boolean; closedScope: boolean; repair: boolean },
   completion: CompletionEntry | undefined,
 ): ThreadRowPresentation {
   const isUserCompleted = thread.user_completed_at !== null;
   return {
     look: threadRowLook(rowState),
-    showStatusWord: setupRepair || rowState.kind === "setting-up" || (rowState.kind === "needs-you" && rowState.label === "Setup failed"),
+    showStatusWord: repair || rowState.kind === "setting-up" || (rowState.kind === "needs-you" && rowState.label === "Setup failed"),
     titleTone: threadTitleTone(rowState, isActive),
     isStaleWorktree: worktreePresence(ctx.worktreeListing, thread) === "missing",
     ...threadProviderPresentation(thread.provider, ctx.availableProviders),

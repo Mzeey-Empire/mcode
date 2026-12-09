@@ -1,4 +1,4 @@
-import { createMockThread, createMockThreadAttention, createMockThreadPullRequest, createMockThreadStartup, createMockWorkspace } from "@mcode/contracts/testing";
+import { createMockMessage, createMockThread, createMockThreadAttention, createMockThreadPullRequest, createMockThreadStartup, createMockWorkspace } from "@mcode/contracts/testing";
 import type { ThreadAttention } from "@mcode/contracts/models/thread-attention";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
 import { mockTransport } from "@/__tests__/mocks/transport";
@@ -31,6 +31,7 @@ import { SIDEBAR_STATUS_WORD_WIDTH } from "../sidebar-label-tooltip";
 import { FakeVirtualViewport } from "./fake-virtual-viewport";
 import { threadAttentionStore } from "@/features/thread-attention/thread-attention-store";
 import { useThreadStore } from "@/stores/threadStore";
+import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { useDiffStore } from "@/stores/diffStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
@@ -106,11 +107,12 @@ describe("SidebarThreadRow", () => {
 
   describe.each([
     ["projects", 220], ["projects", 300], ["threads", 220],
-  ] as const)("setup repair statuses in %s at %ipx", (view, width) => {
+  ] as const)("repair statuses in %s at %ipx", (view, width) => {
     afterEach(() => {
       cleanup();
       threadAttentionStore.setState({ byThreadId: {}, onScreenThreadId: null });
       useThreadStore.setState({ runningThreadIds: new Set() });
+      useThreadStore.setState({ records: new Map() });
     });
     const status = (title: string) => within(screen.getByRole("button", { name: new RegExp(view === "threads" ? `^Alpha .*${title}` : `^${title}`) })).getByTestId("thread-status");
     const expectStatus = (title: string, label: string) => {
@@ -163,36 +165,104 @@ describe("SidebarThreadRow", () => {
       expect(within(status("Ordinary")).getByRole("img", { name: "Running" })).toBeVisible();
     });
 
-    it("keeps a completed setup fix Finished after viewing it, but follows its next turn", () => {
+    it("shows words for an undismissed action stop or linked fix, and follows each thread's own turn", () => {
+      useSidebarWidthStore.setState({ width });
+      useSidebarUiStore.setState({ view });
+      const now = new Date().toISOString();
+      const actionStop = {
+        actionId: "web", actionName: "web", runId: "run-web-1", exitCode: 1,
+        startedAt: now, stoppedAt: now, causeLine: "web failed", tail: "web failed", dismissedAt: null,
+      };
+      const stopMessage = createMockMessage({
+        id: "action-stop:run-web-1", thread_id: "parent", role: "system", content: "web stopped",
+        actionStop,
+      });
+      useThreadStore.setState({
+        records: new Map([["parent", { ...createEmptyThreadRecord(), messages: [stopMessage] }]]),
+        runningThreadIds: new Set(["parent", "fix"]),
+      });
+      useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [
+        createMockThread({ id: "parent", workspace_id: "ws-1", title: "Parent", last_activity_at: now }),
+        createMockThread({ id: "fix", workspace_id: "ws-1", title: "Fix run: web", last_activity_at: now }),
+      ], activeWorkspaceId: "ws-1", activeThreadId: null });
+      render(<Harness />);
+      expectStatus("Parent", "Running");
+      expect(status("Fix run: web")).toHaveTextContent(/^$/);
+      expect(within(status("Fix run: web")).getByRole("img", { name: "Running" })).toBeVisible();
+
+      act(() => threadAttentionStore.getState().apply(createMockThreadAttention({
+        threadId: "parent", waiting: { kind: "approval", since: now },
+      })));
+      expectStatus("Parent", "Approval required");
+      act(() => threadAttentionStore.getState().apply(createMockThreadAttention({ threadId: "parent" })));
+      expectStatus("Parent", "Running");
+
+      act(() => useThreadStore.setState({ records: new Map([["parent", {
+        ...createEmptyThreadRecord(), messages: [{ ...stopMessage, actionStop: { ...actionStop, dismissedAt: now } }],
+      }]]) }));
+      expect(status("Parent")).toHaveTextContent(/^$/);
+      expect(within(status("Parent")).getByRole("img", { name: "Running" })).toBeVisible();
+
+      const fix: StartupFix = {
+        fixId: "00000000-0000-4000-8000-000000000001", parentThreadId: "parent", fixThreadId: "fix",
+        target: { kind: "action", actionId: "web", runId: "run-web-1" }, state: "running",
+        createdAt: now, endedAt: null, stopCause: null, followUp: null, revision: 1,
+      };
+      act(() => useStartupFixStore.getState().apply(fix));
+      expectStatus("Parent", "Running");
+      expectStatus("Fix run: web", "Running");
+
+      act(() => {
+        useThreadStore.setState({ runningThreadIds: new Set(["parent"]) });
+        useStartupFixStore.getState().apply({ ...fix, state: "completed", endedAt: now, revision: 2 });
+        threadAttentionStore.getState().apply(finished("fix"));
+      });
+      expectStatus("Parent", "Running");
+      expectStatus("Fix run: web", "Finished");
+
+      act(() => {
+        useThreadStore.setState({ runningThreadIds: new Set() });
+        threadAttentionStore.getState().apply(createMockThreadAttention({
+          threadId: "parent", lastTurn: { outcome: "errored", endedAt: now, sequence: 3, changedFileCount: null },
+        }));
+      });
+      expectStatus("Parent", "Failed");
+      expectStatus("Fix run: web", "Finished");
+    });
+
+    it.each([
+      { kind: "setup", actionId: "install", attemptId: "attempt-1" },
+      { kind: "action", actionId: "web", runId: "run-web-1" },
+    ] satisfies StartupFix["target"][])("keeps a completed $kind fix Finished after viewing it, but follows its next turn", (target) => {
       useSidebarWidthStore.setState({ width });
       useSidebarUiStore.setState({ view });
       const fix: StartupFix = {
         fixId: "00000000-0000-4000-8000-000000000001", parentThreadId: "parent", fixThreadId: "fix",
-        target: { kind: "setup", actionId: "install", attemptId: "attempt-1" }, state: "completed",
+        target, state: "completed",
         createdAt: new Date().toISOString(), endedAt: new Date().toISOString(), stopCause: null, followUp: null, revision: 1,
       };
       useStartupFixStore.setState({ fixesById: { [fix.fixId]: fix } });
       useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [
-        createMockThread({ id: "fix", workspace_id: "ws-1", title: "Fix setup" }),
+        createMockThread({ id: "fix", workspace_id: "ws-1", title: "Fix thread" }),
         createMockThread({ id: "ordinary", workspace_id: "ws-1", title: "Ordinary", last_activity_at: new Date().toISOString() }),
       ], activeWorkspaceId: "ws-1", activeThreadId: "fix" });
       threadAttentionStore.setState({ onScreenThreadId: "fix", byThreadId: {
         fix: finished("fix"), ordinary: createMockThreadAttention({ ...finished("ordinary"), seen: { sequence: 3, at: new Date().toISOString() } }),
       } });
       render(<Harness />);
-      expectStatus("Fix setup", "Finished");
+      expectStatus("Fix thread", "Finished");
       expectStatus("Ordinary", "now");
 
       act(() => threadAttentionStore.getState().apply(createMockThreadAttention({ ...finished("fix"), seen: { sequence: 3, at: new Date().toISOString() } })));
-      expectStatus("Fix setup", "Finished");
+      expectStatus("Fix thread", "Finished");
       act(() => useThreadStore.setState({ runningThreadIds: new Set(["fix"]) }));
-      expectStatus("Fix setup", "Running");
+      expectStatus("Fix thread", "Running");
       act(() => {
         useThreadStore.setState({ runningThreadIds: new Set() });
         threadAttentionStore.setState({ onScreenThreadId: null });
         threadAttentionStore.getState().apply(createMockThreadAttention({ threadId: "fix", lastTurn: { outcome: "errored", endedAt: new Date().toISOString(), sequence: 4, changedFileCount: null } }));
       });
-      expectStatus("Fix setup", "Failed");
+      expectStatus("Fix thread", "Failed");
     });
 
     it.each([
