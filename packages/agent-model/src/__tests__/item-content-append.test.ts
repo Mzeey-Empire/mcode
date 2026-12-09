@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type AgentModelState,
+  appendItemContent,
   CanonicalAgentSemanticEnvelopeSchema,
   createAgentModelState,
   reduceAgentEvent,
@@ -53,6 +54,56 @@ function contentOf(state: AgentModelState): unknown {
 }
 
 describe("item content append", () => {
+  it("preserves content and item identity across generated UTF-16 append histories", () => {
+    let seed = 37;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % limit;
+    };
+    for (let history = 0; history < 32; history += 1) {
+      const alphabet = ["a", "\u{1F600}", "\n", "é", "\u{1F680}"];
+      let answer = "\u{1F600}";
+      for (let index = 0; index < 12; index += 1) answer += alphabet[next(alphabet.length)];
+      const unsplit = reduceAll([recorded(1, answer)]).items[itemId];
+      let state = reduceAll([recorded(1, "")]);
+      let item = state.items[itemId];
+      if (!item) throw new Error("missing recorded item");
+      let sequence = 2;
+      for (let offset = 0; offset < answer.length; sequence += 1) {
+        const length = 1 + next(Math.min(4, answer.length - offset));
+        const text = answer.slice(offset, offset + length);
+        const append = { offset, text, updatedAt: NOW };
+        const previous = structuredClone(item);
+        const result = appendItemContent(item, append);
+        expect(result.kind).toBe("appended");
+        expect(item).toEqual(previous);
+        if (result.kind !== "appended") throw new Error("generated append rejected");
+        item = result.item;
+        const snapshot = structuredClone(item);
+        expect(appendItemContent(item, append).kind).toBe("already-applied");
+        expect(item).toEqual(snapshot);
+        expect(appendItemContent(item, { ...append, offset: answer.length + 1 }).kind).toBe("base-mismatch");
+        expect(item).toEqual(snapshot);
+        const event = appended(sequence, offset, text);
+        const reduced = reduceAgentEvent(state, event);
+        expect(reduced.outcome).toBe("applied");
+        state = reduced.state;
+        const replay = reduceAgentEvent(state, event);
+        expect(replay.outcome).toBe("duplicate");
+        expect(replay.state).toBe(state);
+        const repeated = reduceAgentEvent(state, appended(sequence + 1, offset, text));
+        expect(repeated.outcome).toBe("duplicate");
+        expect(repeated.state.items[itemId]).toBe(state.items[itemId]);
+        const wrongBase = reduceAgentEvent(state, appended(sequence + 1, answer.length + 1, text));
+        expect(wrongBase.outcome).toBe("routing-conflict");
+        expect(wrongBase.state).toBe(state);
+        offset += length;
+      }
+      expect(item).toEqual(unsplit);
+      expect(state.items[itemId]).toEqual(unsplit);
+    }
+  });
+
   it("extends content at its current length and keeps the rest of the payload", () => {
     const state = reduceAll([recorded(1, "Part"), appended(2, 4, "ial")]);
 

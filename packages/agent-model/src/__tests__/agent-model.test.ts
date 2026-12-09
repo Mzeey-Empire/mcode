@@ -177,16 +177,24 @@ describe("canonical agent model", () => {
   });
 
   it("applies each event ID once", () => {
-    const initialState = createAgentModelState();
-    const event = threadRecordedEvent("event-1", 1);
-
-    const first = reduceAgentEvent(initialState, event);
-    const duplicate = reduceAgentEvent(first.state, event);
-
-    expect(first.outcome).toBe("applied");
-    expect(duplicate.outcome).toBe("duplicate");
-    expect(duplicate.state).toBe(first.state);
-    expect(AgentModelStateSchema.parse(first.state).threads["thread-1"]?.id).toBe("thread-1");
+    let state = createAgentModelState();
+    const history = [];
+    let seed = 73;
+    for (let sequence = 1; sequence <= 24; sequence += 1) {
+      const event = threadRecordedEvent(`event-${sequence}`, sequence);
+      const first = reduceAgentEvent(state, event);
+      expect(first.outcome).toBe("applied");
+      state = first.state;
+      history.push(event);
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const replay = history[seed % history.length];
+      if (!replay) throw new Error("missing generated replay");
+      const beforeReplay = structuredClone(state);
+      const duplicate = reduceAgentEvent(state, replay);
+      expect(duplicate.outcome).toBe("duplicate");
+      expect(duplicate.state).toBe(state);
+      expect(duplicate.state).toEqual(beforeReplay);
+    }
   });
 
   it("keeps the first confirmed terminal turn outcome", () => {
@@ -213,32 +221,43 @@ describe("canonical agent model", () => {
         },
       },
     });
-    const completed = AgentEventEnvelopeSchema(CanonicalAgentEventSchema).parse({
-      ...created,
-      eventId: "event-3",
-      acceptedSequence: 3,
-      payload: {
-        type: "turn.completed",
-        endedAt: "2026-08-09T12:00:01.000Z",
-      },
-    });
-    const conflicting = AgentEventEnvelopeSchema(CanonicalAgentEventSchema).parse({
-      ...completed,
-      eventId: "event-4",
-      acceptedSequence: 4,
-      payload: {
-        type: "turn.errored",
-        endedAt: "2026-08-09T12:00:02.000Z",
-        error: "late provider failure",
-      },
-    });
-
-    const pending = reduceAgentEvent(initialState, created);
-    const terminal = reduceAgentEvent(pending.state, completed);
-    const lateError = reduceAgentEvent(terminal.state, conflicting);
-
-    expect(lateError.outcome).toBe("terminal-outcome-confirmed");
-    expect(lateError.state.turns["turn-1"]?.status).toBe("Completed");
+    const terminalPayloads = (endedAt: string) => [
+      { type: "turn.completed", endedAt },
+      { type: "turn.errored", endedAt, error: "late provider failure",
+        failure: { kind: "fatal", provider: "codex", message: "provider failed" } },
+      { type: "turn.cancelled", endedAt, reason: "user stopped" },
+      { type: "turn.interrupted", endedAt, reason: "limit reached", cause: "usage_limit",
+        usageLimit: { resetsAt: "2026-08-09T16:00:00.000Z" } },
+    ];
+    let seed = 91;
+    for (let history = 0; history < 16; history += 1) {
+      const completed = AgentEventEnvelopeSchema(CanonicalAgentEventSchema).parse({
+        ...created,
+        eventId: "event-3",
+        acceptedSequence: 3,
+        payload: terminalPayloads("2026-08-09T12:00:01.000Z")[history % 4],
+      });
+      const pending = reduceAgentEvent(initialState, created);
+      const terminal = reduceAgentEvent(pending.state, completed);
+      expect(terminal.outcome).toBe("applied");
+      const confirmedTurn = structuredClone(terminal.state.turns["turn-1"]);
+      let state = terminal.state;
+      for (let sequence = 4; sequence < 12; sequence += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const conflicting = AgentEventEnvelopeSchema(CanonicalAgentEventSchema).parse({
+          ...completed,
+          eventId: `event-${sequence}`,
+          acceptedSequence: sequence,
+          payload: terminalPayloads(`2026-08-09T12:00:${String(sequence).padStart(2, "0")}.000Z`)[
+            sequence === 4 ? (history + 1) % 4 : seed % 4
+          ],
+        });
+        const lateEvent = reduceAgentEvent(state, conflicting);
+        expect(lateEvent.state.turns["turn-1"]).toEqual(confirmedTurn);
+        expect(lateEvent.outcome).toBe("terminal-outcome-confirmed");
+        state = lateEvent.state;
+      }
+    }
   });
 
   it("records the first provider frame once and ignores a later claim", () => {
