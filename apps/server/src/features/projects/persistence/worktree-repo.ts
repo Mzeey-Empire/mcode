@@ -1,3 +1,6 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -19,6 +22,11 @@ export class WorktreeRepo {
     return this.writer.execute(worktreeWriteOperations.reconcile, [workspaceId, worktrees]);
   }
 
+  /** Commits reconcile through the writer with typed persistence failures. */
+  reconcileEffect(workspaceId: Parameters<WorktreeStore["reconcile"]>[0], worktrees: Parameters<WorktreeStore["reconcile"]>[1]): Effect.Effect<ReturnType<WorktreeStore["reconcile"]>, PersistenceFailure> {
+    return repositoryWriteEffect(worktreeWriteOperations.reconcile.name, () => this.reconcile(workspaceId, worktrees));
+  }
+
   list(workspaceId: Parameters<WorktreeStore["list"]>[0]): ReturnType<WorktreeStore["list"]> {
     return this.reader.list(workspaceId);
   }
@@ -29,5 +37,10 @@ export class WorktreeRepo {
 
   register(workspaceId: Parameters<WorktreeStore["register"]>[0], worktree: Parameters<WorktreeStore["register"]>[1]): Promise<ReturnType<WorktreeStore["register"]>> {
     return this.writer.execute(worktreeWriteOperations.register, [workspaceId, worktree]);
+  }
+
+  /** Commits register through the writer with typed persistence failures. */
+  registerEffect(workspaceId: Parameters<WorktreeStore["register"]>[0], worktree: Parameters<WorktreeStore["register"]>[1]): Effect.Effect<ReturnType<WorktreeStore["register"]>, PersistenceFailure> {
+    return repositoryWriteEffect(worktreeWriteOperations.register.name, () => this.register(workspaceId, worktree));
   }
 }

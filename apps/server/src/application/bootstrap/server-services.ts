@@ -2,7 +2,7 @@ import { WinstonLoggerLive } from "@mcode/shared";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { makeAcpLifecycleLayer, makeClaudeLifecycleLayer, makeCodexLifecycleLayer, makeCopilotLifecycleLayer, makeOpenCodeLifecycleLayer } from "@mcode/providers";
 import { Layer, type Scope } from "effect";
-import { EnvironmentLive, MemoryPressureLive, UtilityCompletionLive } from "../composition/container.js";
+import { DatabaseWriterLive, EnvironmentLive, MemoryPressureLive, UtilityCompletionLive } from "../composition/container.js";
 import { SettingsLive } from "../../features/settings/settings-service.js";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
 import { serverDiagnosticsLayer } from "../../runtime/diagnostics/server-diagnostics.js";
@@ -21,6 +21,7 @@ export function makeServerServices(options: {
   utilityCompletion?: typeof UtilityCompletionLive;
 }) {
   const serverServices = Layer.mergeAll(
+    DatabaseWriterLive,
     SettingsLive,
     SessionOccupancyLive,
     WinstonLoggerLive,

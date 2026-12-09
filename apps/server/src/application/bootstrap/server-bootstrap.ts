@@ -450,11 +450,10 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
         htmlPreviewRenderer: HtmlPreviewEffects,
       })),
     });
-    const codexLifecycle = await effectRunner.run(CodexLifecycle);
-    const claudeLifecycle = await effectRunner.run(ClaudeLifecycle);
-    const acpLifecycle = await effectRunner.run(AcpLifecycle);
-    const copilotLifecycle = await effectRunner.run(CopilotLifecycle);
-    const opencodeLifecycle = await effectRunner.run(OpenCodeLifecycle);
+    const { codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle } = await effectRunner.run(Effect.all({
+      codexLifecycle: CodexLifecycle, claudeLifecycle: ClaudeLifecycle, acpLifecycle: AcpLifecycle,
+      copilotLifecycle: CopilotLifecycle, opencodeLifecycle: OpenCodeLifecycle,
+    }));
     container.registerInstance(BrowserAutomationBroker, await effectRunner.run(BrowserAutomationEffects));
     return { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle };
   },

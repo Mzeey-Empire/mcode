@@ -4,6 +4,9 @@ import { writeStartupProgress } from "../../../application/bootstrap/startup-pro
 import { notifyCommittedThreadActivity } from "../../thread-control/persistence/thread-activity.js";
 import { gc } from "bun";
 import { Database } from "bun:sqlite";
+import { Context, Effect, Layer, ManagedRuntime, Result } from "effect";
+import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
+import { PersistenceOperationError } from "../../../runtime/persistence/sqlite/database-writer.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { applySQLiteConnectionPolicy } from "../../../runtime/persistence/sqlite/sqlite-connection-policy.js";
@@ -33,7 +36,13 @@ import type { ParentNarrativeRecoveryCommitInput } from "./canonical-agent-bound
 
 let db: Database | undefined;
 let launchTelemetry: DatabaseLaunchObservations = { migrated: false, marks: [] };
-let ordinaryHandlers: ReadonlyMap<string, (input: unknown) => unknown> | undefined;
+class WorkerDatabase extends Context.Service<WorkerDatabase, Result.Result<{
+  readonly connection: Database;
+  readonly handlers: ReturnType<typeof applicationDatabaseHandlers>;
+}, PersistenceOperationError>>()("@mcode/server/WorkerDatabase") {}
+
+let runtime: ManagedRuntime.ManagedRuntime<WorkerDatabase, never> | undefined;
+let runner: BoundaryRunner<WorkerDatabase> | undefined;
 let boundary: CanonicalAgentStore | undefined;
 let providerProjector: CanonicalProviderCommitProjector | undefined;
 let acceptedWriter: CanonicalAcceptedEventWrite | undefined;
@@ -42,35 +51,86 @@ let receipts: CanonicalAgentWriterReceipts | undefined;
 let semanticWriter: CanonicalExecutionSemanticWriter | undefined;
 let semanticPublication: Pick<CanonicalWriterRequest, "requestId" | "operationId" | "executionId"> | undefined;
 
-function openDatabase(dbPath: string, bootstrap = false): void {
-  if (boundary || !NodePath.isAbsolute(dbPath) || (!bootstrap && !NodeFS.existsSync(dbPath))) {
-    throw new Error("Canonical writer requires an existing absolute database path");
-  }
-  const connection = bootstrap ? openBootstrapDatabase({ dbPath, launchTelemetry, onWork: writeStartupProgress, repairPullRequestLinks }) : new Database(dbPath, { strict: true, readwrite: true });
-  try {
-    applySQLiteConnectionPolicy(connection, true);
-    ordinaryHandlers = applicationDatabaseHandlers(connection);
-    providerProjector = new CanonicalProviderCommitProjector(connection);
-    boundary = providerProjector.canonical;
-    assistantTextCheckpoints = new ParentAssistantTextCheckpointService(connection);
-    receipts = new CanonicalAgentWriterReceipts(connection);
-    semanticWriter = new CanonicalExecutionSemanticWriter(connection, (events) => {
-      const correlation = semanticPublication;
-      if (!correlation) throw new Error("Semantic publication has no active request");
-      publishSemantic(correlation, events);
+function operationError(operation: string, operationId: string, cause: unknown): PersistenceOperationError {
+  return new PersistenceOperationError({ operation, operationId, phase: "acknowledgement", cause });
+}
+
+function clearHandlers(): void {
+  boundary = undefined;
+  providerProjector = undefined;
+  acceptedWriter = undefined;
+  assistantTextCheckpoints = undefined;
+  receipts = undefined;
+  semanticWriter = undefined;
+}
+
+async function openDatabase(dbPath: string, bootstrap = false): Promise<void> {
+  if (runtime) throw new Error("Canonical writer has already opened its database");
+  launchTelemetry = { migrated: false, marks: [] };
+  const resources = Effect.gen(function* () {
+    const connection = yield* Effect.acquireRelease(Effect.try({
+      try: () => {
+        if (!NodePath.isAbsolute(dbPath) || (!bootstrap && !NodeFS.existsSync(dbPath))) {
+          throw new Error("Canonical writer requires an existing absolute database path");
+        }
+        db = bootstrap ? openBootstrapDatabase({ dbPath, launchTelemetry, onWork: writeStartupProgress, repairPullRequestLinks })
+          : new Database(dbPath, { strict: true, readwrite: true });
+        return db;
+      },
+      catch: (cause) => operationError("open", "writer:open", cause),
+    }), (connection) => Effect.sync(() => {
+      db = undefined;
+      connection.close(true);
+    }));
+    yield* Effect.try({
+      try: () => applySQLiteConnectionPolicy(connection, true),
+      catch: (cause) => operationError("open", "writer:open", cause),
     });
-    acceptedWriter = new CanonicalAcceptedEventWrite(connection, boundary, semanticWriter);
-    db = connection;
-  } catch (error) {
-    boundary = undefined;
-    providerProjector = undefined;
-    acceptedWriter = undefined;
-    assistantTextCheckpoints = undefined;
-    receipts = undefined;
-    semanticWriter = undefined;
-    connection.close(true);
-    throw error;
+    const handlers = yield* Effect.acquireRelease(Effect.try({
+      try: () => applicationDatabaseHandlers(connection),
+      catch: (cause) => operationError("open", "writer:open", cause),
+    }), () => Effect.sync(clearHandlers));
+    yield* Effect.try({
+      try: () => {
+        providerProjector = new CanonicalProviderCommitProjector(connection);
+        boundary = providerProjector.canonical;
+        assistantTextCheckpoints = new ParentAssistantTextCheckpointService(connection);
+        receipts = new CanonicalAgentWriterReceipts(connection);
+        semanticWriter = new CanonicalExecutionSemanticWriter(connection, (events) => {
+          const correlation = semanticPublication;
+          if (!correlation) throw new Error("Semantic publication has no active request");
+          publishSemantic(correlation, events);
+        });
+        acceptedWriter = new CanonicalAcceptedEventWrite(connection, boundary, semanticWriter);
+      },
+      catch: (cause) => operationError("open", "writer:open", cause),
+    });
+    return { connection, handlers };
+  });
+  // Keep layer construction failures typed without letting them reject the boundary runner.
+  runtime = ManagedRuntime.make(Layer.effect(WorkerDatabase, Effect.result(resources)));
+  runner = makeBoundaryRunner(runtime);
+  const opened = await runner.run(WorkerDatabase);
+  if (Result.isFailure(opened)) {
+    await closeDatabase();
+    throw opened.failure.cause;
   }
+}
+
+async function closeDatabase(): Promise<void> {
+  await runtime?.dispose();
+  runtime = undefined;
+  runner = undefined;
+}
+
+async function runMessage<A>(operation: () => Promise<A>): Promise<A> {
+  if (!runner) throw new Error("Database writer is not open");
+  const result = await runner.run(Effect.result(Effect.tryPromise({
+    try: operation,
+    catch: (cause) => operationError("canonical", "canonical", cause),
+  })));
+  if (Result.isFailure(result)) throw result.failure.cause;
+  return result.success;
 }
 
 function classifyParentNarrativeRecovery(
@@ -117,21 +177,14 @@ async function handle(request: CanonicalWriterRequest): Promise<CanonicalWriterR
   };
   if (request.kind === "open") {
     try {
-      openDatabase(request.dbPath, request.bootstrap);
+      await openDatabase(request.dbPath, request.bootstrap);
       return { ...correlation, kind: "opened", launchTelemetry };
     } catch (error) {
       return { ...correlation, kind: "failed", reason: "open-failed", failure: describeFailure(error) };
     }
   }
   if (request.kind === "close") {
-    boundary = undefined;
-    providerProjector = undefined;
-    acceptedWriter = undefined;
-    assistantTextCheckpoints = undefined;
-    receipts = undefined;
-    semanticWriter = undefined;
-    db?.close(true);
-    db = undefined;
+    await closeDatabase();
     return { ...correlation, kind: "closed" };
   }
   if (request.kind === "ack-operations") {
@@ -322,7 +375,8 @@ async function handleAppendGroup(requests: Extract<CanonicalWriterRequest, { kin
 }
 
 async function handleSingleRequest(request: CanonicalWriterRequest): Promise<void> {
-  const response = await handle(request);
+  const response = request.kind === "open" || request.kind === "close"
+    ? await handle(request) : await runMessage(() => handle(request));
   notifyActivity(request.requestId);
   globalThis.postMessage(response);
   if (requestQueue.length === 1 && response.kind === "semantic-transacted" && response.receipt.kind === "committed"
@@ -336,7 +390,7 @@ async function drainRequests(): Promise<void> {
   let consumed = 1;
   try {
     const group = selectAppendGroup(requestQueue);
-    if (group.length > 1) consumed = await handleAppendGroup(group);
+    if (group.length > 1) consumed = await runMessage(() => handleAppendGroup(group));
     else await handleSingleRequest(request);
   } catch (error) {
     console.error("Canonical writer request failed unexpectedly", error);
@@ -351,11 +405,11 @@ async function drainRequests(): Promise<void> {
 globalThis.onmessage = (message: MessageEvent<ApplicationDatabaseWriterRequest>): void => {
   const request = message.data;
   if (request.kind === "query-only-policy") {
-    handleQueryOnlyPolicy(request);
+    void handleOrdinaryRequest(request);
     return;
   }
   if (request.kind === "ordinary-write") {
-    handleOrdinaryWrite(request);
+    void handleOrdinaryRequest(request);
     return;
   }
   try {
@@ -373,36 +427,41 @@ globalThis.onmessage = (message: MessageEvent<ApplicationDatabaseWriterRequest>)
   }
 };
 
-function handleQueryOnlyPolicy(request: Extract<ApplicationDatabaseWriterRequest, { kind: "query-only-policy" }>): void {
-  try {
-    const parsed = DatabaseQueryOnlyRequestSchema.parse(request);
-    if (!db) throw new Error("Database writer is not open");
-    db.run(parsed.enabled ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
-  } catch (error) {
-    globalThis.postMessage({ kind: "ordinary-failed", requestId: request.requestId,
-      name: request.name, failure: describeFailure(error) } satisfies ApplicationDatabaseWriterResponse);
-    return;
-  }
-  globalThis.postMessage({ kind: "ordinary-written", requestId: request.requestId,
-    name: request.name, result: undefined } satisfies ApplicationDatabaseWriterResponse);
-}
-
-function handleOrdinaryWrite(request: Extract<ApplicationDatabaseWriterRequest, { kind: "ordinary-write" }>): void {
+async function handleOrdinaryRequest(
+  request: Extract<ApplicationDatabaseWriterRequest, { kind: "ordinary-write" | "query-only-policy" }>,
+): Promise<void> {
   let result: unknown;
   try {
-    const parsed = OrdinaryDatabaseWriteRequestSchema.parse(request);
-    const handler = ordinaryHandlers?.get(parsed.name);
-    const connection = db;
-    if (!handler || !connection) throw new Error("Database operation is not registered");
-    result = executeOwnedDatabaseCommand(connection, handler, parsed.input);
+    if (!runner) throw new Error("Database writer is not open");
+    const outcome = await runner.run(Effect.result(Effect.gen(function* () {
+      const resources = yield* WorkerDatabase;
+      if (Result.isFailure(resources)) return yield* Effect.fail(resources.failure);
+      return yield* Effect.try({
+        try: () => {
+          const { connection, handlers } = resources.success;
+          if (request.kind === "query-only-policy") {
+            const parsed = DatabaseQueryOnlyRequestSchema.parse(request);
+            connection.run(parsed.enabled ? "PRAGMA query_only = ON" : "PRAGMA query_only = OFF");
+            return undefined;
+          }
+          const parsed = OrdinaryDatabaseWriteRequestSchema.parse(request);
+          const handler = handlers.get(parsed.name);
+          if (!handler) throw new Error("Database operation is not registered");
+          return executeOwnedDatabaseCommand(connection, handler, parsed.input);
+        },
+        catch: (cause) => operationError(request.name, request.requestId, cause),
+      });
+    })));
+    if (Result.isFailure(outcome)) throw outcome.failure.cause;
+    result = outcome.success;
   } catch (error) {
-    notifyActivity(request.requestId);
+    if (request.kind === "ordinary-write") notifyActivity(request.requestId);
     globalThis.postMessage({ kind: "ordinary-failed", requestId: request.requestId,
       name: request.name, failure: describeFailure(error) } satisfies ApplicationDatabaseWriterResponse);
     return;
   }
   // A lost reply after commit is uncertain. Only failures inside the transaction are rolled back.
-  notifyActivity(request.requestId);
+  if (request.kind === "ordinary-write") notifyActivity(request.requestId);
   globalThis.postMessage({ kind: "ordinary-written", requestId: request.requestId,
     name: request.name, result } satisfies ApplicationDatabaseWriterResponse);
 }
