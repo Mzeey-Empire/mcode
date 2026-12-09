@@ -94,7 +94,7 @@ export class StartupFixService {
       await this.restartFollowUpTarget(fix);
     } catch (error) {
       logger.error("Startup fix follow-up rejected", { fixId, parentThreadId: fix.parentThreadId, error });
-      if (!isFollowUpCapacityError(error)) await this.deps.store.finishFollowUp(fix.fixId);
+      if (isPermanentFollowUpError(error)) await this.deps.store.finishFollowUp(fix.fixId);
       throw error;
     }
     await this.deps.store.finishFollowUp(fix.fixId);
@@ -427,9 +427,9 @@ function stillStopping(): StartupFixServiceError {
   return new StartupFixServiceError("STARTUP_FIX_UNAVAILABLE", "The fix is still stopping; wait before continuing");
 }
 
-function isFollowUpCapacityError(error: unknown): boolean {
-  return error instanceof WorkspaceEnvironmentServiceError
-    && ["WORKSPACE_ENVIRONMENT_SETUP_CAPACITY", "WORKSPACE_ENVIRONMENT_TERMINAL_CAP"].includes(error.code);
+function isPermanentFollowUpError(error: unknown): boolean {
+  return (error instanceof StartupFixServiceError && error.code === "STARTUP_FIX_ACTIVE")
+    || (error instanceof WorkspaceEnvironmentServiceError && error.code === "WORKSPACE_ENVIRONMENT_ACTION_NOT_FOUND");
 }
 
 function unavailable(): StartupFixServiceError {

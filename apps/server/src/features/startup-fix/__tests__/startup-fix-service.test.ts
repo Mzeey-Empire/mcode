@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockThreadStartup } from "@mcode/contracts/testing";
 import { openReadOnlyDatabase } from "../../../runtime/persistence/sqlite/read-only-database.js";
 import { createOwnedTestDatabase } from "../../projects/testing/owned-test-database.js";
@@ -593,6 +593,33 @@ async function actionHarness() {
 }
 
 describe("action startup fixes", () => {
+  it("retries a transient follow-up failure once during reconciliation", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    vi.spyOn(h.actions, "restart").mockRejectedValueOnce(new Error("Backend temporarily unavailable"));
+    await expect(h.service.reconcileAtStartup()).rejects.toThrow("Backend temporarily unavailable");
+    expect(h.store.get(fix.fixId)?.followUp).toBe("pending");
+    expect(h.acceptedRuns()).toBe(0);
+    await h.service.reconcileAtStartup();
+    await h.service.reconcileAtStartup();
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+    expect(h.acceptedRuns()).toBe(1);
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("successor-1");
+  });
+
+  it("settles a follow-up superseded by a newer action run", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    await h.store.settle(fix.fixId, "completed");
+    await h.actions.restart({ threadId: h.parent.id, actionId: "web" });
+    await h.service.reconcileAtStartup();
+    await h.service.reconcileAtStartup();
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+    expect(h.acceptedRuns()).toBe(1);
+    expect(h.actions.get({ threadId: h.parent.id, actionId: "web" })?.runId).toBe("successor-1");
+  });
+
   it("explains that a healthy successor superseded the requested stop note", async () => {
     const h = await actionHarness();
     const previous = h.actions.get({ threadId: h.parent.id, actionId: "web" })!;
