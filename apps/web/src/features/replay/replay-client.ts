@@ -1,0 +1,63 @@
+import { ReplayGenerationSchema, ReplayStatusSchema } from "@mcode/contracts/models/replay";
+import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
+import type { ReplayMethods, ReplayMethodName } from "@mcode/contracts/ws/methods";
+import type { z } from "zod";
+import { createReplayState } from "./replay-state";
+
+type ReplayRpc = <M extends ReplayMethodName>(
+  method: M,
+  params: z.input<ReturnType<typeof ReplayMethods>[M]["params"]>,
+) => Promise<unknown>;
+
+/** Connects replay controls and generation checks to the existing WebSocket transport. */
+export function createReplayClient(rpc: ReplayRpc) {
+  const listeners = new Set<() => void>();
+  const generationListeners = new Set<(threadIds: string[]) => void>();
+  const state = createReplayState((threadIds) => {
+    for (const listener of generationListeners) listener(threadIds);
+  });
+
+  function accept(status: ReplayStatus): void {
+    const previous = state.getStatus(status.rootThreadId);
+    if (previous && status.generation < previous.generation) return;
+    state.accept(status);
+    for (const listener of listeners) listener();
+  }
+
+  function acceptsReply(tag: unknown): boolean {
+    if (tag === undefined) return true;
+    const parsed = ReplayGenerationSchema().safeParse(tag);
+    return parsed.success && state.acceptsGeneration(parsed.data);
+  }
+
+  return {
+    state,
+    async connect(): Promise<void> {
+      const statuses = ReplayStatusSchema().array().parse(await rpc("replay.list", {}));
+      for (const status of statuses) accept(status);
+    },
+    async command(fixtureId: string, command: ReplayCommand): Promise<void> {
+      const response = await rpc("replay.command", { fixtureId, command });
+      accept(ReplayStatusSchema().parse(response));
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    onGenerationChange(listener: (threadIds: string[]) => void): () => void {
+      generationListeners.add(listener);
+      return () => { generationListeners.delete(listener); };
+    },
+    acceptsReply,
+    acceptsPush(channel: unknown, payload: unknown): boolean {
+      if (channel !== "subagents.changed") return true;
+      if (typeof payload !== "object" || payload === null) return false;
+      return acceptsReply(Reflect.get(payload, "replay"));
+    },
+    handlePush(channel: unknown, payload: unknown): boolean {
+      if (channel !== "replay.status") return false;
+      accept(ReplayStatusSchema().parse(payload));
+      return true;
+    },
+  };
+}
