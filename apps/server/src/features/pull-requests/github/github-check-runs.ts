@@ -14,19 +14,34 @@ export const githubCheckRunIdentitySchema = z.object({
   }).nullish(),
 });
 
+const identifiedCheckRunSchema = z.object({
+  __typename: z.literal("CheckRun"),
+  name: z.string(),
+  databaseId: z.number().int().nonnegative(),
+  checkSuite: z.object({
+    databaseId: z.number().int().nonnegative(),
+    app: z.object({ databaseId: z.number().int().nonnegative() }).nullish(),
+    workflowRun: z.object({ workflow: z.object({ databaseId: z.number().int().nonnegative() }) }).nullish(),
+  }),
+});
+
+/**
+ * The check a run belongs to and the suite it ran in, or null when GitHub leaves out what would tell a rerun
+ * from an unrelated check of the same name, so such a run is never dropped.
+ */
+function checkRunIdentity(node: unknown): { key: string; suiteId: number } | null {
+  const parsed = identifiedCheckRunSchema.safeParse(node);
+  if (!parsed.success) return null;
+  const { name, checkSuite } = parsed.data;
+  const owner = checkSuite.workflowRun
+    ? `workflow:${checkSuite.workflowRun.workflow.databaseId}`
+    : checkSuite.app ? `app:${checkSuite.app.databaseId}` : null;
+  return owner ? { key: JSON.stringify([owner, name]), suiteId: checkSuite.databaseId } : null;
+}
+
 /** Drop older suites that GitHub retains in its rollup, keeping every newest-suite job in order. */
 export function newestGithubCheckRuns<T>(nodes: readonly T[]): T[] {
-  const identities = nodes.map((node) => {
-    const parsed = githubCheckRunIdentitySchema.safeParse(node);
-    if (!parsed.success || parsed.data.databaseId == null) return null;
-    const run = parsed.data;
-    const suiteId = run.checkSuite?.databaseId;
-    const workflowId = run.checkSuite?.workflowRun?.workflow?.databaseId;
-    const appId = run.checkSuite?.app?.databaseId;
-    if (suiteId == null || (workflowId == null && appId == null)) return null;
-    const owner = workflowId == null ? `app:${appId}` : `workflow:${workflowId}`;
-    return { key: JSON.stringify([owner, run.name]), suiteId };
-  });
+  const identities = nodes.map(checkRunIdentity);
   const newest = new Map<string, number>();
   for (const identity of identities) {
     if (identity) newest.set(identity.key, Math.max(newest.get(identity.key) ?? -1, identity.suiteId));
