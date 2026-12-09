@@ -362,8 +362,8 @@ function recentProjectsView(parts: Partitioned, inputs: SidebarInputs): SidebarI
   return groupOrder(inputs).flatMap((workspaceId) => {
     const placed = recentByWorkspace.get(workspaceId) ?? [];
     const hasDrafts = (inputs.draftsByWorkspace.get(workspaceId)?.length ?? 0) > 0;
-    // No project is not something the user added, so with no thread in scope it has no group, not an empty one.
-    if (placed.length === 0 && (workspaceId === NO_PROJECT_GROUP_KEY || (!hasDrafts && olderWorkspaces.has(workspaceId)))) return [];
+    // No project is not something the user added, so with no thread or draft in scope it has no group, not an empty one.
+    if (placed.length === 0 && !hasDrafts && (workspaceId === NO_PROJECT_GROUP_KEY || olderWorkspaces.has(workspaceId))) return [];
     return projectGroup(workspaceId, placed, ctx, options);
   });
 }
