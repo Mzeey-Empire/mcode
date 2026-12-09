@@ -1,5 +1,5 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import { act, StrictMode } from "react";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
@@ -152,7 +152,7 @@ vi.mock("@xterm/addon-fit", () => {
   class FitAddon {
     activate() {}
     dispose() {}
-    fit = vi.fn();
+    fit = vi.fn(() => realTerminal?.resize(80, 24));
     proposeDimensions = vi.fn(() => ({ cols: 80, rows: 24 }));
   }
   return { FitAddon };
@@ -526,6 +526,43 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     await settle();
 
     expect(transport.dataReattach).toHaveBeenCalledWith("pty-1", -1, true);
+  });
+
+  it("refits a running terminal after a delayed checkpoint replay even when panel geometry is unchanged", async () => {
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const { SerializeAddon } = await vi.importActual<typeof import("@xterm/addon-serialize")>("@xterm/addon-serialize");
+    const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    vi.spyOn(terminal, "open").mockImplementation(() => {});
+    vi.spyOn(terminal, "focus").mockImplementation(() => {});
+    vi.spyOn(terminal, "refresh").mockImplementation(() => {});
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    realTerminal = terminal;
+    realSerializeAddon = new SerializeAddon();
+    let finishReattach: (value: Awaited<ReturnType<typeof mockTransport.terminalData.reattach>>) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    const resize = vi.mocked(mockTransport.terminalData.resize);
+    resize.mockClear();
+    const view = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith("pty-1", 80, 24));
+    const initialResizeCount = resize.mock.calls.length;
+    const parsedSizes: Array<{ cols: number; rows: number }> = [];
+    const write = terminal.write.bind(terminal);
+    vi.spyOn(terminal, "write").mockImplementation((data, callback) => {
+      parsedSizes.push({ cols: terminal.cols, rows: terminal.rows });
+      write(data, callback);
+    });
+    await act(async () => {
+      finishReattach({ mode: "checkpoint", checkpoint: "restored prompt", checkpointThrough: 3, size: { cols: 43, rows: 12 } });
+    });
+    expect(parsedSizes[0]).toEqual({ cols: 43, rows: 12 });
+    await waitFor(() => {
+      expect({ cols: terminal.cols, rows: terminal.rows }).toEqual({ cols: 80, rows: 24 });
+      expect(resize.mock.calls.length).toBe(initialResizeCount + 1);
+      expect(resize).toHaveBeenLastCalledWith("pty-1", 80, 24);
+    });
+    view.unmount();
   });
 
   it("restores an exited terminal checkpoint at its original size without corrupting buffer text", async () => {

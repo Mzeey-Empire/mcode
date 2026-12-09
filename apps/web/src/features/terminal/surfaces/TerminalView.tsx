@@ -1030,7 +1030,7 @@ export const TerminalView = memo(function TerminalView({
         });
       };
 
-      const flushReplayOutput = (frames: Array<TerminalDataEvent | TerminalExitEvent>, silenceThrough: number) => {
+      const flushReplayOutput = (frames: Array<TerminalDataEvent | TerminalExitEvent>, silenceThrough: number, refitAfterReplay: boolean) => {
         // Replayed frames (lower seq) and any live frames buffered during the
         // reattach (higher seq) are merged here; sort restores wire order and
         // the lastWrittenSeq guard drops anything already painted.
@@ -1063,6 +1063,11 @@ export const TerminalView = memo(function TerminalView({
 
         const finish = () => {
           transport.ptySetLastSeq(ptyId, lastWrittenSeq);
+          if (refitAfterReplay) {
+            // The checkpoint grid can replace an earlier fit without a panel resize.
+            resizeController.requestFit();
+            resizeController.flushResize(true);
+          }
           follow();
         };
         // #749: write the replay in one pass per group instead of one main-thread
@@ -1079,9 +1084,9 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
-      const flushReplayGate = (silenceThrough = -1) => {
+      const flushReplayGate = (silenceThrough = -1, refitAfterReplay = false) => {
         replaying = false;
-        flushReplayOutput(replayPending, silenceThrough);
+        flushReplayOutput(replayPending, silenceThrough, refitAfterReplay);
         replayPending.length = 0;
       };
 
@@ -1279,7 +1284,7 @@ export const TerminalView = memo(function TerminalView({
           const silenceThrough = mode === "cold" && result.mode === "delta" ? (result.replayThrough ?? -1) : -1;
           // The replayed frames and this reply share the data socket, so every
           // frame the replay holds has already reached replayPending.
-          flushReplayGate(silenceThrough);
+          flushReplayGate(silenceThrough, result.mode === "checkpoint");
         })
         .catch(() => {
           // Release the gate so any buffered live frames still paint, while

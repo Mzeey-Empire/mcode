@@ -33,7 +33,7 @@ export interface TerminalResizeControllerOptions {
 /** Controls safe frame-bounded fitting and latest-wins resize transport. */
 export interface TerminalResizeController {
   readonly requestFit: () => void;
-  readonly flushResize: () => void;
+  readonly flushResize: (force?: boolean) => void;
   readonly flushBeforeInput: () => void;
   readonly observe: () => void;
   readonly dispose: () => void;
@@ -96,7 +96,7 @@ export function createTerminalResizeController(
     }, 100);
   };
 
-  const flushResize = (): void => {
+  const flushResize = (force = false): void => {
     if (resizeTimer !== null) {
       clearTimeout(resizeTimer);
       resizeTimer = null;
@@ -105,6 +105,7 @@ export function createTerminalResizeController(
     pendingDimensions = dimensions;
     if (!dimensions) return;
     if (
+      !force &&
       lastSentDimensions?.cols === dimensions.cols &&
       lastSentDimensions.rows === dimensions.rows
     ) {
