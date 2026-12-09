@@ -308,12 +308,12 @@ describe("Setup follow-up after a fix", () => {
     expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "completed", followUp: "done" });
   });
 
-  it("retries a transient Setup follow-up failure once after reopening", async () => {
+  it("retries a transient Setup follow-up after reopening without blocking startup", async () => {
     const f = await failedSetup();
     const h = await setupFix(f);
     await h.store.settle(h.fix.fixId, "completed");
     vi.spyOn(f.service, "retryAutomaticSetup").mockRejectedValueOnce(new Error("Persistence temporarily unavailable"));
-    await expect(h.service.reconcileAtStartup()).rejects.toThrow("Persistence temporarily unavailable");
+    await h.service.reconcileAtStartup();
     expect(h.store.get(h.fix.fixId)?.followUp).toBe("pending");
     expect(h.attempts()).toHaveLength(1);
     const fresh = h.reopen();
