@@ -526,7 +526,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const write = (data: string) => socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data }));
     try {
       await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
-      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      await terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       write("stall");
       await vi.waitFor(() => expect(received).toEqual(["stall"]));
       for (let index = 0; index < 32; index += 1) write("x".repeat(65_536));
