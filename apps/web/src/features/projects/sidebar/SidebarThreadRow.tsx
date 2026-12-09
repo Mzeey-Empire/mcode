@@ -20,6 +20,7 @@ import { resolveThreadCheckoutLabel } from "@/lib/checkout-label";
 import { useRelativeTime } from "@/lib/time";
 import { reactProfilingEnabled } from "@/performance/ReactPerformanceProfiler";
 import { cn } from "@/lib/utils";
+import { useReadOnlyThread } from "@/stores/dev-thread-tools";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
 import { draftHasNoSendableContent, useComposerDraftStore } from "@/stores/composerDraftStore";
 import type { Thread, Workspace } from "@/transport/types";
@@ -531,6 +532,7 @@ const ThreadRowSurface = forwardRef<HTMLDivElement, ThreadRowSurfaceProps>(funct
   // The pointer leaves the row to reach its menu, so the open menu keeps the row's hover look
   // and the user can see which thread the menu acts on.
   const menuOpen = useThreadMenuOpenFor(thread.id);
+  const readOnly = useReadOnlyThread(thread.id);
   return (
     <div
       {...HOVER_ROW_PROPS}
@@ -545,7 +547,7 @@ const ThreadRowSurface = forwardRef<HTMLDivElement, ThreadRowSurfaceProps>(funct
         prefetchThreadRowOnPointerDown(event, isEditing, thread);
         onTriggerPointerDown?.(event);
       }}
-      onDoubleClick={() => onThreadDoubleClick(thread.id)}
+      onDoubleClick={readOnly ? undefined : () => onThreadDoubleClick(thread.id)}
       onContextMenu={(event) => onThreadContextMenu(event, thread)}
       onMouseEnter={(event) => {
         scheduleThreadRowPrefetch(thread);
@@ -900,6 +902,8 @@ function ThreadRowCaption({ className, children, ...props }: ComponentPropsWitho
 
 function ThreadRowActions({ iconOnlyLifecycle = false, ...props }: Pick<ThreadRowVisualProps, "thread" | "presentation" | "lifecycle" | "threadMenuActions" | "workspacePath"> & { iconOnlyLifecycle?: boolean }) {
   const { thread, presentation, lifecycle } = props;
+  const readOnly = useReadOnlyThread(thread.id);
+  if (readOnly) return <ThreadRowOptions {...props} />;
   return (
     <>
       {presentation.cleanupBlocked ? <ThreadCleanupRetry thread={thread} lifecycle={lifecycle} /> : null}
