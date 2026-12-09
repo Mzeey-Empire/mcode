@@ -28,6 +28,20 @@ function executionIdentity(fixtureId: string, generation: number, original: stri
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+function isReferenceField(field: string): boolean {
+  if (["providerId", "sourceProviderId", "publicationId"].includes(field)) return false;
+  return field === "id" || field.endsWith("Id") || field.endsWith("Ids") || field === "lineage";
+}
+
+function mapIdentity(fixtureId: string, generation: number, executionIds: ReadonlySet<string>, value: string, originalField: string): string {
+  const field = originalField.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  if (value.startsWith("assistant-text:")) return `assistant-text:${generationIdentity(fixtureId, generation, value)}`;
+  if (field === "workspaceId") return PROJECT_ID;
+  if (field === "eventId") return `replay-event:${generationIdentity(fixtureId, generation, value)}`;
+  if (field === "executionId" || executionIds.has(value)) return executionIdentity(fixtureId, generation, value);
+  return isReferenceField(field) ? replayIdentity(fixtureId, value) : value;
+}
+
 function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: CanonicalAgentEventEnvelope): CanonicalAgentEventDraft {
   const executionIds = new Set(fixture.events.map((event) => event.envelope.routing.executionId));
   function map(value: unknown, field: string): unknown {
@@ -36,19 +50,25 @@ function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: Can
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, map(entry, key)]));
     }
     if (typeof value !== "string") return value;
-    if (value.startsWith("assistant-text:")) return `assistant-text:${generationIdentity(fixture.id, generation, value)}`;
-    if (field === "workspaceId" || field === "workspace_id") return PROJECT_ID;
-    if (field === "eventId") return `replay-event:${generationIdentity(fixture.id, generation, value)}`;
-    if (field === "executionId" || executionIds.has(value)) return executionIdentity(fixture.id, generation, value);
-    if (field === "id" || field.endsWith("Id") || field.endsWith("Ids") || /_ids?$/.test(field) || field === "lineage") {
-      if (field === "providerId" || field === "sourceProviderId" || field === "provider_id" || field === "publicationId") return value;
-      return replayIdentity(fixture.id, value);
-    }
-    return value;
+    return mapIdentity(fixture.id, generation, executionIds, value, field);
   }
   const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(envelope, ""));
   return { eventId: mapped.eventId, routing: mapped.routing, sourceProviderId: mapped.sourceProviderId,
     sourceIdentities: mapped.sourceIdentities, sourceSequence: mapped.sourceSequence, payload: mapped.payload };
+}
+
+function sameExecution(first: CanonicalAgentEventEnvelope, next: CanonicalAgentEventEnvelope | undefined): boolean {
+  return next !== undefined && next.routing.threadId === first.routing.threadId
+    && next.routing.executionId === first.routing.executionId && next.routing.turnId === first.routing.turnId;
+}
+
+function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[] {
+  if (payload.type === "item.recorded") return [payload.item];
+  if (payload.type !== "collaboration.observed") return [];
+  return payload.changes.flatMap((change) => {
+    if (change.kind === "item-recorded" || change.kind === "diagnostic") return [change.item];
+    return [];
+  });
 }
 
 /** Owns the only destructive replay boundary; SQLite isolation stages a complete thread family. */
@@ -140,13 +160,7 @@ export class ReplayScratchWriter {
       const first = fixture.events[start];
       if (!first) throw new Error("Replay cursor outside fixture");
       let end = start + 1;
-      while (end < to && end - start < 256) {
-        const next = fixture.events[end];
-        if (next?.envelope.routing.threadId !== first.envelope.routing.threadId
-          || next.envelope.routing.executionId !== first.envelope.routing.executionId
-          || next.envelope.routing.turnId !== first.envelope.routing.turnId) break;
-        end++;
-      }
+      while (end < to && end - start < 256 && sameExecution(first.envelope, fixture.events[end]?.envelope)) end++;
       const drafts = fixture.events.slice(start, end).map((event) => mapEnvelope(fixture, generation, event.envelope));
       const draft = drafts[0];
       if (!draft) throw new Error("Missing replay batch");
@@ -160,14 +174,7 @@ export class ReplayScratchWriter {
 
   private stageNarrativeMessages(events: readonly CanonicalAgentEventDraft[]): void {
     for (const event of events) {
-      const items: AgentItem[] = [];
-      if (event.payload.type === "item.recorded") items.push(event.payload.item);
-      if (event.payload.type === "collaboration.observed") {
-        for (const change of event.payload.changes) {
-          if (change.kind === "item-recorded" || change.kind === "diagnostic") items.push(change.item);
-        }
-      }
-      for (const item of items) {
+      for (const item of recordedItems(event.payload)) {
         const narrative = narrativeReference.safeParse(item.payload.narrative);
         const direct = directReference.safeParse(item.payload.record);
         let messageId: string | undefined;
