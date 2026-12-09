@@ -113,8 +113,8 @@ export function readableFiller(digest: (domain: string, value: string) => string
   function replaceToken(token: string, fence: string | undefined, language: string | undefined, body: string | undefined, inline: string | undefined): string {
         if (fence !== undefined) return `${fence}${fenceLanguage(language)}\n${command(body ?? "")}${fence}`;
         if (inline !== undefined) return `\`${command(inline)}\``;
-        const delimiters = token.match(/[*_]+$/)?.[0] ?? "";
-        const content = token.slice(0, token.length - delimiters.length);
+        const content = token.replace(/[*_]+$/, "");
+        const delimiters = token.slice(content.length);
         if (/^https?:/.test(token)) return `https://example.test/${word("sample")}${delimiters}`;
         if (token.includes("@") || token.includes("=")) return token.split(/(\s+)/).map((part) => /^\s+$/.test(part) ? part : word("sample")).join("");
         if (/[\\/]/.test(token)) return path(content) + delimiters;
