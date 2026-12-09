@@ -49,7 +49,8 @@ function useLoopControls(status: ReplayStatus, send: (command: ReplayCommand) =>
       send({ type: "setLoop", a, b });
     }
   };
-  return { a, b, validLoop, canMarkB, markA, markB, loop };
+  const range = a ? { a: a.offsetMs, b: b?.offsetMs ?? null } : undefined;
+  return { a, b, range, validLoop, canMarkB, markA, markB, loop };
 }
 
 function stepCommand(status: ReplayStatus, direction: -1 | 1): ReplayCommand | null {
@@ -101,7 +102,7 @@ export function ReplayTransportBar({ status, command }: {
     const next = stepCommand(status, direction);
     if (next) send(next);
   };
-  const { a, b, validLoop, canMarkB, markA, markB, loop } = useLoopControls(status, send);
+  const { a, b, range, validLoop, canMarkB, markA, markB, loop } = useLoopControls(status, send);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof Element && event.target.closest('[role="slider"], [role="combobox"], [role="menu"]')) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -124,7 +125,7 @@ export function ReplayTransportBar({ status, command }: {
           : <span className="shrink-0 px-2 font-mono text-caption tabular-nums">{formatReplayTime(offset)} / {formatReplayTime(status.durationMs)}</span>}
         <div className="order-last w-full px-1 @min-[56rem]/replay:order-none @min-[56rem]/replay:w-auto @min-[56rem]/replay:min-w-24 @min-[56rem]/replay:flex-1">
           <ContinuousSlider label="Seek replay" value={offset} max={status.durationMs} formatValue={formatReplayTime}
-            range={a ? { a: a.offsetMs, b: b?.offsetMs ?? null } : undefined}
+            range={range}
             onValueChange={(value) => setPreview({ offsetMs: value, generation: status.generation })}
             onValueCommitted={(value) => { send({ type: "seek", offsetMs: value }); }} />
         </div>
