@@ -3,12 +3,14 @@ import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts
 import { formatLiveDuration } from "./subagent-status";
 import { useDevThreadTools } from "@/stores/dev-thread-tools";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
+import { useSubagentThreadId } from "@/features/conversation/narrative/subagent-provider";
 
 const LIVE_TICK_MS = 1_000;
 
 /** Re-renders once a second only while something is live, so an idle surface costs nothing. */
 export function useNow(live: boolean, threadId?: string): number {
-  const owner = useWorkspaceStore((state) => threadId ?? state.activeThreadId);
+  const inheritedThreadId = useSubagentThreadId();
+  const owner = useWorkspaceStore((state) => threadId ?? inheritedThreadId ?? state.activeThreadId);
   const tools = useDevThreadTools((state) => owner ? state.threads.get(owner) : undefined);
   const ticking = live && (tools?.playing ?? true);
   const [now, setNow] = useState(() => Date.now());

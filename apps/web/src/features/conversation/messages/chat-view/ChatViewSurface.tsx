@@ -20,7 +20,7 @@ import { NoProjectMark } from "@/features/projects/icons/ProjectIcon";
 import { useIsNoProjectWorkspace } from "@/features/projects/state/workspace-selectors";
 import { selectNewThreadIsNoProject, useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
-import { useDevThreadTools, useReadOnlyThread } from "@/stores/dev-thread-tools";
+import { DevThreadToolbar, useReadOnlyThread } from "@/stores/dev-thread-tools";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import { OverviewLayer } from "@/features/thread-overview/overview-layer";
@@ -708,8 +708,6 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
     handedOff,
   } = props;
   const thread = state.activeThread!;
-  const tools = useDevThreadTools((state) => state.threads.get(thread.id));
-  const Toolbar = tools?.Toolbar;
   const showConversationLoadError = (state.messageCount > 0 || state.isAgentRunning) && hasConversationLoadError(state);
   const showCliError = isVisibleCliError(state.sessionError, dismissedError);
   const paneRef = useRef<HTMLDivElement>(null);
@@ -730,7 +728,7 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
         <div ref={topChromeRef} className="relative z-(--layer-sticky)">
           <ThreadHeader state={state} rename={{ editingThreadId, onEditingThreadIdChange, onSaveTitle: interactions.onSaveTitle, onBranch: interactions.onBranch }} forkPoint={forkPoint} paneWidth={paneWidth} />
           <ActiveThreadBanners state={state} />
-          {Toolbar && <Toolbar key={thread.id} threadId={thread.id} />}
+          <DevThreadToolbar key={thread.id} threadId={thread.id} />
           {showConversationLoadError ? <div className="mx-3 mb-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3"><p data-testid="conversation-error-banner" role="alert" className="text-sm text-destructive">Could not refresh conversation: {state.sessionError}</p></div> : null}
           <TurnSavingNotice lostProgress={state.lostProgress} />
         </div>
