@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReplayGenerationSchema } from "../models/replay.js";
 import { TerminalRetryClassSchema } from "../models/terminal.js";
 import { lazySchema } from "../utils/lazySchema.js";
 
@@ -14,6 +15,7 @@ export type WebSocketRequest = z.infer<ReturnType<typeof WebSocketRequestSchema>
 /** Server-to-client RPC response envelope. */
 export const WebSocketResponseSchema = lazySchema(() => z.object({
   id: z.string(),
+  replay: ReplayGenerationSchema().optional(),
   result: z.unknown().optional(),
   error: z
     .object({

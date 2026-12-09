@@ -1030,7 +1030,12 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
+const replay = process.env.NODE_ENV === "development"
+  ? await (await import("../../features/replay/replay-runtime.js")).createReplayRuntime()
+  : undefined;
+if (replay) agentService.bindThreadMutationGuard((threadId) => replay.engine.assertMutable(threadId));
 const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
+  replay,
   threadAttentionService,
   backgroundCommands,
   stopBackgroundCommand: (threadId, toolCallId) => {
@@ -1485,6 +1490,7 @@ async function shutdown(): Promise<void> {
       stopObservingSubagentAttention();
       stopObservingBackgroundCommands();
       shutdownCoordinator.setPhase("close application database writer");
+      replay?.dispose();
       fileEvidenceLedger.close();
       await captureCleanupFailure(() => databaseWriter.close());
     },

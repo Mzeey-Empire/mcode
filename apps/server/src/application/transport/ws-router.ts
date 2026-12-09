@@ -5,6 +5,7 @@
  */
 
 import type { WebSocket } from "ws";
+import type { ReplayRuntime } from "../../features/replay/replay-runtime.js";
 import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
 import * as NodeHTTP from "node:http";
@@ -231,6 +232,7 @@ function routeTerminalDiagnostics(
 
 /** Service dependencies for the router. */
 export interface RouterDeps {
+  replay?: ReplayRuntime;
   /** Lists a thread's background commands for the thread view. */
   backgroundCommands: Pick<import("../../features/agents/background/background-command-store.js").BackgroundCommandStore, "list">;
   /** Stops one background command through its provider, or settles it cancelled when no session owns it. */
@@ -394,6 +396,14 @@ export async function routeMessage(
   if (!parsedRequest.ok) return parsedRequest.response;
   const request = parsedRequest.request;
 
+  if (request.method.startsWith("replay.")) {
+    if (process.env.NODE_ENV !== "development" || !deps.replay) {
+      return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } };
+    }
+    try { return await deps.replay.route(request, deps.replay.engine); }
+    catch (error) { return mapRouteError(request, error); }
+  }
+
   if (isTerminalDiagnosticsMethod(request.method)) {
     return routeTerminalDiagnostics(
       request.id,
@@ -418,6 +428,15 @@ export async function routeMessage(
   if (!validatedParams.ok) return validatedParams.response;
 
   try {
+    const replayThreadId = [validatedParams.params].flatMap((params) => {
+      if (!params || typeof params !== "object") return [];
+      return ["threadId", "owningParentThreadId", "childThreadId"].flatMap((key) => {
+        const value = Reflect.get(params, key);
+        return typeof value === "string" && deps.replay?.engine.generationForThread(value) ? [value] : [];
+      });
+    })[0];
+    const replay = replayThreadId ? deps.replay?.engine.generationForThread(replayThreadId) : undefined;
+    if (replayThreadId && !REPLAY_READ_METHODS.has(request.method)) deps.replay?.engine.assertMutable(replayThreadId);
     const result = await dispatch(
       request.method as WsMethodName,
       validatedParams.params,
@@ -439,7 +458,7 @@ export async function routeMessage(
         receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
       });
     }
-    return { id: request.id, result };
+    return { id: request.id, result, ...(replay ? { replay } : {}) };
   } catch (error) {
     const response = mapRouteError(request, error);
     if (context.connection) {
@@ -455,6 +474,12 @@ export async function routeMessage(
 type ParsedWebSocketRequest =
   | { ok: true; request: WebSocketRequest }
   | { ok: false; response: WebSocketResponse };
+
+const REPLAY_READ_METHODS = new Set([
+  "subagent.roster", "subagent.detail", "conversation.page", "conversation.olderPage", "conversation.newerPage", "conversation.tail",
+  "message.list", "turn.load", "narrative.list", "thread.getTasks", "toolCallRecord.list", "toolCallRecord.listByParent",
+  "backgroundCommand.list", "approval.listPending", "thread.acknowledgeSeen", "push.subscribeThread", "push.unsubscribeThread",
+]);
 
 type ValidatedRpcParameters =
   | { ok: true; params: unknown }

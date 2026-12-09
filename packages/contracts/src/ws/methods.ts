@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReplayCommandSchema, ReplayStatusSchema } from "../models/replay.js";
 import {
   CreateProjectFromFolderInputSchema, CreateProjectFromFolderResultSchema,
   CancelProjectMoveInputSchema, CancelProjectMoveResultSchema,
@@ -780,6 +781,9 @@ const threadMovePreflightMethod = lazySchema((): ThreadMovePreflightMethod => ({
 
 /** All WebSocket methods with runtime-validating parameter and result schemas. */
 export const WS_METHODS = lazySchema(() => ({
+  "replay.list": { params: z.object({}).strict(), result: z.array(ReplayStatusSchema()) },
+  "replay.status": { params: z.object({ fixtureId: z.string().min(1).max(256) }).strict(), result: ReplayStatusSchema() },
+  "replay.command": { params: z.object({ fixtureId: z.string().min(1).max(256), command: ReplayCommandSchema() }).strict(), result: ReplayStatusSchema() },
   /** Registers this connection as a desktop HTML preview host. */
   "visualPreview.host.register": { params: z.object({}).strict(), result: z.object({}).strict() },
   /** Completes one preview that was directed to this host. */
