@@ -106,15 +106,17 @@ export class ReplayEngine {
       const playback = this.playback(fixtureId);
       if (command.type === "setLoop") this.validateLoop(playback, command);
       this.cancel(playback);
+      const settledAt = this.clock.now();
+      const generation = playback.status.generation;
       try {
-        this.settle(playback);
+        this.settle(playback, settledAt);
         this.execute(playback, command);
         playback.status.error = null;
       } catch {
         playback.status.playing = false;
         playback.status.error = "Replay write failed";
       }
-      this.anchor(playback);
+      this.anchor(playback, playback.status.generation === generation ? settledAt : this.clock.now());
       this.publish(this.copy(playback));
       this.schedule(playback);
       return this.copy(playback);
@@ -176,10 +178,10 @@ export class ReplayEngine {
     status.playing = fixture.events.length > 0;
   }
 
-  private settle(playback: Playback): void {
+  private settle(playback: Playback, settledAt: number): void {
     const { status, fixture } = playback;
     if (!status.playing) return;
-    const offset = Math.min(status.durationMs, playback.anchorOffset + (this.clock.now() - playback.anchorTime) * status.speed);
+    const offset = Math.min(status.durationMs, playback.anchorOffset + (settledAt - playback.anchorTime) * status.speed);
     let cursor = this.cursorAt(fixture, offset);
     const loop = status.loop;
     const loopToRestart = loop && cursor >= loop.b.cursor && offset >= loop.b.offsetMs ? loop : null;
@@ -216,8 +218,8 @@ export class ReplayEngine {
     return new Date(epoch + offset).toISOString();
   }
 
-  private anchor(playback: Playback): void {
-    playback.anchorTime = this.clock.now();
+  private anchor(playback: Playback, time: number): void {
+    playback.anchorTime = time;
     playback.anchorOffset = playback.status.offsetMs;
   }
 
@@ -238,9 +240,10 @@ export class ReplayEngine {
       if (this.disposed) return;
       void this.enqueue(() => {
         if (playback.timerEpoch !== epoch || playback.status.generation !== generation) return;
-        try { this.settle(playback); }
+        const settledAt = this.clock.now();
+        try { this.settle(playback, settledAt); }
         catch { playback.status.playing = false; playback.status.error = "Replay write failed"; }
-        this.anchor(playback);
+        this.anchor(playback, playback.status.generation === generation ? settledAt : this.clock.now());
         this.publish(this.copy(playback));
         this.schedule(playback);
       });

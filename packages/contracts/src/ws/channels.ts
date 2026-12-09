@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ReplayStatusSchema } from "../models/replay.js";
+import { ReplayGenerationSchema, ReplayStatusSchema } from "../models/replay.js";
 import { TurnFileEvidenceEventSchema } from "../models/turn-file-evidence.js";
 import { ThreadPullRequestSchema } from "../models/thread-pull-request.js";
 import { TurnRevertedEventSchema } from "../models/turn-revert.js";
@@ -38,9 +38,13 @@ import { VisualPreviewRequestSchema } from "./visual-preview.js";
 /** Maximum canonical semantic events published in one durable batch. */
 export const CANONICAL_AGENT_EVENT_BATCH_MAX = 256;
 
-/** All push channel definitions keyed by channel name. */
-export const WS_CHANNELS = {
+/** Replay push schemas registered only by the development replay runtime. */
+export const ReplayChannels = lazySchema(() => ({
   "replay.status": ReplayStatusSchema(),
+}));
+
+/** Production push channel definitions keyed by channel name. */
+export const WS_CHANNELS = {
   /** Directs an offscreen HTML render to a connected desktop host. */
   "visualPreview.request": VisualPreviewRequestSchema(),
   "thread.resumeScheduled": ThreadResumeScheduledSchema(),
@@ -49,6 +53,7 @@ export const WS_CHANNELS = {
   /** Invalidates the owning parent's unified subagent roster. */
   "subagents.changed": z.object({
     threadId: z.string().min(1), epoch: z.string().min(1), revision: z.number().int().nonnegative(),
+    replay: ReplayGenerationSchema().optional(),
   }).strict(),
   /** Directs browser creation to a host when no visible target exists yet. */
   "browserAutomation.bootstrap": z
@@ -281,7 +286,7 @@ export const WS_CHANNELS = {
 } as const;
 
 /** Union of all push channel names. */
-export type WsChannelName = keyof typeof WS_CHANNELS;
+export type WsChannelName = keyof typeof WS_CHANNELS | keyof ReturnType<typeof ReplayChannels>;
 
 /** Identity-wide invalidation emitted by existing pull request watchers. */
 export type PullRequestChanged = z.infer<typeof WS_CHANNELS["pullRequest.changed"]>;

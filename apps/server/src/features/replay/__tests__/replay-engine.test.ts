@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import * as NodeURL from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage } from "@mcode/contracts/testing";
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { ReplayFixtureV1Schema, type ReplayStatus } from "@mcode/contracts/models/replay";
@@ -23,6 +23,7 @@ import { createReplayRuntime } from "../replay-runtime.js";
 import { routeReplayMessage } from "../replay-rpc.js";
 import { routeMessage, type RouterDeps } from "../../../application/transport/ws-router.js";
 import type { WebSocketRequest, WebSocketResponse } from "@mcode/contracts/ws/protocol";
+import * as push from "../../../application/transport/push.js";
 
 const NOW = "2000-01-01T00:00:00.000Z";
 
@@ -97,17 +98,23 @@ function fixture() {
 const engines: ReplayEngine[] = [];
 const unsubscribe: (() => void)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const stop of unsubscribe.splice(0)) stop();
   for (const engine of engines.splice(0)) engine.dispose();
   await closeAgentStorageTestDatabases();
 });
 
-async function harness() {
+async function harness(onPublication: (clock: Clock) => void = () => {}) {
   const db = openAgentStorageTestDatabase();
   const clock = new Clock();
   const statuses: ReplayStatus[] = [];
   const publications: { generation: number; events: readonly CanonicalAgentEventEnvelope[] }[] = [];
-  const scratch = new ReplayScratchWriter(db, (generation, events) => publications.push({ generation, events }));
+  const scratch = new ReplayScratchWriter(db, (generation, events) => {
+    publications.push({ generation, events });
+    onPublication(clock);
+    notifyCommittedCanonicalEvents(events, { replay: { fixtureId: "synthetic", generation } });
+  });
   const engine = new ReplayEngine([fixture()], scratch, clock, (status) => statuses.push(status));
   engines.push(engine);
   await engine.initialize();
@@ -130,10 +137,46 @@ async function harness() {
 }
 
 describe("server replay engine", () => {
+  it("preserves time spent writing and publishing while playback is running", async () => {
+    let writeTime = 0;
+    const { engine, clock } = await harness((clock) => {
+      clock.time += writeTime;
+      writeTime = 0;
+    });
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(1);
+    await engine.idle();
+    writeTime = 20;
+    clock.advance(99);
+    await engine.idle();
+    clock.advance(50);
+    await engine.idle();
+    expect(await engine.status("synthetic")).toMatchObject({ offsetMs: 170, cursor: 8, playing: true });
+  });
+
+  it("tags delayed roster pushes with the generation that created the child before a seek", async () => {
+    vi.useFakeTimers();
+    const broadcast = vi.spyOn(push, "broadcast");
+    const { engine, clock, roster } = await harness();
+    unsubscribe.push(roster.observeCommittedEvents());
+    const generation = (await engine.status("synthetic")).generation;
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(100);
+    await engine.idle();
+    const sought = await engine.command("synthetic", { type: "seek", offsetMs: 50 });
+    expect(sought.generation).toBe(generation + 1);
+    vi.advanceTimersByTime(250);
+    const parentPushes = broadcast.mock.calls.filter(([channel, data]) => channel === "subagents.changed"
+      && typeof data === "object" && data !== null && "threadId" in data
+      && data.threadId === engine.threadId("synthetic", "parent"));
+    expect(parentPushes).toHaveLength(1);
+    expect(parentPushes[0]?.[1]).toMatchObject({ replay: { fixtureId: "synthetic", generation } });
+  });
+
   it("excludes normal turn observers from replay publication", () => {
     const ordinaryEvents: string[] = [];
     unsubscribe.push(subscribeCommittedCanonicalEvents((events) => ordinaryEvents.push(...events.map((event) => event.payload.type))));
-    notifyCommittedCanonicalEvents(fixture().events.map((event) => event.envelope), { replay: true });
+    notifyCommittedCanonicalEvents(fixture().events.map((event) => event.envelope), { replay: { fixtureId: "synthetic", generation: 1 } });
     expect(ordinaryEvents).toEqual([]);
   });
 
