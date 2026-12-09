@@ -7,6 +7,7 @@
 import { injectable, inject } from "tsyringe";
 import * as NodeChildProcess from "node:child_process";
 import type { PrInfo, ChecksStatus, CheckRun, PullRequestTargetsListParams, PullRequestTargetsListResult } from "@mcode/contracts/github";
+import { newestGithubCheckRuns } from "./github-check-runs.js";
 import { normalizeGithubCheckConclusion, parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "./github-pull-request-normalizers.js";
 import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
 import { GithubPullRequestClient, GithubPullRequestClientError } from "./github-pull-request-client.js";
@@ -550,7 +551,6 @@ interface RawWatchCheckRun {
   conclusion: string | null;
   startedAt: string | null;
   completedAt: string | null;
-  appId: number;
 }
 
 function normalizeRepoPath(repoPath: string | null | undefined): string | null {
@@ -608,11 +608,12 @@ function buildPullRequestWatchQuery(prCount: number): string {
                   __typename
                   ... on CheckRun {
                     name
+                    databaseId
                     status
                     conclusion
                     startedAt
                     completedAt
-                    checkSuite { app { databaseId } }
+                    checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
                   }
                 }
               }
@@ -697,7 +698,7 @@ function readWatchCheckRuns(pullRequest: Record<string, unknown>): RawWatchCheck
     return [];
   }
 
-  return rollup.contexts.nodes.flatMap((node) => {
+  return newestGithubCheckRuns(rollup.contexts.nodes).flatMap((node) => {
     const run = parseWatchCheckRun(node);
     return run ? [run] : [];
   });
@@ -713,7 +714,6 @@ function parseWatchCheckRun(value: unknown): RawWatchCheckRun | null {
     conclusion: watchRecordString(value.conclusion),
     startedAt: watchRecordString(value.startedAt),
     completedAt: watchRecordString(value.completedAt),
-    appId: watchCheckAppId(value),
   };
 }
 
@@ -721,25 +721,11 @@ function watchRecordString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function watchCheckAppId(value: Record<string, unknown>): number {
-  if (!isRecord(value.checkSuite) || !isRecord(value.checkSuite.app)) return 0;
-  return typeof value.checkSuite.app.databaseId === "number" ? value.checkSuite.app.databaseId : 0;
-}
-
 function summarizeWatchCheckRuns(
   rawChecks: readonly RawWatchCheckRun[],
   fetchedAt: number,
 ): ChecksStatus {
-  const latestChecks = new Map<string, RawWatchCheckRun>();
-  for (const check of rawChecks) {
-    const key = `${check.name}\0${check.appId}`;
-    const existing = latestChecks.get(key);
-    if (!existing || (check.startedAt ?? "") > (existing.startedAt ?? "")) {
-      latestChecks.set(key, check);
-    }
-  }
-
-  const runs = [...latestChecks.values()].map<CheckRun>((check) => {
+  const runs = rawChecks.map<CheckRun>((check) => {
     const status: CheckRun["status"] = check.status === "COMPLETED"
       ? "completed"
       : check.status === "QUEUED"

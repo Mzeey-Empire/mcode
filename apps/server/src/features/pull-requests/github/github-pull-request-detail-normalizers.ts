@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubCheckRunIdentitySchema, newestGithubCheckRuns } from "./github-check-runs.js";
 import { PULL_REQUEST_COMMENT_HTML_MAX_LENGTH, PULL_REQUEST_DETAIL_TEXT_MAX_LENGTH, PULL_REQUEST_REVIEW_THREAD_COMMENTS_MAX, PullRequestCheckSchema, PullRequestConversationItemSchema, PullRequestDetailSchema, PullRequestTimelineItemSchema, type PullRequestActor, type PullRequestBoundedDataMarker, type PullRequestCheck, type PullRequestConversationItem, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestReviewer, type PullRequestReviewerTarget, type PullRequestTimelineItem } from "@mcode/contracts/pull-requests";
 import {
   githubCheckCountsSchema,
@@ -129,7 +130,13 @@ const githubDetailSchema = z.object({
             statusCheckRollup: z
               .object({
                 state: z.string().max(64),
-                contexts: githubCheckCountsSchema.extend({ totalCount: z.number().int().nonnegative() }),
+                contexts: githubCheckCountsSchema.extend({
+                  totalCount: z.number().int().nonnegative(),
+                  nodes: z.array(z.discriminatedUnion("__typename", [
+                    githubCheckRunIdentitySchema.extend({ status: z.string(), conclusion: z.string().nullable() }),
+                    z.object({ __typename: z.literal("StatusContext"), context: z.string(), state: z.string() }),
+                  ])).max(100).optional(),
+                }),
               })
               .nullable(),
           }),
@@ -139,7 +146,7 @@ const githubDetailSchema = z.object({
   }),
 });
 
-const githubCheckRunSchema = z.object({
+const githubCheckRunSchema = githubCheckRunIdentitySchema.extend({
   __typename: z.literal("CheckRun"),
   id: z.string().min(1).max(256),
   name: z.string().min(1).max(2_048),
@@ -388,6 +395,32 @@ function normalizeDetailReviewDecision(
   return reviewDecision === "REVIEW_REQUIRED" ? "review_required" : "unknown";
 }
 
+function normalizeDetailChecks(rollup: GithubPullRequestDetailNode["commits"]["nodes"][number]["commit"]["statusCheckRollup"]) {
+  const contexts = rollup?.contexts;
+  if (!contexts?.nodes || contexts.totalCount > contexts.nodes.length) {
+    return { checks: normalizeGithubChecksSummary(rollup), checkCount: contexts?.totalCount ?? 0 };
+  }
+  const nodes = newestGithubCheckRuns(contexts.nodes);
+  const failures = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE"]);
+  const failed = nodes.some((node) => node.__typename === "CheckRun"
+    ? failures.has(node.conclusion ?? "") : node.state === "FAILURE" || node.state === "ERROR");
+  const pending = nodes.some((node) => node.__typename === "CheckRun"
+    ? node.status !== "COMPLETED" : node.state === "PENDING" || node.state === "EXPECTED");
+  let state = "SUCCESS";
+  if (failed) state = "FAILURE";
+  else if (pending) state = "PENDING";
+  const checks = normalizeGithubChecksSummary(nodes.length === 0 ? null : {
+    state,
+    contexts: {
+      checkRunCountsByState: nodes.flatMap((node) => node.__typename === "CheckRun"
+        ? [{ state: node.status === "COMPLETED" ? node.conclusion ?? "COMPLETED" : node.status, count: 1 }] : []),
+      statusContextCountsByState: nodes.flatMap((node) => node.__typename === "StatusContext"
+        ? [{ state: node.state, count: 1 }] : []),
+    },
+  });
+  return { checks, checkCount: nodes.length };
+}
+
 function githubLifecycleTimes(node: GithubPullRequestDetailNode) {
   const url = normalizeGithubHttpUrl(node.mergeCommit?.url);
   return {
@@ -441,8 +474,7 @@ function githubPullRequestDetailCandidate(
     reviewDecision: normalizeDetailReviewDecision(node.reviewDecision),
     reviewers: normalizeCurrentReviewers(node),
     labels: node.labels.nodes.map((label) => ({ providerNodeId: label.id, name: label.name.slice(0, 100) })),
-    checks: normalizeGithubChecksSummary(latestCommit.statusCheckRollup),
-    checkCount: latestCommit.statusCheckRollup?.contexts.totalCount ?? 0,
+    ...normalizeDetailChecks(latestCommit.statusCheckRollup),
     commentCount: node.comments.totalCount,
     reviewThreadCount: node.reviewThreads.totalCount,
   };
@@ -907,7 +939,7 @@ export function normalizeGithubCommitChecks(input: {
   fallbackAt: string;
 }): PullRequestTimelineItem | null {
   if (!input.rollup) return null;
-  const checks = input.rollup.contexts.nodes.flatMap((node) => {
+  const checks = newestGithubCheckRuns(input.rollup.contexts.nodes).flatMap((node) => {
     const check = normalizeGithubCheck(node, input.fallbackAt);
     return check ? [check] : [];
   });

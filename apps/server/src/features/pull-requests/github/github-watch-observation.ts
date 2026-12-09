@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubCheckRunIdentitySchema, newestGithubCheckRuns } from "./github-check-runs.js";
 import type { RemarkMarks, WatchObservation } from "../status/pull-request-watch-state.js";
 
 const remarkSchema = z.object({ id: z.number().int(), user: z.object({ login: z.string() }).nullable(),
@@ -7,7 +8,7 @@ const remarksPageSchema = z.array(remarkSchema);
 const pullSchema = z.object({ state: z.enum(["open", "closed"]), draft: z.boolean(), merged_at: z.string().nullable(),
   head: z.object({ sha: z.string() }), mergeable_state: z.string() });
 const checkSchema = z.discriminatedUnion("__typename", [
-  z.object({ __typename: z.literal("CheckRun"), name: z.string().min(1), status: z.string(), conclusion: z.string().nullable() }),
+  githubCheckRunIdentitySchema.extend({ name: z.string().min(1), status: z.string(), conclusion: z.string().nullable() }),
   z.object({ __typename: z.literal("StatusContext"), context: z.string().min(1), state: z.string() }),
 ]);
 const checkPageSchema = z.object({ repository: z.object({ pullRequest: z.object({ headRefOid: z.string(),
@@ -18,7 +19,10 @@ const checkPageSchema = z.object({ repository: z.object({ pullRequest: z.object(
 const checksQuery = `query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
   repository(owner:$owner,name:$name) { pullRequest(number:$number) { headRefOid
     commits(last:1) { nodes { commit { statusCheckRollup { contexts(first:100,after:$cursor) {
-      nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } }
+      nodes { __typename ... on CheckRun {
+        name status conclusion databaseId
+        checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
+      } ... on StatusContext { context state } }
       pageInfo { hasNextPage endCursor }
     } } } } }
   } }
@@ -102,7 +106,7 @@ async function readChecks(input: { repository: string; number: number }, head: s
     checks.push(...contexts?.nodes ?? []);
     cursor = nextCheckCursor(contexts?.pageInfo, cursor);
   } while (cursor !== null);
-  return checks;
+  return newestGithubCheckRuns(checks);
 }
 
 function nextCheckCursor(page: { hasNextPage: boolean; endCursor: string | null } | undefined, cursor: string | null) {

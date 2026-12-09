@@ -152,6 +152,28 @@ describe("GithubService.getPullRequestWatchSnapshots", () => {
     });
   });
 
+  it("keeps the latest check suite per workflow even when start times match", async () => {
+    const run = (databaseId: number, conclusion: string, workflow = 1) => ({
+      __typename: "CheckRun", name: "PR Title", databaseId, status: "COMPLETED", conclusion,
+      startedAt: "2026-07-18T10:00:00Z", completedAt: "2026-07-18T10:01:00Z",
+      checkSuite: { databaseId, app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+    });
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: CallbackFn) => {
+      cb(null, JSON.stringify({ data: { repository: { pr0: {
+        ...githubWatchPr(41, "OPEN"),
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
+          run(1, "CANCELLED"), run(2, "SUCCESS"), run(3, "SUCCESS"), run(4, "FAILURE", 2),
+        ] } } } }] },
+      } } } }), "");
+    });
+    const snapshots = await ghService.getPullRequestWatchSnapshots([
+      { threadId: "thread-1", prNumber: 41, repoPath: "/repo" },
+    ]);
+    expect(snapshots[0]?.checks).toMatchObject({ aggregate: "failing", runs: [
+      { name: "PR Title", conclusion: "success" }, { name: "PR Title", conclusion: "failure" },
+    ] });
+  });
+
   it.each([
     { output: JSON.stringify({ data: { repository: { pr0: githubWatchPr(41, "OPEN"), pr1: null } }, errors: [{ type: "NOT_FOUND", path: ["repository", "pr1"] }] }), numbers: [41] },
     { output: "not JSON", numbers: [] },
