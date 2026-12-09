@@ -31,10 +31,11 @@ export class PullRequestWatchService {
     const observation = await this.github.getWatchObservation(link.repository, link.number, AbortSignal.timeout(20_000));
     const satisfied = satisfiedWatch(observation, until);
     if (satisfied) return { outcome: satisfied };
-    const links = await this.writer.execute(watchWriteOperations.start, { threadId, number: link.number,
-      generation: link.linkVersion, instance: NodeCrypto.randomUUID(), until, observation, now: Date.now() });
+    const links = await this.funnel.write(() => this.writer.execute(watchWriteOperations.start, { threadId, number: link.number,
+      generation: link.linkVersion, instance: NodeCrypto.randomUUID(), until, observation, now: Date.now() }), (changed) => {
+      if (changed) this.funnel.publishCommitted(threadId, changed);
+    });
     if (!links) return { outcome: activeWatch(this.db, threadId, link.number) ? "wasWatching" as const : "notLinked" as const };
-    this.funnel.publishCommitted(threadId, links);
     return { outcome: "watching" as const };
   }
 
@@ -42,43 +43,52 @@ export class PullRequestWatchService {
   async unwatch(threadId: string, input: { url: string } | { number: number }) {
     const link = this.match(threadId, input);
     if (!link?.linkVersion) return { outcome: "notLinked" as const };
-    const links = await this.writer.execute(watchWriteOperations.cancel, { threadId, number: link.number, generation: link.linkVersion });
-    if (links) this.funnel.publishCommitted(threadId, links);
+    const links = await this.funnel.write(() => this.writer.execute(watchWriteOperations.cancel, { threadId, number: link.number, generation: link.linkVersion }), (changed) => {
+      if (changed) this.funnel.publishCommitted(threadId, changed);
+    });
     return { outcome: links ? "wasWatching" as const : "notLinked" as const };
   }
 
   /** Capture instance and baseline before the read, then compare them again on the writer. */
-  async poll(entries: readonly WatchEntry[]): Promise<void> {
+  async poll(entries: readonly WatchEntry[], signal: AbortSignal = new AbortController().signal): Promise<void> {
     let index = 0;
     const changes: WatchChange[] = [];
     const worker = async () => {
-      while (index < entries.length) {
-        const change = await this.pollEntry(entries[index++]!);
+      while (!signal.aborted && index < entries.length) {
+        const change = await this.pollEntry(entries[index++]!, signal);
         if (change) changes.push(change);
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
-    if (changes.length > 0) this.onChanged?.(changes);
+    if (!signal.aborted && changes.length > 0) this.onChanged?.(changes);
   }
 
-  private async pollEntry(entry: WatchEntry): Promise<WatchChange | undefined> {
+  private async pollEntry(entry: WatchEntry, signal: AbortSignal): Promise<WatchChange | undefined> {
     const watch = activeWatch(this.db, entry.threadId, entry.prNumber);
     if (!watch?.baseline || !entry.repository || !entry.linkVersion) return;
-    let observation: WatchObservation | null;
-    try {
-      const baseline = watchBaselineSchema.parse(JSON.parse(watch.baseline));
-      observation = await this.github.getWatchObservation(entry.repository, entry.prNumber, AbortSignal.timeout(20_000), baseline.observation.remarkMarks);
-    } catch {
-      // A read failure advances only its bounded consecutive-failure counter, never a remote cursor.
-      observation = null;
-    }
-    const links = await this.writer.execute(watchWriteOperations.poll, { threadId: entry.threadId, number: entry.prNumber,
-      generation: entry.linkVersion, instance: watch.instance, previous: watch.baseline, observation, now: Date.now() });
-    if (links) this.funnel.publishCommitted(entry.threadId, links);
-    if (links && observation) {
+    const observation = await this.readObservation(entry.repository, entry.prNumber, watch.baseline, signal);
+    if (signal.aborted) return;
+    const links = await this.funnel.write(() => this.writer.execute(watchWriteOperations.poll, { threadId: entry.threadId, number: entry.prNumber,
+      generation: entry.linkVersion, instance: watch.instance, previous: watch.baseline, observation, now: Date.now() }), (changed) => {
+      if (!signal.aborted && changed) this.funnel.publishCommitted(entry.threadId, changed);
+    });
+    if (signal.aborted) return;
+    if (!links) return;
+    if (observation) {
       const baseline = watchBaselineSchema.parse(JSON.parse(watch.baseline));
       const changed = observationChanges(baseline.observation, observation);
       if (changed.length > 0) return { repository: entry.repository, number: entry.prNumber, changed };
+    }
+  }
+
+  private async readObservation(repository: string, number: number, previous: string, signal: AbortSignal): Promise<WatchObservation | null> {
+    try {
+      const baseline = watchBaselineSchema.parse(JSON.parse(previous));
+      return await this.github.getWatchObservation(repository, number,
+        AbortSignal.any([signal, AbortSignal.timeout(20_000)]), baseline.observation.remarkMarks);
+    } catch {
+      // A read failure advances only its bounded consecutive-failure counter, never a remote cursor.
+      return null;
     }
   }
 }

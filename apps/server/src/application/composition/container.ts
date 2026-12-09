@@ -84,7 +84,7 @@ import {
   registerProviderConfiguration,
   registerProviderRuntimeServices,
 } from "../../features/providers/composition/register-provider-services.js";
-import { registerPullRequestDraftService, registerPullRequestServices } from "../../features/pull-requests/composition/register-pull-requests.js";
+import { GithubRemote, registerPullRequestDraftService, registerPullRequestServices } from "../../features/pull-requests/composition/register-pull-requests.js";
 import { registerPullRequestRepositories } from "../../features/pull-requests/composition/register-pull-request-repositories.js";
 import { registerSettingsService } from "../../features/settings/composition/register-settings.js";
 import type { TerminalDataChannelConfig } from "../../features/terminal/io/terminal-io-protocol.js";
@@ -221,6 +221,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     diagnostics?: typeof ServerDiagnosticsEffects.Service;
     mcodeSessionAuthority: McodeSessionAuthority;
     htmlPreviewRenderer?: DesktopHtmlPreviewRenderer;
+    githubRemote?: typeof GithubRemote.Service;
   }>;
 } = {}): Promise<typeof container> {
   const effectRunner = options.effectRunner ?? { run: runBoundary, start: startBoundary };
@@ -322,7 +323,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   registerAgentServices(container);
   registerWorktreeRepository(container);
   registerThreadStartupServices(container);
-  registerPullRequestServices(container);
+  registerPullRequestServices(container, effectServices);
   container.register(
     FileService,
     { useClass: FileService },
