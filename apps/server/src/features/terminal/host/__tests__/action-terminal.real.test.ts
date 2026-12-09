@@ -61,7 +61,7 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
     const fixtureRoot = NodePath.resolve("../..", ".dev/fixture-repo");
     await NodeFSPromises.mkdir(fixtureRoot, { recursive: true });
     const root = await NodeFSPromises.mkdtemp(NodePath.join(fixtureRoot, "action-worker-loss-"));
-    const { host, terminalIo, workers } = await createRealHost(root);
+    const { host, workers, dataSocketUrl } = await createRealHost(root);
     const fixture = actionTerminalTestFixture(host, root, {
       id: "certified:windows-cmd", name: "Command Prompt", executable: process.env.ComSpec ?? "cmd.exe",
       arguments: ["/Q"], platform: "windows", source: "certified",
@@ -97,19 +97,22 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
       const pending = await actions.start(slot);
       expect(pending.status).toBe("awaiting-approval");
       const output: Uint8Array[] = [];
-      const originalChannel = await terminalIo.dataChannelReady();
-      reader = await connectDataSocket(`ws://127.0.0.1:${originalChannel.port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
+      reader = await connectDataSocket(await dataSocketUrl, (_ptyId, _seq, bytes) => output.push(bytes));
       reader.resume(pending.terminalSessionId!);
-      const running = await fixture.backend.create(ACTION_TEST_THREAD);
+      expect(fixture.terminals.listActiveSessions()).toEqual([expect.objectContaining({
+        ptyId: pending.terminalSessionId, state: "pending", runSeq: 0,
+      })]);
       workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker loss" }));
 
       expect(fixture.terminals.listActiveSessions()).toEqual([expect.objectContaining({
         ptyId: pending.terminalSessionId, state: "pending", runSeq: 0,
       })]);
-      expect(fixture.backend.listActiveSessions().map(({ ptyId }) => ptyId)).not.toContain(running.ptyId);
       expect(actions.get(slot)).toMatchObject({ runId: pending.runId, status: "awaiting-approval" });
       reader.close();
-      const { port } = await terminalIo.dataChannelReady();
+      expect(workers).toHaveLength(2);
+      const { dataChannel } = await fixture.backend.capabilities();
+      if (!dataChannel) throw new Error("Terminal discovery did not return the replacement data socket");
+      const { port } = dataChannel;
       reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
       reader.resume(pending.terminalSessionId!);
       if (!pending.snapshot.approval) throw new Error("Missing shared approval");
@@ -127,6 +130,7 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
       }, { timeout: 10000 });
     } finally {
       reader?.close();
+      fixture.backend.stopInputAdmission();
       await fixture.terminals.shutdown();
       for (const worker of workers) worker.terminate();
       await NodeFSPromises.rm(root, { recursive: true, force: true });

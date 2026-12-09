@@ -48,13 +48,13 @@ describe("server container terminal composition", () => {
     temporaryDirectory = undefined;
   });
 
-  it("passes registered host facts to the terminal process-scope factory", () => {
+  it("passes registered host facts to the terminal process-scope factory", async () => {
     const scope = container.resolve(WindowsProcessScopeFactory).create();
     try {
       expect(scope.ready).toBe(false);
     } finally {
       scope.close();
     }
-    expect(container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities().backend).toBe("legacy");
+    expect((await container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities()).backend).toBe("legacy");
   });
 });

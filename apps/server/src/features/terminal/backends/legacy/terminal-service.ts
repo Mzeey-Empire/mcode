@@ -491,9 +491,9 @@ export class TerminalService {
     this.useGracefulKill = enabled;
   }
 
-  /** The terminal I/O worker's data socket, once it listens. */
-  dataChannel(): { readonly port: number } | null {
-    return this.host.terminalData.dataChannel();
+  /** Waits for the terminal I/O worker's data socket to listen. */
+  async dataChannel(): Promise<{ readonly port: number } | null> {
+    return await this.host.terminalData.dataChannel();
   }
 
   /** Lists all retained records, including pending approval and exited terminals. */

@@ -40,8 +40,8 @@ export class LegacyTerminalBackend extends TerminalBackend {
   }
 
   /** Reports the selected legacy protocol, its recovery features and, once it listens, the data socket. */
-  capabilities(): TerminalBackendCapabilities {
-    const dataChannel = this.terminalService.dataChannel();
+  async capabilities(): Promise<TerminalBackendCapabilities> {
+    const dataChannel = await this.terminalService.dataChannel();
     return dataChannel ? { ...LEGACY_CAPABILITIES, dataChannel: { port: dataChannel.port } } : LEGACY_CAPABILITIES;
   }
 

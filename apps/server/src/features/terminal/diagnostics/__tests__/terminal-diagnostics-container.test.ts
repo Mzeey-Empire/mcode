@@ -80,7 +80,7 @@ describe("Terminal diagnostics container wiring", () => {
         },
       },
     });
-    expect(container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities()).toEqual(
+    expect(await container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities()).toMatchObject(
       LEGACY_CAPABILITIES,
     );
   });

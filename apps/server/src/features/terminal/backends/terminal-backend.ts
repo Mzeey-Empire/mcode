@@ -90,7 +90,7 @@ export interface ActionTerminalRequest {
 
 /** Server Terminal backend used by server orchestration and transport. */
 export abstract class TerminalBackend {
-  abstract capabilities(): TerminalBackendCapabilities;
+  abstract capabilities(): TerminalBackendCapabilities | Promise<TerminalBackendCapabilities>;
   abstract create(scopeId: string, replacesPtyId?: string): Promise<LegacyTerminalCreateResult>;
   abstract resize(ptyId: string, cols: number, rows: number): Promise<void>;
   abstract kill(

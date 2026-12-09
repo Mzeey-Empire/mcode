@@ -96,7 +96,7 @@ export function registerTerminalBackends(container: DependencyContainer, dataCha
         const terminalService = c.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN);
         const host = c.resolve<PtyHostSupervisor>("PtyHost");
         return new TerminalDiagnosticsService({
-          backend: () => terminalService.capabilities().backend,
+          backend: () => "legacy",
           health: () => ({
             contractVersion: 1,
             state: host.health().state,

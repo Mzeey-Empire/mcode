@@ -542,9 +542,8 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
 
   it("accepts an authenticated data client when terminal settings start the worker first", async () => {
     const terminalIo = createTestTerminalIo();
-    expect(terminalIo.dataChannel()).toBeNull();
     terminalIo.updateSettings({ scrollback: 1024, highBytes: 512, lowBytes: 256 });
-    const { port } = await terminalIo.dataChannelReady();
+    const { port } = await terminalIo.dataChannel();
     await expect(socketOpens(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`)).resolves.toBe(true);
   }, 20_000);
 

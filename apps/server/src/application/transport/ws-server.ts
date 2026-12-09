@@ -150,7 +150,7 @@ export function createWsServer(deps: WsServerDeps): {
     },
   });
 
-  httpServer.on("upgrade", (req, socket, head) => {
+  httpServer.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.searchParams.get("terminalData") !== "1") {
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
@@ -160,7 +160,7 @@ export function createWsServer(deps: WsServerDeps): {
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
-    const channel = deps.terminalService.capabilities().dataChannel;
+    const channel = (await deps.terminalService.capabilities()).dataChannel;
     if (!channel || !validateInstanceAttachment(req, deps).ok || !matchesAuthToken(extractToken(req), deps.authToken)) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       return;

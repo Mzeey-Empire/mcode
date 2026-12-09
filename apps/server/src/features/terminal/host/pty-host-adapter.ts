@@ -79,8 +79,8 @@ export interface TerminalDataChannel {
   remove(ptyId: string): void;
   updateSettings(settings: TerminalDataSettings): void;
   subscribeTerminalData(listener: (event: TerminalDataEvent) => void): () => void;
-  /** The data socket clients read output from, once it listens. */
-  dataChannel(): { readonly port: number } | null;
+  /** The data socket clients read output from, waiting for it to listen if needed. */
+  dataChannel(): { readonly port: number } | null | Promise<{ readonly port: number } | null>;
 }
 
 /** Private process seam used by the Terminal session runtime. */

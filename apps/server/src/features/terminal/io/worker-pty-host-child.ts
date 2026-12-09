@@ -184,7 +184,6 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     Atomics.store(this.inputAdmission, 0, 1);
   }
   private worker: Worker | null = null;
-  private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
   private listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
   private readonly retainedTerminals = new Set<string>();
@@ -207,9 +206,9 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     return { port: await this.listening };
   }
 
-  /** The data socket's port, or null before it listens. */
-  dataChannel(): { readonly port: number } | null {
-    return this.port === null ? null : { port: this.port };
+  /** Waits for the current worker's data socket to listen before advertising it. */
+  dataChannel(): Promise<{ readonly port: number }> {
+    return this.dataChannelReady();
   }
 
   /** Resolves once the worker has installed the running session's commands and output route. */
@@ -346,7 +345,6 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
         else this.settle(message.id, undefined, new Error(message.error));
         return;
       case "listening":
-        this.port = message.port;
         this.resolveListening(message.port);
         return;
       case "actionOutput":
@@ -370,7 +368,6 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
     this.worker = null;
-    this.port = null;
     this.listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
     worker.terminate();
     // Only terminals that routed a process lost their replay and checkpoints.
@@ -387,6 +384,8 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
       for (const listener of this.dataListeners) listener({ kind: "lost", ptyId });
     }
     for (const request of requests) request.reject(error);
+    // Pending approvals need a socket even when no process will trigger a route.
+    if (Atomics.load(this.inputAdmission, 0) === 0 && !this.worker) this.start();
   }
 }
 
