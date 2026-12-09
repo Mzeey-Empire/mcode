@@ -985,14 +985,32 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
-      const writeChunk = (detail: TerminalDataEvent) => {
+      const streamPayload = (detail: TerminalDataEvent | TerminalExitEvent): Uint8Array | null => {
+        if ("payload" in detail) return detail.payload;
+        const store = useTerminalStore.getState();
+        const terminal = store.terminals[store.ptyToThread[ptyId]]?.find((record) => record.id === ptyId);
+        if (!terminal || (terminal.runSeq ?? 0) !== detail.runSeq) return null;
+        exitedRef.current = true;
+        term.options.disableStdin = true;
+        dropRemountAnchor(ptyId);
+        return new TextEncoder().encode(
+          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
+        );
+      };
+
+      const writeChunk = (detail: TerminalDataEvent | TerminalExitEvent) => {
         if (disposed || detail.seq <= lastWrittenSeq) return;
         lastWrittenSeq = detail.seq;
-        const n = detail.payload.length;
+        const payload = streamPayload(detail);
+        if (payload === null) {
+          void Promise.all(pendingWrites).then(() => transport.ptySetLastSeq(ptyId, detail.seq));
+          return;
+        }
+        const n = payload.length;
         fc.written(n);
         // xterm's callback form fires acked() only after bytes are committed to
         // the buffer, so client flow control reflects real write progress.
-        trackedWrite(detail.payload, () => {
+        trackedWrite(payload, () => {
           fc.acked(n);
           transport.ptySetLastSeq(ptyId, detail.seq);
         });
@@ -1012,18 +1030,7 @@ export const TerminalView = memo(function TerminalView({
         });
       };
 
-      const writeExit = (detail: TerminalExitEvent) => {
-        exitedRef.current = true;
-        term.options.disableStdin = true;
-        trackedWrite(
-          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
-        );
-        // An exited view must remount from its checkpoint, not an old scroll anchor.
-        dropRemountAnchor(ptyId);
-        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit, detail.runSeq);
-      };
-
-      const flushReplayOutput = (frames: TerminalDataEvent[], silenceThrough: number) => {
+      const flushReplayOutput = (frames: Array<TerminalDataEvent | TerminalExitEvent>, silenceThrough: number) => {
         // Replayed frames (lower seq) and any live frames buffered during the
         // reattach (higher seq) are merged here; sort restores wire order and
         // the lastWrittenSeq guard drops anything already painted.
@@ -1037,7 +1044,8 @@ export const TerminalView = memo(function TerminalView({
         for (const detail of frames) {
           if (detail.seq <= lastWrittenSeq) continue;
           lastWrittenSeq = detail.seq;
-          (detail.seq <= silenceThrough ? history : live).push(detail.payload);
+          const payload = streamPayload(detail);
+          if (payload !== null) (detail.seq <= silenceThrough ? history : live).push(payload);
         }
 
         // #751: restore the prior scroll region if the user had scrolled up
@@ -1060,7 +1068,7 @@ export const TerminalView = memo(function TerminalView({
         // #749: write the replay in one pass per group instead of one main-thread
         // task per chunk, so a large scrollback replay paints quickly.
         if (history.length === 0 && live.length === 0) {
-          follow();
+          finish();
         } else if (live.length === 0) {
           writeReplayFrames(history, silenceThrough >= 0, finish);
         } else if (history.length === 0) {
@@ -1071,21 +1079,10 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
-      // Exit is a barrier in the replay stream: batch and sort the output before
-      // it, then enqueue its banner on xterm after those writes.
       const flushReplayGate = (silenceThrough = -1) => {
         replaying = false;
-        let frames: TerminalDataEvent[] = [];
-        for (const event of replayPending) {
-          if ("seq" in event) frames.push(event);
-          else {
-            flushReplayOutput(frames, silenceThrough);
-            frames = [];
-            writeExit(event);
-          }
-        }
+        flushReplayOutput(replayPending, silenceThrough);
         replayPending.length = 0;
-        flushReplayOutput(frames, silenceThrough);
       };
 
       // Listen for PTY output via the direct callback registry. Attached BEFORE
@@ -1123,7 +1120,7 @@ export const TerminalView = memo(function TerminalView({
       // not be silently lost).
       const unsubPtyExit = transport.terminalSubscribe(ptyId, { onExit: (detail) => {
         if (replaying) replayPending.push(detail);
-        else writeExit(detail);
+        else writeChunk(detail);
       }});
 
       // The clear is queued behind output already handed to xterm, so it also
@@ -1267,7 +1264,7 @@ export const TerminalView = memo(function TerminalView({
             replayPending.splice(
               0,
               replayPending.length,
-              ...replayPending.filter((frame) => !("seq" in frame) || frame.seq > result.discardThrough),
+              ...replayPending.filter((frame) => frame.seq > result.discardThrough),
             );
             trackedWrite(
               "\r\n[Earlier output beyond the scrollback limit was trimmed]\r\n",

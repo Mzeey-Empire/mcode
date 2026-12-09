@@ -530,6 +530,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   });
 
   it("writes retained output before an exit received while reattach is pending", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
     let finishReattach: (value: { mode: "delta" }) => void = () => {};
     transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
     await act(async () => {
@@ -545,6 +546,49 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     await settle();
     const written = term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("");
     expect(written).toBe("final output\r\n\x1b[90m[Process exited with code 0]\x1b[0m\r\n");
+  });
+
+  it("ignores a queued exit from a run that restarted before replay flushes", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    act(() => {
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+      useTerminalStore.getState().recordTerminalRestart("pty-1", 2);
+    });
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    await settle();
+    expect(term.options.disableStdin).toBe(false);
+    expect(term.write.mock.calls).toEqual([]);
+    act(() => { onDataListener?.("echo running\r"); });
+    expect(transport.dataWrite).toHaveBeenCalledWith("pty-1", "echo running\r");
+  });
+
+  it("deduplicates replayed exits at the last painted sequence", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    act(() => {
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+    });
+    const written = term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("");
+    expect(written).toBe("\r\n\x1b[90m[Process exited with code 7]\x1b[0m\r\n");
+    expect(transport.ptySetLastSeq).toHaveBeenLastCalledWith("pty-1", 1);
+  });
+
+  it("does not append an exit banner already restored in a checkpoint", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "exited", exitCode: 7 });
+    const checkpoint = "final output\r\n[Process exited with code 7]\r\n";
+    transport.dataReattach.mockImplementationOnce(async () => {
+      emitPtyExit({ ptyId: "pty-1", seq: 2, runSeq: 1, code: 7 });
+      return { mode: "checkpoint", checkpoint, checkpointThrough: 2, replayThrough: 2 };
+    });
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    expect(term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("")).toBe(checkpoint);
   });
 
   it("submits serialized state at the last painted sequence before cold disposal", async () => {
@@ -646,11 +690,13 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   });
 
   it("waits for a boundary write before checkpointing and disposing", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-exit", "shell", { runSeq: 1, state: "running" });
     let finishBoundaryWrite: (() => void) | undefined;
     term.write.mockImplementation((data: string | Uint8Array, cb?: () => void) => {
-      if (typeof data === "string" && data.includes("Process exited")) {
+      const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+      if (text.includes("Process exited")) {
         finishBoundaryWrite = () => {
-          serializedScreen = data;
+          serializedScreen = text;
           cb?.();
         };
         return;
@@ -678,7 +724,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
 
     expect(transport.dataCheckpoint).toHaveBeenCalledWith(
       "pty-exit",
-      -1,
+      1,
       expect.stringContaining("Process exited with code 1"),
     );
     expect(term.dispose).toHaveBeenCalledOnce();
@@ -1025,6 +1071,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   });
 
   it("stops forwarding input as soon as the PTY exits", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-exit", "shell", { runSeq: 1, state: "running" });
     render(<TerminalView ptyId="pty-exit" visible={true} threadActive={true} />);
     await settle();
     transport.dataWrite.mockClear();

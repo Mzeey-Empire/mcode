@@ -126,7 +126,7 @@ export class TerminalDataSocket implements TerminalDataClient {
 
   /** Records the last seq a view painted, which a reconnect reattaches from. */
   setLastSeq(ptyId: string, seq: number): void {
-    this.lastSeq.set(ptyId, seq);
+    this.lastSeq.set(ptyId, Math.max(this.lastSeq.get(ptyId) ?? -1, seq));
   }
 
   /** Forgets a closed view's last seq. */
