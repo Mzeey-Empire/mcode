@@ -483,7 +483,7 @@ NodeTest.test("records retry freeze and stale retry events as focused evidence w
   });
 });
 
-NodeTest.test("rejects a files.changed push outside the owned watcher scope", async () => {
+NodeTest.test("ignores unrelated files.changed pushes and waits for the owned file", async () => {
   const callbacks = [];
   const openSocket = async (_repoRoot, onPush) => {
     callbacks.push(onPush);
@@ -497,7 +497,7 @@ NodeTest.test("rejects a files.changed push outside the owned watcher scope", as
   };
   const run = { fixtureDirectory: NodePath.join(NodeOS.tmpdir(), "provider-completeness-watchers"), run: { ownedFile: null, ownedFiles: [] } };
 
-  await NodeAssertStrict.rejects(runWorkspaceInvalidationJourney({ repoRoot: "root", workspace: { id: "owned-workspace" }, run, io, openSocket, timeoutMs: 25 }), /did not match the owned watch-owner-sentinel\.txt watcher scope/);
+  await NodeAssertStrict.rejects(runWorkspaceInvalidationJourney({ repoRoot: "root", workspace: { id: "owned-workspace" }, run, io, openSocket, timeoutMs: 25 }), /exact files.changed push for watch-owner-sentinel\.txt was not observed/);
 });
 
 NodeTest.test("retains all focused gate evidence before reporting nonzero gates", async () => {
@@ -1777,13 +1777,60 @@ NodeTest.test("cleans each runtime only through its own socket", async () => {
   NodeAssertStrict.deepEqual(result.failures, []);
 });
 
-NodeTest.test("stops an owned partial Electron session but preserves a reused session", async () => {
-  let stopped = 0;
-  const deps = { startElectron: async () => {}, stopElectron: () => { stopped += 1; }, sessionHelper: { connectElectronSession: async () => { throw new Error("connect failed"); } } };
-  await NodeAssertStrict.rejects(openDesktop("root", {}, {}, { ...deps, sessionExists: () => false }), /connect failed/);
-  NodeAssertStrict.equal(stopped, 1);
-  await NodeAssertStrict.rejects(openDesktop("root", {}, {}, { ...deps, sessionExists: () => true }), /connect failed/);
-  NodeAssertStrict.equal(stopped, 1);
+NodeTest.test("attaches to managed Electron without launching, changing auth, or stopping it", async () => {
+  const calls = [];
+  const page = { evaluate: async () => "ws://127.0.0.1:19500/?token=private", getByText: () => ({ waitFor: async () => {} }) };
+  const session = { page, context: { routeWebSocket: async () => {} } };
+  const sessionHelper = {
+    connectElectronSession: async ({ sessionFileName }) => { calls.push(sessionFileName); return session; },
+    reloadElectronAppPage: async () => { throw new Error("must not reload on attach"); },
+    disconnectElectronSession: async () => { calls.push("disconnect"); },
+  };
+  const opened = await openDesktop("root", {}, { mode: "desktop", serverPort: 19500 }, {
+    sessionExists: () => true, sessionHelper,
+    startElectron: async () => { calls.push("launch"); },
+    stopElectron: () => { calls.push("stop"); },
+  });
+  const result = await cleanupOwned({ desktop: opened.desktop, electronOwner: true, receipt: { run: {} }, io: NodeFS.promises, repoRoot: "root" });
+  NodeAssertStrict.deepEqual(result.failures, []);
+  NodeAssertStrict.deepEqual(calls, ["electron-agent-runtime.json", "disconnect"]);
+});
+
+for (const scenario of ["missing", "mismatch"]) {
+  NodeTest.test(`${scenario} managed runtime aborts before any fixture mutation`, async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-completeness-preflight-"));
+    const mutations = [];
+    try {
+      await NodeAssertStrict.rejects(proof(root, {
+        health: async () => ({}), resolveUpstreamCodex: () => ({}), runner: async () => ({ exitCode: 0, output: "" }),
+        ports: { mode: "desktop", serverPort: 19500 }, playwright: {},
+        socket: { rpc: async (method) => { mutations.push(method); throw new Error("fixture mutation"); }, close: async () => {} },
+        electron: {
+          sessionExists: () => scenario !== "missing", startElectron: async () => {}, stopElectron: () => {},
+          sessionHelper: { connectElectronSession: async () => ({
+            page: { evaluate: async () => "ws://127.0.0.1:19501/?token=must-not-leak" },
+            context: { routeWebSocket: async () => {} },
+          }), disconnectElectronSession: async () => {} },
+        },
+      }), (error) => {
+        NodeAssertStrict.match(error.message, scenario === "missing" ? /agent:up --desktop/ : /ws:\/\/127.0.0.1:19501.*ws:\/\/127.0.0.1:19500/);
+        NodeAssertStrict.doesNotMatch(error.message, /must-not-leak/);
+        return true;
+      });
+      NodeAssertStrict.deepEqual(mutations, []);
+      NodeAssertStrict.equal(NodeFS.existsSync(NodePath.join(root, ".dev", "fixture-repo")), false);
+    } finally { NodeFS.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+NodeTest.test("missing managed desktop never launches a replacement", async () => {
+  const calls = [];
+  await NodeAssertStrict.rejects(openDesktop("root", {}, { mode: "desktop" }, {
+    sessionExists: () => false,
+    startElectron: async () => { calls.push("launch"); }, stopElectron: () => { calls.push("stop"); },
+    sessionHelper: { connectElectronSession: async () => { throw new Error("unexpected attach"); } },
+  }), /agent:up --desktop/);
+  NodeAssertStrict.deepEqual(calls, []);
 });
 
 NodeTest.test("propagates false and failed workspace cleanup", async () => {
