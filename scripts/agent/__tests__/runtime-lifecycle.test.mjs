@@ -667,6 +667,124 @@ NodeTest.test("agentUp CLI options select one start mode and require --wait for 
   });
 });
 
+NodeTest.test("agentUp timeout reports and saves redacted startup diagnostics before cleanup", async () => {
+  const repo = makeRepo();
+  const paths = getRuntimePaths(repo);
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const originalWrite = process.stderr.write;
+  let output = "";
+  const restoreHooks = setAgentUpTestHooks({
+    stopRecordedRuntimePids: async () => ({ complete: true }),
+    computeAvailablePorts: async () => ({ serverPort: 41_241, webPort: 41_242 }),
+    getElectronBinary: () => process.execPath,
+    spawnLogged: (_command, _args, options, logFile) => {
+      NodeFS.writeFileSync(logFile, Array.from({ length: 45 }, (_, i) => `line ${i}`).join("\n")
+        + `\nMCODE_AUTH_TOKEN=${options.env.MCODE_AUTH_TOKEN ?? "web-secret"}\nAuthorization: Bearer private-secret\n`);
+      return { pid: process.pid, exitCode: null };
+    },
+    stopPid: async () => {},
+  });
+  globalThis.fetch = async () => new Response(null, { status: 503 });
+  Date.now = (() => { let now = 0; return () => { now += 180_001; return now; }; })();
+  process.stderr.write = (chunk) => { output += String(chunk); return true; };
+  try {
+    provisionRuntime(repo);
+    const cache = NodePath.join(repo, "apps/web/node_modules/.vite/deps_temp_pending");
+    NodeFS.mkdirSync(cache, { recursive: true });
+    NodeFS.mkdirSync(paths.pidsDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(paths.pidsDir, "web.pid"), `${process.pid}\n`);
+    await NodeAssertStrict.default.rejects(() => agentUp(repo, { wait: true }), /did not become reachable/);
+    const diagnostics = NodeFS.readFileSync(NodePath.join(paths.logsDir, "startup-failure.txt"), "utf8");
+    NodeAssertStrict.default.equal(output, diagnostics);
+    NodeAssertStrict.default.match(diagnostics, /Free space: \d+ bytes/);
+    NodeAssertStrict.default.match(diagnostics, /server: PID \d+, alive/);
+    NodeAssertStrict.default.match(diagnostics, /web: PID \d+, alive/);
+    NodeAssertStrict.default.match(diagnostics, /deps_temp_pending/);
+    NodeAssertStrict.default.match(diagnostics, /server\.log[\s\S]*line 44/);
+    NodeAssertStrict.default.match(diagnostics, /web\.log[\s\S]*line 44/);
+    NodeAssertStrict.default.doesNotMatch(diagnostics, /line 0\n|private-secret|web-secret|Bearer private/);
+    NodeAssertStrict.default.doesNotMatch(diagnostics, new RegExp(readPortsTokenFromLog(paths.logsDir)));
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+    process.stderr.write = originalWrite;
+    restoreHooks();
+    NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+function readPortsTokenFromLog(logsDir) {
+  return /MCODE_AUTH_TOKEN=([^\n]+)/.exec(NodeFS.readFileSync(NodePath.join(logsDir, "server.log"), "utf8"))[1];
+}
+
+for (const alive of [false, true]) {
+  NodeTest.test(`agentUp ${alive ? "keeps" : "removes"} Vite temp folders when the recorded PID is ${alive ? "alive" : "dead"}`, async () => {
+    const repo = makeRepo();
+    const paths = getRuntimePaths(repo);
+    const cache = NodePath.join(repo, "apps/web/node_modules/.vite");
+    const restoreHooks = setAgentUpTestHooks({
+      stopRecordedRuntimePids: async () => ({ complete: true }),
+      computeAvailablePorts: async () => ({ serverPort: 41_241, webPort: 41_242 }),
+      getElectronBinary: () => process.execPath,
+      spawnLogged: (_command, _args, _options, logFile) => {
+        if (NodePath.basename(logFile) === "web.log") {
+          NodeAssertStrict.default.equal(NodeFS.existsSync(NodePath.join(cache, "deps_temp_old")), alive);
+          NodeAssertStrict.default.equal(NodeFS.existsSync(NodePath.join(cache, "deps")), true);
+        }
+        return { pid: 80_101 };
+      },
+      stopPid: async () => {},
+    });
+    try {
+      provisionRuntime(repo);
+      NodeFS.mkdirSync(paths.pidsDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(paths.pidsDir, "web.pid"), `${alive ? process.pid : 2_000_000_000}\n`);
+      NodeFS.mkdirSync(NodePath.join(cache, "deps_temp_old"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(cache, "deps"));
+      await agentUp(repo);
+    } finally {
+      restoreHooks();
+      NodeFS.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+}
+
+NodeTest.test("agentUp fails immediately when its server exits during a pending health probe", async () => {
+  const repo = makeRepo();
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const child = new NodeEvents.EventEmitter();
+  child.pid = 80_104;
+  child.exitCode = null;
+  const restoreHooks = setAgentUpTestHooks({
+    stopRecordedRuntimePids: async () => ({ complete: true }),
+    computeAvailablePorts: async () => ({ serverPort: 41_241, webPort: 41_242 }),
+    getElectronBinary: () => process.execPath,
+    spawnLogged: (_command, _args, _options, logFile) => {
+      NodeFS.writeFileSync(logFile, "fatal: no space left on device\n");
+      return child;
+    },
+    stopPid: async () => {},
+  });
+  globalThis.fetch = async (_url, { signal }) => {
+    child.exitCode = 23;
+    child.emit("exit", 23, null);
+    throw signal.reason ?? new Error("connection refused");
+  };
+  Date.now = (() => { let now = 0; return () => { now += 60_000; return now; }; })();
+  try {
+    provisionRuntime(repo);
+    await NodeAssertStrict.default.rejects(() => agentUp(repo, { mode: "server", wait: true }),
+      /server exited.*23[\s\S]*fatal: no space left on device/);
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+    restoreHooks();
+    NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 NodeTest.test("agentUp --server records only the server and waits only for its health URL", async () => {
   const repo = makeRepo();
   const paths = getRuntimePaths(repo);
