@@ -1,5 +1,5 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { createMockThread } from "@mcode/contracts/testing";
+import { createMockMessage, createMockThread } from "@mcode/contracts/testing";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
 import type { ThreadStartup, ThreadStartupAction, ThreadStartupStep } from "@mcode/contracts/thread-startup";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
@@ -7,7 +7,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-vi.mock("@/transport", () => ({
+vi.mock("@/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/transport")>()),
   getTransport: () => mockTransport,
 }));
 
@@ -15,6 +16,9 @@ import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToastStore } from "@/stores/toastStore";
 import { StartupFixParentLink } from "../StartupFixLinks";
+import { MessageBubble } from "@/features/conversation/messages/MessageBubble";
+import { createEmptyThreadRecord } from "@/stores/thread-record";
+import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { StartupStepsTrail } from "../StartupStepsTrail";
 import { useStartupFixStore } from "../state/startup-fix-store";
 
@@ -87,6 +91,7 @@ describe("fix thread links in the startup trail", () => {
 
   afterEach(() => {
     cleanup();
+    resetThreadStoreForTests();
     vi.mocked(mockTransport.startStartupFix).mockReset();
     vi.mocked(mockTransport.stopStartupFix).mockReset();
     useStartupFixStore.setState({ fixesById: {} });
@@ -154,15 +159,34 @@ describe("fix thread links in the startup trail", () => {
       .toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
   });
 
-  it("links a fix thread back to its parent", async () => {
+  it("links a fix thread back to its parent above only its first user bubble", async () => {
     act(() => useStartupFixStore.getState().apply(fix()));
     const open = vi.fn();
     useWorkspaceStore.setState({ setActiveThread: open });
-    render(<StartupFixParentLink threadId="fix-1" />);
+    const first = createMockMessage({ id: "first", thread_id: "fix-1", role: "user", content: "Repair the setup" });
+    const second = createMockMessage({ id: "second", thread_id: "fix-1", role: "user", content: "Try again" });
+    resetThreadStoreForTests({ records: new Map([["fix-1", { ...createEmptyThreadRecord(), messages: [first, second] }]]) });
+    const { container } = render(<TooltipProvider><MessageBubble message={first} /><MessageBubble message={second} /></TooltipProvider>);
 
-    expect(screen.getByTestId("startup-fix-parent")).toHaveTextContent("From Add a /health route");
+    const parent = screen.getByTestId("startup-fix-parent");
+    expect(parent).toHaveTextContent("From Add a /health route");
+    const firstRow = container.querySelector('[data-message-id="first"]')!;
+    const bubble = firstRow.querySelector("[data-selected-text-content]")!;
+    expect(firstRow).toContainElement(parent);
+    expect(parent.parentElement).toBe(bubble.parentElement);
+    expect(parent.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(container.querySelector('[data-message-id="second"]')).not.toContainElement(parent);
+    expect(parent.closest("header")).toBeNull();
     await userEvent.click(screen.getByRole("link", { name: "Add a /health route" }));
     expect(open).toHaveBeenCalledWith("thread-1");
+  });
+
+  it("does not label a later user message while older history is unloaded", () => {
+    act(() => useStartupFixStore.getState().apply(fix()));
+    const message = createMockMessage({ thread_id: "fix-1", role: "user", content: "Try again" });
+    resetThreadStoreForTests({ records: new Map([["fix-1", { ...createEmptyThreadRecord(), messages: [message], hasMoreMessages: true }]]) });
+    render(<TooltipProvider><MessageBubble message={message} /></TooltipProvider>);
+    expect(screen.queryByTestId("startup-fix-parent")).toBeNull();
   });
 
   it("draws no From link on a thread that no fix created", () => {

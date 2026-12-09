@@ -17,6 +17,7 @@ import { ImageAttachmentLightbox, type ImageLightboxSlide } from "@/components/c
 import { SentBrowserNotesTile } from "@/features/preview/notes/SentBrowserNotesTile";
 import { readSentNotes } from "@/features/preview/notes/sentBrowserNotes";
 import { useThreadRecord } from "../state";
+import { StartupFixParentLink } from "@/features/thread-startup/StartupFixLinks";
 import { AnsweredSummary } from "@/components/chat/plan-questions/AnsweredSummary";
 import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
@@ -687,6 +688,8 @@ function UserMessageContent({
   onScrollToMessage,
   showParentAgentProvenance,
 }: MessageBubbleProps & { interactive: boolean; showParentAgentProvenance: boolean }) {
+  const isFirstUserMessage = useThreadRecord(message.thread_id, (record) => !record.hasMoreMessages
+    && record.messages.find((item) => item.role === "user" && !item.is_internal)?.id === message.id);
   const [imagePreviewIndex, setImagePreviewIndex] = useState<number | null>(null);
   const { imageAttachments, fileAttachments, imageSlides } = useMessageAttachments(message);
   const textContent = useMemo(() => stripInjectedFiles(message.content), [message.content]);
@@ -710,6 +713,7 @@ function UserMessageContent({
     <>
       <div className="group/msg flex justify-end" data-message-id={message.id} data-message-role={message.role} data-thread-id={message.thread_id}>
         <div className="min-w-0 max-w-[min(82%,56rem)] space-y-1.5">
+          {isFirstUserMessage && <StartupFixParentLink threadId={message.thread_id} />}
           <UserMessageQuote message={message} onScrollToMessage={onScrollToMessage} />
           <MessageImageAttachments message={message} images={imageAttachments} align="end" interactive={interactive} onOpenPreview={setImagePreviewIndex} />
           <MessageFileAttachments files={fileAttachments} align="end" />

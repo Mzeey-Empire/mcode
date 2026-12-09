@@ -24,7 +24,7 @@ export function StartupFixParentLink({ threadId }: { readonly threadId: string }
   const parent = useWorkspaceStore((state) => fix ? state.threads.find((thread) => thread.id === fix.parentThreadId) : undefined);
   if (!parent) return null;
   return (
-    <p data-testid="startup-fix-parent" className="text-fade flex min-w-0 shrink items-center gap-1 font-mono text-caption text-muted">
+    <p data-testid="startup-fix-parent" className="text-fade m-0 flex min-w-0 items-center justify-end gap-1 text-right font-mono text-caption text-muted [font-variant-ligatures:none]">
       From <ThreadLink threadId={parent.id}>{parent.title}</ThreadLink>
     </p>
   );
