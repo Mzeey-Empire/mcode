@@ -43,6 +43,27 @@ test("web session waits for the first project and thread snapshot before returni
   expect((await opening).page).toBe(page);
 });
 
+test("web session explains a sidebar hydration timeout and preserves its cause", async () => {
+  const timeout = new Error("locator.waitFor: Timeout 30000ms exceeded");
+  timeout.name = "TimeoutError";
+  const page = {
+    goto: async () => {},
+    locator: () => ({ waitFor: async () => { throw timeout; } }),
+  };
+  const browser = {
+    newContext: async () => ({ addCookies: async () => {}, newPage: async () => page }),
+    close: async () => {},
+  };
+  await expect(openWebSession({
+    playwright: { chromium: { launch: async () => browser } },
+    ports: { appUrl: "http://localhost", seedLogin: { cookieName: "test", token: "test" } },
+    executablePath: "unused",
+  })).rejects.toMatchObject({
+    message: "Mcode sidebar never finished loading its workspaces and threads (data-hydrated stayed false).",
+    cause: timeout,
+  });
+});
+
 for (const foreground of [false, true]) {
   test(`desktop handoff reports foreground=${foreground} after restoring the window`, async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });

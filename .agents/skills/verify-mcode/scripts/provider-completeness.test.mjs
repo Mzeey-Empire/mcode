@@ -1934,10 +1934,17 @@ NodeTest.test("manual cleanup reports and ignores old separate-runtime receipts"
   console.warn = (message) => warnings.push(message);
   try {
     await writeReceipt(NodeFS.promises, receipt);
-    await cleanup(root, { openSocket: async () => { throw new Error("must not attach for old receipt"); } });
+    const result = await cleanup(root, { openSocket: async () => { throw new Error("must not attach for old receipt"); } });
+    NodeAssertStrict.equal(result.cleanup, "incomplete");
+    NodeAssertStrict.deepEqual(result.manualCleanup, [receipt.runId]);
+    NodeAssertStrict.match(result.reason, /separate runtime/);
     NodeAssertStrict.equal(NodeFS.readFileSync(receipt.fixtureFile, "utf8"), "preserve legacy fixture");
     NodeAssertStrict.equal(warnings.length, 1);
     NodeAssertStrict.match(warnings[0], /came from a separate runtime/);
+    receipt.cleanup.complete = true;
+    await writeReceipt(NodeFS.promises, receipt);
+    NodeAssertStrict.deepEqual(await cleanup(root), { receipts: 1, cleanup: "complete" });
+    NodeAssertStrict.equal(warnings.length, 1);
   } finally {
     console.warn = originalWarn;
     NodeFS.rmSync(root, { recursive: true, force: true });
