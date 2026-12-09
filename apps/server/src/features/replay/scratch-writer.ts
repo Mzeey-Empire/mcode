@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { z } from "zod";
-import { CanonicalAgentEventEnvelopeSchema, type AgentItem, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import { CanonicalAgentEventEnvelopeSchema, type AgentItem, type CanonicalAgentEventEnvelope, type AcceptedCanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { ReplayFixtureV1 } from "@mcode/contracts/models/replay";
 import { CanonicalAgentStore, type CanonicalAgentEventDraft } from "../agents/canonical/canonical-agent-store.js";
 import { DelegatedTaskPlanSchema } from "../thread-control/delegation/delegated-task-store.js";
@@ -40,14 +40,16 @@ function mapIdentity(fixtureId: string, generation: number, executionIds: Readon
   if (value.startsWith("assistant-text:")) return `assistant-text:${generationIdentity(fixtureId, generation, value)}`;
   if (field === "workspaceId") return PROJECT_ID;
   if (field === "eventId") return `replay-event:${generationIdentity(fixtureId, generation, value)}`;
-  if (field === "executionId" || executionIds.has(value)) return executionIdentity(fixtureId, generation, value);
+  // Execution identities are validated UUIDs; prose need not be hashed for membership.
+  if (field === "executionId" || (value.length === 36 && executionIds.has(value))) return executionIdentity(fixtureId, generation, value);
   return isReferenceField(field) ? replayIdentity(fixtureId, value) : value;
 }
 
-function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: CanonicalAgentEventEnvelope, anchor: number): CanonicalAgentEventDraft {
+function envelopeMapper(fixture: ReplayFixtureV1, generation: number, anchor: number) {
   const executionIds = new Set(fixture.events.map((event) => event.envelope.routing.executionId));
   const first = fixture.events[0];
   const recordedAnchor = first ? Date.parse(first.envelope.serverTimestamps.acceptedAt) - first.atMs : 0;
+  const identities = new Map<string, string>();
   function map(value: unknown, field: string): unknown {
     if (Array.isArray(value)) return value.map((entry) => map(entry, field));
     if (value !== null && typeof value === "object") {
@@ -58,16 +60,34 @@ function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: Can
       && (field.endsWith("At") || field.endsWith("_at") || field === "timestamp")) {
       return new Date(anchor + Date.parse(value) - recordedAnchor).toISOString();
     }
-    return mapIdentity(fixture.id, generation, executionIds, value, field);
+    const normalizedField = field.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+    if (!isReferenceField(normalizedField) && !value.startsWith("assistant-text:")
+      && !(value.length === 36 && executionIds.has(value))) return value;
+    const key = JSON.stringify([field, value]);
+    const cached = identities.get(key);
+    if (cached !== undefined) return cached;
+    const mapped = mapIdentity(fixture.id, generation, executionIds, value, field);
+    if (mapped !== value) identities.set(key, mapped);
+    return mapped;
   }
-  const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(envelope, ""));
-  return { eventId: mapped.eventId, routing: mapped.routing, sourceProviderId: mapped.sourceProviderId,
-    sourceIdentities: mapped.sourceIdentities, sourceSequence: mapped.sourceSequence, payload: mapped.payload };
+  return (event: ReplayFixtureV1["events"][number], acceptedSequence: number): AcceptedCanonicalAgentEventEnvelope => {
+    const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(event.envelope, ""));
+    return { eventId: mapped.eventId, routing: mapped.routing, sourceProviderId: mapped.sourceProviderId,
+      sourceIdentities: mapped.sourceIdentities, sourceSequence: mapped.sourceSequence, payload: mapped.payload,
+      acceptedSequence, serverTimestamps: { acceptedAt: new Date(anchor + event.atMs).toISOString() },
+      progressPosition: { epoch: `replay:${fixture.id}:${generation}`, sequence: event.order + 1 } };
+  };
 }
 
 function sameExecution(first: ReplayFixtureV1["events"][number], next: ReplayFixtureV1["events"][number] | undefined): boolean {
-  return next !== undefined && next.atMs === first.atMs && next.envelope.routing.threadId === first.envelope.routing.threadId
+  return next !== undefined && next.envelope.routing.threadId === first.envelope.routing.threadId
     && next.envelope.routing.executionId === first.envelope.routing.executionId && next.envelope.routing.turnId === first.envelope.routing.turnId;
+}
+
+function endsTurn(payload: CanonicalAgentEventDraft["payload"]): boolean {
+  if (payload.type === "collaboration.observed") return payload.changes.some((change) => change.kind === "turn-terminal");
+  return payload.type === "turn.completed" || payload.type === "turn.cancelled" || payload.type === "turn.interrupted"
+    || payload.type === "turn.errored" || payload.type === "ingest.overflow";
 }
 
 function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[] {
@@ -178,16 +198,18 @@ export class ReplayScratchWriter {
 
   /** Forward writes use ordinary canonical publication after each committed bounded batch. */
   advance(fixture: ReplayFixtureV1, generation: number, from: number, to: number, offsetMs: number, anchor: number): void {
-    const store = new CanonicalAgentStore(this.db, () => {});
     let changed: string[] = [];
+    const committed: CanonicalAgentEventEnvelope[] = [];
     this.db.transaction(() => {
-      this.apply(store, fixture, generation, from, to, anchor);
+      if (from < to) {
+        const store = new CanonicalAgentStore(this.db, () => {});
+        this.apply(store, fixture, generation, from, to, anchor, committed);
+      }
       changed = this.writeTasks(fixture, offsetMs, anchor);
       this.savedStatuses(fixture, to);
     }).immediate();
     if (changed.length) this.rosterChanged(fixture.id, generation, changed);
     // Publication follows the outer commit so a failed later batch cannot leak a partial prefix.
-    const committed = this.events(fixture, generation, from, to);
     for (let start = 0; start < committed.length;) {
       const first = committed[start];
       if (!first) break;
@@ -198,19 +220,39 @@ export class ReplayScratchWriter {
     }
   }
 
-  private apply(store: CanonicalAgentStore, fixture: ReplayFixtureV1, generation: number, from: number, to: number, anchor: number): void {
+  private apply(store: CanonicalAgentStore, fixture: ReplayFixtureV1, generation: number, from: number, to: number, anchor: number,
+    committed?: CanonicalAgentEventEnvelope[]): void {
+    const mapEnvelope = envelopeMapper(fixture, generation, anchor);
+    const sequences = new Map<string, number>();
+    for (const event of fixture.events.slice(0, from)) {
+      const executionId = event.envelope.routing.executionId;
+      sequences.set(executionId, (sequences.get(executionId) ?? 0) + 1);
+    }
     for (let start = from; start < to;) {
       const first = fixture.events[start];
       if (!first) throw new Error("Replay cursor outside fixture");
       let end = start + 1;
-      while (end < to && end - start < 256 && sameExecution(first, fixture.events[end])) end++;
-      const drafts = fixture.events.slice(start, end).map((event) => mapEnvelope(fixture, generation, event.envelope, anchor));
+      while (end < to && end - start < 256 && sameExecution(first, fixture.events[end])) {
+        // Display materialization must see pending messages before terminal visibility rules take effect.
+        const next = fixture.events[end];
+        if (endsTurn(first.envelope.payload) || (next && endsTurn(next.envelope.payload))) break;
+        end++;
+      }
+      const drafts = fixture.events.slice(start, end).map((event) => {
+        const executionId = event.envelope.routing.executionId;
+        const sequence = (sequences.get(executionId) ?? 0) + 1;
+        sequences.set(executionId, sequence);
+        return mapEnvelope(event, sequence);
+      });
       const draft = drafts[0];
       if (!draft) throw new Error("Missing replay batch");
       const input = { threadId: draft.routing.threadId, turnId: draft.routing.turnId ?? "", executionId: draft.routing.executionId,
-        phase: "replay", acceptedAt: new Date(anchor + first.atMs).toISOString(), persistCheckpoint: false, events: drafts,
-        projectCompatibility: () => this.stageNarrativeMessages(drafts) };
-      store.commitInsideTransaction(input);
+        phase: "replay", acceptedAt: new Date(anchor + (fixture.events[end - 1]?.atMs ?? first.atMs)).toISOString(),
+        persistCheckpoint: false, events: drafts };
+      // Already-accepted writes retain each recorded instant when a rebuild spans several timestamps.
+      this.stageNarrativeMessages(drafts);
+      const result = store.appendAcceptedInsideTransaction(input);
+      if (committed) committed.push(...result.events);
       this.db.query("UPDATE threads SET updated_at = ? WHERE id = ?").run(input.acceptedAt, input.threadId);
       start = end;
     }
@@ -269,15 +311,6 @@ export class ReplayScratchWriter {
           ON CONFLICT(id) DO NOTHING`).run(messageId, item.threadId, item.createdAt, item.threadId);
       }
     }
-  }
-
-  private events(fixture: ReplayFixtureV1, generation: number, from: number, to: number): CanonicalAgentEventEnvelope[] {
-    return fixture.events.slice(from, to).map(({ envelope }) => {
-      const id = `replay-event:${generationIdentity(fixture.id, generation, envelope.eventId)}`;
-      const row = this.db.query<{ envelope_json: string }, [string]>("SELECT envelope_json FROM canonical_agent_events WHERE event_id = ?").get(id);
-      if (!row) throw new Error("Replay event was not committed");
-      return CanonicalAgentEventEnvelopeSchema.parse(JSON.parse(row.envelope_json));
-    });
   }
 
   private savedStatuses(fixture: ReplayFixtureV1, cursor: number): void {
