@@ -4,6 +4,8 @@ import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-bin
 import { useTerminalStore } from "@/features/terminal/state/terminalStore";
 import { createWsTransport } from "../ws-transport";
 import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
+import { closeNeedsConfirm } from "@/features/terminal/surfaces/terminalTabs";
+import { TerminalDataPlane } from "../../../../server/src/features/terminal/io/terminal-data-plane";
 
 const CAPABILITIES = {
   contractVersion: 0,
@@ -111,6 +113,23 @@ describe("terminal data socket", () => {
 
   it("keeps the configured remote endpoint and authentication query", () => {
     expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4000/?token=secret&terminalData=1"]);
+  });
+
+  it("keeps an approval-pending action pending after a worker snapshot", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pending", "web", {
+      kind: "action", actionId: "web", runSeq: 0, state: "pending",
+    });
+    const plane = new TerminalDataPlane({
+      frame: () => undefined, actionOutput: () => undefined,
+      releaseExit: () => undefined, overflow: () => undefined,
+    }, { scrollback: 1_000, highBytes: 1_048_576, lowBytes: 524_288 });
+    plane.open("pending");
+    const data = dataSockets()[0]!;
+    data.open();
+    data.deliver(JSON.stringify(plane.lifecycleSnapshot()));
+    const terminal = useTerminalStore.getState().terminals.thread[0]!;
+    expect(terminal.state).toBe("pending");
+    await expect(closeNeedsConfirm(terminal, "always")).resolves.toBe(false);
   });
 
   it.each(["failed", "portless"])("recovers %s capabilities without mounting a terminal", async (discovery) => {

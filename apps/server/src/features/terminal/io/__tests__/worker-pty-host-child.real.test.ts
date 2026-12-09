@@ -104,7 +104,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();
     terminalIo.open("unviewed");
-    useTerminalStore.setState({ terminals: {}, ptyToThread: {}, activeTerminalByScope: {}, pendingExitsByPty: {} });
+    useTerminalStore.setState({ terminals: {}, ptyToThread: {}, activeTerminalByScope: {}, pendingLifecycleByPty: {} });
     const snapshot = [{ ptyId: "unviewed", threadId: "thread", runSeq: 1, state: "running" as const }];
     useTerminalStore.getState().reconcileActiveSessions(snapshot);
     const sockets: WebSocket[] = [];
@@ -469,9 +469,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         socket.onerror = reject;
       });
       expect(await reply).toEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } });
-      expect(frames[0]).toEqual({ t: "lifecycleSnapshot", terminals: [
-        { ptyId: "terminal", runSeq: 0, state: "running", exitCode: null },
-      ] });
+      expect(frames[0]).toEqual({ t: "lifecycleSnapshot", terminals: [] });
     } finally {
       for (const worker of workers) worker.terminate();
     }

@@ -65,7 +65,7 @@ interface RoutedSession {
 }
 
 interface TerminalOutput {
-  lifecycle: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number];
+  lifecycle: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number] | null;
   sequence: number;
   readonly replay: TerminalReplayBuffer;
   readonly flow: TerminalFlowControl;
@@ -105,12 +105,12 @@ export class TerminalDataPlane {
     });
     flow.pause("client-request");
     const replay = new TerminalReplayBuffer(replayCapBytesForScrollback(this.settings.scrollback));
-    this.terminals.set(ptyId, { sequence: 0, replay, flow, route: null, lifecycle: { ptyId, runSeq: 0, state: "running", exitCode: null } });
+    this.terminals.set(ptyId, { sequence: 0, replay, flow, route: null, lifecycle: null });
   }
 
-  /** Every retained terminal's lifecycle, sent before any live frames on connect. */
+  /** Known process lifecycles, excluding reservations whose pending state main owns. */
   lifecycleSnapshot(): Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }> {
-    return { t: "lifecycleSnapshot", terminals: [...this.terminals.values()].map(({ lifecycle }) => lifecycle) };
+    return { t: "lifecycleSnapshot", terminals: [...this.terminals.values()].flatMap(({ lifecycle }) => lifecycle ? [lifecycle] : []) };
   }
 
   /** Whether a terminal still owns retained output. */
@@ -151,9 +151,7 @@ export class TerminalDataPlane {
     // without an open from holding its output, and its exit, forever.
     this.open(route.ptyId);
     const terminal = this.require(route.ptyId);
-    if (route.runSeq > terminal.lifecycle.runSeq) {
-      terminal.lifecycle = { ptyId: route.ptyId, runSeq: route.runSeq, state: "running", exitCode: null };
-    }
+    this.recordRunningLifecycle(terminal, route);
     const alreadyCompleted = terminal.route?.hostSessionId === route.hostSessionId &&
       terminal.route.hostGeneration === route.hostGeneration && terminal.route.completed;
     if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
@@ -260,11 +258,17 @@ export class TerminalDataPlane {
     if (terminal) this.record(terminal, ++terminal.sequence, encodeTerminalDataFrame(ptyId, terminal.sequence, bytes));
   }
 
+  private recordRunningLifecycle(terminal: TerminalOutput, route: PtyHostRoute): void {
+    if (!terminal.lifecycle || route.runSeq > terminal.lifecycle.runSeq) {
+      terminal.lifecycle = { ptyId: route.ptyId, runSeq: route.runSeq, state: "running", exitCode: null };
+    }
+  }
+
   /** Appends exit to the same replay and flow-control stream as output. */
   exited(ptyId: string, exitCode: number | null, runSeq: number): void {
     const terminal = this.terminals.get(ptyId);
     if (!terminal) return;
-    if (runSeq >= terminal.lifecycle.runSeq) terminal.lifecycle = { ptyId, runSeq, state: "exited", exitCode };
+    if (!terminal.lifecycle || runSeq >= terminal.lifecycle.runSeq) terminal.lifecycle = { ptyId, runSeq, state: "exited", exitCode };
     const seq = ++terminal.sequence;
     const exit = { t: "exit", ptyId, seq, runSeq, code: exitCode ?? 0, exitCode } satisfies TerminalDataServerFrame;
     this.record(terminal, seq, new TextEncoder().encode(JSON.stringify(exit)));
