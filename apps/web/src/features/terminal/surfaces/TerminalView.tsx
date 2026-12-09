@@ -1271,11 +1271,6 @@ export const TerminalView = memo(function TerminalView({
           setRecoveryAction("reload");
           setRecoveryNotice("Terminal output could not be reattached. Reload available output or close this terminal.");
           flushReplayGate();
-        })
-        .finally(() => {
-          if (!disposed && !exitedRef.current && !sessionEndedRef.current && shownRef.current) {
-            transport.terminalData.resume(ptyId);
-          }
         });
       };
 
@@ -1289,8 +1284,7 @@ export const TerminalView = memo(function TerminalView({
         void reattach(-1, "cold");
       };
 
-      // Newly created PTYs begin paused. Reattach first so retained output and
-      // any paused live frames share one sequence gate, then resume.
+      // Reattach replays retained output and resumes this reader through one sequence gate.
       void reattach(-1, "cold");
 
       // DOM renderer only at init; WebGL loads when this terminal becomes shown

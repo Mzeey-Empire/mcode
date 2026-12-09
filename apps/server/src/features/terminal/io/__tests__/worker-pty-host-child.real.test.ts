@@ -92,7 +92,7 @@ function socketOpens(url: string): Promise<boolean> {
 }
 
 describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY host run through the terminal I/O worker", () => {
-  it("keeps output flowing to B when A pauses and reconnects paused, then replays A's missed output", async () => {
+  it("replays final output before exit when a paused reader reattaches on the same socket", async () => {
     const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();
     terminalIo.open("terminal");
@@ -102,20 +102,29 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       readers.push(socket);
       socket.binaryType = "arraybuffer";
       const output: string[] = [];
+      const events: string[] = [];
       let nextId = 1;
       const replies = new Map<number, () => void>();
       socket.onmessage = (event: MessageEvent<unknown>) => {
         if (event.data instanceof ArrayBuffer) {
-          output.push(new TextDecoder().decode(decodeTerminalDataFrame(new Uint8Array(event.data)).payload));
+          const text = new TextDecoder().decode(decodeTerminalDataFrame(new Uint8Array(event.data)).payload);
+          output.push(text);
+          events.push(text);
         } else if (typeof event.data === "string") {
           const frame = JSON.parse(event.data);
+          if (frame.t === "exit") events.push(`exit:${frame.code}`);
           replies.get(frame.id)?.();
         }
       };
       await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
       return {
-        socket, output,
-        flow: (t: "pause" | "resume") => socket.send(JSON.stringify({ t, ptyId: "terminal" })),
+        socket, output, events,
+        pause: () => new Promise<void>((resolve) => {
+          socket.send(JSON.stringify({ t: "pause", ptyId: "terminal" }));
+          const id = nextId++;
+          replies.set(id, resolve);
+          socket.send(JSON.stringify({ t: "checkpoint", id, ptyId: "terminal", seq: 0, data: "" }));
+        }),
         reattach: (lastSeq = -1) => new Promise<void>((resolve) => {
           const id = nextId++;
           replies.set(id, resolve);
@@ -128,21 +137,27 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       const b = await reader();
       await a.reattach();
       await b.reattach();
-      a.flow("pause");
-      await a.reattach();
+      await a.pause();
       terminalIo.inject("terminal", new TextEncoder().encode("first"));
       await vi.waitFor(() => expect(b.output).toEqual(["first"]));
       expect(a.output).toEqual([]);
       await new Promise<void>((resolve) => { a.socket.onclose = () => resolve(); a.socket.close(); });
       const replacement = await reader();
-      replacement.flow("pause");
+      await replacement.pause();
       await replacement.reattach();
+      expect(replacement.output).toEqual(["first"]);
+      terminalIo.inject("terminal", new TextEncoder().encode("live"));
+      await vi.waitFor(() => expect(replacement.output).toEqual(["first", "live"]));
+      await replacement.pause();
       terminalIo.inject("terminal", new TextEncoder().encode("second"));
-      await vi.waitFor(() => expect(b.output).toEqual(["first", "second"]));
-      expect(replacement.output).toEqual([]);
-      replacement.flow("resume");
-      await replacement.reattach();
-      expect(replacement.output).toEqual(["first", "second"]);
+      terminalIo.exited("terminal", 7, 1);
+      await vi.waitFor(() => expect(b.output).toEqual(["first", "live", "second"]));
+      await vi.waitFor(() => expect(b.events).toEqual(["first", "live", "second", "exit:7"]));
+      await vi.waitFor(() => expect(replacement.events).toEqual(["first", "live", "exit:7"]));
+      replacement.events.length = 0;
+      await replacement.reattach(2);
+      expect(replacement.output).toEqual(["first", "live", "second"]);
+      expect(replacement.events).toEqual(["second", "exit:7"]);
     } finally {
       for (const socket of readers) socket.close();
     }

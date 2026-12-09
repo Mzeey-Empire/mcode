@@ -245,6 +245,26 @@ describe("terminal data socket", () => {
     expect(seen).toEqual(["missed"]);
   });
 
+  it("remembers that an explicit reattach resumed a paused reader", async () => {
+    transport.terminalSubscribe("pty-a", { onData: vi.fn() });
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.pause("pty-a");
+    const replay = transport.terminalData.reattach("pty-a", -1);
+    await vi.advanceTimersByTimeAsync(0);
+    const request = data.frames().find((frame) => frame.t === "reattach");
+    data.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta", replayThrough: 0 } }));
+    await replay;
+    data.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(replacement.frames().filter((frame) => frame.t === "pause")).toEqual([]);
+    expect(replacement.frames().filter((frame) => frame.t === "resume")).toEqual([{ t: "resume", ptyId: "pty-a" }]);
+  });
+
   it("splits a large paste into ordered valid frames without splitting a surrogate pair", () => {
     const data = dataSockets()[0]!;
     data.open();

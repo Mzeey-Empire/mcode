@@ -196,9 +196,10 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   async reattach(ptyId: string, lastSeq: number, cold?: boolean): Promise<TerminalClientReattachResult> {
-    const result = await this.request((id) => ({
-      t: "reattach", id, ptyId, lastSeq, ...(cold === undefined ? {} : { cold }),
-    }));
+    const result = await this.request((id) => {
+      this.flow.set(ptyId, "resume");
+      return { t: "reattach", id, ptyId, lastSeq, ...(cold === undefined ? {} : { cold }) };
+    });
     return result as TerminalClientReattachResult;
   }
 
@@ -258,7 +259,7 @@ export class TerminalDataSocket implements TerminalDataClient {
     this.hasOpened = true;
     this.attempts = 0;
     this.reconnectDelay = RECONNECT_MIN_MS;
-    // Restore pause intent before subscribing; a hidden view must not receive replay yet.
+    // Restore flow intent; hidden views wait for an explicit reattach when shown.
     for (const [ptyId, state] of this.flow) socket.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
     if (reconnecting) {
       this.reattachViews(ptyIdsWithDataListener());
@@ -274,6 +275,7 @@ export class TerminalDataSocket implements TerminalDataClient {
    */
   private reattachViews(ptyIds: Iterable<string>): void {
     for (const ptyId of ptyIds) {
+      if (this.flow.get(ptyId) === "pause") continue;
       const output: ReconnectOutput = { frames: [] };
       this.reconnectOutput.set(ptyId, output);
       void this.reattach(ptyId, this.lastSeq.get(ptyId) ?? -1).then((result) => {

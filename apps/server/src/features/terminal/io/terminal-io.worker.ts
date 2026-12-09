@@ -85,6 +85,7 @@ const routes = new Map<string, Route>();
 const sockets = new Set<Bun.ServerWebSocket<unknown>>();
 const subscriptions = new Map<Bun.ServerWebSocket<unknown>, Set<string>>();
 const pausedReaders = new WeakMap<Bun.ServerWebSocket<unknown>, Set<string>>();
+const retainedExits = new Map<string, Extract<TerminalDataServerFrame, { t: "exit" }>>();
 const partialInput = new WeakMap<Bun.ServerWebSocket<unknown>, { inputs: Map<string, PartialInput>; bytes: number }>();
 // Reject one logical write, then discard only its remaining continuation frames.
 const discardedInput = new WeakMap<Bun.ServerWebSocket<unknown>, Set<string>>();
@@ -96,7 +97,11 @@ const dataPlane = new TerminalDataPlane({
       if (subscriptions.get(socket)?.has(ptyId) && !pausedReaders.get(socket)?.has(ptyId)) sendFrame(socket, frame);
     }
   },
-  exit: (frame) => broadcast(JSON.stringify({ t: "exit", ...frame } satisfies TerminalDataServerFrame)),
+  exit: (frame) => {
+    const exit = { t: "exit", ...frame } satisfies TerminalDataServerFrame;
+    retainedExits.set(frame.ptyId, exit);
+    broadcast(JSON.stringify(exit));
+  },
   actionOutput: (ptyId, bytes) => post({ kind: "actionOutput", ptyId, bytes: copyBytes(bytes) }),
   releaseExit: (event) => {
     const hostId = hostIdsByGeneration.get(event.hostGeneration);
@@ -455,11 +460,12 @@ function receiveReattachFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extra
     const terminals = subscriptions.get(socket) ?? new Set<string>();
     terminals.add(frame.ptyId);
     subscriptions.set(socket, terminals);
+    pausedReaders.get(socket)?.delete(frame.ptyId);
     // One socket carries the replay and then the reply, so the client
     // reads every replayed chunk before it learns the replay is done.
-    if (!pausedReaders.get(socket)?.has(frame.ptyId)) {
-      for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
-    }
+    for (const { seq, bytes } of chunks) sendFrame(socket, encodeTerminalDataFrame(frame.ptyId, seq, bytes));
+    const exit = retainedExits.get(frame.ptyId);
+    if (exit) sendFrame(socket, JSON.stringify(exit));
     sendFrame(socket, JSON.stringify({ t: "reattached", id: frame.id, result } satisfies TerminalDataServerFrame));
     updateReaderPause(frame.ptyId);
   } catch (error) {
@@ -532,6 +538,8 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
 };
 
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
+  const exit = retainedExits.get(message.ptyId);
+  if (exit && message.runSeq > exit.runSeq) retainedExits.delete(message.ptyId);
   const running = dataPlane.route(message);
   updateReaderPause(message.ptyId);
   routes.set(message.ptyId, {
@@ -559,6 +567,7 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
       dataPlane.exited(message.ptyId, message.code, message.runSeq);
       return;
     case "remove":
+      retainedExits.delete(message.ptyId);
       for (const socket of sockets) {
         subscriptions.get(socket)?.delete(message.ptyId);
         pausedReaders.get(socket)?.delete(message.ptyId);
