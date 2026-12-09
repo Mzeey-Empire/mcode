@@ -1,5 +1,5 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
-import { makeBoundaryRunner, type BoundaryRunner } from "@mcode/shared/effect";
+import { makeBoundaryRunner, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Clock, Context, Data, Effect, Fiber, Layer, ManagedRuntime, Scope } from "effect";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
 import type { TerminalDataServerFrame } from "@mcode/contracts/ws/terminal-data-channel";
@@ -79,6 +79,7 @@ import type { BuildStage } from "@mcode/contracts/build-stage";
 import { setAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import { LegacyTerminalClient } from "@/features/terminal/adapters/legacy/legacy-terminal-client";
 import { TerminalDataSocket } from "@/features/terminal/adapters/terminal-data-socket";
+import { makeTerminalClientLayer, TerminalClients, type TerminalClientControl } from "./terminalClientLayer";
 import type {
   TerminalClient,
   TerminalClientSubscription,
@@ -283,11 +284,12 @@ export function makeWsTransportLayer(initialUrl: string, options: WsTransportOpt
     // Release pending callers before interrupting the fibers that complete them.
     const scope = yield* Scope.fork(yield* Effect.scope, "parallel");
     const clock = yield* Clock.Clock;
+    const terminals = yield* TerminalClients;
     return yield* Effect.acquireRelease(
-      Effect.sync(() => makeWsTransport(initialUrl, options, runtime, scope, clock)),
+      Effect.sync(() => makeWsTransport(initialUrl, options, runtime, scope, clock, terminals)),
       (transport) => Effect.sync(() => transport.close()),
     );
-  }));
+  })).pipe(Layer.provideMerge(makeTerminalClientLayer({ run: runtime.runner.run, start: startBoundary })));
 }
 
 /**
@@ -304,11 +306,11 @@ export function createWsTransport(
   options?: WsTransportOptions,
 ): WsTransportFacade {
   // Runtime setup also serves callers that own a transport without the app singleton.
-  const runtime: ManagedRuntime.ManagedRuntime<WsTransportService, never> = ManagedRuntime.make(makeWsTransportLayer(initialUrl, options, {
+  const runtime: ManagedRuntime.ManagedRuntime<WsTransportService | TerminalClients, never> = ManagedRuntime.make(makeWsTransportLayer(initialUrl, options, {
     runner: { run: (program) => runner.run(program) },
     dispose: () => runtime.dispose(),
   }));
-  const runner: BoundaryRunner<WsTransportService> = makeBoundaryRunner(runtime);
+  const runner: BoundaryRunner<WsTransportService | TerminalClients> = makeBoundaryRunner(runtime);
   return runtime.runSync(WsTransportService);
 }
 
@@ -318,6 +320,7 @@ function makeWsTransport(
   runtime: TransportRuntime,
   scope: Scope.Scope,
   clock: Clock.Clock,
+  terminals: TerminalClientControl,
 ): WsTransportFacade {
   let url = initialUrl;
   let ws: WebSocket;
@@ -837,6 +840,7 @@ function makeWsTransport(
     <T>(method: string, params: Record<string, unknown>) =>
       rpc<T>(method, params, terminalRpcOptions(method)),
     terminalData,
+    terminals,
   );
 
   function terminalRpcOptions(method: string): RpcOptions | undefined {
@@ -1003,6 +1007,7 @@ function makeWsTransport(
   function close(): void {
     if (closed) return;
     closed = true;
+    terminals.closeAdmission();
     ipcPush.disconnect();
     options?.onDispose?.();
     rejectReady(new Error("Transport closed"));
