@@ -32,6 +32,7 @@ These items carry forward `.dev/council/followups.md` and the implementation bri
 
 ## Branch gate at ef2951b0d
 
+- **Skill tests were excluded from that gate:** The result below covers the selected checks, not all verification-tool tests. The comparison recorded below reproduces all four reported skill-test failures on `origin/main`; no branch-only failure was found.
 - **Branch gate passed on 2026-12-09:** The checkout was clean at `ef2951b0d5799cffba64bee8f2f4722c8681d877`, with 64.6 GiB free on F:. `bun run check:changed --since origin/main` exited 0 in 76.58 s. It selected 91 changed files. Lint on 47 files passed (1.2 s), web typechecking passed (5.5 s), all 11 selected agent test files passed (56.1 s), and the web test passed all 48 tests (19.3 s). The gate does not print an aggregate agent test count on success. Full output is `.dev/verification/app-verification-live/gate-check-changed.log`.
 - **Readiness failure did not recur:** `bun run test:scripts scripts/agent/__tests__/runtime-lifecycle.test.mjs` exited 0 in 24.43 s, with 62 passed and zero failed. The previously failing `dev:server SIGTERM stops the Bun server without a Vite reference error` case passed. No scratch comparison or code fix was needed. Full output is `.dev/verification/app-verification-live/gate-runtime-lifecycle-alone.log`.
 - **Composer hang did not recur:** `bun run test:files apps/web/src/features/conversation/composer/capsule/__tests__/ComposerCapsuleSplit.test.tsx` exited 0 in 28.14 s, with 48 passed and zero failed. Vitest reported 26.47 s, including 20.80 s in tests. Full output is `.dev/verification/app-verification-live/gate-composer-alone.log`.
@@ -42,3 +43,27 @@ bun run test:scripts scripts/agent/__tests__/check-agent-docs.test.mjs scripts/a
 ```
 
 - **Gate note accounted for:** The only note was `no direct tests for apps/web/scripts/parity-lib.mjs`. Its branch diff changes one import path. Git reports the imported `ensure-playwright.mjs` move as 100% identical, so no behavior changed that needs a new test in this slice. The gate named no verify skills. Exit codes and wall durations are also recorded in the matching `.result.txt` files beside the four logs above. No checks failed, no larger issue was added, and no product code or tests changed. No `agent:up` was run. Shared-runtime and handoff live proof remain for the next slice.
+
+## Skill-test attribution on 2026-12-09
+
+There are seven `.test.mjs` files in `verify-mcode/scripts`, not twelve. Running all seven with `node --test` on this branch and on `origin/main` at `68bbae790` exits 1 with 118 passed and four failed. The comparison used only `.dev/main-compare`, detached at `origin/main`. Its first run also lacked `ws`; copying the installed `ws` package into that temporary worktree, without external links or an install, removed that environment failure. The final main comparison has exactly the same four failures as the branch. The temporary worktree was removed afterward.
+
+| File under `.agents/skills/verify-mcode/scripts/` | Branch before | Main | Cause and disposition |
+| --- | --- | --- | --- |
+| `acp-narrative-fixture.test.mjs` | Pass | Pass | No failure. |
+| `codex-protocol-notices.test.mjs` | Pass | Pass | No failure. |
+| `composer-queue.test.mjs` | Fails to load | Fails to load | Imports `bun:test`, which Node rejects with `ERR_UNSUPPORTED_ESM_URL_SCHEME`. Its verifier explicitly runs `bun test composer-queue.test.mjs`. Passes under Bun; no source change needed. |
+| `provider-completeness.test.mjs` | One failure | Same failure | The assertion at line 500 expects `did not match the owned watch-owner-sentinel.txt watcher scope`; the actual error is `Condition: exact files.changed push for watch-owner-sentinel.txt was not observed.` The verifier deliberately ignores unrelated global broadcasts and waits for the exact owned push. This mismatch predates the branch. Resolve the intended rejection contract separately; neither the assertion nor verifier was weakened here. |
+| `runtime.test.mjs` | Pass | Pass after supplying `ws` | The initial main-only missing dependency was an environment difference. |
+| `selected-text-comments-fixture.test.mjs` | Fails to load | Fails to load | Imports `bun:test`. Passes under Bun; no source change needed. |
+| `thread-lifecycle.test.mjs` | Fails to load | Fails to load | Imports `bun:test` and uses `Bun.spawn`. Passes under Bun; no source change needed. |
+
+`scripts/agent/test-scripts.mjs` and `check-changed.mjs` already excluded the verify-mcode directory on main. Main includes agent tests and the old Electron harness directory; this branch replaces only that harness directory with `scripts/agent/drive`. The move did not drop verify-mcode coverage. This is a pre-existing runner gap, not a branch regression. A separate change should select the skill tests with their intended runtimes and settle the watcher rejection contract before adding them to the regular gate. Adding the directory alone would make the gate fail, and converting the Bun tests to Node is more than a one-line correction.
+
+Fresh checks:
+
+- The named seven-file `node --test` check remains failed with 118 passed and four failed. The first branch output is `.dev/verification/app-verification-live/skill-tests-branch-before.log`; final output is `skill-tests-branch-final.log`. Main output before and after supplying `ws` is `skill-tests-main-compare.log` and `skill-tests-main-final.log` in the same directory.
+- `bun test ./.agents/skills/verify-mcode/scripts/composer-queue.test.mjs ./.agents/skills/verify-mcode/scripts/selected-text-comments-fixture.test.mjs ./.agents/skills/verify-mcode/scripts/thread-lifecycle.test.mjs` exits 0: 69 passed, one skipped, zero failed. The skip is the uppercase-path case for case-sensitive platforms. Raw output is `skill-tests-bun-before.log` in that directory.
+- The five-file `bun run test:scripts` command from the brief exits 0: 74 passed, zero failed across change selection, shared session, video, Electron session and documentation checks. Raw output is `skill-tests-named-before.log` in that directory. No source or test code changed after this check.
+
+Only this followup document changed. No product behavior or assertion changed, and no new test was added. The desktop app and its managed runtime were left alone. The skill-test command is not green; the earlier selected gate must not be used as proof that these excluded tests pass.
