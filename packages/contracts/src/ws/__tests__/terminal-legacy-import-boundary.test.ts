@@ -31,6 +31,7 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/server/src/features/terminal/io/__tests__/terminal-data-client.worker.ts",
   "apps/web/src/features/terminal/adapters/terminal-data-socket.ts",
   "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",
+  "apps/web/src/features/terminal/surfaces/__tests__/TerminalView.focus.test.tsx",
   "packages/contracts/src/ws/__tests__/terminal-legacy-binary.test.ts",
   "packages/contracts/src/ws/channels.ts",
   "packages/contracts/src/ws/methods.ts",

@@ -170,7 +170,7 @@ describe("TerminalView Clear", () => {
     act(() => dispatchTerminalClear("pty-clear"));
 
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 4, "cleared-state");
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 4, "cleared-state", { cols: 80, rows: 24 });
   });
 
   it("does not clear a different terminal", async () => {
@@ -197,6 +197,6 @@ describe("TerminalView Clear", () => {
     act(() => writeCompletes.shift()?.());
 
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 1, "cleared-state");
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 1, "cleared-state", { cols: 80, rows: 24 });
   });
 });
