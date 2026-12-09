@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import type { ReplayCommand, ReplayStatus } from "@mcode/contracts/models/replay";
+import { ReplayTransportBar } from "../ReplayTransportBar";
+
+const initial: ReplayStatus = {
+  fixtureId: "fixture", title: "Recording", rootThreadId: "root",
+  threadIds: ["root", "child"], generation: 1, cursor: 0, eventCount: 10, offsetMs: 0,
+  durationMs: 60_000, playing: false, speed: 1, loop: null,
+  replayTime: "2000-01-01T00:00:00.000Z", error: null,
+};
+
+afterEach(cleanup);
+
+function mount(status: ReplayStatus = initial) {
+  const commands: ReplayCommand[] = [];
+  const view = render(<ReplayTransportBar status={status} command={(command) => commands.push(command)} />);
+  return { commands, ...view };
+}
+
+async function painted() {
+  await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+describe("replay transport", () => {
+  it("previews a drag locally and commits one seek on release", async () => {
+    const user = userEvent.setup();
+    const { commands } = mount();
+    const slider = screen.getByRole("slider", { name: "Seek replay" });
+    const control = slider.closest('[data-slot="slider-control"]');
+    if (!control) throw new Error("Missing slider control");
+    // jsdom does not implement pointer capture.
+    let captured = false;
+    Object.defineProperties(control, {
+      setPointerCapture: { value: () => { captured = true; } },
+      hasPointerCapture: { value: () => captured },
+      releasePointerCapture: { value: () => { captured = false; } },
+    });
+    vi.spyOn(control, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 20));
+    await user.pointer([{ target: slider, keys: "[MouseLeft>]", coords: { x: 0, y: 10 } },
+      { target: control, coords: { x: 50, y: 10 } }]);
+    expect(screen.getByText("0:30 / 1:00")).toBeVisible();
+    await painted();
+    expect(commands).toEqual([]);
+    await user.pointer({ target: control, keys: "[/MouseLeft]", coords: { x: 50, y: 10 } });
+    await painted();
+    expect(commands).toEqual([{ type: "seek", offsetMs: 30_000 }]);
+  });
+
+  it("commits a keyboard seek without also running the toolbar shortcut", async () => {
+    const { commands } = mount({ ...initial, offsetMs: 12_000, cursor: 3 });
+    const slider = screen.getByRole("slider", { name: "Seek replay" });
+    fireEvent.keyDown(slider, { key: "End" });
+    fireEvent.keyUp(slider, { key: "End" });
+    await painted();
+    expect(commands).toEqual([{ type: "seek", offsetMs: 60_000 }]);
+  });
+
+  it("can step through events tied at the recording's final timestamp", () => {
+    mount({ ...initial, cursor: 9, offsetMs: 60_000 });
+    expect(screen.getByRole("button", { name: "Step forward" })).toBeEnabled();
+  });
+  it("disables backward step at the start, forward step at the end, and an incomplete loop", async () => {
+    const { rerender, commands } = mount();
+    expect(screen.getByRole("button", { name: "Step back" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Step forward" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Toggle loop" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Set loop start" }));
+    await painted();
+    expect(screen.getByRole("button", { name: "Toggle loop" })).toBeDisabled();
+    rerender(<ReplayTransportBar status={{ ...initial, cursor: 10, offsetMs: 60_000 }} command={(command) => commands.push(command)} />);
+    expect(screen.getByRole("button", { name: "Step back" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Step forward" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Set loop end" }));
+    await painted();
+    expect(screen.getByRole("button", { name: "Toggle loop" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle loop" }));
+    await painted();
+    expect(commands).toEqual([{ type: "setLoop", a: { cursor: 0, offsetMs: 0 }, b: { cursor: 10, offsetMs: 60_000 } }]);
+  });
+
+  it("scopes shortcuts to the bar and sends playback, step, seek and restart commands", async () => {
+    const { commands } = mount({ ...initial, cursor: 4, offsetMs: 12_000 });
+    const bar = screen.getByRole("toolbar", { name: "Replay controls" });
+    fireEvent.keyDown(bar, { key: " " });
+    fireEvent.keyDown(bar, { key: "ArrowLeft" });
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    fireEvent.keyDown(bar, { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(bar, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(bar, { key: "Home" });
+    await painted();
+    expect(commands).toEqual([
+      { type: "play" }, { type: "step", direction: -1 }, { type: "step", direction: 1 },
+      { type: "seek", offsetMs: 7_000 }, { type: "seek", offsetMs: 17_000 }, { type: "restart" },
+    ]);
+  });
+
+  it("keeps controls usable when the server reports an error", () => {
+    mount({ ...initial, error: "Replay failed" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Replay failed");
+    expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
+  });
+});
