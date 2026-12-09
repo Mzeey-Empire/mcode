@@ -6,8 +6,39 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import { buildPortsContract } from "../runtime-contract.mjs";
 import { openSession } from "./session.mjs";
+import { agentReset, parseAgentResetArgs } from "../agent-reset.mjs";
 
 const tempRoots = [];
+
+for (const [flag, mode, previousMode] of [["--desktop", "desktop", "web"], ["--web", "web", "desktop"]]) {
+  test(`reset ${flag} launches the selected mode once after clearing the database`, async () => {
+    const repoRoot = runtime(previousMode);
+    const events = [];
+    const options = parseAgentResetArgs([flag]);
+    await agentReset(repoRoot, {
+      ...options,
+      down: async () => { events.push("stopped"); return { complete: true }; },
+      refreshDatabase: () => { events.push("cleared"); },
+      up: async (_root, { mode }) => { events.push(`launched ${mode}`); },
+    });
+    expect(events).toEqual(["stopped", "cleared", `launched ${mode}`]);
+  });
+}
+
+test("reset without a mode keeps the recorded desktop mode", async () => {
+  const launches = [];
+  await agentReset(runtime("desktop"), {
+    ...parseAgentResetArgs([]),
+    down: async () => ({ complete: true }),
+    refreshDatabase: () => {},
+    up: async (_root, { mode }) => { launches.push(mode); },
+  });
+  expect(launches).toEqual(["desktop"]);
+});
+
+test("reset rejects conflicting modes before stopping the runtime", () => {
+  expect(() => parseAgentResetArgs(["--desktop", "--web"])).toThrow("Choose one reset mode");
+});
 afterEach(() => {
   for (const root of tempRoots.splice(0)) NodeFS.rmSync(root, { recursive: true, force: true });
 });

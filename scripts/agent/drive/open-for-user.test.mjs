@@ -1,5 +1,28 @@
 import { expect, test } from "bun:test";
-import { parseOpenForUserArgs } from "./open-for-user.mjs";
+import { openElectronForUser, parseOpenForUserArgs } from "./open-for-user.mjs";
+
+test("desktop handoff uses the session without a record and preserves its server query", async () => {
+  const events = [];
+  const session = {
+    page: {
+      url: () => "http://localhost:4100/?server=fixture",
+      goto: async (url) => { events.push(url); },
+    },
+    showForUser: async () => { events.push("shown"); },
+    close: async () => { events.push("disconnected"); },
+  };
+  await openElectronForUser("no-runtime-record", "/settings", async () => session);
+  expect(events).toEqual(["http://localhost:4100/settings?server=fixture", "shown", "disconnected"]);
+});
+
+test("desktop handoff disconnects when showing the window fails", async () => {
+  let disconnected = false;
+  await expect(openElectronForUser("no-runtime-record", null, async () => ({
+    showForUser: async () => { throw new Error("window unavailable"); },
+    close: async () => { disconnected = true; },
+  }))).rejects.toThrow("window unavailable");
+  expect(disconnected).toBe(true);
+});
 
 test("accepts each host with and without an app route", () => {
   expect(parseOpenForUserArgs(["--host", "web"])).toEqual({ host: "web", path: null });
