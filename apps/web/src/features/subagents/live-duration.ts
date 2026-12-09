@@ -1,18 +1,23 @@
 import { useEffect, useState } from "react";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { formatLiveDuration } from "./subagent-status";
+import { useDevThreadTools } from "@/stores/dev-thread-tools";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 
 const LIVE_TICK_MS = 1_000;
 
 /** Re-renders once a second only while something is live, so an idle surface costs nothing. */
-export function useNow(live: boolean): number {
+export function useNow(live: boolean, threadId?: string): number {
+  const owner = useWorkspaceStore((state) => threadId ?? state.activeThreadId);
+  const tools = useDevThreadTools((state) => owner ? state.threads.get(owner) : undefined);
+  const ticking = live && (tools?.playing ?? true);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!live) return;
+    if (!ticking) return;
     const timer = window.setInterval(() => setNow(Date.now()), LIVE_TICK_MS);
     return () => window.clearInterval(timer);
-  }, [live]);
-  return now;
+  }, [ticking]);
+  return tools?.now() ?? now;
 }
 
 /**

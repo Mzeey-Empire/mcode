@@ -48,6 +48,8 @@ export interface SidebarModelUi {
 
 /** Inputs used to derive sidebar rows, scope and aging boundaries. */
 export interface SidebarInputs {
+  /** Development fixtures stay discoverable regardless of their synthetic timestamps. */
+  readonly pinnedThreadIds?: ReadonlySet<string>;
   readonly facts: readonly SidebarThreadFacts[];
   /** Workspace ids in the user's project order. */
   readonly projectOrder: readonly string[];
@@ -156,7 +158,7 @@ function olderSince(fact: SidebarThreadFacts, activity: number, inputs: SidebarI
 }
 
 function canAge(fact: SidebarThreadFacts, inputs: SidebarInputs): boolean {
-  return inputs.olderAfterDays !== null && !inputs.needsUserIds.has(fact.id) && !inputs.completions.has(fact.id);
+  return inputs.olderAfterDays !== null && !inputs.pinnedThreadIds?.has(fact.id) && !inputs.needsUserIds.has(fact.id) && !inputs.completions.has(fact.id);
 }
 
 function isOlder(fact: SidebarThreadFacts, inputs: SidebarInputs): boolean {

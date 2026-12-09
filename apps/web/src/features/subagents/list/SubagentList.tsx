@@ -11,6 +11,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { subagentStatusLabel } from "../subagent-status";
 import { SubagentStatusMark } from "../SubagentStatusMark";
 import { elapsed, useNow } from "../live-duration";
+import { useReadOnlyThread } from "@/stores/dev-thread-tools";
 import { subagentKind } from "../subagent-kind";
 
 /** Props for {@link SubagentList}. */
@@ -91,7 +92,8 @@ function SubagentListRow({ row, now, onSelect, onStop }: {
   readonly onSelect: SubagentListProps["onSelect"]; readonly onStop: SubagentListProps["onStop"];
 }) {
   const running = isLiveSubagentStatus(row.status);
-  const stoppable = running && row.canStop && row.childThreadId !== null;
+  const readOnly = useReadOnlyThread(row.childThreadId);
+  const stoppable = !readOnly && running && row.canStop && row.childThreadId !== null;
   const meta = rowMeta(row);
   const selectRef = useRef<HTMLButtonElement | null>(null);
   return (
@@ -115,7 +117,7 @@ function SubagentListRow({ row, now, onSelect, onStop }: {
 /** The Subagents panel list: running children, a divider, then finished children. */
 export function SubagentList({ roster, error, viewportRef, onRetry, onSelect, onStop }: SubagentListProps) {
   const { running, finished } = partitionRows(roster?.entries ?? []);
-  const now = useNow(running.length > 0);
+  const now = useNow(running.length > 0, roster?.owningParentThreadId);
   const renderRow = (row: SubagentRosterEntry) => <SubagentListRow key={row.id} row={row} now={now} onSelect={onSelect} onStop={onStop} />;
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="Subagents">
