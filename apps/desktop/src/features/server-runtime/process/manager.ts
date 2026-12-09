@@ -27,7 +27,6 @@ import {
   PlannedRestartCoordinator,
 } from "./exit-tracking.js";
 import {
-  delay,
   isPortInRange,
   lockFilePath,
   readPreferredPort,
@@ -42,8 +41,8 @@ import {
   createStartupLockDependencies,
   findAvailablePort,
 } from "./startup.js";
-import { runServerOperation, ServerLockInvalid, ServerProcessStartFailed, ServerReadinessFailed, ServerShutdownFailed } from "./supervision-errors.js";
-import { forceKillServerProcessTree, stopServerHeldByLock } from "./shutdown.js";
+import { runServerOperation, ServerLockInvalid, ServerProcessStartFailed, ServerReadinessFailed, ServerShutdownFailed, type ServerSupervisionError } from "./supervision-errors.js";
+import { forceKillServerProcessTree, stopServerHeldByLockEffect } from "./shutdown.js";
 import { serverLogTail } from "./server-log-tail.js";
 import { diskFullRefusalError, isDiskFullError, readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
 
@@ -94,7 +93,7 @@ export class ServerManager {
   private _reusedExisting = false;
   private readonly plannedExitProcesses = new Set<NodeChildProcess.ChildProcess>();
   private readonly plannedRestartCoordinator = new PlannedRestartCoordinator();
-  private inFlightStart: Promise<{ port: number; authToken: string }> | null = null;
+  private inFlightStart: Effect.Effect<{ port: number; authToken: string }, ServerSupervisionError> | null = null;
   // Quit during startup is permanent because this manager is not used after quit.
   private startCancelled = false;
   /** Only the first spawn gets the launch ID, so a server respawned after a crash cannot report as the launch's. */
@@ -131,7 +130,7 @@ export class ServerManager {
 
   /** Start a server or reuse a healthy lock-owned server in this mode's port band. */
   async start(): Promise<{ port: number; authToken: string }> {
-    return this.coalesceStartOperation(() => this.startServer());
+    return runServerOperation(this.coalesceStartOperation(() => this.startServerEffect()), this.runner);
   }
 
   /** Clean up a failed launch before allowing another startup cycle. */
@@ -145,24 +144,29 @@ export class ServerManager {
    * Share one in-flight lifecycle operation across concurrent callers. Crash and
    * health recovery can request a start or restart at the same time; joining the
    * running operation keeps them from racing the startup lock or replacing a
-   * server that another path is already bringing up.
+   * server that another path is already bringing up. Effect's cache interrupts
+   * the shared operation only after its last waiter leaves.
    */
   private coalesceStartOperation(
-    operation: () => Promise<{ port: number; authToken: string }>,
-  ): Promise<{ port: number; authToken: string }> {
-    this.inFlightStart ??= operation().finally(() => {
-      this.inFlightStart = null;
+    operation: () => Effect.Effect<{ port: number; authToken: string }, ServerSupervisionError>,
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      if (!this.inFlightStart) {
+        this.inFlightStart = yield* Effect.cached(Effect.suspend(operation).pipe(
+          Effect.ensuring(Effect.sync(() => { this.inFlightStart = null; })),
+        ));
+      }
+      return yield* this.inFlightStart;
     });
-    return this.inFlightStart;
   }
 
-  /** Run one startup cycle under the lifecycle coalescing promise. */
-  private async startServer(): Promise<{ port: number; authToken: string }> {
+  /** Run one startup cycle under the shared lifecycle operation. */
+  private startServer(): Effect.Effect<{ port: number; authToken: string }, ServerSupervisionError> | Promise<{ port: number; authToken: string }> {
     const replacedProcesses = new Set<NodeChildProcess.ChildProcess>();
-    try {
+    return Effect.gen({ self: this }, function* () {
       for (;;) {
         const reusableServer =
-          await this.tryReuseExistingServer(replacedProcesses);
+          yield* this.tryReuseExistingServer(replacedProcesses);
         if (reusableServer) return reusableServer;
         const sentinelPath = NodePath.join(getMcodeDir(), "server.starting");
         const startup = Effect.gen({ self: this }, function* () {
@@ -175,9 +179,9 @@ export class ServerManager {
           const server = yield* this.startNewServer();
           return { kind: "started" as const, server };
         });
-        const startupLock = await runServerOperation(Effect.scoped(startup), this.runner);
+        const startupLock = yield* Effect.scoped(startup);
         if (startupLock.kind === "existing") {
-          const existingServer = await this.useExistingServer(
+          const existingServer = yield* this.useExistingServer(
             startupLock.lock,
             replacedProcesses,
           );
@@ -186,11 +190,15 @@ export class ServerManager {
         }
         return startupLock.server;
       }
-    } catch (error) {
-      this.clearPlannedExits(replacedProcesses);
-      // The startup lock and the server log are written before the server runs, so a full disk can stop the start here.
-      throw isDiskFullError(error) ? diskFullRefusalError(error.message) : error;
-    }
+    }).pipe(
+      Effect.onExit((exit) => Effect.sync(() => {
+        if (Exit.isFailure(exit)) this.clearPlannedExits(replacedProcesses);
+      })),
+      // The startup lock and server log can fill the disk before the server runs.
+      Effect.mapError((error) => isDiskFullError(error.cause)
+        ? new ServerProcessStartFailed({ cause: diskFullRefusalError(error.cause.message) })
+        : error),
+    );
   }
 
   /** Probe the current server health endpoint with a short cancellation timeout. */
@@ -209,19 +217,14 @@ export class ServerManager {
   /** Replace an owned server, wait briefly, and start a fresh server. */
   async restart(): Promise<void> {
     const replacedProcess = this.serverProcess;
-    try {
-      await this.coalesceStartOperation(async () => {
-        if (!this._reusedExisting) await this.forceReplace();
-        await delay(500);
-        return this.startServer();
-      });
-    } catch (error) {
-      this.clearPlannedExit(replacedProcess);
-      throw error;
-    }
-    // A coalesced call may have joined an in-flight start that never replaced
-    // the child; release its planned-exit mark so a later real crash reports.
-    if (this.serverProcess === replacedProcess) this.clearPlannedExit(replacedProcess);
+    await runServerOperation(this.coalesceStartOperation(() => Effect.gen({ self: this }, function* () {
+      if (!this._reusedExisting) yield* this.forceReplaceEffect();
+      yield* Effect.sleep(500);
+      return yield* this.startServerEffect();
+    })).pipe(Effect.onExit((exit) => Effect.sync(() => {
+      // A joined start may never replace the child; its next real crash must report.
+      if (Exit.isFailure(exit) || this.serverProcess === replacedProcess) this.clearPlannedExit(replacedProcess);
+    }))), this.runner);
   }
 
   /** Restart an owned server without reporting its replaced child as a crash. */
@@ -267,72 +270,109 @@ export class ServerManager {
   }
 
   /** Gracefully stop the in-band lock holder before an application update. */
-  async stopServerHeldByLock(): Promise<void> {
-    const result = await stopServerHeldByLock({
-      lockPath: lockFilePath(getMcodeDir()),
-      portMin: PORT_MIN,
-      portMax: PORT_MAX,
-      ownedIdentity: this.ownedServerIdentity,
-      ownedProcess: this.currentOwnedProcess(),
-      platform: this.platform,
+  stopServerHeldByLock(): Promise<void>;
+  /** Compose shutdown inside an existing lifecycle fiber without a nested boundary. */
+  stopServerHeldByLock(asEffect: true): Effect.Effect<void, ServerShutdownFailed>;
+  stopServerHeldByLock(asEffect = false): Promise<void> | Effect.Effect<void, ServerShutdownFailed> {
+    const stop = this.stopServerHeldByLockEffect();
+    return asEffect ? stop : runServerOperation(stop, this.runner);
+  }
+
+  private stopServerHeldByLockEffect() {
+    return Effect.gen({ self: this }, function* () {
+      const identity = this.ownedServerIdentity;
+      const child = this.ownedServerProcess;
+      const generation = this.serverProcessGeneration;
+      const result = yield* stopServerHeldByLockEffect({
+        lockPath: lockFilePath(getMcodeDir()),
+        portMin: PORT_MIN,
+        portMax: PORT_MAX,
+        ownedIdentity: identity,
+        ownedProcess: this.currentOwnedProcess(),
+        platform: this.platform,
+        isCurrentOwner: () => this.ownedServerIdentity === identity &&
+          this.ownedServerProcess === child && this.serverProcessGeneration === generation,
+      });
+      if (result.clearOwnedIdentity && this.ownedServerIdentity === identity &&
+        this.ownedServerProcess === child && this.serverProcessGeneration === generation) {
+        this.clearOwnedServer();
+      }
     });
-    if (result.clearOwnedIdentity) this.clearOwnedServer();
   }
 
   /** Stop the lock holder so a different server version can replace it. */
   async forceReplace(): Promise<void> {
-    const plannedProcess = this.markCurrentExitAsPlanned();
-    try {
-      await this.stopServerHeldByLock();
-    } catch (error) {
-      this.clearPlannedExit(plannedProcess);
-      throw error;
-    }
+    await runServerOperation(this.forceReplaceEffect(), this.runner);
+  }
+
+  private forceReplaceEffect() {
+    return Effect.gen({ self: this }, function* () {
+      const plannedProcess = this.markCurrentExitAsPlanned();
+      const stop: Effect.Effect<void, ServerShutdownFailed> | Promise<void> = this.stopServerHeldByLock(true);
+      const operation = Effect.isEffect(stop) ? stop : Effect.tryPromise({
+        try: () => stop,
+        catch: (cause) => new ServerShutdownFailed({ cause }),
+      });
+      yield* operation.pipe(Effect.onExit((exit) => Effect.sync(() => {
+        if (Exit.isFailure(exit)) this.clearPlannedExit(plannedProcess);
+      })));
+    });
+  }
+
+  private startServerEffect() {
+    return Effect.suspend(() => {
+      const start = this.startServer();
+      // Existing lifecycle tests substitute the Promise startup facade.
+      return Effect.isEffect(start) ? start : Effect.tryPromise({
+        try: () => start,
+        catch: (cause) => new ServerProcessStartFailed({ cause }),
+      });
+    });
   }
 
   /** Reuse a valid in-band server unless its version differs from this app. */
-  private async tryReuseExistingServer(
+  private tryReuseExistingServer(
     replacedProcesses: Set<NodeChildProcess.ChildProcess>,
-  ): Promise<{
-    port: number;
-    authToken: string;
-  } | null> {
-    const existing = await tryExistingServer(
-      lockFilePath(getMcodeDir()),
-      PORT_MIN,
-      PORT_MAX,
-    );
-    if (!existing) return null;
-    return this.useExistingServer(existing, replacedProcesses);
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      const existing = yield* Effect.tryPromise({
+        try: () => tryExistingServer(lockFilePath(getMcodeDir()), PORT_MIN, PORT_MAX),
+        catch: (cause) => new ServerLockInvalid({ cause }),
+      });
+      if (!existing) return null;
+      return yield* this.useExistingServer(existing, replacedProcesses);
+    });
   }
 
   /** Apply a lock-owned server to this manager or replace a version mismatch. */
-  private async useExistingServer(
+  private useExistingServer(
     existing: ServerLock,
     replacedProcesses: Set<NodeChildProcess.ChildProcess>,
-  ): Promise<{ port: number; authToken: string } | null> {
-    if (existing.version !== app.getVersion()) {
-      console.log(
-        `[server-manager] Version mismatch: running=${existing.version}, expected=${app.getVersion()}, replacing`,
-      );
-      const replacedProcess = this.serverProcess;
-      await this.forceReplace();
-      if (replacedProcess) replacedProcesses.add(replacedProcess);
-      return null;
-    }
-    const ownsExistingServer =
-      this.ownedServerIdentity !== null &&
-      sameOwnedServerIdentity(existing, this.ownedServerIdentity);
-    if (!ownsExistingServer) {
-      this.clearOwnedServer();
-      this.detachServerProcess();
-    }
-    this._port = existing.port;
-    this._authToken = existing.authToken;
-    this._ipcPath = existing.ipcPath;
-    this._reusedExisting = !ownsExistingServer;
-    this.launch?.healthy(this._reusedExisting ? "reused" : "spawned");
-    return { port: this._port, authToken: this._authToken };
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      if (existing.version !== app.getVersion()) {
+        console.log(
+          `[server-manager] Version mismatch: running=${existing.version}, expected=${app.getVersion()}, replacing`,
+        );
+        const replacedProcess = this.serverProcess;
+        yield* this.forceReplaceEffect();
+        if (replacedProcess) replacedProcesses.add(replacedProcess);
+        return null;
+      }
+      const ownsExistingServer =
+        this.ownedServerIdentity !== null &&
+        sameOwnedServerIdentity(existing, this.ownedServerIdentity);
+      if (!ownsExistingServer) {
+        this.clearOwnedServer();
+        this.detachServerProcess();
+      }
+      this._port = existing.port;
+      this._authToken = existing.authToken;
+      this._ipcPath = existing.ipcPath;
+      this._reusedExisting = !ownsExistingServer;
+      this.launch?.healthy(this._reusedExisting ? "reused" : "spawned");
+      return { port: this._port, authToken: this._authToken };
+    });
   }
 
   /** Find a port, spawn the child, and retain the server lock identity. */
