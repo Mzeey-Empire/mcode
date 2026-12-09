@@ -62,7 +62,7 @@ function FixWithAgentButton({ threadId, messageId }: { readonly threadId: string
   const fix = useStartFix(threadId, messageId);
   return (
     <Button type="button" variant="recovery" size="compact" className="px-3 text-caption" loading={fix.pending} onClick={fix.run}>
-      <Wrench size={14} aria-hidden />
+      <Wrench className="size-3.5" aria-hidden />
       Fix with agent
     </Button>
   );
