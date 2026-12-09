@@ -116,6 +116,7 @@ import {
 } from "../../features/agents";
 import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
+import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapshot-ref-pins.js";
 import { TurnRevertService } from "../../features/projects/diffs/revert/turn-revert-service.js";
 import { turnRevertContext } from "../../features/projects/diffs/revert/turn-revert-context.js";
@@ -229,6 +230,8 @@ import { resolveWebAutomationFlag } from "../../runtime/startup/startup-policy.j
 import { listenWithPortRetry } from "../../runtime/http/http-listener.js";
 import { createReliabilityHarnessAdapter } from "../../runtime/reliability-harness/control.js";
 import { ApplicationDatabaseWriter } from "../../runtime/persistence/sqlite/application-database-writer.js";
+import { PersistenceScope } from "../../runtime/persistence/persistence-scope.js";
+import { closePersistence } from "./close-persistence.js";
 import { PullRequestReviewLinkRepo } from "../../features/pull-requests/reviews/persistence/pull-request-review-link-repo.js";
 import { TurnSteerService } from "../../features/agents/steering/turn-steer-service.js";
 
@@ -412,6 +415,7 @@ const browserAutomationTelemetry = new BrowserAutomationTelemetry({
   sink: (event) => logger.info("Browser automation lifecycle", event),
 });
 const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
+  ExecutionMailbox.layer,
   makeServerServices({ diagnosticsScope }),
   GithubRemoteLive,
   McodeSessionAuthority.layer,
@@ -433,6 +437,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
     }, {
       effectRunner,
       resolveEffectServices: () => effectRunner.run(Effect.all({
+        executionMailbox: ExecutionMailbox,
         codexLifecycle: CodexLifecycle,
         claudeLifecycle: ClaudeLifecycle,
         acpLifecycle: AcpLifecycle,
@@ -527,6 +532,7 @@ const externalThreadControlPairingService = container.resolve(ExternalThreadCont
 const externalThreadControlMcpRuntime = container.resolve(ExternalThreadControlMcpRuntime);
 const db = container.resolve<Database>("Database");
 const databaseWriter = container.resolve(ApplicationDatabaseWriter);
+const persistenceScope = container.resolve(PersistenceScope);
 const backgroundCommands = new BackgroundCommandStore(db, databaseWriter);
 const mcodeMcpServer = new McodeMcpServer({
   effectRunner,
@@ -718,7 +724,7 @@ const handoffCheckoutService = container.resolve(HandoffCheckoutService);
 const fileEvidenceLedger = new TurnFileEvidenceLedger(db, databaseWriter, snapshotService, (execution) => {
   snapshotRefPins.attention?.invalidate(execution.threadId);
   snapshotRefPins.runInBackground(() => snapshotRefPins.settleExecution(execution.threadId, execution.executionId));
-});
+}, persistenceScope, container.resolve("EffectRunner"));
 container.resolve(TurnRuntimeController).bindFileEvidence(fileEvidenceLedger);
 bindTurnFileEvidenceLedger(fileEvidenceLedger);
 const threadAttentionService = new ThreadAttentionService(db, databaseWriter,
@@ -1616,9 +1622,17 @@ async function shutdown(): Promise<void> {
       stopObservingBackgroundCommands();
       await captureCleanupFailure(() => threadDeletionTeardownService.stopListeners());
       await captureCleanupFailure(() => threadStartupService.stopListeners());
-      shutdownCoordinator.setPhase("close application database writer");
       fileEvidenceLedger.close();
-      await captureCleanupFailure(() => databaseWriter.close());
+      await closePersistence({
+        closeScope: async () => {
+          shutdownCoordinator.setPhase("close persistence scope");
+          await captureCleanupFailure(() => persistenceScope.close());
+        },
+        closeWriter: async () => {
+          shutdownCoordinator.setPhase("close application database writer");
+          await captureCleanupFailure(() => databaseWriter.close());
+        },
+      });
     },
     onServicesOverrun: () => logger.error("Shutdown phase overran; saving turn output before the watchdog", {
       phase: shutdownCoordinator.getPhase(), persistenceStartMs: SHUTDOWN_PERSISTENCE_START_MS,

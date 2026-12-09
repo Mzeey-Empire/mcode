@@ -27,6 +27,8 @@ import { CanonicalWriterAcknowledgementCapacity, type CanonicalAgentWriterClient
 import type { CanonicalAcceptedWriteReceipt } from "./canonical-agent-writer-protocol.js";
 import { replacedOperationId, type CanonicalAcceptedWriteInput } from "./canonical-accepted-write.js";
 import { AcceptedSaveScheduler } from "./accepted-save-scheduler.js";
+import { Effect } from "effect";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { classifySaveFailure, contentRejectionReason, ThreadSaveBlockedError } from "./accepted-save-failure.js";
 import { SavingStatusPublisher, type SavingStatusTimer } from "./saving-status-publisher.js";
 import { prepareAcceptedParentEvents } from "./accepted-parent-events.js";
@@ -211,15 +213,15 @@ export class CanonicalAcceptedProgress {
     private readonly liveTimer: SavingStatusTimer = { schedule(callback, delayMs) {
       const timer = setTimeout(callback, delayMs);
       return () => clearTimeout(timer);
-    } }) {
-    this.savingPublisher = new SavingStatusPublisher((status) => broadcast("turn.savingStatus", status), savingStatusTimer);
+    } }, private readonly persistence: PersistenceScope = new PersistenceScope()) {
+    this.savingPublisher = new SavingStatusPublisher((status) => broadcast("turn.savingStatus", status), savingStatusTimer, persistence);
     this.saves = new AcceptedSaveScheduler({ writer: { append: (batch, replacing) => this.save(batch, replacing) },
       maxAttempts: 6, retryDelayMs: 1_000, classify: classifySaveFailure,
       onSaved: async (batch, receipt) => this.saved(batch, receipt),
       onFailure: async (batch, failure) => this.failed(batch, failure),
       onObserverError: (batch, error) => { void this.failed(batch, { operationId: batch.operationId, error, exhausted: true }, "receipt")
         .catch((failure: unknown) => logger.error("Accepted progress failure handling failed", { error: failure })); },
-    });
+    }, persistence);
   }
 
   /** Seed the thread's owner and fence new admission before a durable turn command mutates SQLite. */
@@ -491,7 +493,7 @@ export class CanonicalAcceptedProgress {
 
   /** A timer has no caller to fail, so a failed checkpoint keeps its pieces and tries again next interval. */
   private scheduleLiveFlush(thread: ProgressThread): () => void {
-    return this.liveTimer.schedule(() => {
+    return this.persistence.schedule(() => {
       try {
         this.flushLive(thread);
       } catch (error) {
@@ -499,7 +501,7 @@ export class CanonicalAcceptedProgress {
           errorType: error instanceof Error ? error.name : "unknown" });
         if (thread.live && !this.closing) thread.live.cancelTimer = this.scheduleLiveFlush(thread);
       }
-    }, LIVE_CHECKPOINT_INTERVAL_MS);
+    }, LIVE_CHECKPOINT_INTERVAL_MS, this.liveTimer);
   }
 
   /** Save pending live pieces before anything that must follow them: a saved piece, a control, a cut, or shutdown. */
@@ -1193,7 +1195,7 @@ export class CanonicalAcceptedProgress {
   }
 
   private assertOpen(): void {
-    if (this.closing) throw new Error("Accepted progress is closed");
+    if (this.closing || this.persistence.isClosed) throw new Error("Accepted progress is closed");
   }
 
   private assertAdmission(thread: ProgressThread): void {
@@ -1520,8 +1522,9 @@ export class CanonicalAcceptedProgress {
     thread.commandPending = true;
     this.rejectWaiters(thread, threadId, error);
     this.rejectSteerSaves(this.saveBlocked(threadId, error), threadId);
-    void this.endUnsavedTurn(threadId, thread, exit).catch((failure: unknown) => logger.error("Unsaved turn exit failed", {
-      threadId, executionId: exit.execution.executionId, error: describeSaveFailure(failure instanceof Error ? failure : new Error(String(failure))) }));
+    void this.persistence.run(Effect.uninterruptible(Effect.promise(() =>
+      this.endUnsavedTurn(threadId, thread, exit).catch((failure: unknown) => logger.error("Unsaved turn exit failed", {
+        threadId, executionId: exit.execution.executionId, error: describeSaveFailure(failure instanceof Error ? failure : new Error(String(failure))) })))));
   }
 
   /** The ending goes straight to the writer, because the accepted queue it would otherwise join is the one that failed. */
@@ -1547,11 +1550,11 @@ export class CanonicalAcceptedProgress {
    */
   private async writeUnsavedEnding(threadId: string, thread: ProgressThread,
     exit: UnsavedTurnExit): Promise<UnsavedTurnEnding | undefined> {
-    if (this.closing || this.threads.get(threadId) !== thread) return undefined;
+    if (!this.canRetryUnsavedEnding(threadId, thread)) return undefined;
     // Stopped before any storage read, so a failing read cannot keep the agent running.
     await this.stopExitAgent(threadId, exit);
     for (let delayMs = UNSAVED_ENDING_FIRST_RETRY_MS; ; delayMs = Math.min(delayMs * 2, UNSAVED_ENDING_MAX_RETRY_MS)) {
-      if (this.closing || this.threads.get(threadId) !== thread) return undefined;
+      if (!this.canRetryUnsavedEnding(threadId, thread)) return undefined;
       try {
         const lease = this.owedEndingLease(exit);
         if (!lease) {
@@ -1566,8 +1569,12 @@ export class CanonicalAcceptedProgress {
           retryInMs: delayMs, error: describeSaveFailure(error instanceof Error ? error : new Error(String(error))) });
       }
       exit.markAttempted();
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await this.persistence.wait(delayMs);
     }
+  }
+
+  private canRetryUnsavedEnding(threadId: string, thread: ProgressThread): boolean {
+    return !this.closing && !this.persistence.isClosed && this.threads.get(threadId) === thread;
   }
 
   /** The stop only reaches an agent still running the exit's execution, so an exit for an ended turn stops nothing. */

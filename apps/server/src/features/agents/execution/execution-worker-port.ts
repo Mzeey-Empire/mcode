@@ -1,3 +1,5 @@
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { sameExecution, sameLease } from "./execution-mailbox-protocol.js";
 import type {
   ExecutionWorkerPort,
@@ -46,7 +48,7 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   private resolveReady: (ready: boolean) => void = () => {};
   private closePromise: Promise<boolean> | undefined;
   private resolveClose: ((graceful: boolean) => void) | undefined;
-  private closeTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly scope = Scope.makeUnsafe();
   private state: "starting" | "ready" | "closing" | "closed" = "starting";
   private queuedBeforeReady: Request | undefined;
   private inFlight: Request | undefined;
@@ -57,14 +59,23 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   constructor(
     private readonly writer: ExecutionSemanticWriter,
     workerUrl: URL = defaultWorkerUrl(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.readyPromise = new Promise((resolve) => { this.resolveReady = resolve; });
     const workerOptions = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
     this.worker = new Worker(workerUrl, workerOptions);
-    this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
-    this.worker.onerror = (event) => this.fail(event);
-    this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
-    this.worker.addEventListener("close", () => this.closed());
+    const onClose = () => this.closed();
+    this.runner.start(Effect.provideService(Effect.gen({ self: this }, function* () {
+      yield* Effect.acquireRelease(Effect.sync(() => this.worker), (worker) => Effect.sync(() => {
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        worker.removeEventListener("close", onClose);
+        worker.terminate();
+      }));
+      this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
+      this.worker.onerror = (event) => this.fail(event);
+      this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
+      this.worker.addEventListener("close", onClose);
+    }), Scope.Scope, this.scope));
   }
 
   /** Startup resolves false if the Worker exits before it can accept commands. */
@@ -88,7 +99,11 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
     if (this.closePromise) return this.closePromise;
     this.state = "closing";
     this.closePromise = new Promise((resolve) => { this.resolveClose = resolve; });
-    this.closeTimer = setTimeout(() => this.terminate(), 2_000);
+    // Keep the Node timer: existing worker-close tests advance fake Node timers.
+    this.runner.start(Effect.provideService(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => this.terminate(), 2_000)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ), Scope.Scope, this.scope));
     this.send({ kind: "close" });
     return this.closePromise;
   }
@@ -96,7 +111,6 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   terminate(): void {
     if (this.state === "closed") return;
     this.state = "closed";
-    this.worker.terminate();
     this.finishClose(false);
   }
 
@@ -203,14 +217,12 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
     if (this.state === "closed") return;
     const graceful = this.state === "closing";
     this.state = "closed";
-    this.worker.terminate();
     this.finishClose(graceful);
     this.onclose?.();
   }
 
   private finishClose(graceful: boolean): void {
-    if (this.closeTimer) clearTimeout(this.closeTimer);
-    this.closeTimer = undefined;
+    this.runner.start(Scope.close(this.scope, Exit.void));
     this.resolveReady(false);
     this.resolveClose?.(graceful);
     this.resolveClose = undefined;

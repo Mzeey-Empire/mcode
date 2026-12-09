@@ -15,6 +15,7 @@ import { resolveDatabasePath } from "../../runtime/persistence/sqlite/database.j
 import { openReadOnlyDatabase } from "../../runtime/persistence/sqlite/read-only-database.js";
 import { ApplicationDatabaseWriter, type DatabaseWriterWorker } from "../../runtime/persistence/sqlite/application-database-writer.js";
 import { DatabaseWriter } from "../../runtime/persistence/sqlite/database-writer.js";
+import { PersistenceScope } from "../../runtime/persistence/persistence-scope.js";
 import { CanonicalAgentWriterClient } from "../../features/agents/canonical/canonical-agent-writer-client.js";
 import { registerCodexProvider } from "../../features/providers/composition/codex-provider-registration.js";
 import { registerClaudeProvider } from "../../features/providers/composition/claude-provider-registration.js";
@@ -42,6 +43,7 @@ import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-
 import { DelegationTargetResolver } from "../../features/agents/collaboration/delegation-target-resolver.js";
 import { SettingsEffects, SettingsService } from "../../features/settings/settings-service.js";
 import { Effect, Layer } from "effect";
+import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
 import { ScopedPreGrantService } from "../../features/agents/permissions/scoped-pre-grant.js";
@@ -193,10 +195,18 @@ function registerMcodeSessionAuthority(dependencies: DependencyContainer, servic
   dependencies.registerInstance(DesktopHtmlPreviewRenderer, services?.htmlPreviewRenderer ?? new DesktopHtmlPreviewRenderer(deferredSendToClient));
 }
 
+async function registerExecutionMailbox(dependencies: DependencyContainer, runner: BoundaryRunner<never>, options: {
+  executionMailbox?: typeof ExecutionMailbox.Service;
+}): Promise<void> {
+  dependencies.registerInstance(ExecutionMailbox.key, options.executionMailbox
+    ?? await runner.run(Effect.provide(ExecutionMailbox, ExecutionMailbox.layer)));
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
 export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
   effectRunner?: BoundaryRunner<never>;
+  executionMailbox?: typeof ExecutionMailbox.Service;
   codexLifecycle?: CodexLifecyclePort;
   claudeLifecycle?: ClaudeLifecyclePort;
   acpLifecycle?: AcpLifecyclePort;
@@ -204,6 +214,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   opencodeLifecycle?: OpenCodeLifecyclePort;
   settingsService?: SettingsService;
   resolveEffectServices?: () => Promise<{
+    executionMailbox?: typeof ExecutionMailbox.Service;
     codexLifecycle?: CodexLifecyclePort;
     claudeLifecycle?: ClaudeLifecyclePort;
     acpLifecycle?: AcpLifecyclePort;
@@ -254,6 +265,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
 
   // Database
   const dbPath = resolveDatabasePath();
+  const persistenceScope = new PersistenceScope();
   const databaseWriter = new ApplicationDatabaseWriter(dbPath, options.createDatabaseWriterWorker, { bootstrap: true });
   let db: Database;
   let storeId: StoreId;
@@ -267,20 +279,22 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     storeId = await ensureSnapshotStoreId(databaseWriter, dbPath, hostRuntime.platform);
     launchTelemetry.mark("snapshot store ID ensured");
   } catch (error) {
-    try { await databaseWriter.close(); }
+    try { await persistenceScope.close(); await databaseWriter.close(); }
     catch (closeError) { throw new AggregateError([error, closeError], "Database owner initialization and cleanup failed"); }
     throw error;
   }
   container.register("Database", { useValue: db });
   container.register(SNAPSHOT_STORE_ID, { useValue: storeId });
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
+  container.registerInstance(PersistenceScope, persistenceScope);
   const effectServices = await options.resolveEffectServices?.();
+  await registerExecutionMailbox(container, effectRunner, { ...options, ...effectServices });
   registerActionPortMonitors(container, effectServices);
   registerServerDiagnostics(container, effectServices);
   registerContainmentPolling(container, effectServices);
   registerWindowsProcessScopeFactory(container, effectServices);
   registerEnvironmentService(container, effectServices);
-  container.registerInstance(CanonicalAgentWriterClient, new CanonicalAgentWriterClient(databaseWriter));
+  container.registerInstance(CanonicalAgentWriterClient, new CanonicalAgentWriterClient(databaseWriter, persistenceScope));
   container.register(PtyHostCleanupLedger, {
     useValue: new PtyHostCleanupLedger(db, databaseWriter),
   });

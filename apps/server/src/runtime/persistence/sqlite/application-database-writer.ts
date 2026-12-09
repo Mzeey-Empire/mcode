@@ -77,6 +77,7 @@ export class ApplicationDatabaseWriter {
   /** Provide this existing owner to Effect callers without building another writer or runtime. */
   readonly effects: typeof DatabaseWriter.Service = {
     execute: (operation, input) => this.executeEffect(operation, input),
+    sendCanonical: (request, onPublication) => this.sendCanonicalEffect(request, onPublication),
     whenReady: () => this.lifecycleEffect("readiness", () => this.whenReady()),
     barrier: () => this.lifecycleEffect("barrier", () => this.barrier()),
     close: () => this.lifecycleEffect("close", () => this.close()),
@@ -169,16 +170,48 @@ export class ApplicationDatabaseWriter {
   }
 
   /** Receipt-backed canonical commands share admission and preserve their replay/publication identities. */
-  async sendCanonical(
+  sendCanonical(
     request: CanonicalWriterRequest,
     onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void,
   ): Promise<CanonicalWriterResponse> {
-    if (request.kind === "open" || request.kind === "close") throw new Error("Database lifecycle belongs to its owner");
-    const response = await this.admit(request, onPublication);
-    if (response.kind === "ordinary-written" || response.kind === "ordinary-failed" || response.kind === "thread-activity") {
-      throw new Error("Database writer returned an unexpected canonical result");
-    }
-    return response;
+    return new Promise((resolve, reject) => {
+      // Settle inside the program, as ordinary writes do, before post-write observers continue.
+      void this.effectRunner.run(Effect.result(this.sendCanonicalEffect(request, onPublication)).pipe(
+        Effect.tap((result) => Effect.sync(() => {
+          if (Result.isFailure(result)) reject(result.failure.cause);
+          else resolve(result.success);
+        })),
+      )).catch(reject);
+    });
+  }
+
+  private sendCanonicalEffect(
+    request: CanonicalWriterRequest,
+    onPublication?: (events: readonly CanonicalAgentEventEnvelope[]) => void,
+  ): Effect.Effect<CanonicalWriterResponse, PersistenceFailure> {
+    const failure = (cause: unknown, phase: PersistenceFailure["phase"]) =>
+      this.persistenceFailure(cause, request.kind, request.operationId, phase);
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.try({
+        try: () => {
+          if (request.kind === "open" || request.kind === "close") throw new Error("Database lifecycle belongs to its owner");
+        },
+        catch: (cause) => failure(cause, "input"),
+      });
+      const response = yield* Effect.tryPromise({
+        try: () => this.admit(request, onPublication),
+        catch: (cause) => failure(cause, cause instanceof DatabaseWriterAdmissionFull ? "admission" : "acknowledgement"),
+      });
+      return yield* Effect.try({
+        try: () => {
+          if (response.kind === "ordinary-written" || response.kind === "ordinary-failed" || response.kind === "thread-activity") {
+            throw new Error("Database writer returned an unexpected canonical result");
+          }
+          return response;
+        },
+        catch: (cause) => failure(cause, "output"),
+      });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** Wait until all previously admitted work has settled. */

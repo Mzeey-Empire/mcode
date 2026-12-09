@@ -48,6 +48,7 @@ import { ExecutionWorkerLossCoordinator } from "../execution/execution-worker-lo
 import { ExecutionFileEvidenceCoordinator } from "../execution/execution-file-evidence-coordinator.js";
 import type { ExecutionWorkCommand, ExecutionWorkerResult } from "../execution/execution-worker-handler.js";
 import { WorkerOwnedTurnRuntime } from "../execution/worker-owned-turn-runtime.js";
+import { ExecutionMailbox } from "../execution/execution-mailbox.js";
 import {
   AgentEventPublicationRuntimePort,
 } from "../orchestration/agent-runtime-internal-ports.js";
@@ -89,6 +90,7 @@ import { GithubPullRequestClient, PullRequestLinkFunnel } from "../../pull-reque
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
 import { CompletedTurnWatermark } from "../turns/completed-turn-watermark.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import {
   TURN_RUNTIME_EVENT_CONTROL,
   type TurnRuntimeEventControl,
@@ -102,7 +104,7 @@ export function registerAgentServices(container: DependencyContainer): void {
   });
   container.register(WorkerOwnedTurnRuntime, {
     useFactory: instanceCachingFactory((c) => {
-      return new WorkerOwnedTurnRuntime(c.resolve(CanonicalAgentWriterClient), c.resolve(AgentEventPublicationRegistry), c.resolve(CanonicalAgentBoundary), c.resolve(CompletedTurnWatermark));
+      return new WorkerOwnedTurnRuntime(c.resolve(CanonicalAgentWriterClient), c.resolve(AgentEventPublicationRegistry), c.resolve(CanonicalAgentBoundary), c.resolve(CompletedTurnWatermark), c.resolve(ExecutionMailbox.key), c.resolve("EffectRunner"), c.resolve(PersistenceScope));
     }),
   });
   container.register("WorkerOwnedTurnRuntime", {

@@ -16,6 +16,9 @@ import { CanonicalAcceptedProgress, type UnsavedTurnEnded, type UnsavedTurnOutco
 import type { CanonicalAgentBoundary } from "../canonical/canonical-agent-boundary.js";
 import type { CompletedTurnWatermark } from "../turns/completed-turn-watermark.js";
 import { PlanFileWriter } from "../planning/plan-file-writer.js";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { ExecutionMailbox } from "./execution-mailbox.js";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 
 const EXECUTION_WORKER_COUNT = 4;
 const EXECUTION_MAILBOX_LIMITS: ExecutionMailboxLimits = {
@@ -50,10 +53,14 @@ export class WorkerOwnedTurnRuntime {
     publication: AgentEventPublicationRegistry,
     canonical?: CanonicalAgentBoundary,
     completedTurns?: CompletedTurnWatermark,
+    private readonly mailbox: typeof ExecutionMailbox.Service = ExecutionMailbox.make(),
+    effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    persistence: PersistenceScope = new PersistenceScope(),
   ) {
     this.writer = writer;
     this.planFiles = canonical ? new PlanFileWriter((threadId) => canonical.loadAcceptedFeatureSeed(threadId).plans) : undefined;
-    this.progress = canonical ? new CanonicalAcceptedProgress(canonical, this.writer, this.planFiles, completedTurns) : undefined;
+    this.progress = canonical ? new CanonicalAcceptedProgress(canonical, this.writer, this.planFiles, completedTurns,
+      undefined, undefined, persistence) : undefined;
     this.writerPort = new CanonicalExecutionWriterPort(
       this.writer,
       publishCanonicalAgentEvents,
@@ -64,15 +71,15 @@ export class WorkerOwnedTurnRuntime {
       }),
       this.progress,
     );
-    this.workerLoss = new ExecutionWorkerLossCoordinator(this.writerPort, {
+    this.workerLoss = this.mailbox.initialize(this.writerPort, {
       workerCount: EXECUTION_WORKER_COUNT,
       limits: EXECUTION_MAILBOX_LIMITS,
       createWorker: () => {
-        const worker = new ExecutionThreadWorkerPort(this.writerPort);
+        const worker = new ExecutionThreadWorkerPort(this.writerPort, undefined, effectRunner);
         if (this.initialWorkers.length < EXECUTION_WORKER_COUNT) this.initialWorkers.push(worker);
         return worker;
       },
-    }, (assignment) => {
+    }, effectRunner, (assignment) => {
       this.owner.forgetRecovered(assignment.execution, assignment.lease);
       this.onPlanPhaseChanged?.(assignment.execution.threadId);
       this.onRecovered?.(assignment.execution);
@@ -162,7 +169,7 @@ export class WorkerOwnedTurnRuntime {
    * No accepted save attempt starts at or after `attemptsUntil`.
    */
   async close(options: { readonly attemptsUntil?: number } = {}): Promise<void> {
-    this.scheduler.shutdown();
+    await this.mailbox.close();
     try { await this.progress?.close(options); }
     finally { await this.writer.close(); }
   }
