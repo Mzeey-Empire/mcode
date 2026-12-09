@@ -288,8 +288,8 @@ export interface McodeTransport {
   startWorkspaceAction(threadId: string, actionId: string, expectedRunId?: string): Promise<WorkspaceEnvironmentActionRun>;
   /** Stops one running Project Action after its terminal close barrier completes. */
   stopWorkspaceAction(threadId: string, actionId: string): Promise<WorkspaceEnvironmentActionRun | null>;
-  /** Restarts one Project Action only after its prior terminal fully closes. */
-  restartWorkspaceAction(threadId: string, actionId: string): Promise<WorkspaceEnvironmentActionRun>;
+  /** Restarts one Project Action after its terminal closes; a superseded expected run returns its successor. */
+  restartWorkspaceAction(threadId: string, actionId: string, expectedRunId?: string): Promise<WorkspaceEnvironmentActionRun>;
   /** Reads the retained result for one Project Action slot. */
   getWorkspaceActionRun(threadId: string, actionId: string): Promise<WorkspaceEnvironmentActionRun | null>;
   deleteWorkspace(id: string): Promise<boolean>;

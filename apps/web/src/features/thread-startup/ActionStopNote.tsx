@@ -81,17 +81,19 @@ function useOffersFix(threadId: string, outcome: EndedStartupFix | undefined): b
 }
 
 function StopNoteActions({ threadId, messageId, marker, outcome, dismissPending }: { readonly threadId: string; readonly messageId: string; readonly marker: ActionStopMarker; readonly outcome: EndedStartupFix | undefined; readonly dismissPending: boolean }) {
+  const currentRunId = useProjectActionStore((state) => state.runsByThread[threadId]?.[marker.actionId]?.runId);
+  const superseded = currentRunId !== undefined && currentRunId !== marker.runId;
   const offersFix = useOffersFix(threadId, outcome);
   const terminal = useStoppedRunTerminal(threadId, marker);
   const restartCall = useCallback(async () => {
-    applyActionRun(await getTransport().restartWorkspaceAction(threadId, marker.actionId), { focus: false });
-  }, [threadId, marker.actionId]);
+    applyActionRun(await getTransport().restartWorkspaceAction(threadId, marker.actionId, marker.runId), { focus: false });
+  }, [threadId, marker.actionId, marker.runId]);
   const restart = usePendingCall(restartCall, `Couldn't restart ${marker.actionName}. Try again.`);
   return (
     <div className="flex flex-wrap items-center gap-x-[13px] gap-y-1 pl-6 pt-0.5">
-      {offersFix ? <FixWithAgentButton threadId={threadId} messageId={messageId} /> : null}
+      {offersFix && !superseded ? <FixWithAgentButton threadId={threadId} messageId={messageId} /> : null}
       <div className="-ml-[9px] flex flex-wrap items-center gap-1">
-        <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={dismissPending} loading={restart.pending} onClick={restart.run}>Restart</Button>
+        {!superseded ? <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={dismissPending} loading={restart.pending} onClick={restart.run}>Restart</Button> : null}
         {terminal ? (
           <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} onClick={() => openStartupSetupTerminal(terminal.workspaceId, threadId, terminal.terminalSessionId)}>Open terminal</Button>
         ) : null}

@@ -183,13 +183,17 @@ describe("a stopped startup action in the timeline", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled());
   });
 
-  it("restarts that action on its thread and shows the new run", async () => {
-    const next = seedRun({ runId: "run-web-2", revision: 0, status: "running", finishedAt: null, exitCode: null, terminalSessionId: "pty-web" });
+  it("binds Restart to the note's run and retires its actions when the server returns a successor", async () => {
+    const next = { ...seedRun(), runId: "run-web-2", revision: 0, status: "running", createdAt: "2026-12-08T10:05:00.000Z", finishedAt: null, exitCode: null } satisfies WorkspaceEnvironmentActionRun;
     transport.restartWorkspaceAction.mockResolvedValue(next);
     renderNote();
     await userEvent.click(screen.getByRole("button", { name: "Restart" }));
-    expect(transport.restartWorkspaceAction).toHaveBeenCalledWith("thread-1", "web");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled());
+    expect(transport.restartWorkspaceAction).toHaveBeenCalledWith("thread-1", "web", "run-web-1");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Restart" })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Fix with agent" })).toBeNull();
+    expect(screen.getByTestId("action-stop-note")).toHaveTextContent("web stopped");
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 
   it("surfaces a failed restart as a toast and keeps the note", async () => {
@@ -215,10 +219,13 @@ describe("a stopped startup action in the timeline", () => {
     expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
   });
 
-  it("offers no Open terminal after a newer run took over the action", () => {
+  it("offers neither Restart nor Fix with agent after a running successor took over the action", () => {
     seedRun({ runId: "run-web-2", status: "running", finishedAt: null, exitCode: null });
     renderNote();
     expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fix with agent" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
   });
 });
 
