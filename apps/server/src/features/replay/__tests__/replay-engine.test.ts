@@ -193,7 +193,9 @@ describe("server replay engine", () => {
     const tasks = new DelegatedTaskStore(db);
     const parent = engine.threadId("synthetic", "parent");
     await engine.command("synthetic", { type: "play" });
-    clock.advance(80);
+    clock.advance(1);
+    await engine.idle();
+    clock.advance(79);
     await engine.idle();
     expect(tasks.listByCoordinator(parent).map((task) => task.plan.replay?.state)).toEqual(["pending"]);
     clock.advance(70);
