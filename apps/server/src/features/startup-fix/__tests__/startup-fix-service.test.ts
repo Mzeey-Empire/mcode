@@ -117,6 +117,31 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it("releases surviving parents when a workspace teardown aborts", async () => {
+    const h = await harness();
+    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "local", null);
+    const failure = new Error("Sibling teardown failed");
+    const deletion = new ThreadDeletionTeardownService(
+      h.threads,
+      { beginThreadDeletion: () => () => {}, cancelSetupForThread: async () => {} },
+      { beginThreadTeardown: async () => () => {}, stopForThread: async () => {} },
+      { cancelForRepoPath: async () => {} }, { teardownThread: async () => {} },
+      { teardownThread: async (id) => { if (id === sibling.id) throw failure; } },
+      { unwatchThreadWorktree: () => {} },
+    );
+    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id), (id) => h.service.finishParentDeletion(id));
+    const deps = {
+      threadRepo: h.threads, threadDeletionTeardownService: deletion,
+      workspaceMoveService: { withDeletion: async (_id: string, remove: () => Promise<boolean>) => remove() },
+      workspaceEnvironmentService: { beginWorkspaceDeletion: () => () => {}, cancelSetupForWorkspace: async () => {} },
+      projectActionService: { beginWorkspaceTeardown: async () => () => {} },
+      workspaceService: { delete: async () => { throw new Error("Must not remove workspace after failed teardown"); } },
+    } as RouterDeps;
+    const response = await routeMessage(JSON.stringify({ id: "delete", method: "workspace.delete", params: { id: h.parent.workspace_id } }), deps);
+    expect(response).toMatchObject({ error: { message: expect.stringContaining("Sibling teardown failed") } });
+    await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
   it("keeps a concurrent deletion fenced when the first stop fails", async () => {
     const h = await actionHarness();
     const fix = await h.service.start(h.input);

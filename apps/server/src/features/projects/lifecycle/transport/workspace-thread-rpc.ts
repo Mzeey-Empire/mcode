@@ -235,8 +235,9 @@ async function deleteWorkspaceWithTeardown(
 ): Promise<boolean> {
   const releaseDeletionBarrier = deps.workspaceEnvironmentService.beginWorkspaceDeletion(workspaceId);
   const releaseActionAdmission = await deps.projectActionService.beginWorkspaceTeardown(workspaceId);
+  const releaseThreadFences: Array<() => void> = [];
   try {
-    await teardownWorkspaceThreads(deps, workspaceId);
+    await teardownWorkspaceThreads(deps, workspaceId, (release) => releaseThreadFences.push(release));
     const deleted = await removeWorkspace(workspaceId);
     if (deleted) {
       await deps.workspaceEnvironmentService.removeWorkspaceApprovals(workspaceId);
@@ -245,6 +246,7 @@ async function deleteWorkspaceWithTeardown(
     }
     return deleted;
   } finally {
+    for (const release of releaseThreadFences) release();
     releaseActionAdmission();
     releaseDeletionBarrier();
   }
@@ -407,24 +409,18 @@ async function syncWorkspacePullRequests(
 async function teardownWorkspaceThreads(
   deps: WorkspaceThreadRouterDeps,
   workspaceId: string,
+  retainFence: (release: () => void) => void,
 ): Promise<void> {
   await deps.workspaceEnvironmentService.cancelSetupForWorkspace(workspaceId);
   const threads = deps.threadRepo.listAllByWorkspace(workspaceId);
   const results = await Promise.allSettled(
-    threads.map((thread) => teardownWorkspaceThread(deps, thread)),
+    threads.map((thread) => deps.threadDeletionTeardownService.teardownThread(thread.id, retainFence)),
   );
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length === 0) return;
   throw new Error(
     `Workspace teardown failed for ${workspaceId}: ${failures.map(teardownFailureMessage).join("; ")}`,
   );
-}
-
-async function teardownWorkspaceThread(
-  deps: WorkspaceThreadRouterDeps,
-  thread: Pick<Thread, "id">,
-): Promise<void> {
-  await deps.threadDeletionTeardownService.teardownThread(thread.id);
 }
 
 function teardownFailureMessage(result: PromiseRejectedResult): string {
