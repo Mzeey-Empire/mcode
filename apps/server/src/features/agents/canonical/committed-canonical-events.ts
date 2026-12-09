@@ -1,8 +1,9 @@
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { ReplayGeneration } from "@mcode/contracts/models/replay";
 import { logger } from "@mcode/shared";
 
 /** Receives one batch of canonical events after SQLite saved them. */
-export type CommittedCanonicalEventsListener = (events: readonly CanonicalAgentEventEnvelope[]) => void;
+export type CommittedCanonicalEventsListener = (events: readonly CanonicalAgentEventEnvelope[], context?: { replay?: ReplayGeneration }) => void;
 
 const listeners = new Map<CommittedCanonicalEventsListener, boolean>();
 
@@ -17,12 +18,12 @@ export function subscribeCommittedCanonicalEvents(listener: CommittedCanonicalEv
 }
 
 /** Deliver one saved batch to every observer. A failing observer is logged so it cannot undo or block the save. */
-export function notifyCommittedCanonicalEvents(events: readonly CanonicalAgentEventEnvelope[], options: { replay?: boolean } = {}): void {
+export function notifyCommittedCanonicalEvents(events: readonly CanonicalAgentEventEnvelope[], options: { replay?: ReplayGeneration } = {}): void {
   if (events.length === 0) return;
   for (const [listener, includeReplays] of listeners) {
     if (options.replay && !includeReplays) continue;
     try {
-      listener(events);
+      listener(events, options);
     } catch (error) {
       logger.error("Committed canonical event observer failed", { error });
     }
