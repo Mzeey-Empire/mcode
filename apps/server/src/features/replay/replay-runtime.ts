@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import * as NodePath from "node:path";
 import { resolveDatabasePath } from "../../runtime/persistence/sqlite/database.js";
 import { applySQLiteConnectionPolicy } from "../../runtime/persistence/sqlite/sqlite-connection-policy.js";
-import { broadcast } from "../../application/transport/push.js";
+import { broadcast, registerReplayChannels } from "../../application/transport/push.js";
+import { ReplayChannels } from "@mcode/contracts/ws/channels";
 import { notifyCommittedCanonicalEvents } from "../agents/canonical/committed-canonical-events.js";
 import { ReplayEngine } from "./replay-engine.js";
 import { ReplayScratchWriter } from "./scratch-writer.js";
@@ -19,6 +20,7 @@ export async function createReplayRuntime(options: {
   const root = process.env.MCODE_WORKTREE_IDENTITY ?? process.cwd();
   const fixtures = await loadReplayFixtures(options.fixturesDirectory ?? NodePath.resolve(root, "fixtures/replays"));
   const db = new Database(options.databasePath ?? resolveDatabasePath(), { strict: true });
+  const unregisterChannels = registerReplayChannels(ReplayChannels());
   try {
     applySQLiteConnectionPolicy(db, true);
     const scratch = new ReplayScratchWriter(db, (generation, events) => {
@@ -31,12 +33,13 @@ export async function createReplayRuntime(options: {
         epoch: `replay:${fixture.id}:${generation}`, through: 0,
         revision: { conversationRevision: last.durableRevision, rosterRevision: last.rosterRevision ?? 0 },
         events: [...events], replay: { fixtureId: fixture.id, generation } });
-      notifyCommittedCanonicalEvents(events, { replay: true });
+      notifyCommittedCanonicalEvents(events, { replay: { fixtureId: fixture.id, generation } });
     });
     const engine = new ReplayEngine(fixtures, scratch, undefined, (status) => broadcast("replay.status", status));
     await engine.initialize();
-    return { engine, route: routeReplayMessage, dispose: () => { engine.dispose(); db.close(true); } };
+    return { engine, route: routeReplayMessage, dispose: () => { engine.dispose(); unregisterChannels(); db.close(true); } };
   } catch (error) {
+    unregisterChannels();
     db.close(true);
     throw error;
   }

@@ -4,7 +4,7 @@
  */
 
 import type { WebSocket } from "ws";
-import { WS_CHANNELS, type WsChannelName } from "@mcode/contracts/ws/channels";
+import { WS_CHANNELS, type ReplayChannels, type WsChannelName } from "@mcode/contracts/ws/channels";
 import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
@@ -14,6 +14,18 @@ import { getTransportPayloadValidator } from "./payload-validation.js";
 export const MAX_QUEUED_PUSH_BYTES = 16 * 1_024 * 1_024;
 
 const clients = new Set<WebSocket>();
+let replayChannels: ReturnType<typeof ReplayChannels> | undefined;
+
+/** Installs replay push validation for the lifetime of the development runtime. */
+export function registerReplayChannels(channels: ReturnType<typeof ReplayChannels>): () => void {
+  replayChannels = channels;
+  return () => { if (replayChannels === channels) replayChannels = undefined; };
+}
+
+function channelSchema(channel: WsChannelName) {
+  return channel === "replay.status" ? replayChannels?.[channel] : WS_CHANNELS[channel];
+}
+
 const connectionIds = new WeakMap<WebSocket, string>();
 const queuedPushBytes = new Map<WebSocket, number>();
 const threadSubscriptions = new Map<WebSocket, Set<string>>();
@@ -133,7 +145,7 @@ export function broadcast(
   channel: WsChannelName,
   data: unknown,
 ): unknown {
-  const schema = WS_CHANNELS[channel];
+  const schema = channelSchema(channel);
   if (!schema) {
     logger.warn("Unknown push channel", { channel });
     return undefined;
@@ -233,7 +245,7 @@ export function sendToClient(
   data: unknown,
 ): boolean {
   if (!clients.has(ws) || ws.readyState !== ws.OPEN) return false;
-  const schema = WS_CHANNELS[channel];
+  const schema = channelSchema(channel);
   if (!schema) return false;
   const validation = getTransportPayloadValidator().validatePush(channel, data, schema);
   if (!validation.ok) return false;
