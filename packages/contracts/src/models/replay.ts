@@ -4,14 +4,14 @@ import { lazySchema } from "../utils/lazySchema.js";
 import { ThreadStatusSchema } from "./enums.js";
 import { ProviderIdSchema, ReasoningLevelSchema } from "./settings.js";
 
-const ReplayDelegatedTaskSchema = z.object({
+const ReplayDelegatedTaskSchema = lazySchema(() => z.object({
   taskId: z.string(), coordinatorThreadId: AgentThreadIdSchema, childThreadId: AgentThreadIdSchema.nullable(),
   clientRequestId: z.string(), title: z.string(), prompt: z.string(), providerId: ProviderIdSchema,
   modelId: z.string(), reasoningLevel: ReasoningLevelSchema.nullable(), creatorTurnId: z.string(),
   sourceToolCallId: z.string().nullable(), sourceMessageId: z.string().nullable(),
   createdAtMs: z.number().int().safe(), endedAtMs: z.number().int().safe().nullable(),
   stateChanges: z.array(z.object({ atMs: z.number().int().safe(), state: z.enum(["pending", "running", "completed", "cancelled", "interrupted", "errored"]) }).strict()).min(1),
-}).strict();
+}).strict());
 
 const ReplayThreadSchema = z.object({
   id: AgentThreadIdSchema,
@@ -35,7 +35,7 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
   durationMs: z.number().int().nonnegative().safe(),
   threads: z.array(ReplayThreadSchema).min(1),
   events: z.array(ReplayEventSchema),
-  delegatedTasks: z.array(ReplayDelegatedTaskSchema).default([]),
+  delegatedTasks: z.array(ReplayDelegatedTaskSchema()).default([]),
 }).strict().superRefine((fixture, context) => {
   const threadIds = new Set<string>();
   for (const [index, thread] of fixture.threads.entries()) {

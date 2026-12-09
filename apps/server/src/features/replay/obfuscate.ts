@@ -134,7 +134,8 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
   const earliest = fixture.events[0] ? Date.parse(fixture.events[0].envelope.serverTimestamps.acceptedAt) : 0;
   const privateStrings: string[] = [];
   const digest = (domain: string, value: string) => NodeCrypto.createHmac("sha256", key).update(`${domain}\0${value}`).digest("hex");
-  const filler = readableFiller(digest);
+  const sourceWords = new Set((JSON.stringify(fixture).match(/[\p{L}]{4,}/gu) ?? []).map((word) => word.toLowerCase()));
+  const filler = readableFiller(digest, sourceWords);
   const sources = textSources(fixture);
   function transformEnvelope(envelope: ReplayFixtureV1["events"][number]["envelope"]): unknown {
     const payload = envelope.payload;
@@ -158,7 +159,8 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
     transformed.payload = outputPayload;
     return transformed;
   }
-  const identity = (value: string) => {
+  const identity = (value: string): string => {
+    if (value.startsWith("toolCall:")) return `toolCall:${identity(value.slice("toolCall:".length))}`;
     const hash = digest("identity", value);
     if (/^assistant-text:[a-f0-9]{64}$/.test(value)) return `assistant-text:${hash}`;
     return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
