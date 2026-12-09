@@ -68,6 +68,14 @@ async function elapseReconnectDelay() {
   await vi.advanceTimersByTimeAsync(1_000);
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
 describe("agent command transport", () => {
   it.each([false, true])("retries only saving work for the exact thread, retried=%s", async (retried) => {
     const transport = createWsTransport("ws://localhost:1234");
@@ -275,26 +283,57 @@ describe("agent command transport", () => {
     transport.close();
   });
 
-  it("confirms a send after reconnect instead of resending an admitted message", async () => {
-    fakeReconnectTimers();
+  it.each([true, false])("settles a lost acknowledgement without admitting twice, confirmation arrives=%s", async (confirmationArrives) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const admission = deferred();
+    const confirmationDelivery = deferred();
+    const admittedCommands: unknown[] = [];
+    vi.spyOn(MockWebSocket.prototype, "send").mockImplementation(function (this: MockWebSocket, data) {
+      this.sent.push(data);
+      const request = parseRequest(data);
+      if (request.method === "agent.send") {
+        admittedCommands.push(request.params);
+        admission.resolve();
+      }
+      if (request.method === "agent.confirmMessage") {
+        void confirmationDelivery.promise.then(() => {
+          const admitted = admittedCommands.some((command) => (
+            command !== null && typeof command === "object"
+            && "threadId" in command && command.threadId === "thread-1"
+            && "messageId" in command && command.messageId === messageId
+          ));
+          this.respond(request.id, { admitted });
+        });
+      }
+    });
     const transport = createWsTransport("ws://localhost:1234");
     mockWs.simulateOpen();
     const messageId = "00000000-0000-4000-8000-000000000079";
     const pending = transport.sendMessage({ threadId: "thread-1", messageId, content: "Send once" });
     const outcome = pending.then(() => "sent", (error: unknown) => error);
-    await vi.waitFor(() => expect(mockWs.sent.map(parseRequest).some((request) => request.method === "agent.send")).toBe(true));
+    const settled = vi.fn();
+    void outcome.then(settled);
+    await admission.promise;
     const firstSocket = mockWs;
 
     firstSocket.close();
     await elapseReconnectDelay();
     mockWs.simulateOpen();
-    await vi.waitFor(() => expect(mockWs.sent.map(parseRequest).some((request) => request.method === "agent.confirmMessage")).toBe(true));
+    await vi.advanceTimersByTimeAsync(0);
     const confirmation = mockWs.sent.map(parseRequest).find((request) => request.method === "agent.confirmMessage");
     expect(confirmation?.params).toEqual({ threadId: "thread-1", messageId });
     if (!confirmation) throw new Error("missing message confirmation");
-    mockWs.respond(confirmation.id, { admitted: true });
-
-    expect(await outcome).toBe("sent");
+    expect(settled).not.toHaveBeenCalled();
+    if (confirmationArrives) {
+      confirmationDelivery.resolve();
+      expect(await outcome).toBe("sent");
+    } else {
+      await vi.advanceTimersByTimeAsync(118_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toMatchObject({ name: "Error" });
+    }
+    expect(admittedCommands).toEqual([{ threadId: "thread-1", messageId, content: "Send once" }]);
     expect([...firstSocket.sent, ...mockWs.sent].map(parseRequest).filter((request) => request.method === "agent.send")).toHaveLength(1);
     transport.close();
   });
