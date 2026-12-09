@@ -34,12 +34,34 @@ describe("terminalStore pause/resume wiring", () => {
     expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
   });
 
-  it("drops an early exit when a snapshot omits its terminal", () => {
+  it("keeps an early exit across an older snapshot that omits its terminal", () => {
     const store = useTerminalStore.getState();
     store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
     store.reconcileActiveSessions([]);
     store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("forgets an early exit when its terminal is explicitly removed", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.removeTerminal("early");
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
     expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "running", exitCode: undefined });
+  });
+
+  it("evicts the oldest pending exit after 256 terminals", () => {
+    const store = useTerminalStore.getState();
+    for (let index = 0; index < 257; index++) {
+      store.recordTerminalExit(`early-${index}`, { code: 7, signal: null, reason: "natural" }, 1);
+    }
+    store.addTerminal("thread", "early-0", "pwsh", { runSeq: 1, state: "running" });
+    store.addTerminal("thread", "early-1", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread.map(({ id, state, exitCode }) => ({ id, state, exitCode }))).toEqual([
+      { id: "early-0", state: "running", exitCode: undefined },
+      { id: "early-1", state: "exited", exitCode: 7 },
+    ]);
+    expect(Object.keys(useTerminalStore.getState().pendingExitsByPty)).toHaveLength(255);
   });
 
   it("keeps an exit when an equal running snapshot arrives later", () => {

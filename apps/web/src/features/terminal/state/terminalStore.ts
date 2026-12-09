@@ -128,12 +128,14 @@ function reconcileActiveTerminalSessions(
     Object.values(state.terminals).flat().map((terminal) => [terminal.id, terminal] as const),
   );
   const { terminals, ptyToThread } = reconcileTerminalInstances(sessions, existingById, state.pendingExitsByPty);
+  const pendingExitsByPty = { ...state.pendingExitsByPty };
+  for (const session of sessions) delete pendingExitsByPty[session.ptyId];
   return {
     terminals,
     ptyToThread,
     activeTerminalByScope: reconcileActiveTerminals(state, terminals),
     terminalSearchByPty: reconcileTerminalSearch(state.terminalSearchByPty, sessions),
-    pendingExitsByPty: {},
+    pendingExitsByPty,
   };
 }
 
@@ -360,12 +362,13 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         : "exited";
       const lifecycle = { runSeq: runSeq ?? 0, state: nextState, exit, exitCode: exit.code } satisfies TerminalLifecycle;
       if (!ownerThreadId || !ownerInstances) {
-        return {
-          pendingExitsByPty: {
-            ...state.pendingExitsByPty,
-            [ptyId]: reduceTerminalLifecycle(state.pendingExitsByPty[ptyId], lifecycle),
-          },
+        const pendingExitsByPty = {
+          ...state.pendingExitsByPty,
+          [ptyId]: reduceTerminalLifecycle(state.pendingExitsByPty[ptyId], lifecycle),
         };
+        const pendingIds = Object.keys(pendingExitsByPty);
+        if (pendingIds.length > 256) delete pendingExitsByPty[pendingIds[0]!];
+        return { pendingExitsByPty };
       }
       return {
         terminals: {
@@ -428,17 +431,19 @@ export const useTerminalStore = create<TerminalState>((set) => ({
 
   removeTerminal: (ptyId) =>
     set((state) => {
+      const pendingExitsByPty = { ...state.pendingExitsByPty };
+      delete pendingExitsByPty[ptyId];
       const terminalSearchByPty = { ...state.terminalSearchByPty };
       delete terminalSearchByPty[ptyId];
       // O(1) owner lookup via the reverse index.
       const ownerThreadId = state.ptyToThread[ptyId];
       if (!ownerThreadId) {
-        return state.terminalSearchByPty[ptyId]
-          ? { terminalSearchByPty }
+        return state.terminalSearchByPty[ptyId] || state.pendingExitsByPty[ptyId]
+          ? { terminalSearchByPty, pendingExitsByPty }
           : state;
       }
       const ownerInstances = state.terminals[ownerThreadId];
-      if (!ownerInstances) return { terminalSearchByPty };
+      if (!ownerInstances) return { terminalSearchByPty, pendingExitsByPty };
 
       const filtered = ownerInstances.filter((t) => t.id !== ptyId);
       const updatedTerminals =
@@ -458,6 +463,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
 
       return {
         terminals: updatedTerminals,
+        pendingExitsByPty,
         ptyToThread: remainingPtyToThread,
         terminalSearchByPty,
         activeTerminalByScope: { ...state.activeTerminalByScope, [ownerThreadId]: nextActive },
