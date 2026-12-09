@@ -73,4 +73,4 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
 }));
 
 /** Validated version-one replay fixture. */
-export type ReplayFixtureV1 = z.infer<typeof ReplayFixtureV1Schema>;
+export type ReplayFixtureV1 = z.infer<ReturnType<typeof ReplayFixtureV1Schema>>;
