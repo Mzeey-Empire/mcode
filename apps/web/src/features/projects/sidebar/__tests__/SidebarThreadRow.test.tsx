@@ -107,6 +107,11 @@ describe("SidebarThreadRow", () => {
   describe.each([
     ["projects", 220], ["projects", 300], ["threads", 220],
   ] as const)("setup repair statuses in %s at %ipx", (view, width) => {
+    afterEach(() => {
+      cleanup();
+      threadAttentionStore.setState({ byThreadId: {}, onScreenThreadId: null });
+      useThreadStore.setState({ runningThreadIds: new Set() });
+    });
     const status = (title: string) => within(screen.getByRole("button", { name: new RegExp(view === "threads" ? `^Alpha .*${title}` : `^${title}`) })).getByTestId("thread-status");
     const expectStatus = (title: string, label: string) => {
       expect(status(title)).toHaveTextContent(new RegExp(`^${label}$`));
@@ -121,6 +126,7 @@ describe("SidebarThreadRow", () => {
       ["fix-failed", "failed", "blocked", "errored", "Setup failed", "Failed"],
       ["fix-stopped", "stopped", "blocked", "cancelled", "Setup failed", "now"],
       ["continued", "stopped", "completed", "cancelled", "Running", "now"],
+      ["continued-while-fixing", "running", "completed", "completed", "Running", "Running"],
     ] as const)("shows repair words in %s while an ordinary row stays icon-only", (_state, fixState, startupState, fixOutcome, parentLabel, fixLabel) => {
       useSidebarWidthStore.setState({ width });
       useSidebarUiStore.setState({ view });
@@ -155,6 +161,56 @@ describe("SidebarThreadRow", () => {
       if (fixLabel) expectStatus("Fix setup", fixLabel);
       expect(status("Ordinary")).toHaveTextContent(/^$/);
       expect(within(status("Ordinary")).getByRole("img", { name: "Running" })).toBeVisible();
+    });
+
+    it("keeps a completed setup fix Finished after viewing it, but follows its next turn", () => {
+      useSidebarWidthStore.setState({ width });
+      useSidebarUiStore.setState({ view });
+      const fix: StartupFix = {
+        fixId: "00000000-0000-4000-8000-000000000001", parentThreadId: "parent", fixThreadId: "fix",
+        target: { kind: "setup", actionId: "install", attemptId: "attempt-1" }, state: "completed",
+        createdAt: new Date().toISOString(), endedAt: new Date().toISOString(), stopCause: null, followUp: null, revision: 1,
+      };
+      useStartupFixStore.setState({ fixesById: { [fix.fixId]: fix } });
+      useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [
+        createMockThread({ id: "fix", workspace_id: "ws-1", title: "Fix setup" }),
+        createMockThread({ id: "ordinary", workspace_id: "ws-1", title: "Ordinary", last_activity_at: new Date().toISOString() }),
+      ], activeWorkspaceId: "ws-1", activeThreadId: "fix" });
+      threadAttentionStore.setState({ onScreenThreadId: "fix", byThreadId: {
+        fix: finished("fix"), ordinary: createMockThreadAttention({ ...finished("ordinary"), seen: { sequence: 3, at: new Date().toISOString() } }),
+      } });
+      render(<Harness />);
+      expectStatus("Fix setup", "Finished");
+      expectStatus("Ordinary", "now");
+
+      act(() => threadAttentionStore.getState().apply(createMockThreadAttention({ ...finished("fix"), seen: { sequence: 3, at: new Date().toISOString() } })));
+      expectStatus("Fix setup", "Finished");
+      act(() => useThreadStore.setState({ runningThreadIds: new Set(["fix"]) }));
+      expectStatus("Fix setup", "Running");
+      act(() => {
+        useThreadStore.setState({ runningThreadIds: new Set() });
+        threadAttentionStore.setState({ onScreenThreadId: null });
+        threadAttentionStore.getState().apply(createMockThreadAttention({ threadId: "fix", lastTurn: { outcome: "errored", endedAt: new Date().toISOString(), sequence: 4, changedFileCount: null } }));
+      });
+      expectStatus("Fix setup", "Failed");
+    });
+
+    it.each(["user-skipped", "not-configured"] as const)("labels a live startup skipped for %s only when it is a repair", (skipReason) => {
+      useSidebarWidthStore.setState({ width });
+      useSidebarUiStore.setState({ view });
+      const startup = createMockThreadStartup({
+        startupId: "startup-parent", threadId: "parent", state: "running", phase: "agent",
+        steps: [{ phase: "setup", state: "skipped", detail: { phase: "setup", skipReason } }, { phase: "agent", state: "running" }],
+      });
+      useThreadStartupStore.getState().apply(startup);
+      useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [createMockThread({ id: "parent", workspace_id: "ws-1", title: "Parent", last_activity_at: new Date().toISOString() })], activeWorkspaceId: "ws-1" });
+      useThreadStore.setState({ runningThreadIds: new Set(["parent"]) });
+      render(<Harness />);
+      expect(status("Parent")).toHaveTextContent(skipReason === "user-skipped" ? /^Setting up$/ : /^$/);
+      expect(within(status("Parent")).getByRole("img", { name: "Setting up" })).toBeVisible();
+      act(() => useThreadStartupStore.getState().apply({ ...startup, state: "completed", revision: startup.revision + 1, steps: startup.steps.map((step) => step.phase === "agent" ? { ...step, state: "completed" } : step) }));
+      expect(status("Parent")).toHaveTextContent(/^$/);
+      expect(within(status("Parent")).getByRole("img", { name: "Running" })).toBeVisible();
     });
   });
 

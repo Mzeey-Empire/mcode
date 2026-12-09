@@ -77,7 +77,8 @@ function localActivity(local: ThreadActivityFacts["local"]): StartupActivity {
 export function deriveThreadActivity(facts: ThreadActivityFacts): ThreadActivity {
   const startup = facts.record ? recordActivity(facts.record) : localActivity(facts.local);
   return {
-    startup: facts.setupFixRunning ? { kind: "setting-up", phase: "setup" } : startup,
+    startup: facts.setupFixRunning && startup.kind === "needs-you" && startup.decision === "setup-failed"
+      ? { kind: "setting-up", phase: "setup" } : startup,
     turnRunning: facts.turnRunning,
   };
 }

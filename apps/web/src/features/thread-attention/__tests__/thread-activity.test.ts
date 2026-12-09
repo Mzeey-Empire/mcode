@@ -80,6 +80,14 @@ describe("deriveThreadActivity", () => {
     expect(startupOf({ local, record: record({ state: "completed", phase: "agent" }) })).toEqual({ kind: "none" });
   });
 
+  it.each(["completed", "cancelled"] as const)("does not hold a %s startup for a linked fix that still runs", (state) => {
+    const activity = deriveThreadActivity({
+      record: record({ state, phase: "agent" }), local: NO_LOCAL, turnRunning: true, setupFixRunning: true,
+    });
+    expect(activity).toEqual({ startup: { kind: "none" }, turnRunning: true });
+    expect(startupHolds(activity)).toBe(false);
+  });
+
   it("holds the thread only while setting up or waiting on the user", () => {
     const holds = (startup: Partial<ThreadStartup>) => startupHolds(deriveThreadActivity({ record: record(startup), local: NO_LOCAL, turnRunning: false }));
     expect(holds({ state: "running", phase: "worktree" })).toBe(true);
