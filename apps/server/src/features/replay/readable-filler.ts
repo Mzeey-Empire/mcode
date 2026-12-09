@@ -18,11 +18,13 @@ const extensions = new Set("ts tsx js json md css sql py sh".split(" "));
 const flags = new Set(["-n", "-l", "--json"]);
 
 /** Creates deterministic readable replacements for untrusted prose, paths and shell text. */
-export function readableFiller(digest: (domain: string, value: string) => string) {
+export function readableFiller(digest: (domain: string, value: string) => string, sourceWords: ReadonlySet<string>) {
+  const fillerWords = words.filter((value) => !sourceWords.has(value));
+  if (fillerWords.length === 0) throw new Error("No safe replay filler words");
   const choose = (values: readonly string[], domain: string, source: string) => values[Number.parseInt(digest(domain, source).slice(0, 8), 16) % values.length]!;
   function word(source: string): string {
     const lower = source.toLowerCase();
-    const candidates = words.filter((value) => value !== lower);
+    const candidates = fillerWords.filter((value) => value !== lower);
     const distance = Math.min(...candidates.map((value) => Math.abs(value.length - source.length)));
     const replacement = choose(candidates.filter((value) => Math.abs(value.length - source.length) === distance), "word", lower);
     if (source === source.toUpperCase()) return replacement.toUpperCase();
@@ -32,6 +34,16 @@ export function readableFiller(digest: (domain: string, value: string) => string
   function path(source: string): string {
     const extension = source.match(/\.([a-z]+)["']?$/i)?.[1]?.toLowerCase();
     return `src/${word("folder")}/${word(source.replace(/[^a-z]/gi, "").slice(0, 8) || "file")}.${extension && extensions.has(extension) ? extension : "ts"}`;
+  }
+  function executableName(argument: string): string {
+    const basename = argument.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, "") ?? "";
+    return executables.includes(basename) ? basename : choose(executables, "executable", basename);
+  }
+  function shellArgument(argument: string): string {
+    if (/^--?[a-z][\w-]*$/i.test(argument)) {
+      return flags.has(argument) ? argument : argument.replace(/[a-z]+/gi, word);
+    }
+    return /[\\/]|\.[a-z]+$/i.test(argument) ? path(argument) : text(argument);
   }
   function command(source: string): string {
     let executable = true;
@@ -48,13 +60,10 @@ export function readableFiller(digest: (domain: string, value: string) => string
       const argument = quote ? token.slice(1, -1) : token;
       let replacement: string;
       if (executable) {
-        const basename = argument.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, "") ?? "";
-        replacement = executables.includes(basename) ? basename : choose(executables, "executable", basename);
+        replacement = executableName(argument);
         executable = false;
-      } else if (/^--?[a-z][\w-]*$/i.test(argument)) {
-        replacement = flags.has(argument) ? argument : argument.replace(/[a-z]+/gi, word);
       } else {
-        replacement = /[\\/]|\.[a-z]+$/i.test(argument) ? path(argument) : text(argument);
+        replacement = shellArgument(argument);
       }
       return quote + replacement + quote;
     }).replace(/\b[A-Z][A-Z0-9_]*(?==)/g, (value) => value.toLowerCase());
@@ -86,13 +95,16 @@ export function readableFiller(digest: (domain: string, value: string) => string
     return output;
   }
   function replaceToken(token: string, fence: string | undefined, language: string | undefined, body: string | undefined, inline: string | undefined): string {
-        if (fence !== undefined) return `${fence}${language && /^(?:sh|bash|ts|tsx|js|json|sql|py|css|md)$/.test(language) ? language : ""}\n${command(body ?? "")}${fence}`;
+        if (fence !== undefined) return `${fence}${fenceLanguage(language)}\n${command(body ?? "")}${fence}`;
         if (inline !== undefined) return `\`${command(inline)}\``;
         if (/^https?:/.test(token)) return `https://example.test/${word("sample")}`;
         if (token.includes("@") || token.includes("=")) return token.split(/(\s+)/).map((part) => /^\s+$/.test(part) ? part : word("sample")).join("");
         if (/[\\/]/.test(token)) return path(token);
         if (/^\d+$/.test(token)) return token.split("").map((digit, index) => String((Number(digit) + 1 + Number.parseInt(digest("digit", `${token}:${index}`).slice(0, 2), 16) % 9) % 10)).join("");
         return /\p{L}/u.test(token) ? word(token) : "o".repeat(token.length);
+  }
+  function fenceLanguage(language: string | undefined): string {
+    return language && /^(?:sh|bash|ts|tsx|js|json|sql|py|css|md)$/.test(language) ? language : "";
   }
   return { text, command, path };
 }
