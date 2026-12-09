@@ -117,6 +117,26 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it("retries a failed stop before admitting a parent Turn", async () => {
+    const h = await actionHarness();
+    const fix = await h.service.start(h.input);
+    let busy = true;
+    let stops = 0;
+    h.deps.runtimePhase = (id) => id === fix.fixThreadId && busy ? "running" : undefined;
+    h.deps.cancellation.agentService.stopSession = async () => {
+      stops++;
+      if (stops === 1) throw new Error("Temporary stop failure");
+      busy = false;
+    };
+    await expect(h.service.stop(h.parent.id)).rejects.toThrow("Temporary stop failure");
+    expect(() => h.service.requireInactive(h.parent.id)).toThrow(StartupFixServiceError);
+    await expect(h.service.stop(h.parent.id)).resolves.toMatchObject({ state: "stopped" });
+    const admitted = await h.service.admitParentTurn(h.parent.id, () => "parent-reserved");
+    expect(admitted).toBe("parent-reserved");
+    expect(stops).toBe(2);
+    expect(await h.service.stop(h.parent.id)).toBeNull();
+  });
+
   it("drains an inserting fix claim before deletion cleanup", async () => {
     const h = await harness();
     const inserting = deferred();

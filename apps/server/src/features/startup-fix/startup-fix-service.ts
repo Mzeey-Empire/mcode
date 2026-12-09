@@ -261,7 +261,13 @@ export class StartupFixService {
     const checkout = this.heldCheckout(parentThreadId);
     if (!checkout) return null;
     const settled = await this.deps.store.settle(checkout.fixId, "stopped", cause);
-    checkout.stopping ??= this.stopCheckout(checkout, settled.fix);
+    if (!checkout.stopping) {
+      const stopping = this.stopCheckout(checkout, settled.fix).catch((error: unknown) => {
+        if (checkout.stopping === stopping) checkout.stopping = undefined;
+        throw error;
+      });
+      checkout.stopping = stopping;
+    }
     await this.waitForCheckoutRelease(parentThreadId, checkout);
     return settled.fix;
   }
