@@ -92,6 +92,7 @@ export class TerminalDataSocket implements TerminalDataClient {
   private readonly onOpen: Array<() => void> = [];
   private readonly reconnectOutput = new Map<string, ReconnectOutput>();
   private readonly flow = new Map<string, "pause" | "resume">();
+  private readonly needsCatchUp = new Set<string>();
   private readonly lastSeq = new Map<string, number>();
 
   constructor(private readonly options: TerminalDataSocketOptions) {}
@@ -200,6 +201,7 @@ export class TerminalDataSocket implements TerminalDataClient {
       this.flow.set(ptyId, "resume");
       return { t: "reattach", id, ptyId, lastSeq, ...(cold === undefined ? {} : { cold }) };
     });
+    this.needsCatchUp.delete(ptyId);
     return result as TerminalClientReattachResult;
   }
 
@@ -212,11 +214,11 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   private requestFlow(ptyId: string, state: "pause" | "resume"): void {
-    const previous = this.flow.get(ptyId);
     this.flow.set(ptyId, state);
+    if (state === "pause") this.needsCatchUp.add(ptyId);
     if (this.isOpen()) {
       this.socket?.send(JSON.stringify({ t: state, ptyId } satisfies TerminalDataClientFrame));
-      if (state === "resume" && previous === "pause") this.reattachViews([ptyId]);
+      if (state === "resume" && this.needsCatchUp.has(ptyId)) this.reattachViews([ptyId]);
     }
     else this.connect();
   }
@@ -384,8 +386,10 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   private async emitExit(exit: PtyExitPayload): Promise<void> {
+    // This reader may have missed final output while another reader kept the
+    // terminal flowing. Its reattach will replay that output and the exit.
+    if (this.flow.get(exit.ptyId) === "pause") return;
     if (this.options.onExit && (await this.options.onExit(exit)) === false) return;
-    this.flow.delete(exit.ptyId);
     emitPtyExit(exit);
   }
 

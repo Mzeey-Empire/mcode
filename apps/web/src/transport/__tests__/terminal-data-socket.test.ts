@@ -265,6 +265,32 @@ describe("terminal data socket", () => {
     expect(replacement.frames().filter((frame) => frame.t === "resume")).toEqual([{ t: "resume", ptyId: "pty-a" }]);
   });
 
+  it.each(["resume", "reopen"])("replays a paused reader's final output before exit on %s", async (action) => {
+    const seen: string[] = [];
+    transport.terminalSubscribe("pty-a", {
+      onData: ({ payload }) => seen.push(new TextDecoder().decode(payload)),
+      onExit: () => seen.push("exit"),
+    });
+    transport.ptySetLastSeq("pty-a", 7);
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.pause("pty-a");
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 0 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([]);
+
+    const replay = action === "reopen" ? transport.terminalData.reattach("pty-a", 7) : undefined;
+    if (action === "resume") transport.terminalData.resume("pty-a");
+    const request = data.frames().find((frame) => frame.t === "reattach");
+    expect(request).toMatchObject({ ptyId: "pty-a", lastSeq: 7 });
+    data.deliver(binaryFrame("pty-a", 8, "final output"));
+    data.deliver(JSON.stringify({ t: "exit", ptyId: "pty-a", runSeq: 1, code: 0 }));
+    data.deliver(JSON.stringify({ t: "reattached", id: request?.id, result: { mode: "delta", replayThrough: 8 } }));
+    await replay;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(["final output", "exit"]);
+  });
+
   it("splits a large paste into ordered valid frames without splitting a surrogate pair", () => {
     const data = dataSockets()[0]!;
     data.open();
