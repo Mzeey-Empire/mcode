@@ -96,8 +96,11 @@ export async function openElectronForUser(repoRoot, path, attach = openSession) 
   try {
     // Keep the query string: Electron's app URL carries the server address it signs in with.
     if (path) await session.page.goto(appRouteUrl(session.page.url(), path).href, { waitUntil: "domcontentloaded" });
-    await session.showForUser();
-    console.log("Restored the Mcode desktop window for you. It keeps running under the runtime.");
+    const { foreground } = await session.showForUser();
+    console.log("Restored the Mcode desktop window for you.");
+    if (!foreground) {
+      console.log("Windows kept focus on another app. The Mcode window is restored behind it.");
+    }
   } finally {
     await session.close();
   }

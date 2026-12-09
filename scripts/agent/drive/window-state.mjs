@@ -42,10 +42,8 @@ public static class LiveTestingWindow {
     ShowWindow(appWindows[0], command);
     if (command == 9 && GetForegroundWindow() != appWindows[0]) {
       SetForegroundWindow(appWindows[0]);
-      if (GetForegroundWindow() != appWindows[0]) {
-        throw new InvalidOperationException("Windows refused to foreground the Electron window");
-      }
     }
+    if (command == 9) return GetForegroundWindow() == appWindows[0] ? "foreground" : "normal";
     return IsIconic(appWindows[0]) ? "minimized" : "normal";
   }
 }
@@ -54,6 +52,7 @@ public static class LiveTestingWindow {
 /**
  * Minimizes, restores, or foregrounds the window of the Electron process that start-electron.mjs owns,
  * and returns the state the window reports afterwards. Pass the session's `pid`.
+ * A foreground request returns "normal" when Windows restores the window but keeps focus elsewhere.
  *
  * Electron's CDP has no Browser window methods, so this asks Windows directly.
  */

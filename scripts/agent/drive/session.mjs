@@ -42,7 +42,7 @@ export async function openSession({ repoRoot, host, visible = false }) {
     host,
     repoRoot: session.repoRoot,
     get page() { return session.page; },
-    /** Restores and activates the owned desktop window for a hand-off. */
+    /** Restores the owned desktop window and reports whether Windows gave it foreground focus. */
     async showForUser() {
       setElectronWindowState(session.pid, "normal");
       await session.page.bringToFront();
@@ -50,7 +50,8 @@ export async function openSession({ repoRoot, host, visible = false }) {
         window.focus();
       });
       // Renderer focus can be true while another native window still owns the foreground.
-      setElectronWindowState(session.pid, "foreground");
+      const state = setElectronWindowState(session.pid, "foreground");
+      return { foreground: state === "foreground" };
     },
     async reload() {
       session.page = await reloadElectronAppPage(session.context, session.page, session.appUrl);
