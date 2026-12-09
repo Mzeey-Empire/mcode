@@ -1,6 +1,8 @@
 import * as NodeChildProcess from "node:child_process";
-import type { ProviderProcessPort, ProviderSessionKey, ProviderSessionOccupancyPort } from "../host-ports.js";
+import type { ProviderHostPorts, ProviderProcessPort, ProviderSessionKey, ProviderSessionOccupancyPort } from "../host-ports.js";
 import { diag } from "@mcode/shared/diagnostics";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Exit, Fiber, Result, Scope } from "effect";
 import { decideOccupancy, NATIVE_TASK_CAP_MS, type NativeTaskAge, type OccupancyPolicy, type OccupancyVerdict } from "./session-occupancy.js";
 
 /** Native background work reported by a provider. */
@@ -79,6 +81,10 @@ class SpawnRetirementFailure extends Error {
   }
 }
 
+class SessionRuntimeClosed extends Data.TaggedError("SessionRuntimeClosed")<{ readonly cause: unknown }> {}
+class SessionSpawnFailed extends Data.TaggedError("SessionSpawnFailed")<{ readonly cause: unknown }> {}
+class SessionRetirementFailed extends Data.TaggedError("SessionRetirementFailed")<{ readonly cause: unknown }> {}
+
 /** Owns the lifecycle for one Provider's persistent sessions. */
 export class SessionRuntime<TState> {
   private readonly sessions = new Map<string, PoolEntry<TState>>();
@@ -89,6 +95,9 @@ export class SessionRuntime<TState> {
   private evictionTimer: ReturnType<typeof setInterval> | null = null;
   private readonly idleTtlMs: number;
   private shuttingDown = false;
+  private scope: Scope.Closeable | undefined;
+  private scopeClose: Promise<void> | undefined;
+  private readonly runner: BoundaryRunner<never>;
 
   constructor(
     private readonly adapter: ProtocolAdapter<TState>,
@@ -101,9 +110,23 @@ export class SessionRuntime<TState> {
       envService: SessionRuntimeEnvironmentPort;
       idleTtlMs?: number;
       logger?: SessionRuntimeLoggerPort;
+      effect?: ProviderHostPorts["effect"];
     },
   ) {
     this.idleTtlMs = deps.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+    this.runner = deps.effect?.runner ?? { run: runBoundary, start: startBoundary };
+  }
+
+  private async runOwned<A, E extends { readonly cause: unknown }>(effect: Effect.Effect<A, E>): Promise<A> {
+    const result = await this.runner.run(Effect.withFiber((fiber) => Effect.gen({ self: this }, function* () {
+      this.scope ??= yield* Scope.make();
+      // Like CodexLifecycle, the pool outlives ManagedRuntime's request fibers.
+      // A waiter's cancellation must never interrupt a shared spawn or retirement.
+      Fiber.runIn(fiber, this.scope);
+      return yield* Effect.result(effect);
+    })));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   /** Gets a live session and creates it lazily when it is absent or stale. */
@@ -139,7 +162,7 @@ export class SessionRuntime<TState> {
       await waitForAcquisition(pending, args.signal);
       return this.acquire(args);
     }
-    const spawn = this.spawn(args).finally(() => {
+    const spawn = this.runOwned(this.spawn(args)).finally(() => {
       if (this.pendingSpawns.get(args.sessionId) === spawn) this.pendingSpawns.delete(args.sessionId);
     });
     this.pendingSpawns.set(args.sessionId, spawn);
@@ -193,9 +216,10 @@ export class SessionRuntime<TState> {
     this.closeOccupancy(sessionId);
     const existing = this.teardowns.get(sessionId);
     if (existing) return existing;
+    if (this.shuttingDown && !this.pendingSpawns.has(sessionId) && !this.sessions.has(sessionId) && !this.unretired.has(sessionId)) return;
     // Recorded before the work begins so a racing acquire waits instead of
     // spawning alongside teardown or joining a spawn that is being stopped.
-    const work = Promise.resolve().then(() => this.performStop(sessionId));
+    const work = Promise.resolve().then(() => this.runOwned(this.performStop(sessionId)));
     this.teardowns.set(sessionId, work);
     try {
       await work;
@@ -209,18 +233,24 @@ export class SessionRuntime<TState> {
     if (entry) this.deps.occupancy.closeSession(entry.key, entry.epoch);
   }
 
-  private async performStop(sessionId: string): Promise<void> {
-    const pending = this.pendingSpawns.get(sessionId);
-    if (pending) {
-      this.stopsDuringSpawn.add(sessionId);
-      try { await pending; }
-      catch (error) { if (error instanceof SpawnRetirementFailure) throw error.cause; }
-      finally { this.stopsDuringSpawn.delete(sessionId); }
-    }
-    const entry = this.sessions.get(sessionId) ?? this.unretired.get(sessionId);
-    if (!entry) return;
-    this.sessions.delete(sessionId);
-    await this.retire(sessionId, entry);
+  private performStop(sessionId: string): Effect.Effect<void, SessionRetirementFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const pending = this.pendingSpawns.get(sessionId);
+      if (pending) {
+        this.stopsDuringSpawn.add(sessionId);
+        yield* Effect.tryPromise({
+          try: async () => {
+            try { await pending; }
+            catch (error) { if (error instanceof SpawnRetirementFailure) throw error.cause; }
+          },
+          catch: (cause) => new SessionRetirementFailed({ cause }),
+        }).pipe(Effect.ensuring(Effect.sync(() => { this.stopsDuringSpawn.delete(sessionId); })));
+      }
+      const entry = this.sessions.get(sessionId) ?? this.unretired.get(sessionId);
+      if (!entry) return;
+      this.sessions.delete(sessionId);
+      yield* this.retire(sessionId, entry);
+    });
   }
 
   /** Stops all sessions and rejects later acquisitions. */
@@ -237,36 +267,47 @@ export class SessionRuntime<TState> {
     const results = await Promise.allSettled([...teardowns, ...[...sessionIds].map((sessionId) => this.stop(sessionId))]);
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length > 0) throw new AggregateError(failures, "Provider session shutdown failed");
+    // Failed retirements retain their scope so a later shutdown can retry them.
+    // Repeated provider shutdown can arrive after the owning Codex lifecycle has closed.
+    if (this.scope) await (this.scopeClose ??= this.runner.run(Scope.close(this.scope, Exit.void)));
   }
 
-  private async spawn(args: {
+  private spawn(args: {
     sessionId: string;
     threadId: string;
     cwd: string;
     permissionMode: string;
     resumeFrom?: string;
-  }): Promise<TState> {
-    const env = this.deps.envService.getEnv();
-    const result = await this.adapter.spawn({ ...args, env });
-    if (this.shuttingDown || this.stopsDuringSpawn.has(args.sessionId)) {
-      try { await this.retire(args.sessionId, { ...result, lastUsedAt: Date.now(), key: { providerId: this.deps.providerId, threadId: args.threadId }, epoch: UNOPENED_EPOCH }); }
-      catch (error) { throw new SpawnRetirementFailure(error); }
-      throw new Error(`Provider session stopped during spawn: ${args.sessionId}`);
-    }
-    if (this.deps.processes) {
-      for (const pid of result.pids) {
-        this.deps.processes.attach(pid, `mcode session ${args.sessionId}`);
+  }): Effect.Effect<TState, SessionSpawnFailed | SessionRetirementFailed | SessionRuntimeClosed> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.tryPromise({
+        try: () => this.adapter.spawn({ ...args, env: this.deps.envService.getEnv() }),
+        catch: (cause) => new SessionSpawnFailed({ cause }),
+      });
+      if (this.shuttingDown || this.stopsDuringSpawn.has(args.sessionId)) {
+        yield* this.retire(args.sessionId, { ...result, lastUsedAt: Date.now(), key: { providerId: this.deps.providerId, threadId: args.threadId }, epoch: UNOPENED_EPOCH }).pipe(
+          Effect.mapError((failure) => new SessionRetirementFailed({ cause: new SpawnRetirementFailure(failure.cause) })),
+        );
+        return yield* Effect.fail(new SessionRuntimeClosed({ cause: new Error(`Provider session stopped during spawn: ${args.sessionId}`) }));
       }
-    } else if (this.deps.jobObject.isWindowsJob) {
-      for (const pid of result.pids) {
-        this.deps.jobObject.assign(pid);
-        this.deps.jobObject.setDescription(pid, `mcode session ${args.sessionId}`);
-      }
-    }
-    const key = { providerId: this.deps.providerId, threadId: args.threadId };
-    const epoch = this.deps.occupancy.openSession(key);
-    this.sessions.set(args.sessionId, { ...result, lastUsedAt: Date.now(), key, epoch });
-    return result.state;
+      return yield* Effect.try({
+        try: () => {
+          if (this.deps.processes) {
+            for (const pid of result.pids) this.deps.processes.attach(pid, `mcode session ${args.sessionId}`);
+          } else if (this.deps.jobObject.isWindowsJob) {
+            for (const pid of result.pids) {
+              this.deps.jobObject.assign(pid);
+              this.deps.jobObject.setDescription(pid, `mcode session ${args.sessionId}`);
+            }
+          }
+          const key = { providerId: this.deps.providerId, threadId: args.threadId };
+          const epoch = this.deps.occupancy.openSession(key);
+          this.sessions.set(args.sessionId, { ...result, lastUsedAt: Date.now(), key, epoch });
+          return result.state;
+        },
+        catch: (cause) => new SessionSpawnFailed({ cause }),
+      });
+    });
   }
 
   private ensureEvictionTimer(): void {
@@ -323,11 +364,16 @@ export class SessionRuntime<TState> {
     this.deps.logger?.warn("SessionRuntime shutting down protected session", { threadId: entry.key.threadId, ...counts });
   }
 
-  private async retire(sessionId: string, entry: PoolEntry<TState>): Promise<void> {
-    this.deps.occupancy.closeSession(entry.key, entry.epoch);
-    this.unretired.set(sessionId, entry);
-    await this.closeEntry(sessionId, entry);
-    this.unretired.delete(sessionId);
+  private retire(sessionId: string, entry: PoolEntry<TState>): Effect.Effect<void, SessionRetirementFailed> {
+    return Effect.gen({ self: this }, function* () {
+      this.deps.occupancy.closeSession(entry.key, entry.epoch);
+      this.unretired.set(sessionId, entry);
+      yield* Effect.tryPromise({
+        try: () => this.closeEntry(sessionId, entry),
+        catch: (cause) => new SessionRetirementFailed({ cause }),
+      });
+      this.unretired.delete(sessionId);
+    });
   }
 
   private async closeEntry(sessionId: string, entry: PoolEntry<TState>): Promise<void> {

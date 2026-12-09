@@ -242,6 +242,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
       },
       {
         providerId: this.id, occupancy: host.occupancy,
+        effect: host.effect,
         jobObject: { isWindowsJob: host.runtime.platform === "win32", assign: () => false, setDescription: () => {} },
         processes: host.processes,
         envService: { getEnv: () => ({ ...host.environment.snapshot() }) },
