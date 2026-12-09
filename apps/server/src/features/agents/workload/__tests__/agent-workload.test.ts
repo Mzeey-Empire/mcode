@@ -10,6 +10,7 @@ import { AgentWorkloadService } from "../agent-workload.js";
 import { syntheticThreadExecutionId } from "../../canonical/canonical-thread-execution.js";
 import { MessageStore } from "../../conversation/persistence/message-store.js";
 import { ThreadStore } from "../../../thread-control/persistence/thread-store.js";
+import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { ThreadDeletionTeardownService } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
 import { ProjectLifecycleStore } from "../../../projects/lifecycle/project-lifecycle-store.js";
 import { projectLifecycleWriteOperations } from "../../../projects/lifecycle/project-lifecycle-write-operations.js";
@@ -136,7 +137,7 @@ describe("AgentWorkload", () => {
       return new ProjectLifecycleStore(db).beginWorkspaceDeletion(...input);
     } } as unknown as ApplicationDatabaseWriter;
     const unusedDependency = {} as never;
-    const workspaces = new WorkspaceService(unusedDependency, unusedDependency, writer,
+    const workspaces = new WorkspaceService(unusedDependency, new ThreadRepo(db, writer), writer,
       { removeForThread: () => {} }, Object.assign(deletion, { teardownThread }), unusedDependency,
       { killByThread: async () => {} }, getMcodeDir());
     workspaces.delete("w").catch(() => {});
