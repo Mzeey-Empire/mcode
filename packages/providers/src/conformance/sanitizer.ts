@@ -56,16 +56,7 @@ export function sanitizeProviderFixtureFile(input: {
   for (const value of rawRows) {
     const row = requireSanitizableRawRow(value, rows.length + envelopes.length + 1);
     if (typeof row.method === "string" && input.metadata.providerId === "cursor") {
-      const params = requireSanitizableRawRow(row.params, envelopes.length + 1);
-      const native = row.method === "session/update" ? { ...params, kind: "session/update" } : { kind: "ext-method", method: row.method, params };
-      const envelope = parseCursorAcpEnvelope({ ...native, sequence: envelopes.length + 1 }, envelopes.length);
-      if (envelope.kind === "session/update") {
-        envelope.sessionId = captureAlias(envelope.sessionId, "SESSION", aliases);
-        if ("toolCallId" in envelope.update) envelope.update.toolCallId = captureAlias(envelope.update.toolCallId, "CALL", aliases);
-      } else if (envelope.kind === "ext-method" && envelope.method === "cursor/task" && envelope.params) {
-        envelope.params.toolCallId = captureAlias(envelope.params.toolCallId, "CALL", aliases);
-      }
-      envelopes.push(envelope);
+      envelopes.push(sanitizeCursorEnvelope(row, envelopes.length, aliases));
     } else {
       rows.push(sanitizeRawRow(value, rows.length + 1));
     }
@@ -85,6 +76,27 @@ export function sanitizeProviderFixtureFile(input: {
   });
   NodeFS.writeFileSync(outputFile, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
   return manifest;
+}
+
+function sanitizeCursorEnvelope(
+  row: Record<string, unknown>,
+  index: number,
+  aliases: Map<string, string>,
+): CursorAcpTraceEnvelope {
+  const params = requireSanitizableRawRow(row.params, index + 1);
+  const native = row.method === "session/update"
+    ? { ...params, kind: "session/update" }
+    : { kind: "ext-method", method: row.method, params };
+  const envelope = parseCursorAcpEnvelope({ ...native, sequence: index + 1 }, index);
+  if (envelope.kind === "session/update") {
+    envelope.sessionId = captureAlias(envelope.sessionId, "SESSION", aliases);
+    if ("toolCallId" in envelope.update) {
+      envelope.update.toolCallId = captureAlias(envelope.update.toolCallId, "CALL", aliases);
+    }
+  } else if (envelope.kind === "ext-method" && envelope.method === "cursor/task" && envelope.params) {
+    envelope.params.toolCallId = captureAlias(envelope.params.toolCallId, "CALL", aliases);
+  }
+  return envelope;
 }
 
 function captureAlias(value: string, prefix: string, aliases: Map<string, string>): string {

@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import { z } from "zod";
+import { lazySchema } from "@mcode/contracts/utils/lazySchema";
 import type {
   CursorAcpTraceEnvelope,
   CursorAcpTraceExpectedSemantics,
@@ -46,6 +47,19 @@ const FORBIDDEN_KEYS = /^(?:prompt|response|text|content|secret|token|password|e
 const ABSOLUTE_PATH = /^(?:[a-z]:[\\/]|\\\\|\/(?:home|users|private|tmp|var|etc)\/)/i;
 const SECRET_VALUE = /(?:bearer\s+|authorization\s*=|password\s*=|api[_-]?key\s*=|\bsk-[a-z0-9_-]{8,})/i;
 const SHA256 = /^[a-f0-9]{64}$/;
+
+const CursorThoughtChunkSchema = lazySchema(() => z.object({
+  sessionUpdate: z.literal("agent_thought_chunk"),
+  content: z.object({ type: z.literal("text"), text: z.enum(["Reasoning A.", "Reasoning B."]) }).strict(),
+}).strict());
+const CursorMessageChunkSchema = lazySchema(() => z.object({
+  sessionUpdate: z.literal("agent_message_chunk"),
+  content: z.object({ type: z.literal("text"), text: z.literal("Fixture complete.") }).strict(),
+}).strict());
+const CursorToolOutputSchema = lazySchema(() => z.object({
+  content: z.enum(["read result", "search result", "bash result"]),
+}).strict());
+const CursorSemanticEventsSchema = lazySchema(() => z.array(CursorSemanticEventSchema).max(1_000));
 
 /** Computes the deterministic SHA-256 recorded for sanitized fixture input. */
 export function providerFixtureSourceHash(input: unknown): string {
@@ -287,15 +301,9 @@ function parseCursorAcpSessionUpdate(
   }
   switch (update.sessionUpdate) {
     case "agent_thought_chunk":
-      return z.object({
-        sessionUpdate: z.literal("agent_thought_chunk"),
-        content: z.object({ type: z.literal("text"), text: z.enum(["Reasoning A.", "Reasoning B."]) }).strict(),
-      }).strict().parse(update);
+      return CursorThoughtChunkSchema().parse(update);
     case "agent_message_chunk":
-      return z.object({
-        sessionUpdate: z.literal("agent_message_chunk"),
-        content: z.object({ type: z.literal("text"), text: z.literal("Fixture complete.") }).strict(),
-      }).strict().parse(update);
+      return CursorMessageChunkSchema().parse(update);
     case "tool_call":
       return parseCursorAcpToolCall(update);
     case "tool_call_update":
@@ -326,7 +334,7 @@ function parseCursorAcpToolCallUpdate(
 ): Extract<CursorAcpTraceEnvelope, { kind: "session/update" }>["update"] {
   requireExactKeys(update, ["sessionUpdate", "toolCallId", "status", "rawInput", "rawOutput"], "Cursor ACP tool_call_update");
   if (update.rawInput !== undefined) CursorNarrativeInputSchema.parse(update.rawInput);
-  if (update.rawOutput !== undefined) z.object({ content: z.enum(["read result", "search result", "bash result"]) }).strict().parse(update.rawOutput);
+  if (update.rawOutput !== undefined) CursorToolOutputSchema().parse(update.rawOutput);
   requireBoundedString(update.toolCallId, "Cursor ACP toolCallId", 256);
   if (typeof update.status !== "string" || !CURSOR_ACP_TOOL_UPDATE_STATUSES.has(update.status)) {
     throw new TypeError("Cursor ACP tool update status is invalid");
@@ -455,14 +463,22 @@ function parseCursorAcpExpected(value: unknown): CursorAcpTraceExpectedSemantics
     throw new TypeError("Cursor ACP trace ignoredForeignSessionUpdateCount is invalid");
   }
   return {
-    ...(expected.semanticEvents === undefined ? {} : { semanticEvents: z.array(CursorSemanticEventSchema).max(1_000).parse(expected.semanticEvents) }),
-    ...(expected.semanticFromSequence === undefined ? {} : { semanticFromSequence: z.number().int().positive().max(1_000).parse(expected.semanticFromSequence) }),
+    ...parseCursorAcpSemanticExpected(expected),
     emittedEventTypes: emittedEventTypes as CursorAcpTraceExpectedSemantics["emittedEventTypes"],
     toolNames: toolNames as CursorAcpTraceExpectedSemantics["toolNames"],
     planCaptureCount: Number(expected.planCaptureCount),
     permissionOutcomes: permissionOutcomes as CursorAcpTraceExpectedSemantics["permissionOutcomes"],
     unsupportedMethods: unsupportedMethods as CursorAcpTraceExpectedSemantics["unsupportedMethods"],
     ignoredForeignSessionUpdateCount: Number(expected.ignoredForeignSessionUpdateCount),
+  };
+}
+
+function parseCursorAcpSemanticExpected(
+  expected: Record<string, unknown>,
+): Pick<CursorAcpTraceExpectedSemantics, "semanticEvents" | "semanticFromSequence"> {
+  return {
+    ...(expected.semanticEvents === undefined ? {} : { semanticEvents: CursorSemanticEventsSchema().parse(expected.semanticEvents) }),
+    ...(expected.semanticFromSequence === undefined ? {} : { semanticFromSequence: z.number().int().positive().max(1_000).parse(expected.semanticFromSequence) }),
   };
 }
 
