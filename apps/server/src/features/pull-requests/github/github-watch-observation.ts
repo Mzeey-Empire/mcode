@@ -21,7 +21,7 @@ const checksQuery = `query($owner:String!, $name:String!, $number:Int!, $cursor:
     commits(last:1) { nodes { commit { statusCheckRollup { contexts(first:100,after:$cursor) {
       nodes { __typename ... on CheckRun {
         name status conclusion databaseId
-        checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+        checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
       } ... on StatusContext { context state } }
       pageInfo { hasNextPage endCursor }
     } } } } }

@@ -382,12 +382,51 @@ describe("latest workflow checks", () => {
   const run = (databaseId: number, conclusion: string, workflow = 1, name = "PR Title") => ({
     ...failedCheckRun(`CR_${databaseId}`, name, "2026-07-11T11:59:00.000Z"),
     databaseId, conclusion,
-    checkSuite: { app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+    checkSuite: { databaseId, app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
   });
 
   it.each([
     { nodes: [run(1, "CANCELLED"), run(2, "SUCCESS"), run(3, "SUCCESS"), run(4, "SUCCESS", 2, "Test")], states: ["passing", "passing"], state: "passing", failing: 0, passing: 2 },
     { nodes: [run(1, "SUCCESS"), run(2, "FAILURE"), run(3, "SUCCESS", 2)], states: ["failing", "passing"], state: "failing", failing: 1, passing: 1 },
+    {
+      nodes: [
+        run(1, "CANCELLED"), run(2, "FAILURE"),
+        { ...run(3, "SUCCESS"), checkSuite: run(2, "FAILURE").checkSuite },
+      ],
+      states: ["failing", "passing"], state: "failing", failing: 1, passing: 1,
+    },
+    {
+      nodes: [run(1, "STALE")],
+      states: ["neutral"], state: "failing", failing: 1, passing: 0,
+    },
+    {
+      nodes: [
+        { ...run(1, "FAILURE"), checkSuite: { databaseId: 1 } },
+        { ...run(2, "SUCCESS"), checkSuite: { databaseId: 2 } },
+      ],
+      states: ["failing", "passing"], state: "failing", failing: 1, passing: 1,
+    },
+    {
+      nodes: [
+        { ...run(1, "FAILURE"), checkSuite: null },
+        { ...run(2, "SUCCESS"), checkSuite: null },
+      ],
+      states: ["failing", "passing"], state: "failing", failing: 1, passing: 1,
+    },
+    {
+      nodes: [
+        { ...run(1, "FAILURE"), checkSuite: { app: { databaseId: 10 } } },
+        { ...run(2, "SUCCESS"), checkSuite: { app: { databaseId: 10 } } },
+      ],
+      states: ["failing", "passing"], state: "failing", failing: 1, passing: 1,
+    },
+    {
+      nodes: [
+        { ...run(1, "CANCELLED"), checkSuite: { databaseId: 1, app: { databaseId: 10 } } },
+        { ...run(2, "SUCCESS"), checkSuite: { databaseId: 2, app: { databaseId: 10 } } },
+      ],
+      states: ["passing"], state: "passing", failing: 0, passing: 1,
+    },
   ])("uses the newest runs for lists and detail ($state)", async ({ nodes, states, state, failing, passing }) => {
     const rollup = { state: "FAILURE", contexts: {
       totalCount: nodes.length, nodes, pageInfo: { hasNextPage: false, endCursor: null },
@@ -401,7 +440,7 @@ describe("latest workflow checks", () => {
     expect(checks.items.map((check) => check.state)).toEqual(states);
     expect(checks.boundedData).toBeNull();
     const detail = await client.getDetail(request);
-    expect(detail.item).toMatchObject({ checkCount: 2, checks: { state, failing, passing, running: 0 } });
+    expect(detail.item).toMatchObject({ checkCount: states.length, checks: { state, failing, passing, running: 0 } });
   });
 
   it.each([

@@ -7,7 +7,7 @@ import { advanceWatch, initialWatchBaseline, watchBaselineSchema } from "../../s
 it("observes only the latest run of each workflow across pages", async () => {
   const run = (databaseId: number, conclusion: string, workflow = 1, name = "PR Title") => ({
     __typename: "CheckRun", name, status: "COMPLETED", conclusion, databaseId,
-    checkSuite: { app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+    checkSuite: { databaseId, app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
   });
   const observe = async (latest: string) => readGithubWatchObservation(
     { repository: "o/r", number: 42, viewer: "me" },

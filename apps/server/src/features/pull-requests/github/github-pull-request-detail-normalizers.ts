@@ -401,7 +401,7 @@ function normalizeDetailChecks(rollup: GithubPullRequestDetailNode["commits"]["n
     return { checks: normalizeGithubChecksSummary(rollup), checkCount: contexts?.totalCount ?? 0 };
   }
   const nodes = newestGithubCheckRuns(contexts.nodes);
-  const failures = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED"]);
+  const failures = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE"]);
   const failed = nodes.some((node) => node.__typename === "CheckRun"
     ? failures.has(node.conclusion ?? "") : node.state === "FAILURE" || node.state === "ERROR");
   const pending = nodes.some((node) => node.__typename === "CheckRun"

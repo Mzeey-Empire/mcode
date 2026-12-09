@@ -548,7 +548,7 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
                     __typename
                     ... on CheckRun {
                       name status conclusion databaseId
-                      checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+                      checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
                     }
                     ... on StatusContext { context state }
                   }
@@ -591,7 +591,7 @@ const GITHUB_CHECKS_QUERY = `query PullRequestChecks(
                     ... on CheckRun {
                       id
                       databaseId
-                      checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+                      checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
                       name
                       status
                       conclusion
@@ -699,7 +699,7 @@ const GITHUB_COMMIT_CHECKS_SELECTION = `statusCheckRollup {
       __typename
       ... on CheckRun {
         id name status conclusion detailsUrl startedAt completedAt databaseId
-        checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+        checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
       }
       ... on StatusContext { id context state targetUrl createdAt }
     }
@@ -2805,6 +2805,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         boundedData: null,
       };
     }
+    // Superseded runs on another page are not removed because only this page is available.
     const nodes = newestGithubCheckRuns(contexts.nodes);
     const items = nodes.flatMap((node) => {
       const normalized = normalizeGithubCheck(node, parsed.data.updatedAt);

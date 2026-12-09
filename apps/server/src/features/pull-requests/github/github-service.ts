@@ -613,7 +613,7 @@ function buildPullRequestWatchQuery(prCount: number): string {
                     conclusion
                     startedAt
                     completedAt
-                    checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+                    checkSuite { databaseId app { databaseId } workflowRun { workflow { databaseId } } }
                   }
                 }
               }

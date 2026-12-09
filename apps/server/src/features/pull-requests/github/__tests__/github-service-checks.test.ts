@@ -152,11 +152,11 @@ describe("GithubService.getPullRequestWatchSnapshots", () => {
     });
   });
 
-  it("keeps the latest database ID per workflow even when start times match", async () => {
+  it("keeps the latest check suite per workflow even when start times match", async () => {
     const run = (databaseId: number, conclusion: string, workflow = 1) => ({
       __typename: "CheckRun", name: "PR Title", databaseId, status: "COMPLETED", conclusion,
       startedAt: "2026-07-18T10:00:00Z", completedAt: "2026-07-18T10:01:00Z",
-      checkSuite: { app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+      checkSuite: { databaseId, app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
     });
     mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: CallbackFn) => {
       cb(null, JSON.stringify({ data: { repository: { pr0: {
