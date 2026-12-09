@@ -35,6 +35,15 @@ function snapshot() {
 }
 
 describe("recorded replay capture", () => {
+  it("rejects a nonexistent source without creating a database", () => {
+    const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "replay-capture-"));
+    directories.push(directory);
+    const path = NodePath.join(directory, "missing.sqlite");
+
+    expect(() => captureReplay(path, "root")).toThrow();
+    expect(NodeFS.existsSync(path)).toBe(false);
+  });
+
   it("captures both descendant relations once despite cycles, with stable tied order and a read-only source", () => {
     const path = snapshot();
     const before = Bun.file(path).size;
@@ -83,6 +92,38 @@ describe("recorded replay capture", () => {
     })) };
     expect(() => obfuscateReplay(malformed, "synthetic", "test-key")).toThrow(/envelope.payload/);
     try { obfuscateReplay(malformed, "synthetic", "test-key"); } catch (error) { expect(String(error)).not.toContain("do-not-echo"); }
+  });
+
+  it.each(["constructor", "toString", "hasOwnProperty"])("rejects an inherited publication kind (%s)", (kind) => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = {
+      type: "publication.recorded", publicationId: "1", event: { type: kind, threadId: "root" },
+    };
+
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key"))
+      .toThrow(/^Unclassified replay field: envelope\.payload\.event\.type$/);
+  });
+
+  it.each(["constructor", "toString", "hasOwnProperty"])("rejects an inherited payload projection (%s)", (projection) => {
+    const capture = captureReplay(snapshot(), "root");
+    const envelope = capture.events[0]!.envelope;
+    envelope.payload = {
+      type: "item.recorded", item: { id: "item", threadId: "root", turnId: "turn", kind: "message", providerIdentities: [],
+        createdAt: envelope.serverTimestamps.acceptedAt, updatedAt: envelope.serverTimestamps.acceptedAt, payload: { projection } },
+    };
+
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key"))
+      .toThrow(/^Unclassified replay field: envelope\.payload\.item\.payload\.projection$/);
+  });
+
+  it.each(["constructor", "toString", "hasOwnProperty"])("rejects an inherited field policy without echoing its value (%s)", (field) => {
+    const capture = captureReplay(snapshot(), "root");
+    capture.events[0]!.envelope.payload = {
+      type: "publication.recorded", publicationId: "1", event: { type: "turnStarted", threadId: "root", [field]: "do-not-echo" },
+    };
+
+    expect(() => obfuscateReplay(capture, "synthetic", "test-key"))
+      .toThrow(/^Unclassified replay field: envelope\.payload\.event\.<unknown-field>$/);
   });
 
   it("keeps a split surrogate append coherent with a later complete item replacement", () => {
