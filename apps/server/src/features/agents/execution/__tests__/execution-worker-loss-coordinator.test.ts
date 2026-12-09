@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import type { Database } from "bun:sqlite";
 import { AgentEventSchema, type AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { ProviderEventDraft } from "@mcode/providers";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openDatabase } from "../../../../runtime/persistence/sqlite/database.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -21,7 +21,7 @@ import { openReadOnlyDatabase } from "../../../../runtime/persistence/sqlite/rea
 import { CanonicalAgentStore } from "../../canonical/canonical-agent-boundary.js";
 import type { ExecutionIdentity, ExecutionLease, ExecutionWorkerPort, ExecutionWorkerReply, ExecutionWorkerRequest } from "../execution-mailbox-protocol.js";
 import type { ExecutionLostAssignment, ExecutionMailboxCommand } from "../execution-mailbox-scheduler.js";
-import type { ExecutionWorkCommand, ExecutionWorkerResult } from "../execution-worker-handler.js";
+import type { ExecutionWorkCommand, ExecutionWorkerResult, ExecutionWriteReceipt } from "../execution-worker-handler.js";
 import { ExecutionThreadWorkerPort } from "../execution-worker-port.js";
 import { ExecutionWorkerLossCoordinator } from "../execution-worker-loss-coordinator.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
@@ -30,6 +30,8 @@ import { RepositoryGitMutationLock } from "../../../projects/git/repository-git-
 import { SnapshotService } from "../../../projects/diffs/snapshots/snapshot-service.js";
 import { ensureSnapshotStoreId } from "../../../projects/diffs/snapshots/snapshot-store-identity.js";
 import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
+import { openWorkerServiceFixture } from "../../orchestration/__tests__/worker-turn-fixture.js";
+import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 
 const NOW = "2026-09-24T10:00:00.000Z";
 const execution = {
@@ -70,6 +72,72 @@ class CrashingPort implements ExecutionWorkerPort<Command, ExecutionWorkerResult
     this.onclose?.();
   }
 }
+
+describe("Worker loss through production composition", { timeout: 30_000 }, () => {
+  it("keeps the lost lease fenced until its recovery receipt arrives, then releases its saved owner", async () => {
+    const posted = vi.spyOn(ExecutionThreadWorkerPort.prototype, "postMessage");
+    const fixture = await openWorkerServiceFixture();
+    const deliverReceipt = Promise.withResolvers<void>();
+    try {
+      const dispatched = Promise.withResolvers<TurnRequest>();
+      fixture.provider.sendTurn.mockImplementation(async (turn) => {
+        fixture.sent.push(turn);
+        dispatched.resolve(turn);
+      });
+      await fixture.service.sendMessage({ threadId: fixture.thread.id, content: "Do the work", provider: "codex",
+        model: "gpt-5", permissionMode: "default" });
+      const turn = await dispatched.promise;
+      await fixture.emit({ type: "textDelta", threadId: fixture.thread.id, turnExecutionId: turn.turnExecutionId,
+        delta: "Partial answer", isFinalResponse: true });
+      const owned = fixture.workers.owner.current(fixture.thread.id);
+      const worker = posted.mock.contexts.at(-1);
+      if (!owned || !worker) throw new Error("Dispatched turn has no worker lease");
+      const progress = fixture.workers.progress;
+      if (!progress) throw new Error("Dispatched turn has no progress owner");
+      const interrupt = fixture.workers.writerPort.interruptWorkerLoss.bind(fixture.workers.writerPort);
+      const receiptReady = Promise.withResolvers<ExecutionWriteReceipt>();
+      vi.spyOn(fixture.workers.writerPort, "interruptWorkerLoss").mockImplementation(async (input) => {
+        const receipt = await interrupt(input);
+        receiptReady.resolve(receipt);
+        await deliverReceipt.promise;
+        return receipt;
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      worker.terminate();
+      worker.onclose?.();
+      let reconciled = false;
+      const recovery = fixture.workers.workerLoss.waitForRecovery(owned.lease.workerIndex).then((result) => {
+        reconciled = true;
+        return result;
+      });
+      expect(await receiptReady.promise).toMatchObject({ kind: "accepted", operationId: `${owned.lease.leaseId}:worker-lost` });
+      // Saving is deliberately finished here; only receipt delivery still holds the worker lease.
+      await progress.waitForSaved(fixture.thread.id);
+      await vi.advanceTimersByTimeAsync(0);
+      const late = { execution: owned.execution, lease: owned.lease,
+        command: { kind: "checkpoint" as const, phase: "running" as const, nativeCursor: null }, byteLength: 100 };
+      expect(fixture.workers.scheduler.submit(late)).toEqual({ kind: "stale-execution" });
+      expect(fixture.workers.scheduler.depth().activeExecutions).toBe(1);
+      expect(fixture.workers.scheduler.replaceWorker(owned.lease.workerIndex)).toBe(false);
+      expect(fixture.workers.owner.current(fixture.thread.id)).toEqual(owned);
+      expect(reconciled).toBe(false);
+
+      deliverReceipt.resolve();
+      expect(await recovery).toEqual({ kind: "recovered", workerIndex: owned.lease.workerIndex });
+      expect(fixture.workers.scheduler.depth().activeExecutions).toBe(0);
+      expect(fixture.workers.scheduler.replaceWorker(owned.lease.workerIndex)).toBe(false);
+      expect(fixture.workers.owner.current(fixture.thread.id)).toBeUndefined();
+      expect(progress.depth()).toMatchObject({ pending: 0, owners: 0, ownedTurns: 0 });
+      expect(fixture.workers.scheduler.submit(late)).toEqual({ kind: "stale-execution" });
+      expect(fixture.assistant()).toMatchObject({ content: "Partial answer", outcome: "interrupted" });
+    } finally {
+      deliverReceipt.resolve();
+      vi.useRealTimers();
+      await fixture.close();
+      vi.restoreAllMocks();
+    }
+  });
+});
 
 describe("ExecutionWorkerLossCoordinator with a file-backed writer", () => {
   let directory: string;

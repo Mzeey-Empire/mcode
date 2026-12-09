@@ -3429,23 +3429,39 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
     await expect.poll(() => progress.depth().pending).toBe(0);
   });
 
-  it("accepts an exact worker-loss interruption and releases the worker while its text is still unsaved", async () => {
+  it("retains a released worker's accepted interruption until it saves, then admits the thread's next turn", async () => {
     await send(1, start("devin"));
-    holdWrites();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const saving = Promise.withResolvers<void>();
+    holdWrites(saving.resolve);
     await send(2, { kind: "event", phase: "running", nativeCursor: null,
       events: [draft("devin", 1, "textDelta", { delta: "Retained answer", isFinalResponse: true })] });
     const interrupted = progress.interruptWorkerLoss({ execution, lease, reason: "worker unavailable", recoveryIncidentId: "loss" });
     expect(interrupted.kind).toBe("accepted");
     expect((await send(3, { kind: "release", recovery: interrupted })).result.kind).toBe("released");
+    const saved = progress.waitForSaved(execution.threadId);
+    await saving.promise;
+    await vi.advanceTimersByTimeAsync(0);
     const cut = recovery();
+    expect(progress.depth().owners).toBe(1);
     expect(cut.retained.some((event) => event.payload.type === "turn.interrupted")).toBe(true);
     expect(cut.retained.some((event) => acceptedMessage(event)?.content === "Retained answer")).toBe(true);
     expect(db.prepare("SELECT status FROM canonical_agent_turns WHERE id = ?").get(execution.turnId)).toEqual({ status: "Running" });
     release?.();
-    await expect.poll(() => progress.depth().pending).toBe(0);
+    await saved;
+    await vi.waitFor(() => expect(progress.depth()).toMatchObject({ pending: 0, owners: 0, ownedTurns: 0 }));
     expect(db.prepare("SELECT status FROM canonical_agent_turns WHERE id = ?").get(execution.turnId)).toEqual({ status: "Interrupted" });
     expect(pushes.turns.filter((push) => push.channel === "thread.status")).toEqual([
       { channel: "thread.status", data: { threadId: execution.threadId, status: "interrupted" } }]);
+    const next = { ...execution, turnId: "after-interruption", executionId: "00000000-0000-4000-8000-000000000124" };
+    const nextLease = { ...lease, ownerEpoch: 2, leaseId: "after-interruption-lease" };
+    expect((await send(1, start("devin", next), next, nextLease)).result.kind).toBe("committed");
+    expect((await send(2, { kind: "event", phase: "running", nativeCursor: null,
+      events: [draft("devin", 1, "textDelta", { delta: "Fresh answer", isFinalResponse: true }, next)] }, next, nextLease)).result.kind)
+      .toBe("accepted");
+    await progress.waitForSaved(next.threadId);
+    expect(turnStatus(next.turnId)).toEqual({ status: "Running" });
+    expect(progress.latestAssistantMessage(next.threadId)?.content).toBe("Fresh answer");
   });
 
   it("publishes the finished turn's status and persistence once, only after its terminal batch is saved", async () => {
