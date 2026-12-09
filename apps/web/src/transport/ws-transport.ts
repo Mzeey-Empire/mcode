@@ -785,6 +785,11 @@ export function createWsTransport(
 
   let unsubscribeTerminalStore: (() => void) | undefined;
   const terminalData = new TerminalDataSocket({
+    onOpen: () => {
+      void reconcileTerminalRecords().catch((error: unknown) => {
+        console.warn("[terminal] Could not restore terminal records", error);
+      });
+    },
     resolveUrl: async (fresh) => {
       const capabilities = await (fresh ? selectTerminalClientWithRecovery() : terminalCapabilities());
       if (!capabilities.dataChannel) throw new Error("The server has no terminal data channel");

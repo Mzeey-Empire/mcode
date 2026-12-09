@@ -512,6 +512,47 @@ describe("terminal data socket", () => {
     expect(seen).toEqual([0, 1, "reply"]);
   });
 
+  it.each([4242, 4343])("reconciles authoritative records after data recovery on port %i while main stays connected", async (port) => {
+    const active = [
+      { ptyId: "removed", threadId: "thread-1", shell: "PowerShell", state: "running", runSeq: 1 },
+      { ptyId: "approval", threadId: "thread-1", shell: "Action", kind: "action", state: "pending", runSeq: 0 },
+    ];
+    const data = dataSockets()[0]!;
+    data.open();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const request of main.frames().filter((frame) => frame.method === "terminal.listActive")) {
+      main.reply(String(request.id), active);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().terminals["thread-1"]?.map(({ id, state }) => [id, state]))
+      .toEqual([["removed", "running"], ["approval", "pending"]]);
+    const requestsBeforeRecovery = main.frames().filter((frame) => frame.method === "terminal.listActive").length;
+
+    data.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), { ...CAPABILITIES, dataChannel: { port } });
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    replacement.deliver(JSON.stringify({ t: "lifecycleSnapshot", terminals: [] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().ptyToThread).toEqual({ removed: "thread-1", approval: "thread-1" });
+    const recoveryRequests = main.frames().filter((frame) => frame.method === "terminal.listActive")
+      .slice(requestsBeforeRecovery);
+    expect(recoveryRequests).toHaveLength(1);
+    main.reply(String(recoveryRequests[0]!.id), [active[1]]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(main.readyState).toBe(FakeSocket.OPEN);
+    expect(FakeSocket.instances.filter((socket) => !socket.url.includes("terminalData=1"))).toEqual([main]);
+    expect(useTerminalStore.getState().ptyToThread).toEqual({ approval: "thread-1" });
+    expect(useTerminalStore.getState().terminals["thread-1"]).toEqual([
+      expect.objectContaining({ id: "approval", state: "pending", runSeq: 0 }),
+    ]);
+    const pendingTerminal = useTerminalStore.getState().terminals["thread-1"]![0]!;
+    await expect(closeNeedsConfirm(pendingTerminal, "always")).resolves.toBe(false);
+  });
+
   it("reconciles an exit between the initial snapshot and the first data connection", async () => {
     useTerminalStore.setState({
       terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell", state: "running" }] },

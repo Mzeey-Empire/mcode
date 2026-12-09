@@ -55,6 +55,8 @@ export interface TerminalDataSocketOptions {
   readonly resolveUrl: (fresh: boolean) => Promise<string>;
   /** Opens a WebSocket; replaced by tests. */
   readonly connect?: (url: string) => TerminalDataWebSocket;
+  /** Refreshes authoritative records whenever the data connection opens. */
+  readonly onOpen?: () => void;
   /** Updates lifecycle immediately, including while the view is paused or absent. */
   readonly onLifecycle?: LifecycleHandler | Promise<LifecycleHandler>;
 }
@@ -275,6 +277,7 @@ export class TerminalDataSocket implements TerminalDataClient {
       this.reattachViews(ptyIdsWithDataListener());
     }
     if (!this.isOpen()) return;
+    this.options.onOpen?.();
     for (const send of this.onOpen.splice(0)) send();
   }
 
