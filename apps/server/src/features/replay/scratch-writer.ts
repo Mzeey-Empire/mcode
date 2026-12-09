@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { z } from "zod";
 import { CanonicalAgentEventEnvelopeSchema, type AgentItem, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import type { ReplayFixtureV1 } from "@mcode/contracts/models/replay";
 import { CanonicalAgentStore, type CanonicalAgentEventDraft } from "../agents/canonical/canonical-agent-store.js";
+import { DelegatedTaskPlanSchema } from "../thread-control/delegation/delegated-task-store.js";
 
-const PROJECT_ID = "dev:recorded-replays";
-const EPOCH = "2000-01-01T00:00:00.000Z";
+const PROJECT_ID = "e1b6c159-2602-43ee-80aa-fdf6b019d3a9";
 const narrativeReference = z.object({ record: z.object({ message_id: z.string().min(1) }) });
 const directReference = z.object({ message_id: z.string().min(1) });
 
@@ -42,14 +44,20 @@ function mapIdentity(fixtureId: string, generation: number, executionIds: Readon
   return isReferenceField(field) ? replayIdentity(fixtureId, value) : value;
 }
 
-function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: CanonicalAgentEventEnvelope): CanonicalAgentEventDraft {
+function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: CanonicalAgentEventEnvelope, anchor: number): CanonicalAgentEventDraft {
   const executionIds = new Set(fixture.events.map((event) => event.envelope.routing.executionId));
+  const first = fixture.events[0];
+  const recordedAnchor = first ? Date.parse(first.envelope.serverTimestamps.acceptedAt) - first.atMs : 0;
   function map(value: unknown, field: string): unknown {
     if (Array.isArray(value)) return value.map((entry) => map(entry, field));
     if (value !== null && typeof value === "object") {
       return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, map(entry, key)]));
     }
     if (typeof value !== "string") return value;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)
+      && (field.endsWith("At") || field.endsWith("_at") || field === "timestamp")) {
+      return new Date(anchor + Date.parse(value) - recordedAnchor).toISOString();
+    }
     return mapIdentity(fixture.id, generation, executionIds, value, field);
   }
   const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(envelope, ""));
@@ -57,9 +65,9 @@ function mapEnvelope(fixture: ReplayFixtureV1, generation: number, envelope: Can
     sourceIdentities: mapped.sourceIdentities, sourceSequence: mapped.sourceSequence, payload: mapped.payload };
 }
 
-function sameExecution(first: CanonicalAgentEventEnvelope, next: CanonicalAgentEventEnvelope | undefined): boolean {
-  return next !== undefined && next.routing.threadId === first.routing.threadId
-    && next.routing.executionId === first.routing.executionId && next.routing.turnId === first.routing.turnId;
+function sameExecution(first: ReplayFixtureV1["events"][number], next: ReplayFixtureV1["events"][number] | undefined): boolean {
+  return next !== undefined && next.atMs === first.atMs && next.envelope.routing.threadId === first.envelope.routing.threadId
+    && next.envelope.routing.executionId === first.envelope.routing.executionId && next.envelope.routing.turnId === first.envelope.routing.turnId;
 }
 
 function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[] {
@@ -74,16 +82,28 @@ function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[
 /** Owns the only destructive replay boundary; SQLite isolation stages a complete thread family. */
 export class ReplayScratchWriter {
   constructor(private readonly db: Database,
-    private readonly publish: (generation: number, events: readonly CanonicalAgentEventEnvelope[]) => void) {
+    private readonly publish: (generation: number, events: readonly CanonicalAgentEventEnvelope[]) => void,
+    private readonly rosterChanged: (fixtureId: string, generation: number, threadIds: readonly string[]) => void = () => {}) {
+    const directory = NodePath.resolve(NodePath.dirname(db.filename), "replays");
+    NodeFS.mkdirSync(directory, { recursive: true });
+    const now = new Date().toISOString();
     db.exec(`CREATE TABLE IF NOT EXISTS dev_replay_projects (workspace_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS dev_replay_families (fixture_id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS dev_replay_threads (thread_id TEXT PRIMARY KEY, fixture_id TEXT NOT NULL)`);
     db.transaction(() => {
       const owned = db.query("SELECT workspace_id FROM dev_replay_projects WHERE workspace_id = ?").get(PROJECT_ID);
       if (!owned && db.query("SELECT id FROM workspaces WHERE id = ?").get(PROJECT_ID)) throw new Error("Replay project identity collision");
-      db.query("INSERT OR IGNORE INTO workspaces (id, name, path, created_at, updated_at) VALUES (?, 'Replays', ?, ?, ?)")
-        .run(PROJECT_ID, ".dev/replays", EPOCH, EPOCH);
+      db.query("INSERT OR IGNORE INTO workspaces (id, name, path, created_at, updated_at, is_git_repo) VALUES (?, 'Replays', ?, ?, ?, 0)")
+        .run(PROJECT_ID, directory, now, now);
       db.query("INSERT OR IGNORE INTO dev_replay_projects VALUES (?)").run(PROJECT_ID);
+      const legacy = db.query("SELECT workspace_id FROM dev_replay_projects WHERE workspace_id = 'dev:recorded-replays'").get();
+      if (legacy) {
+        db.query(`UPDATE threads SET workspace_id = ? WHERE workspace_id = 'dev:recorded-replays'
+          AND id IN (SELECT thread_id FROM dev_replay_threads)`).run(PROJECT_ID);
+        db.query(`DELETE FROM workspaces WHERE id = 'dev:recorded-replays'
+          AND NOT EXISTS (SELECT 1 FROM threads WHERE workspace_id = 'dev:recorded-replays')`).run();
+        db.query("DELETE FROM dev_replay_projects WHERE workspace_id = 'dev:recorded-replays'").run();
+      }
     }).immediate();
   }
 
@@ -126,7 +146,7 @@ export class ReplayScratchWriter {
   }
 
   /** Atomically replaces all family projections; a throw restores the old readable generation. */
-  rebuild(fixture: ReplayFixtureV1, generation: number, cursor: number): void {
+  rebuild(fixture: ReplayFixtureV1, generation: number, cursor: number, offsetMs: number, anchor: number): void {
     this.db.transaction(() => {
       for (const thread of fixture.threads) {
         const id = replayIdentity(fixture.id, thread.id);
@@ -137,7 +157,8 @@ export class ReplayScratchWriter {
       }
       for (const thread of fixture.threads) {
         this.db.query("INSERT INTO threads (id, workspace_id, title, branch, provider, created_at, updated_at) VALUES (?, ?, ?, 'replay', 'codex', ?, ?)")
-          .run(replayIdentity(fixture.id, thread.id), PROJECT_ID, thread.id === fixture.rootThreadId ? fixture.title : "Replay child", EPOCH, EPOCH);
+          .run(replayIdentity(fixture.id, thread.id), PROJECT_ID, thread.id === fixture.rootThreadId ? fixture.title : "Replay child",
+            new Date(anchor).toISOString(), new Date(anchor).toISOString());
       }
       for (const thread of fixture.threads) {
         this.db.query("UPDATE threads SET parent_thread_id = ?, delegation_coordinator_thread_id = ? WHERE id = ?")
@@ -146,20 +167,25 @@ export class ReplayScratchWriter {
             replayIdentity(fixture.id, thread.id));
       }
       const store = new CanonicalAgentStore(this.db, () => {});
-      this.apply(store, fixture, generation, 0, cursor);
+      this.apply(store, fixture, generation, 0, cursor, anchor);
+      this.writeTasks(fixture, offsetMs, anchor);
       this.db.query("INSERT INTO dev_replay_families VALUES (?, ?) ON CONFLICT(fixture_id) DO UPDATE SET generation = excluded.generation")
         .run(fixture.id, generation);
       this.savedStatuses(fixture, cursor);
     }).immediate();
+    this.rosterChanged(fixture.id, generation, fixture.threads.map((thread) => replayIdentity(fixture.id, thread.id)));
   }
 
   /** Forward writes use ordinary canonical publication after each committed bounded batch. */
-  advance(fixture: ReplayFixtureV1, generation: number, from: number, to: number): void {
+  advance(fixture: ReplayFixtureV1, generation: number, from: number, to: number, offsetMs: number, anchor: number): void {
     const store = new CanonicalAgentStore(this.db, () => {});
+    let changed: string[] = [];
     this.db.transaction(() => {
-      this.apply(store, fixture, generation, from, to);
+      this.apply(store, fixture, generation, from, to, anchor);
+      changed = this.writeTasks(fixture, offsetMs, anchor);
       this.savedStatuses(fixture, to);
     }).immediate();
+    if (changed.length) this.rosterChanged(fixture.id, generation, changed);
     // Publication follows the outer commit so a failed later batch cannot leak a partial prefix.
     const committed = this.events(fixture, generation, from, to);
     for (let start = 0; start < committed.length;) {
@@ -172,21 +198,59 @@ export class ReplayScratchWriter {
     }
   }
 
-  private apply(store: CanonicalAgentStore, fixture: ReplayFixtureV1, generation: number, from: number, to: number): void {
+  private apply(store: CanonicalAgentStore, fixture: ReplayFixtureV1, generation: number, from: number, to: number, anchor: number): void {
     for (let start = from; start < to;) {
       const first = fixture.events[start];
       if (!first) throw new Error("Replay cursor outside fixture");
       let end = start + 1;
-      while (end < to && end - start < 256 && sameExecution(first.envelope, fixture.events[end]?.envelope)) end++;
-      const drafts = fixture.events.slice(start, end).map((event) => mapEnvelope(fixture, generation, event.envelope));
+      while (end < to && end - start < 256 && sameExecution(first, fixture.events[end])) end++;
+      const drafts = fixture.events.slice(start, end).map((event) => mapEnvelope(fixture, generation, event.envelope, anchor));
       const draft = drafts[0];
       if (!draft) throw new Error("Missing replay batch");
       const input = { threadId: draft.routing.threadId, turnId: draft.routing.turnId ?? "", executionId: draft.routing.executionId,
-        phase: "replay", persistCheckpoint: false, events: drafts,
+        phase: "replay", acceptedAt: new Date(anchor + first.atMs).toISOString(), persistCheckpoint: false, events: drafts,
         projectCompatibility: () => this.stageNarrativeMessages(drafts) };
       store.commitInsideTransaction(input);
+      this.db.query("UPDATE threads SET updated_at = ? WHERE id = ?").run(input.acceptedAt, input.threadId);
       start = end;
     }
+  }
+
+  private writeTasks(fixture: ReplayFixtureV1, offsetMs: number, anchor: number): string[] {
+    const changed = new Set<string>();
+    for (const task of fixture.delegatedTasks) {
+      if (task.createdAtMs > offsetMs) continue;
+      const coordinator = replayIdentity(fixture.id, task.coordinatorThreadId);
+      const taskId = executionIdentity(fixture.id, 0, task.taskId);
+      const collision = this.db.query(`SELECT task_id FROM delegated_tasks WHERE task_id = ?
+        AND (coordinator_thread_id != ? OR json_type(plan_json, '$.replay') IS NULL)`).get(taskId, coordinator);
+      if (collision) throw new Error("Replay task identity collision");
+      const plan = this.taskPlan(fixture, task, offsetMs, anchor);
+      const result = this.db.query(`INSERT INTO delegated_tasks
+        (task_id, coordinator_thread_id, client_request_id, input_fingerprint, plan_json, created_at)
+        VALUES (?, ?, ?, 'replay', ?, ?) ON CONFLICT(task_id) DO UPDATE SET plan_json = excluded.plan_json
+        WHERE delegated_tasks.plan_json != excluded.plan_json`)
+        .run(taskId, coordinator, replayIdentity(fixture.id, task.clientRequestId),
+          JSON.stringify(plan), anchor + task.createdAtMs);
+      if (result.changes) changed.add(coordinator);
+    }
+    return [...changed];
+  }
+
+  private taskPlan(fixture: ReplayFixtureV1, task: ReplayFixtureV1["delegatedTasks"][number], offsetMs: number, anchor: number) {
+    const state = task.stateChanges.filter((change) => change.atMs <= offsetMs).at(-1)?.state ?? "pending";
+    return DelegatedTaskPlanSchema.parse({ workspaceId: PROJECT_ID, title: task.title, prompt: task.prompt,
+      providerId: task.providerId, modelId: task.modelId, reasoningLevel: task.reasoningLevel ?? undefined,
+      permissionMode: "full", coordinatorPermissionMode: "full", checkout: { kind: "direct", branch: "replay" },
+      messageId: executionIdentity(fixture.id, 0, `message:${task.taskId}`),
+      creatorTurnId: replayIdentity(fixture.id, task.creatorTurnId), creatorToolCallId: task.sourceToolCallId ?? "",
+      creatorProviderId: task.providerId, userId: "replay",
+      // Persisting the marker with the receipt fences recovery even before the dev runtime has started.
+      replay: { state, childThreadId: task.childThreadId ? replayIdentity(fixture.id, task.childThreadId) : null,
+        endedAt: task.endedAtMs !== null && task.endedAtMs <= offsetMs ? new Date(anchor + task.endedAtMs).toISOString() : null,
+        sourceToolCallId: task.sourceToolCallId ? replayIdentity(fixture.id, task.sourceToolCallId) : null,
+        sourceMessageId: task.sourceMessageId ? replayIdentity(fixture.id, task.sourceMessageId) : null },
+    });
   }
 
   private stageNarrativeMessages(events: readonly CanonicalAgentEventDraft[]): void {

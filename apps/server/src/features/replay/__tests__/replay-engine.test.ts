@@ -1,4 +1,19 @@
 import "reflect-metadata";
+import { WS_METHODS } from "@mcode/contracts/ws/methods";
+import { REPLAY_METHOD_ACCESS } from "../../../application/transport/replay-method-access.js";
+import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
+import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import { FileService } from "../../projects/files/file-service.js";
+import { GitWorktreeService } from "../../projects/git/git-worktree-service.js";
+import { RealGitExecutor } from "../../projects/git/execution/real-git-executor.js";
+import { hostRuntime } from "@mcode/shared/node/host-runtime";
+import { PlanService } from "../../agents/planning/plan-service.js";
+import { PlanFileWriter } from "../../agents/planning/plan-file-writer.js";
+import { TurnSnapshotRepo } from "../../agents/turns/persistence/turn-snapshot-repo.js";
+import { TurnSnapshotRangeReader } from "../../projects/diffs/snapshots/turn-snapshot-range.js";
+import { GoalLifecycleService } from "../../agents/goals/goal-lifecycle-service.js";
+import { DelegatedTaskStore } from "../../thread-control/delegation/delegated-task-store.js";
+import { AgentRuntimeCommandPort } from "../../agents/orchestration/agent-turn-command-port.js";
 import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage } from "@mcode/contracts/testing";
@@ -21,7 +36,9 @@ import { loadReplayFixtures } from "../fixture-loader.js";
 import { notifyCommittedCanonicalEvents, subscribeCommittedCanonicalEvents } from "../../agents/canonical/committed-canonical-events.js";
 import { createReplayRuntime } from "../replay-runtime.js";
 import { routeReplayMessage } from "../replay-rpc.js";
-import { routeMessage, type RouterDeps } from "../../../application/transport/ws-router.js";
+import { routeMessage } from "../../../application/transport/ws-router.js";
+import { TurnDiffService } from "../../agents/turns/turn-diff-service.js";
+import { TurnDiffRepo } from "../../agents/turns/persistence/turn-diff-repo.js";
 import type { WebSocketRequest, WebSocketResponse } from "@mcode/contracts/ws/protocol";
 import * as push from "../../../application/transport/push.js";
 
@@ -37,6 +54,7 @@ class Clock implements ReplayClock {
   time = 0;
   callbacks: (() => void)[] = [];
   now = () => this.time;
+  wallNow = () => this.time;
   schedule = (callback: () => void, _delayMs: number) => {
     this.callbacks.push(callback);
     return () => { this.callbacks = this.callbacks.filter((entry) => entry !== callback); };
@@ -93,6 +111,11 @@ function fixture(endAtMs?: number) {
     rootThreadId: "parent", durationMs: endAtMs ?? 500,
     threads: ["parent", "left", "right"].map((id) => ({ id, parentThreadId: id === "parent" ? null : "parent",
       delegationCoordinatorThreadId: null, savedStatus: "interrupted" })), events,
+    delegatedTasks: [{ taskId: "left-task", coordinatorThreadId: "parent", childThreadId: "left", clientRequestId: "request",
+      title: "Child task", prompt: "Synthetic", providerId: "codex", modelId: "gpt-test", reasoningLevel: null,
+      creatorTurnId: "turn-parent", sourceToolCallId: null, sourceMessageId: null, createdAtMs: 75, endedAtMs: endAtMs ?? 300,
+      stateChanges: [{ atMs: 75, state: "pending" }, { atMs: 100, state: "running" },
+        { atMs: endAtMs ?? 300, state: "interrupted" }] }],
   });
 }
 
@@ -111,11 +134,12 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
   const clock = new Clock();
   const statuses: ReplayStatus[] = [];
   const publications: { generation: number; events: readonly CanonicalAgentEventEnvelope[] }[] = [];
+  const rosterChanges: { generation: number; threadIds: readonly string[] }[] = [];
   const scratch = new ReplayScratchWriter(db, (generation, events) => {
     publications.push({ generation, events });
     onPublication(clock);
     notifyCommittedCanonicalEvents(events, { replay: { fixtureId: "synthetic", generation } });
-  });
+  }, (_fixtureId, generation, threadIds) => rosterChanges.push({ generation, threadIds }));
   const engine = new ReplayEngine([fixture(endAtMs)], scratch, clock, (status) => statuses.push(status));
   engines.push(engine);
   await engine.initialize();
@@ -127,17 +151,114 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
   const hookExecutionRepo = new HookExecutionRepo(db, writer);
   const narrative = new NarrativeStore(messageRepo, toolCallRecordRepo, thoughtSegmentRepo, hookExecutionRepo, db);
   const roster = new SubagentRosterService(canonical, new ProviderRegistry([]), narrative, db);
+  const workspaces = new WorkspaceRepo(db, writer);
+  const threads = new ThreadRepo(db, writer);
+  const executor = new RealGitExecutor();
+  const worktrees = new GitWorktreeService(workspaces, executor, hostRuntime);
+  const snapshots = new TurnSnapshotRepo(db, writer);
   const deps = {
     replay: { engine, route: routeReplayMessage, dispose: () => engine.dispose() },
     messageRepo, toolCallRecordRepo, thoughtSegmentRepo, hookExecutionRepo, narrativeStore: narrative,
-  } satisfies Partial<RouterDeps>;
+    workspaceService: workspaces, workspaceRepo: workspaces, threadService: threads, threadRepo: threads,
+    fileService: new FileService(workspaces, threads, worktrees, executor, hostRuntime),
+    planService: new PlanService(writer, undefined, new PlanFileWriter(() => [])),
+    goalLifecycleService: new GoalLifecycleService(threads, new ProviderRegistry([]), writer, new AgentRuntimeCommandPort(), canonical),
+    turnSnapshotRanges: new TurnSnapshotRangeReader(db, snapshots),
+    turnDiffs: new TurnDiffService(new TurnDiffRepo(db, writer)),
+  };
   async function request(request: WebSocketRequest): Promise<WebSocketResponse> {
     return Reflect.apply(routeMessage, undefined, [JSON.stringify(request), deps]);
   }
-  return { db, engine, clock, statuses, publications, scratch, request, canonical: new CanonicalAgentStore(db, () => {}), roster };
+  return { db, engine, clock, statuses, publications, rosterChanges, scratch, request, canonical: new CanonicalAgentStore(db, () => {}), roster };
 }
 
 describe("server replay engine", () => {
+  it("moves persisted replay ownership to a UUID workspace before rebuilding after restart", async () => {
+    const { db, engine } = await harness();
+    engine.dispose();
+    db.exec(`INSERT INTO workspaces (id, name, path) VALUES ('dev:recorded-replays', 'Replays', '.dev/replays');
+      UPDATE threads SET workspace_id = 'dev:recorded-replays';
+      DELETE FROM workspaces WHERE id IN (SELECT workspace_id FROM dev_replay_projects);
+      DELETE FROM dev_replay_projects;
+      INSERT INTO dev_replay_projects VALUES ('dev:recorded-replays')`);
+    const next = new ReplayEngine([fixture()], new ReplayScratchWriter(db, () => {}), new Clock());
+    engines.push(next);
+    await next.initialize();
+    expect(await next.command("synthetic", { type: "seek", offsetMs: 250 })).toMatchObject({ error: null, generation: 3 });
+    expect(db.query<{ id: string }, []>("SELECT id FROM workspaces").all()).toEqual([{ id: "e1b6c159-2602-43ee-80aa-fdf6b019d3a9" }]);
+  });
+
+  it("advances delegated tasks between canonical events and rolls them back with a failed rebuild", async () => {
+    const { engine, clock, db, rosterChanges } = await harness();
+    const tasks = new DelegatedTaskStore(db);
+    const parent = engine.threadId("synthetic", "parent");
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(80);
+    await engine.idle();
+    expect(tasks.listByCoordinator(parent).map((task) => task.plan.replay?.state)).toEqual(["pending"]);
+    clock.advance(70);
+    await engine.idle();
+    expect(tasks.listByCoordinator(parent).map((task) => task.plan.replay?.state)).toEqual(["running"]);
+    expect(rosterChanges.at(-1)).toEqual({ generation: 1, threadIds: [parent] });
+    db.exec("CREATE TRIGGER fail_replay BEFORE INSERT ON canonical_agent_events WHEN (SELECT count(*) FROM canonical_agent_events) = 5 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
+    const changes = rosterChanges.length;
+    expect(await engine.command("synthetic", { type: "seek", offsetMs: 400 })).toMatchObject({ generation: 1, error: "Replay write failed" });
+    expect(tasks.listByCoordinator(parent).map((task) => task.plan.replay?.state)).toEqual(["running"]);
+    expect(rosterChanges).toHaveLength(changes);
+    db.exec("DROP TRIGGER fail_replay");
+    await engine.command("synthetic", { type: "seek", offsetMs: 400 });
+    expect(tasks.listByCoordinator(parent).map((task) => task.plan.replay?.state)).toEqual(["interrupted"]);
+    await engine.command("synthetic", { type: "seek", offsetMs: 50 });
+    expect(tasks.listByCoordinator(parent)).toEqual([]);
+  });
+
+  it("classifies every registered RPC before it can touch replay state", () => {
+    expect(Object.keys(REPLAY_METHOD_ACCESS).sort()).toEqual(Object.keys(WS_METHODS()).sort());
+  });
+
+  it("loads replay read-only panels and rejects send and child-stop mutations", async () => {
+    const { engine, db, request } = await harness();
+    const status = await engine.command("synthetic", { type: "seek", offsetMs: 250 });
+    const threadId = status.rootThreadId;
+    const workspaceId = db.query<{ workspace_id: string }, [string]>("SELECT workspace_id FROM threads WHERE id = ?").get(threadId)?.workspace_id;
+    for (const [method, extra, expected] of [
+      ["thread.goal.get", {}, { goal: null, authoritative: true, source: "unsupported", reason: "unsupported-provider" }],
+      ["plan.snapshot", {}, { versions: [], comments: [], pendingImplement: null }],
+      ["git.reviewComparison", { workspaceId, view: "uncommitted" }, { status: "unavailable", reason: "no-base" }],
+      ["git.reviewState", { workspaceId }, { isGitRepo: false }],
+      ["git.branchComparison", { workspaceId }, { base: null, compare: null, isUnborn: false, isComparisonAvailable: false }],
+      ["snapshot.listByThread", {}, []],
+    ] satisfies [string, object, unknown][]) {
+      const response = await request({ id: method, method, params: { threadId, ...extra } });
+      expect(response.error, method).toBeUndefined();
+      expect(response.result, method).toMatchObject(expected);
+    }
+    const refresh = await request({ id: "refresh", method: "file.refresh", params: { threadId, workspaceId } });
+    expect(refresh.error).toBeUndefined();
+    const turns = await request({ id: "turns", method: "turnDiff.listTurns", params: { threadId } });
+    expect(turns.error).toBeUndefined();
+    expect(turns.result).toEqual([]);
+    const send = await request({ id: "send", method: "agent.send", params: { threadId, content: "Synthetic" } });
+    expect(send.error).toMatchObject({ code: "INTERNAL_ERROR", message: "Replay threads are read-only" });
+    const stop = await request({ id: "stop", method: "agent.child.stop", params: {
+      owningParentThreadId: threadId, childThreadId: engine.threadId("synthetic", "left"),
+    } });
+    expect(stop.error).toMatchObject({ code: "INTERNAL_ERROR", message: "Replay threads are read-only" });
+  });
+
+  it("anchors rebuilt thread and event times to the injected wall clock", async () => {
+    const { engine, clock, db } = await harness();
+    clock.time = Date.parse("2026-12-09T12:00:00.000Z");
+    const status = await engine.command("synthetic", { type: "seek", offsetMs: 250 });
+    const root = db.query<{ updated_at: string; workspace_id: string }, [string]>(
+      "SELECT updated_at, workspace_id FROM threads WHERE id = ?").get(status.rootThreadId);
+    expect(root?.updated_at).toBe("2026-12-09T11:59:59.950Z");
+    expect(status.replayTime).toBe("2026-12-09T12:00:00.000Z");
+    expect(root?.workspace_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    clock.advance(1_000);
+    expect((await engine.status("synthetic")).replayTime).toBe(status.replayTime);
+  });
+
   it("preserves time spent writing and publishing while playback is running", async () => {
     let writeTime = 0;
     const { engine, clock } = await harness((clock) => {
@@ -186,7 +307,7 @@ describe("server replay engine", () => {
     const original = fixture();
     const first = original.events[0];
     if (!first) throw new Error("Missing fixture event");
-    const large = ReplayFixtureV1Schema().parse({ ...original, threads: original.threads.slice(0, 1), durationMs: 100,
+    const large = ReplayFixtureV1Schema().parse({ ...original, threads: original.threads.slice(0, 1), delegatedTasks: [], durationMs: 100,
       events: [...original.events.slice(0, 4), ...Array.from({ length: 600 }, (_, index) => ({
         atMs: 50, order: index + 4, envelope: { ...first.envelope, eventId: `append-${index}`, acceptedSequence: index + 5,
           routing: { ...first.envelope.routing, turnId: "turn-parent", itemId: "item-parent" },
@@ -321,10 +442,11 @@ describe("server replay engine", () => {
 
   it.each(["workspace.delete", "workspace.forceDelete"])("rejects %s before replay project teardown", async (method) => {
     const { engine, db, request, clock, canonical } = await harness();
-    db.query("UPDATE workspaces SET name = 'Renamed', path = 'synthetic' WHERE id = 'dev:recorded-replays'").run();
-    const response = await request({ id: "delete", method, params: { id: "dev:recorded-replays" } });
+    const workspaceId = db.query<{ id: string }, []>("SELECT workspace_id AS id FROM dev_replay_projects").get()?.id;
+    db.query("UPDATE workspaces SET name = 'Renamed', path = 'synthetic' WHERE id = ?").run(workspaceId ?? "");
+    const response = await request({ id: "delete", method, params: { id: workspaceId } });
     expect(response).toMatchObject({ error: { code: "INTERNAL_ERROR", message: expect.stringMatching(/read-only/) } });
-    expect(db.query<{ count: number }, []>("SELECT count(*) AS count FROM workspaces WHERE id = 'dev:recorded-replays'").get()?.count).toBe(1);
+    expect(db.query<{ count: number }, []>("SELECT count(*) AS count FROM workspaces WHERE id = ?").get(workspaceId ?? "")?.count).toBe(1);
     await engine.command("synthetic", { type: "play" });
     clock.advance(250);
     await engine.idle();
@@ -377,7 +499,7 @@ describe("server replay engine", () => {
     const { engine, db } = await harness();
     const id = engine.threadId("synthetic", "parent");
     expect(() => engine.assertMutable(id)).toThrow(/read-only/);
-    db.query("INSERT INTO threads (id, workspace_id, title, branch, provider) VALUES ('ordinary', 'dev:recorded-replays', 'Synthetic replay', 'main', 'codex')").run();
+    db.query("INSERT INTO threads (id, workspace_id, title, branch, provider) SELECT 'ordinary', workspace_id, 'Synthetic replay', 'main', 'codex' FROM dev_replay_projects").run();
     expect(() => engine.assertMutable("ordinary")).not.toThrow();
   });
 });

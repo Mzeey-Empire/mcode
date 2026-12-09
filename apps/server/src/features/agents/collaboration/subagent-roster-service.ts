@@ -87,6 +87,11 @@ export class SubagentRosterService {
     return () => { this.listeners.delete(listener); };
   }
 
+  /** Replay receipts use the same invalidation and publication path as live task changes. */
+  replayChanged(threadId: string, replay: ReplayGeneration): void {
+    this.changed(threadId, replay);
+  }
+
   /** Refresh the owning roster when a canonical child's approval or question changes. */
   inputChanged(threadId: string, replay?: ReplayGeneration): void {
     const parentId = this.canonicalParent(threadId);

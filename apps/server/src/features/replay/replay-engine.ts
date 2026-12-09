@@ -1,15 +1,18 @@
 import { ReplayCommandSchema, ReplayLoopSchema, type ReplayCommand, type ReplayFixtureV1, type ReplayGeneration, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { ReplayScratchWriter, replayIdentity } from "./scratch-writer.js";
+import { REPLAY_METHOD_ACCESS } from "../../application/transport/replay-method-access.js";
 
-/** Only elapsed time and timer delivery are replaceable in integration tests. */
+/** Wall time anchors dates while elapsed time and timer delivery drive playback. */
 export interface ReplayClock {
   now(): number;
+  wallNow(): number;
   schedule(callback: () => void, delayMs: number): () => void;
 }
 
-/** Monotonic clock independent of wall-clock corrections. */
+/** Playback advances monotonically between wall-clock anchors. */
 export const replayClock: ReplayClock = {
   now: () => performance.now(),
+  wallNow: () => Date.now(),
   schedule: (callback, delayMs) => {
     const timer = setTimeout(callback, delayMs);
     timer.unref();
@@ -22,6 +25,7 @@ interface Playback {
   status: ReplayStatus;
   anchorTime: number;
   anchorOffset: number;
+  timestampAnchor: number;
   timerEpoch: number;
   cancel?: () => void;
 }
@@ -40,13 +44,14 @@ export class ReplayEngine {
     return this.enqueue(() => {
       for (const fixture of this.fixtures) {
         const generation = this.scratch.claim(fixture);
-        this.scratch.rebuild(fixture, generation, 0);
+        const timestampAnchor = this.wallNow();
+        this.scratch.rebuild(fixture, generation, 0, 0, timestampAnchor);
         const status: ReplayStatus = { fixtureId: fixture.id, title: fixture.title,
           rootThreadId: replayIdentity(fixture.id, fixture.rootThreadId),
           threadIds: fixture.threads.map((thread) => replayIdentity(fixture.id, thread.id)),
           generation, cursor: 0, offsetMs: 0, durationMs: fixture.durationMs, playing: false, speed: 1,
-          loop: null, replayTime: this.timestamp(fixture, 0), error: null };
-        this.playbacks.set(fixture.id, { fixture, status, anchorTime: this.clock.now(), anchorOffset: 0, timerEpoch: 0 });
+          loop: null, replayTime: new Date(timestampAnchor).toISOString(), error: null };
+        this.playbacks.set(fixture.id, { fixture, status, timestampAnchor, anchorTime: this.clock.now(), anchorOffset: 0, timerEpoch: 0 });
       }
     });
   }
@@ -78,6 +83,11 @@ export class ReplayEngine {
   /** Ordinary mutations cannot start providers or alter a replay-owned scratch thread. */
   assertMutable(threadId: string): void {
     if (this.scratch.owns(threadId)) throw new Error("Replay threads are read-only");
+  }
+
+  /** Unclassified requests retain the mutation default at the dev-only boundary. */
+  isReadMethod(method: string): boolean {
+    return Object.hasOwn(REPLAY_METHOD_ACCESS, method) && Reflect.get(REPLAY_METHOD_ACCESS, method) === "read";
   }
 
   /** Rejects project deletion before any teardown can touch replay-owned state. */
@@ -187,10 +197,10 @@ export class ReplayEngine {
     const loop = status.loop;
     const loopToRestart = loop && cursor >= loop.b.cursor && offset >= loop.b.offsetMs ? loop : null;
     if (loop) cursor = Math.min(cursor, loop.b.cursor - 1);
-    if (cursor > status.cursor) this.scratch.advance(fixture, status.generation, status.cursor, cursor);
+    this.scratch.advance(fixture, status.generation, status.cursor, cursor, offset, playback.timestampAnchor);
     status.cursor = cursor;
     status.offsetMs = loopToRestart ? loopToRestart.b.offsetMs : offset;
-    status.replayTime = this.timestamp(fixture, status.offsetMs);
+    status.replayTime = new Date(playback.timestampAnchor + status.offsetMs).toISOString();
     if (loopToRestart) {
       this.rebuild(playback, loopToRestart.a.cursor, loopToRestart.a.offsetMs);
       return;
@@ -200,11 +210,13 @@ export class ReplayEngine {
 
   private rebuild(playback: Playback, cursor: number, offsetMs: number): void {
     const generation = playback.status.generation + 1;
-    this.scratch.rebuild(playback.fixture, generation, cursor);
+    const timestampAnchor = this.wallNow() - offsetMs;
+    this.scratch.rebuild(playback.fixture, generation, cursor, offsetMs, timestampAnchor);
+    playback.timestampAnchor = timestampAnchor;
     playback.status.generation = generation;
     playback.status.cursor = cursor;
     playback.status.offsetMs = offsetMs;
-    playback.status.replayTime = this.timestamp(playback.fixture, offsetMs);
+    playback.status.replayTime = new Date(timestampAnchor + offsetMs).toISOString();
     if (cursor === playback.fixture.events.length) playback.status.playing = false;
   }
 
@@ -213,11 +225,7 @@ export class ReplayEngine {
     return index < 0 ? fixture.events.length : index;
   }
 
-  private timestamp(fixture: ReplayFixtureV1, offset: number): string {
-    const first = fixture.events[0];
-    const epoch = first ? Date.parse(first.envelope.serverTimestamps.acceptedAt) - first.atMs : Date.UTC(2000, 0, 1);
-    return new Date(epoch + offset).toISOString();
-  }
+  private wallNow(): number { return this.clock.wallNow(); }
 
   private anchor(playback: Playback, time: number): void {
     playback.anchorTime = time;

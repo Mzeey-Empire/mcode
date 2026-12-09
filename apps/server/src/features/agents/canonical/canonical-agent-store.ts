@@ -141,6 +141,8 @@ export interface CanonicalAgentCheckpoint {
 
 /** Input for one atomic canonical semantic batch. */
 export interface CanonicalAgentCommitInput {
+  /** Dev replay supplies the recorded instant on its wall-clock anchor. */
+  acceptedAt?: string;
   threadId: string;
   turnId: string;
   executionId: string;
