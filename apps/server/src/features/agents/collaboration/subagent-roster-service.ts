@@ -195,12 +195,16 @@ export class SubagentRosterService {
       }
       for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId, replay);
       for (const threadId of threadsWhere(events, (event) => endsTurn(event) || event.payload.type === "turn.started")) {
-        this.inputChanged(threadId, replay);
-        const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
-          .where(eq(threads.id, threadId)).get()?.id;
-        if (owner) this.changed(owner, replay);
+        this.savedTurnChanged(threadId, replay);
       }
     }, { includeReplays: true });
+  }
+
+  private savedTurnChanged(threadId: string, replay?: ReplayGeneration): void {
+    this.inputChanged(threadId, replay);
+    const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
+      .where(eq(threads.id, threadId)).get()?.id;
+    if (owner) this.changed(owner, replay);
   }
 
   /** Refresh terminal outcomes after narrative persistence completes. */
