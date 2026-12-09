@@ -39,7 +39,7 @@ import { VisualPreviewRequestSchema } from "./visual-preview.js";
 export const CANONICAL_AGENT_EVENT_BATCH_MAX = 256;
 
 /** Replay push schemas registered only by the development replay runtime. */
-export const ReplayChannels = lazySchema(() => ({
+export const ReplayChannels = /* @__PURE__ */ lazySchema(() => ({
   "replay.status": ReplayStatusSchema(),
 }));
 
