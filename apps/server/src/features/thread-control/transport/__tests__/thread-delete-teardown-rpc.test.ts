@@ -42,7 +42,7 @@ function workspaceDeps() {
     threadRepo: {
       listAllByWorkspace,
     },
-    threadDeletionTeardownService: { teardownThread },
+    threadDeletionTeardownService: { teardownThread, beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }) },
     projectActionService: {
       beginWorkspaceTeardown,
     },
@@ -114,8 +114,7 @@ describe("workspace delete teardown", () => {
     expect(response).toEqual({ id: "workspace-delete-1", result: true });
     expect(listAllByWorkspace).toHaveBeenCalledWith("workspace-1");
     expect(beginWorkspaceTeardown).toHaveBeenCalledWith("workspace-1");
-    expect(teardownThread).toHaveBeenCalledWith("t-1");
-    expect(teardownThread).toHaveBeenCalledWith("t-2");
+    expect(teardownThread.mock.calls.map(([id]) => id)).toEqual(["t-1", "t-2"]);
     expect(calls).toEqual([
       "teardown:t-1",
       "teardown:t-2",
@@ -146,7 +145,7 @@ describe("workspace delete teardown", () => {
 
     expect(response).toEqual({ id: "workspace-delete-1", result: true });
     expect(teardownThread).toHaveBeenCalledTimes(2);
-    expect(forceDeleteWorkspace).toHaveBeenCalledWith("workspace-1");
+    expect(forceDeleteWorkspace.mock.calls.map(([id]) => id)).toEqual(["workspace-1"]);
   });
 
   it("leaves each thread watcher to its deletion teardown", async () => {

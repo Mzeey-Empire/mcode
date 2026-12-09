@@ -36,6 +36,7 @@ async function harness() {
   const deletion = {
     teardownThread,
     deletePersistentData: async <Result>(_ids: readonly string[], remove: () => Promise<Result>) => remove(),
+    beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
     notifyThreadsHidden: vi.fn(),
   };
   const killByThread = vi.fn(async (_scopeId: string) => undefined);

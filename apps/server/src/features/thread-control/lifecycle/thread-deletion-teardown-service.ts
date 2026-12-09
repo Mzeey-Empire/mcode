@@ -11,17 +11,41 @@ import { ThreadTeardownService } from "./thread-teardown-service.js";
 import { TurnResumeScheduler } from "../../agents/recovery/turn-resume-scheduler.js";
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 
+/** Fences held by one deletion attempt until its owner finishes or aborts. */
+export interface ThreadDeletionFence {
+  ready: Promise<void>;
+  release(): void;
+}
+
+/** Acquire all parent fences before teardown, retaining each release for this operation only. */
+export function acquireThreadDeletionFence(
+  threadIds: readonly string[],
+  acquire?: (threadId: string) => Promise<() => void>,
+): ThreadDeletionFence {
+  const releases: Array<() => void> = [];
+  const ready = Promise.allSettled(threadIds.map(async (threadId) => {
+    const release = await acquire?.(threadId);
+    if (release) releases.push(release);
+  })).then((results) => {
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
+  });
+  return { ready, release: () => { for (const release of releases.splice(0)) release(); } };
+}
+
 /** Stops every runtime resource that belongs to one thread before deletion. */
 @injectable()
 export class ThreadDeletionTeardownService {
-  private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
-  private finishStartupFixDeletion: ((threadId: string) => void) | undefined;
-  private readonly startupFixDeletionReleases = new Map<string, Set<() => void>>();
+  private beginStartupFixDeletion: ((threadId: string) => Promise<() => void>) | undefined;
 
   /** Compose repair containment before deleting its parent or releasing its checkout. */
-  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>, finish?: (threadId: string) => void): void {
-    this.stopStartupFix = stop;
-    this.finishStartupFixDeletion = finish;
+  bindStartupFixStop(begin: (threadId: string) => Promise<() => void>): void {
+    this.beginStartupFixDeletion = begin;
+  }
+
+  /** Begin one deletion operation; its caller owns releasing the returned fences. */
+  beginDeletion(threadIds: readonly string[]): ThreadDeletionFence {
+    return acquireThreadDeletionFence(threadIds, this.beginStartupFixDeletion);
   }
 
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
@@ -44,7 +68,8 @@ export class ThreadDeletionTeardownService {
   }
 
   /** Fence late admission while the exact in-flight save settles and persistent deletion runs. */
-  async deletePersistentData<Result>(threadIds: readonly string[], remove: () => Promise<Result>): Promise<Result> {
+  async deletePersistentData<Result>(threadIds: readonly string[], remove: () => Promise<Result>, fence?: ThreadDeletionFence): Promise<Result> {
+    await fence?.ready;
     const progress = this.acceptedProgress;
     if (!progress) throw new Error("Conversation deletion requires its accepted progress boundary");
     let deleted = false;
@@ -55,9 +80,6 @@ export class ThreadDeletionTeardownService {
       return result;
     } finally {
       for (const id of threadIds) progress.finishThreadDeletion(id, deleted);
-      for (const id of threadIds) {
-        for (const release of this.startupFixDeletionReleases.get(id) ?? []) release();
-      }
       this.notifyDeletionListeners([]);
     }
   }
@@ -94,51 +116,28 @@ export class ThreadDeletionTeardownService {
   ) {}
 
   /** Stop thread work and detach its file watcher before persistent data is removed. */
-  async teardownThread(threadId: string, retainFence?: (release: () => void) => void): Promise<void> {
-    await this.stopStartupFix?.(threadId);
-    const releaseStartupFix = this.startupFixDeletionRelease(threadId);
+  async teardownThread(threadId: string, fence?: ThreadDeletionFence): Promise<void> {
+    await fence?.ready;
+    await this.resumeScheduler?.unschedule(threadId);
+    const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
+    let releaseActionAdmission: (() => void) | undefined;
     try {
-      await this.resumeScheduler?.unschedule(threadId);
-      const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
-      let releaseActionAdmission: (() => void) | undefined;
-      try {
-        releaseActionAdmission = await this.projectActionService.beginThreadTeardown(threadId);
-        const thread = this.threadRepo.findById(threadId);
-        await this.workspaceEnvironmentService.cancelSetupForThread(threadId);
-        if (thread) await this.retireSupersededStartups(thread.workspace_id);
-        await this.teardownStartup(threadId);
-        await this.projectActionService.stopForThread(threadId);
-        if (thread?.worktree_path) {
-          await this.githubService.cancelForRepoPath(thread.worktree_path);
-        }
-        await this.ciWatcherService.teardownThread(threadId);
-        await this.threadTeardownService.teardownThread(threadId);
-        this.gitWatcherService.unwatchThreadWorktree(threadId);
-      } finally {
-        releaseActionAdmission?.();
-        releaseDeletionBarrier();
+      releaseActionAdmission = await this.projectActionService.beginThreadTeardown(threadId);
+      const thread = this.threadRepo.findById(threadId);
+      await this.workspaceEnvironmentService.cancelSetupForThread(threadId);
+      if (thread) await this.retireSupersededStartups(thread.workspace_id);
+      await this.teardownStartup(threadId);
+      await this.projectActionService.stopForThread(threadId);
+      if (thread?.worktree_path) {
+        await this.githubService.cancelForRepoPath(thread.worktree_path);
       }
-      const releases = this.startupFixDeletionReleases.get(threadId) ?? new Set<() => void>();
-      releases.add(releaseStartupFix);
-      this.startupFixDeletionReleases.set(threadId, releases);
-      retainFence?.(releaseStartupFix);
-    } catch (error) {
-      releaseStartupFix();
-      throw error;
+      await this.ciWatcherService.teardownThread(threadId);
+      await this.threadTeardownService.teardownThread(threadId);
+      this.gitWatcherService.unwatchThreadWorktree(threadId);
+    } finally {
+      releaseActionAdmission?.();
+      releaseDeletionBarrier();
     }
-  }
-
-  private startupFixDeletionRelease(threadId: string): () => void {
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      const releases = this.startupFixDeletionReleases.get(threadId);
-      releases?.delete(release);
-      if (releases?.size === 0) this.startupFixDeletionReleases.delete(threadId);
-      this.finishStartupFixDeletion?.(threadId);
-    };
-    return release;
   }
 
   private async retireSupersededStartups(workspaceId: string): Promise<void> {

@@ -13,7 +13,7 @@ import type { WorkspaceCreateErrorCode, WorkspaceCreateResult } from "@mcode/con
 import { WorkspaceRepo } from "../persistence/workspace-repo.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import { AttachmentService } from "../../attachments/storage/attachment-service.js";
-import { ThreadDeletionTeardownService } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
+import { ThreadDeletionTeardownService, type ThreadDeletionFence } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
 import { logger } from "@mcode/shared";
 import type { GitExecutor } from "../git/execution/index.js";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -32,7 +32,7 @@ export class WorkspaceService {
     @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
     @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
     @inject(AttachmentService) private readonly attachmentService: Pick<AttachmentService, "removeForThread">,
-    @inject(delay(() => ThreadDeletionTeardownService)) private readonly threadDeletion: Pick<ThreadDeletionTeardownService, "teardownThread" | "deletePersistentData" | "notifyThreadsHidden">,
+    @inject(delay(() => ThreadDeletionTeardownService)) private readonly threadDeletion: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread" | "deletePersistentData" | "notifyThreadsHidden">,
     @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
     @inject(TERMINAL_BACKEND_TOKEN) private readonly terminals: Pick<TerminalBackend, "killByThread">,
     @inject("McodeDir") mcodeDir: string,
@@ -132,19 +132,25 @@ export class WorkspaceService {
    *
    * Returns false if the workspace does not exist.
    */
-  async delete(id: string): Promise<boolean> {
-    const admitted = await this.writer.execute(projectLifecycleWriteOperations.beginWorkspaceDeletion, [id]);
-    if (!admitted) return false;
-    // Teardown can wait on a session stop or fail, and the hidden threads must not hold install-when-idle until then.
-    this.threadDeletion.notifyThreadsHidden(admitted.threadIds);
-    await this.terminals.killByThread(id);
-    for (const threadId of admitted.threadIds) await this.threadDeletion.teardownThread(threadId);
-    const deleted = await this.threadDeletion.deletePersistentData(admitted.threadIds,
-      () => this.writer.execute(projectLifecycleWriteOperations.finishWorkspaceDeletion, [id]));
-    for (const threadId of deleted) this.attachmentService.removeForThread(threadId);
-    // Browser notes saved before a thread exists stage their images under the workspace id.
-    this.attachmentService.removeForThread(id);
-    return true;
+  async delete(id: string, inheritedFence?: ThreadDeletionFence): Promise<boolean> {
+    const fence = inheritedFence ?? this.threadDeletion.beginDeletion(this.threadRepo.listAllByWorkspace(id).map((thread) => thread.id));
+    try {
+      await fence.ready;
+      const admitted = await this.writer.execute(projectLifecycleWriteOperations.beginWorkspaceDeletion, [id]);
+      if (!admitted) return false;
+      // Teardown can wait on a session stop or fail, and the hidden threads must not hold install-when-idle until then.
+      this.threadDeletion.notifyThreadsHidden(admitted.threadIds);
+      await this.terminals.killByThread(id);
+      for (const threadId of admitted.threadIds) await this.threadDeletion.teardownThread(threadId, fence);
+      const deleted = await this.threadDeletion.deletePersistentData(admitted.threadIds,
+        () => this.writer.execute(projectLifecycleWriteOperations.finishWorkspaceDeletion, [id]), fence);
+      for (const threadId of deleted) this.attachmentService.removeForThread(threadId);
+      // Browser notes saved before a thread exists stage their images under the workspace id.
+      this.attachmentService.removeForThread(id);
+      return true;
+    } finally {
+      if (!inheritedFence) fence.release();
+    }
   }
 
   /**
@@ -152,16 +158,21 @@ export class WorkspaceService {
    * Stops owned runtimes and settles their active saves before removing DB records.
    * Orphaned worktree directories may remain on disk.
    */
-  async forceDelete(id: string): Promise<boolean> {
+  async forceDelete(id: string, inheritedFence?: ThreadDeletionFence): Promise<boolean> {
     const threads = this.threadRepo.listAllByWorkspace(id);
-
-    await this.terminals.killByThread(id);
-    for (const thread of threads) await this.threadDeletion.teardownThread(thread.id);
-    const committed = await this.threadDeletion.deletePersistentData(threads.map((thread) => thread.id),
-      () => this.writer.execute(projectLifecycleWriteOperations.forceDeleteWorkspace, [id]));
-    for (const threadId of committed.threadIds) this.attachmentService.removeForThread(threadId);
-    if (committed.deleted) this.attachmentService.removeForThread(id);
-    return committed.deleted;
+    const fence = inheritedFence ?? this.threadDeletion.beginDeletion(threads.map((thread) => thread.id));
+    try {
+      await fence.ready;
+      await this.terminals.killByThread(id);
+      for (const thread of threads) await this.threadDeletion.teardownThread(thread.id, fence);
+      const committed = await this.threadDeletion.deletePersistentData(threads.map((thread) => thread.id),
+        () => this.writer.execute(projectLifecycleWriteOperations.forceDeleteWorkspace, [id]), fence);
+      for (const threadId of committed.threadIds) this.attachmentService.removeForThread(threadId);
+      if (committed.deleted) this.attachmentService.removeForThread(id);
+      return committed.deleted;
+    } finally {
+      if (!inheritedFence) fence.release();
+    }
   }
 
   /** Find a workspace by its primary key. Returns null if not found. */

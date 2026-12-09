@@ -27,6 +27,13 @@ import { MessageRepo } from "../../agents/conversation/persistence/message-repo.
 import { ProjectActionService } from "../../projects/environment/project-action-service.js";
 import { actionTerminalTestFixture } from "../../terminal/testing/action-terminal-test-fixture.js";
 import { InMemoryPtyHostAdapter } from "../../terminal/testing/in-memory-pty-host-adapter.js";
+import { WorkspaceService } from "../../projects/lifecycle/workspace-service.js";
+import { FakeGitExecutor } from "../../projects/git/execution/index.js";
+import { projectLifecycleWriteOperations } from "../../projects/lifecycle/project-lifecycle-write-operations.js";
+import { ThreadService } from "../../thread-control/lifecycle/thread-service.js";
+import { ProjectWorktreeService } from "../../projects/worktrees/project-worktree-service.js";
+import { AttachmentService } from "../../attachments/storage/attachment-service.js";
+import { HandoffStorage } from "../../handoff/index.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -116,7 +123,130 @@ async function harness() {
     input: { threadId: parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "setup" } } as const };
 }
 
+function workspaceDeletion(h: Awaited<ReturnType<typeof harness>>, teardownThread: (id: string) => Promise<void> = async () => {}) {
+  const deletion = new ThreadDeletionTeardownService(
+    h.threads,
+    { beginThreadDeletion: () => () => {}, cancelSetupForThread: async () => {} },
+    { beginThreadTeardown: async () => () => {}, stopForThread: async () => {} },
+    { cancelForRepoPath: async () => {} }, { teardownThread: async () => {} },
+    { teardownThread }, { unwatchThreadWorktree: () => {} },
+  );
+  deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id));
+  deletion.bindAcceptedProgress({ discardThreads: async () => {}, finishThreadDeletion: () => {} });
+  const workspace = new WorkspaceService(h.workspaces, h.threads, h.writer, { removeForThread: () => {} }, deletion,
+    new FakeGitExecutor(), { killByThread: async () => {} }, NodePath.dirname(h.db.filename));
+  const deps = {
+    threadRepo: h.threads, threadDeletionTeardownService: deletion, workspaceService: workspace,
+    workspaceMoveService: { withDeletion: async (_id: string, remove: () => Promise<boolean>) => remove() },
+    workspaceEnvironmentService: {
+      beginWorkspaceDeletion: () => () => {}, cancelSetupForWorkspace: async () => {}, removeWorkspaceApprovals: async () => {},
+    },
+    projectActionService: { beginWorkspaceTeardown: async () => () => {} },
+    gitWatcherService: { unwatchWorkspace: () => {} },
+  } as RouterDeps;
+  return { deletion, workspace, deps };
+}
+
+function threadDeletion(h: Awaited<ReturnType<typeof harness>>, deletion: ThreadDeletionTeardownService) {
+  const worktrees = new ProjectWorktreeService(h.threads, h.workspaces, h.writer, {
+    createWorktree: async () => { throw new Error("Unexpected worktree creation"); }, removeWorktree: async () => false,
+  }, { decide: async () => { throw new Error("Unexpected cleanup admission"); } });
+  const attachments = new AttachmentService();
+  const handoff = new HandoffStorage();
+  vi.spyOn(attachments, "removeForThread").mockImplementation(() => {});
+  vi.spyOn(handoff, "deleteThreadFiles").mockResolvedValue(undefined);
+  const service = new ThreadService(h.threads, worktrees, attachments, handoff, deletion);
+  service.bindStartupFixStop((id) => h.service.beginParentDeletion(id));
+  return service;
+}
+
 describe("startup fix service", () => {
+  it("keeps the second force-delete fenced after the first persistent removal fails", async () => {
+    const h = await harness();
+    const deletion = threadDeletion(h, workspaceDeletion(h).deletion);
+    const firstReached = deferred();
+    const secondReached = deferred();
+    const failFirst = deferred();
+    const finishSecond = deferred();
+    const remove = h.threads.hardDelete.bind(h.threads);
+    let removals = 0;
+    vi.spyOn(h.threads, "hardDelete").mockImplementation(async (...args) => {
+      removals++;
+      if (removals === 1) {
+        firstReached.resolve();
+        await failFirst.promise;
+        throw new Error("First removal failed");
+      }
+      secondReached.resolve();
+      await finishSecond.promise;
+      return remove(...args);
+    });
+    const first = expect(deletion.delete(h.parent.id, false)).rejects.toThrow("First removal failed");
+    await firstReached.promise;
+    const second = expect(deletion.delete(h.parent.id, false)).resolves.toBe(true);
+    await secondReached.promise;
+    failFirst.resolve();
+    await first;
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    finishSecond.resolve();
+    await second;
+    expect(h.threads.findById(h.parent.id)).toBeNull();
+  });
+
+  it("releases the RPC's fences when the real workspace service's second teardown pass fails", async () => {
+    const h = await harness();
+    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "direct", "main");
+    let siblingPasses = 0;
+    const deletion = workspaceDeletion(h, async (id) => {
+      if (id === sibling.id && ++siblingPasses === 2) throw new Error("Second pass failed");
+    });
+    const response = await routeMessage(JSON.stringify({ id: "delete", method: "workspace.forceDelete", params: { id: h.parent.workspace_id } }), deletion.deps);
+    expect(response).toMatchObject({ error: { message: expect.stringContaining("Second pass failed") } });
+    expect(h.threads.findById(h.parent.id)?.id).toBe(h.parent.id);
+    await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
+  it("holds successful workspace deletion fences through persistent removal and releases them afterwards", async () => {
+    const h = await harness();
+    const deletion = workspaceDeletion(h);
+    const removing = deferred();
+    const finishRemoval = deferred();
+    const execute = h.writer.execute.bind(h.writer);
+    vi.spyOn(h.writer, "execute").mockImplementation(async (operation, args, options) => {
+      if (operation.name === projectLifecycleWriteOperations.forceDeleteWorkspace.name
+        || operation.name === projectLifecycleWriteOperations.finishWorkspaceDeletion.name) {
+        removing.resolve();
+        await finishRemoval.promise;
+      }
+      return execute(operation, args, options);
+    });
+    const deleting = routeMessage(JSON.stringify({ id: "delete", method: "workspace.delete", params: { id: h.parent.workspace_id } }), deletion.deps);
+    await removing.promise;
+    const hiddenParent = h.threads.findById(h.parent.id)!;
+    // Make the parent eligible while removal is paused so rejection proves the fence is still held.
+    h.db.query("UPDATE threads SET deleted_at = NULL WHERE id = ?").run(h.parent.id);
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    h.db.query("UPDATE threads SET deleted_at = ? WHERE id = ?").run(hiddenParent.deleted_at, h.parent.id);
+    finishRemoval.resolve();
+    expect(await deleting).toMatchObject({ result: true });
+    expect(h.threads.findById(h.parent.id)?.deleted_at).not.toBeNull();
+    // Reopen the retained managed-worktree parent to distinguish a leaked fence from deletion rejection.
+    h.db.query("UPDATE workspaces SET deleted_at = NULL WHERE id = ?").run(h.parent.workspace_id);
+    h.db.query("UPDATE threads SET deleted_at = NULL, status = 'active' WHERE id = ?").run(h.parent.id);
+    await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
+  it("releases each parent handle only once while another deletion still owns a fence", async () => {
+    const h = await harness();
+    const releaseFirst = await h.service.beginParentDeletion(h.parent.id);
+    const releaseSecond = await h.service.beginParentDeletion(h.parent.id);
+    releaseFirst();
+    releaseFirst();
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    releaseSecond();
+    await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
   it("releases surviving parents when a workspace teardown aborts", async () => {
     const h = await harness();
     const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "direct", "main");
@@ -129,7 +259,7 @@ describe("startup fix service", () => {
       { teardownThread: async (id) => { if (id === sibling.id) throw failure; } },
       { unwatchThreadWorktree: () => {} },
     );
-    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id), (id) => h.service.finishParentDeletion(id));
+    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id));
     const deps = {
       threadRepo: h.threads, threadDeletionTeardownService: deletion,
       workspaceMoveService: { withDeletion: async (_id: string, remove: () => Promise<boolean>) => remove() },
@@ -163,9 +293,9 @@ describe("startup fix service", () => {
     await stopping.promise;
     const second = h.service.beginParentDeletion(h.parent.id);
     rejectStop.resolve();
-    await Promise.all([first, second]);
+    const [, release] = await Promise.all([first, second]);
     await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
-    h.service.finishParentDeletion(h.parent.id);
+    release();
     await expect(h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() })).resolves.toMatchObject({ state: "running" });
   });
 
@@ -203,11 +333,11 @@ describe("startup fix service", () => {
     await inserting.promise;
     const deleting = h.service.beginParentDeletion(h.parent.id);
     releaseInsert.resolve();
-    await Promise.all([starting, deleting]);
+    const [, release] = await Promise.all([starting, deleting]);
     expect(h.admitted).toEqual([]);
     expect(h.store.listAsParent(h.parent.id)).toMatchObject([{ state: "failed", fixThreadId: null }]);
     await h.threads.hardDelete(h.parent.id);
-    h.service.finishParentDeletion(h.parent.id);
+    release();
     await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
   });
 
@@ -223,15 +353,17 @@ describe("startup fix service", () => {
       { teardownThread: async () => { cleanup.resolve(); await releaseCleanup.promise; } },
       { unwatchThreadWorktree: () => {} },
     );
-    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id), (id) => h.service.finishParentDeletion(id));
+    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id));
     deletion.bindAcceptedProgress({ discardThreads: async () => {}, finishThreadDeletion: () => {} });
-    const deleting = deletion.teardownThread(h.parent.id);
+    const fence = deletion.beginDeletion([h.parent.id]);
+    const deleting = deletion.teardownThread(h.parent.id, fence);
     await cleanup.promise;
     await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
     releaseCleanup.resolve();
     await deleting;
     await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
-    await deletion.deletePersistentData([h.parent.id], () => h.threads.hardDelete(h.parent.id));
+    await deletion.deletePersistentData([h.parent.id], () => h.threads.hardDelete(h.parent.id), fence);
+    fence.release();
     expect(h.threads.findById(h.parent.id)).toBeNull();
     expect(h.admitted).toEqual([]);
   });
@@ -569,8 +701,9 @@ describe("startup fix service", () => {
       { teardownThread: async () => { cleanupReached = true; expect(contained).toEqual(["stopped"]); } },
       { unwatchThreadWorktree: () => {} },
     );
-    deletion.bindStartupFixStop((threadId) => h.service.stop(threadId, "thread-deleted"));
-    const deleting = deletion.teardownThread(h.parent.id);
+    deletion.bindStartupFixStop((threadId) => h.service.beginParentDeletion(threadId));
+    const fence = deletion.beginDeletion([h.parent.id]);
+    const deleting = deletion.teardownThread(h.parent.id, fence);
     if (paused === "launch") {
       await expect.poll(() => h.startups.get(fix.fixId)?.cancellation, { timeout: 60_000 }).toBe("requested");
       expect(h.store.get(fix.fixId)?.fixThreadId).toBeNull();
@@ -582,6 +715,7 @@ describe("startup fix service", () => {
     returnCreation.resolve();
     const bound = await starting;
     await deleting;
+    fence.release();
     expect(cleanupReached).toBe(true);
     expect(h.store.get(fix.fixId)?.fixThreadId).toBe(bound.fixThreadId);
     expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "thread-deleted", followUp: null });

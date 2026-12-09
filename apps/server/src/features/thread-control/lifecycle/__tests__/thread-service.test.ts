@@ -165,7 +165,7 @@ describe("ThreadService.delete", () => {
 
     expect(cleanupJobs.count()).toBe(0);
     expect(threads.findById("thread-3")).toBeNull();
-    expect(teardownThread).toHaveBeenCalledExactlyOnceWith("thread-3");
+    expect(teardownThread.mock.calls.map(([id]) => id)).toEqual(["thread-3"]);
   });
 
   it("publishes deletion after removing a direct thread, without repeating it for a missing thread", async () => {
@@ -200,8 +200,8 @@ describe("ThreadService.delete", () => {
     expect(teardownThread).not.toHaveBeenCalled();
     expect(threads.findById(alias.id)).not.toBeNull();
     expect(await threadService.delete(managed.id, false)).toBe(true);
-    expect(teardownThread).toHaveBeenCalledExactlyOnceWith(managed.id);
-    expect(deletePersistentData).toHaveBeenCalledExactlyOnceWith([managed.id], expect.any(Function));
+    expect(teardownThread.mock.calls.map(([id]) => id)).toEqual([managed.id]);
+    expect(deletePersistentData.mock.calls.map(([ids]) => ids)).toEqual([[managed.id]]);
     expect(threads.findById(parent.id)).not.toBeNull();
   });
 
@@ -225,7 +225,7 @@ describe("ThreadService.delete", () => {
       parent_thread_id: null,
       forked_from_message_id: null,
     });
-    expect(teardownThread).toHaveBeenCalledExactlyOnceWith(parent.id);
+    expect(teardownThread.mock.calls.map(([id]) => id)).toEqual([parent.id]);
   });
 
   it("cleans an inactive delegated child's owned worktree when deleting its coordinator", async () => {
@@ -262,7 +262,7 @@ describe("ThreadService.delete", () => {
 
     expect(threads.findById(parent.id)).toBeNull();
     expect(threads.findById(child.id)).toMatchObject({ status: "active", delegation_coordinator_thread_id: null });
-    expect(teardownThread).toHaveBeenCalledExactlyOnceWith(parent.id);
+    expect(teardownThread.mock.calls.map(([id]) => id)).toEqual([parent.id]);
   });
 
   it("detaches a delegated child whose startup is running before any turn exists", async () => {

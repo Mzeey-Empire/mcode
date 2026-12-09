@@ -275,21 +275,23 @@ export class StartupFixService {
   }
 
   /** Fence new claims before draining claims already queued for this parent. */
-  async beginParentDeletion(parentThreadId: string): Promise<void> {
+  async beginParentDeletion(parentThreadId: string): Promise<() => void> {
     this.deletingParents.set(parentThreadId, (this.deletingParents.get(parentThreadId) ?? 0) + 1);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.deletingParents.get(parentThreadId) ?? 0) - 1;
+      if (remaining > 0) this.deletingParents.set(parentThreadId, remaining);
+      else this.deletingParents.delete(parentThreadId);
+    };
     try {
       await this.runParentOperation(parentThreadId, () => this.stop(parentThreadId, "thread-deleted"));
+      return release;
     } catch (error) {
-      this.finishParentDeletion(parentThreadId);
+      release();
       throw error;
     }
-  }
-
-  /** Release the fence after deletion finishes or aborts. */
-  finishParentDeletion(parentThreadId: string): void {
-    const remaining = (this.deletingParents.get(parentThreadId) ?? 0) - 1;
-    if (remaining > 0) this.deletingParents.set(parentThreadId, remaining);
-    else this.deletingParents.delete(parentThreadId);
   }
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */

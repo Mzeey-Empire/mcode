@@ -13,7 +13,7 @@ import { ThreadRepo } from "../persistence/thread-repo.js";
 import { ProjectWorktreeService } from "../../projects/index.js";
 import { AttachmentService } from "../../attachments/storage/attachment-service.js";
 import { HandoffStorage } from "../../handoff/index.js";
-import { ThreadDeletionTeardownService } from "./thread-deletion-teardown-service.js";
+import { acquireThreadDeletionFence, ThreadDeletionTeardownService, type ThreadDeletionFence } from "./thread-deletion-teardown-service.js";
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { TurnResumeScheduler } from "../../agents/recovery/turn-resume-scheduler.js";
 import { broadcast } from "../../../application/transport/push.js";
@@ -26,21 +26,20 @@ export interface ThreadCreateLifecycle {
 /** Handles thread creation, deletion, worktree provisioning, and lifecycle. */
 @injectable()
 export class ThreadService {
-  private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
-  private finishStartupFixDeletion: ((threadId: string) => void) | undefined;
+  private beginStartupFixDeletion: ((threadId: string) => Promise<() => void>) | undefined;
 
   /** Compose repair containment before admission to immediate or deferred deletion. */
-  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>, finish?: (threadId: string) => void): void {
-    this.stopStartupFix = stop;
-    this.finishStartupFixDeletion = finish;
+  bindStartupFixStop(begin: (threadId: string) => Promise<() => void>): void {
+    this.beginStartupFixDeletion = begin;
   }
 
-  private async containStartupFix(threadId: string, deleteThread: () => Promise<boolean>): Promise<boolean> {
-    await this.stopStartupFix?.(threadId);
+  private async containStartupFix(threadId: string, deleteThread: (fence: ThreadDeletionFence) => Promise<boolean>): Promise<boolean> {
+    const fence = acquireThreadDeletionFence([threadId], this.beginStartupFixDeletion);
     try {
-      return await deleteThread();
+      await fence.ready;
+      return await deleteThread(fence);
     } finally {
-      this.finishStartupFixDeletion?.(threadId);
+      fence.release();
     }
   }
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
@@ -142,7 +141,7 @@ export class ThreadService {
     const thread = this.threadRepo.findById(threadId);
     if (!thread || thread.deleted_at !== null) return false;
     this.acceptedProgress?.assertThreadDeletionSupported(threadId);
-    return this.containStartupFix(threadId, async () => {
+    return this.containStartupFix(threadId, async (fence) => {
       await this.deleteDelegatedChildren(thread, cleanupWorktree);
 
       if (cleanupWorktree && thread.worktree_path) {
@@ -160,12 +159,12 @@ export class ThreadService {
         });
       }
 
-      await this.threadDeletionTeardownService.teardownThread(threadId);
+      await this.threadDeletionTeardownService.teardownThread(threadId, fence);
       const deleted = await this.threadDeletionTeardownService.deletePersistentData([threadId], async () => {
         this.attachmentService.removeForThread(threadId);
         await this.handoffStorage.deleteThreadFiles(threadId);
         return this.threadRepo.hardDelete(threadId, { preserveActiveDescendants: true });
-      });
+      }, fence);
       // Disarm any resume scheduled during teardown or persistent deletion.
       return this.finishDeletion(threadId, deleted);
     });
