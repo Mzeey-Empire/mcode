@@ -2,6 +2,16 @@ import { z } from "zod";
 import { AgentThreadIdSchema, CanonicalAgentEventEnvelopeSchema } from "../compat/agent-model.js";
 import { lazySchema } from "../utils/lazySchema.js";
 import { ThreadStatusSchema } from "./enums.js";
+import { ProviderIdSchema, ReasoningLevelSchema } from "./settings.js";
+
+const ReplayDelegatedTaskSchema = z.object({
+  taskId: z.string(), coordinatorThreadId: AgentThreadIdSchema, childThreadId: AgentThreadIdSchema.nullable(),
+  clientRequestId: z.string(), title: z.string(), prompt: z.string(), providerId: ProviderIdSchema,
+  modelId: z.string(), reasoningLevel: ReasoningLevelSchema.nullable(), creatorTurnId: z.string(),
+  sourceToolCallId: z.string().nullable(), sourceMessageId: z.string().nullable(),
+  createdAtMs: z.number().int().safe(), endedAtMs: z.number().int().safe().nullable(),
+  stateChanges: z.array(z.object({ atMs: z.number().int().safe(), state: z.enum(["pending", "running", "completed", "cancelled", "interrupted", "errored"]) }).strict()).min(1),
+}).strict();
 
 const ReplayThreadSchema = z.object({
   id: AgentThreadIdSchema,
@@ -25,6 +35,7 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
   durationMs: z.number().int().nonnegative().safe(),
   threads: z.array(ReplayThreadSchema).min(1),
   events: z.array(ReplayEventSchema),
+  delegatedTasks: z.array(ReplayDelegatedTaskSchema).default([]),
 }).strict().superRefine((fixture, context) => {
   const threadIds = new Set<string>();
   for (const [index, thread] of fixture.threads.entries()) {
@@ -45,6 +56,17 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
     }
   }
 
+}).superRefine((fixture, context) => {
+  const threadIds = new Set(fixture.threads.map((thread) => thread.id));
+  const taskIds = new Set<string>();
+  for (const [index, task] of fixture.delegatedTasks.entries()) {
+    if (taskIds.has(task.taskId) || !threadIds.has(task.coordinatorThreadId)
+      || (task.childThreadId !== null && !threadIds.has(task.childThreadId))
+      || task.stateChanges.some((change, position) => change.atMs < (task.stateChanges[position - 1]?.atMs ?? task.createdAtMs))) {
+      context.addIssue({ code: "custom", path: ["delegatedTasks", index], message: "Invalid delegated task identity, lineage or ordering" });
+    }
+    taskIds.add(task.taskId);
+  }
 }).superRefine((fixture, context) => {
   const threadIds = new Set(fixture.threads.map((thread) => thread.id));
   const eventIds = new Set<string>();

@@ -38,6 +38,23 @@ function fixture() {
 }
 
 describe("replay fixture contract", () => {
+  it("accepts delegated task history and rejects broken links, unknown fields and reversed changes", () => {
+    const task = {
+      taskId: "task", coordinatorThreadId: "root", childThreadId: "child", clientRequestId: "request",
+      title: "Inspect files", prompt: "Review files", providerId: "codex", modelId: "gpt-5", reasoningLevel: "high",
+      creatorTurnId: "turn-root", sourceToolCallId: "call", sourceMessageId: "message", createdAtMs: 0, endedAtMs: 10,
+      stateChanges: [{ atMs: 0, state: "pending" }, { atMs: 5, state: "running" }, { atMs: 10, state: "completed" }],
+    };
+    const input = { ...fixture(), delegatedTasks: [task] };
+    expect(replaySchema.parse(input).delegatedTasks[0]?.stateChanges.map((change) => [change.atMs, change.state]))
+      .toEqual([[0, "pending"], [5, "running"], [10, "completed"]]);
+    for (const invalid of [
+      { ...task, childThreadId: "missing" }, { ...task, coordinatorThreadId: "missing" }, { ...task, unclassified: "private" },
+      { ...task, stateChanges: [{ atMs: 10, state: "running" }, { atMs: 5, state: "completed" }] },
+    ]) {
+      expect(replaySchema.safeParse({ ...input, delegatedTasks: [invalid] }).success).toBe(false);
+    }
+  });
   it("preserves interleaved executions and same-time event steps", () => {
     const parsed = replaySchema.parse(fixture());
     expect(parsed.events.map((event) => [event.order, event.atMs, event.envelope.routing.threadId]))
