@@ -26,6 +26,7 @@ export type {
 } from "./factory-types.js";
 export type { CodexCanonicalEventRouting } from "./private/codex/codex-canonical-event-publisher.js";
 export { CodexLifecycle, makeCodexLifecycleLayer, type CodexLifecyclePort } from "./codex-lifecycle.js";
+export { ClaudeLifecycle, makeClaudeLifecycleLayer, type ClaudeLifecyclePort } from "./claude-lifecycle.js";
 export type {
   ProviderBrowserLeaseHandle,
   ProviderBrowserLeaseGrant,

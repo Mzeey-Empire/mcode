@@ -1,10 +1,34 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
-import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { Data, Effect } from "effect";
 import type { ProviderProcessPort } from "../../host-ports.js";
 import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
 import { ProcessCommandError } from "@mcode/shared/node/process-command-error";
+
+/** A failed SDK query acquisition or operation, retaining the facade's original cause. */
+export class ClaudeQueryFailed extends Data.TaggedError("ClaudeQueryFailed")<{ readonly cause: unknown }> {}
+
+/** Acquires captured process ownership before the SDK can invoke its synchronous spawn hook. */
+export const acquireClaudeProcess = (create: () => ClaudeOwnedProcess) =>
+  Effect.acquireRelease(Effect.sync(create), (owned) => Effect.promise(() => owned.retire()));
+
+/** Owns one SDK query and its input without changing the SDK's synchronous API. */
+export const acquireClaudeQuery = (create: () => Query, closeInput: () => void) =>
+  Effect.acquireRelease(Effect.try({
+    try: () => {
+      const query = create();
+      let closed = false;
+      return { query, close: () => {
+        if (closed) return;
+        closeInput();
+        query.close();
+        closed = true;
+      } };
+    },
+    catch: (cause) => new ClaudeQueryFailed({ cause }),
+  }), (resource) => Effect.sync(resource.close));
 
 /** Captures only the process created for one SDK query, including a late spawn. */
 export class ClaudeOwnedProcess {
@@ -12,6 +36,7 @@ export class ClaudeOwnedProcess {
   private readonly processes = new Map<number, SpawnedProcess>();
   private readonly retirements = new Set<Promise<void>>();
   private readonly outputRelease = new AbortController();
+  private readonly cleanups = new Set<() => void>();
 
   constructor(
     private readonly port: ProviderProcessPort,
@@ -31,15 +56,19 @@ export class ClaudeOwnedProcess {
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => this.stderr(chunk));
+    const onStderr = (chunk: string) => this.stderr(chunk);
+    child.stderr.on("data", onStderr);
+    this.cleanups.add(() => { child.stderr.off("data", onStderr); });
     if (child.pid !== undefined) {
       const pid = child.pid;
       if (this.threadId !== undefined) {
         const th = this.threadId;
         diag.emit("claude.process", { th }, () => ({ step: "spawned", pid }));
-        child.once("exit", (code, signal) => {
+        const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
           diag.emit("claude.process", { th }, () => ({ step: "exited", pid, code, signal }));
-        });
+        };
+        child.once("exit", onExit);
+        this.cleanups.add(() => { child.off("exit", onExit); });
       }
       this.processes.set(child.pid, child);
       try {
@@ -61,7 +90,9 @@ export class ClaudeOwnedProcess {
         yield chunk;
       }
     })(), { highWaterMark: 1, objectMode: false });
-    child.once("exit", () => this.releaseOutput());
+    const releaseOutput = () => this.releaseOutput();
+    child.once("exit", releaseOutput);
+    this.cleanups.add(() => { child.off("exit", releaseOutput); stdout.destroy(); });
     return Object.assign(child, { stdout });
   };
 
@@ -74,6 +105,12 @@ export class ClaudeOwnedProcess {
     this.retired = true;
     for (const [pid, child] of this.processes) this.terminate(pid, child);
     await Promise.all(this.retirements);
+    this.cleanupResources();
+  }
+
+  private cleanupResources(): void {
+    for (const cleanup of this.cleanups) cleanup();
+    this.cleanups.clear();
   }
 
   private terminate(pid: number, child: SpawnedProcess): void {
@@ -89,6 +126,8 @@ export class ClaudeOwnedProcess {
         if (this.threadId !== undefined) {
           diag.emit("claude.process", { th: this.threadId }, () => ({ step: "terminated", pid, ok: true }));
         }
+        // A synchronous SDK spawn can arrive after its query scope has already closed.
+        if (this.retired && this.processes.size === 0 && this.retirements.size === 0) this.cleanupResources();
       },
       (error: unknown) => {
         this.retirements.delete(task);

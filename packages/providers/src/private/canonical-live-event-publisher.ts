@@ -68,6 +68,7 @@ export class CanonicalLiveEventPublisher {
     private readonly sink: ProviderEventSinkPort,
     private readonly onFailure?: (routing: CanonicalLiveEventRouting, error: Error) => void,
     private readonly failureLifetime: "provider" | "execution" = "provider",
+    private readonly runDelivery?: (delivery: () => Promise<void>) => Promise<void>,
   ) {}
 
   /** Waits before pulling more output while this thread's saves are behind. */
@@ -129,23 +130,26 @@ export class CanonicalLiveEventPublisher {
     queue.pendingBytes += bytes;
     this.pendingByThread.set(routing.threadId, (this.pendingByThread.get(routing.threadId) ?? 0) + 1);
     queue.tail = queue.tail
-      .then(async () => {
-        const delivered = queue.failure && isParentTerminal(runtimeEvent)
-          ? this.createDraft(routing, this.failedTerminal(routing, runtimeEvent, queue.failure),
-            sourceIdentities, sourceSequence, typeof native === "string" ? undefined : native)
-          : draft;
-        const receipt = await this.sink.submit({
-          threadId: routing.threadId,
-          turnId: routing.turnId,
-          executionId: routing.executionId,
-          batchId: draft.eventId,
-          deliveryAttempt: routing.deliveryAttempt,
-          phase: "running",
-          events: [delivered],
-        });
-        if (receipt.commit.outcome === "conflict" || receipt.commit.outcome === "ingest-overflow") {
-          throw new Error(`${this.providerId} canonical event was ${receipt.commit.outcome}`);
-        }
+      .then(() => {
+        const deliver = async () => {
+          const delivered = queue.failure && isParentTerminal(runtimeEvent)
+            ? this.createDraft(routing, this.failedTerminal(routing, runtimeEvent, queue.failure),
+              sourceIdentities, sourceSequence, typeof native === "string" ? undefined : native)
+            : draft;
+          const receipt = await this.sink.submit({
+            threadId: routing.threadId,
+            turnId: routing.turnId,
+            executionId: routing.executionId,
+            batchId: draft.eventId,
+            deliveryAttempt: routing.deliveryAttempt,
+            phase: "running",
+            events: [delivered],
+          });
+          if (receipt.commit.outcome === "conflict" || receipt.commit.outcome === "ingest-overflow") {
+            throw new Error(`${this.providerId} canonical event was ${receipt.commit.outcome}`);
+          }
+        };
+        return this.runDelivery ? this.runDelivery(deliver) : deliver();
       })
       .catch((error: unknown) => {
         this.fail(queue, routing, toError(error));

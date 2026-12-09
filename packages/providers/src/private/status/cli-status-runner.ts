@@ -1,6 +1,6 @@
 import * as NodePath from "node:path";
-import { runBoundary } from "@mcode/shared/effect";
-import { Data, Effect } from "effect";
+import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Data, Effect, Fiber, type Scope } from "effect";
 import which from "which";
 import type { ProviderProcessRunner } from "../../host-ports.js";
 import { isSemver } from "../../version-policy.js";
@@ -19,6 +19,8 @@ export interface CliStatusRunnerOptions {
   platform: NodeJS.Platform;
   env: Readonly<Record<string, string | undefined>>;
   timeoutMs?: number;
+  runner?: BoundaryRunner<never>;
+  scope?: Scope.Scope;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -41,20 +43,28 @@ type CliFailure = CliTimedOut | CliOutputTooLarge | CliNotFound | CliSpawnFailed
  * process except as the parsed sign-in state, because it can hold emails.
  */
 export function createCliStatusRunner(options: CliStatusRunnerOptions): CliStatusRunner {
-  return (binary, args) => runBoundary(Effect.gen(function* () {
-    const resolved = yield* Effect.tryPromise({
-      try: () => resolveCliStatusBinary(binary, options.env),
-      catch: (cause) => new CliSpawnFailed({ cause }),
-    });
-    if (!resolved) return yield* Effect.fail(new CliNotFound());
-    const shell = needsWindowsShim(resolved, options.platform);
-    if (shell && SHELL_METACHAR_RE.test(resolved)) {
-      return yield* Effect.fail(new CliSpawnFailed({ cause: new Error("Unsafe CLI shim path") }));
-    }
-    if (!shell) return yield* execStatus(resolved, args, false, options);
-    // One prebuilt command line, because Node deprecates passing args alongside `shell: true` (DEP0190).
-    return yield* execStatus([`"${resolved}"`, ...args].join(" "), [], true, options);
-  }).pipe(Effect.catch(() => Effect.succeed<CliStatusOutcome>({ kind: "failed" }))));
+  return (binary, args) => {
+    const program = Effect.gen(function* () {
+      const resolved = yield* Effect.tryPromise({
+        try: () => resolveCliStatusBinary(binary, options.env),
+        catch: (cause) => new CliSpawnFailed({ cause }),
+      });
+      if (!resolved) return yield* Effect.fail(new CliNotFound());
+      const shell = needsWindowsShim(resolved, options.platform);
+      if (shell && SHELL_METACHAR_RE.test(resolved)) {
+        return yield* Effect.fail(new CliSpawnFailed({ cause: new Error("Unsafe CLI shim path") }));
+      }
+      if (!shell) return yield* execStatus(resolved, args, false, options);
+      // One prebuilt command line, because Node deprecates passing args alongside `shell: true` (DEP0190).
+      return yield* execStatus([`"${resolved}"`, ...args].join(" "), [], true, options);
+    }).pipe(Effect.catch(() => Effect.succeed<CliStatusOutcome>({ kind: "failed" })));
+    const scope = options.scope;
+    const owned = scope ? Effect.withFiber((fiber) => {
+      Fiber.runIn(fiber, scope);
+      return program;
+    }) : program;
+    return options.runner ? options.runner.run(owned) : runBoundary(owned);
+  };
 }
 
 /** Resolves the same configured command and PATH used by status probes, without resolving away npm shims. */
