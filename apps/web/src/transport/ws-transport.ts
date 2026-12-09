@@ -550,6 +550,14 @@ export function createWsTransport(
     emitPushMessage(message);
   }
 
+  function rejectStaleReplayReply(responseId: unknown): void {
+    if (typeof responseId !== "string") return;
+    const call = pending.get(responseId);
+    pending.delete(responseId);
+    call?.reject(new Error("Replay generation changed"));
+    lateResponseHandlers.delete(responseId);
+  }
+
   async function handleDevelopmentMessage(data: unknown): Promise<void> {
     const client = await replayClient;
     if (!client || data instanceof ArrayBuffer) {
@@ -560,13 +568,7 @@ export function createWsTransport(
     const message = parseSocketMessage(data);
     if (!message) return;
     if (!client.acceptsReply(message.replay)) {
-      const id = typeof message.id === "string" ? message.id : null;
-      if (id) {
-        const call = pending.get(id);
-        pending.delete(id);
-        call?.reject(new Error("Replay generation changed"));
-        lateResponseHandlers.delete(id);
-      }
+      rejectStaleReplayReply(message.id);
       return;
     }
     if (message.type === "push") {
