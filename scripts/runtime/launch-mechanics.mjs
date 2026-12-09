@@ -1,7 +1,7 @@
 import * as NodeModule from "node:module";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import * as NodeTimersPromises from "node:timers/promises";
 import { assertRuntimeDirectorySafe } from "../agent/runtime-contract.mjs";
 
 // A measured cold server start took 73,041 ms, and cold Vite optimization took about 50 s.
@@ -48,28 +48,41 @@ export async function waitForHttpOk(
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    const controller = new AbortController();
-    const remainingMs = Math.max(1, deadline - Date.now());
-    const probeTimer = setTimeout(() => controller.abort(), Math.min(probeTimeoutMs, remainingMs));
-    try {
-      const probeSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      if ((await fetchImpl(url, { signal: probeSignal })).ok) {
-        signal?.throwIfAborted();
-        return;
-      }
-    } catch {
-      // Retry until the startup deadline.
-    } finally {
-      clearTimeout(probeTimer);
+    throwIfStartupAborted(signal);
+    if (await probeHttpOk(url, { fetchImpl, probeTimeoutMs, deadline, signal })) {
+      throwIfStartupAborted(signal);
+      return;
     }
-    signal?.throwIfAborted();
-    try {
-      await delay(intervalMs, undefined, { signal });
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw error;
-    }
+    throwIfStartupAborted(signal);
+    await waitForNextHttpProbe(intervalMs, signal);
   }
   throw new Error(`${label} did not become reachable: ${url}`);
+}
+
+function throwIfStartupAborted(signal) {
+  signal?.throwIfAborted();
+}
+
+async function probeHttpOk(url, { fetchImpl, probeTimeoutMs, deadline, signal }) {
+  const controller = new AbortController();
+  const remainingMs = Math.max(1, deadline - Date.now());
+  const probeTimer = setTimeout(() => controller.abort(), Math.min(probeTimeoutMs, remainingMs));
+  try {
+    const probeSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    return (await fetchImpl(url, { signal: probeSignal })).ok;
+  } catch {
+    // Retry until the startup deadline.
+    return false;
+  } finally {
+    clearTimeout(probeTimer);
+  }
+}
+
+async function waitForNextHttpProbe(intervalMs, signal) {
+  try {
+    await NodeTimersPromises.setTimeout(intervalMs, undefined, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  }
 }

@@ -294,7 +294,6 @@ async function finalizeProof(repoRoot, receipt, dependencies, state, io, failure
     desktop: state.desktop,
     io,
     receipt,
-    repoRoot,
     reconnectElectronSocket: state.desktop ? () => reconnectProofElectronSocket(repoRoot, state.desktop) : undefined,
   });
   await writeReceipt(io, receipt);
@@ -2252,7 +2251,7 @@ export async function readRenderedReview(page, filePath) {
 function escapeAttributeValue(value) { return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"'); }
 async function captureFailure(page, receipt, name) { if (!page) return; const screenshot = NodePath.join(receipt.directory, `${name}.png`); try { await page.screenshot({ path: screenshot }); receipt.screenshots.push(screenshot); receipt.renderedEvidence.push(screenshot); } catch (error) { receipt.cleanup.failures.push(`screenshot ${name}: ${safeError(error)}`); } }
 
-export async function cleanupOwned({ socket, electronSocket = null, web, desktop, io, receipt, repoRoot, deleteWorkspace = deleteLiveWorkspace, closeSockets = true, closeClients = true, reconnectElectronSocket }) {
+export async function cleanupOwned({ socket, electronSocket = null, web, desktop, io, receipt, deleteWorkspace = deleteLiveWorkspace, closeSockets = true, closeClients = true, reconnectElectronSocket }) {
   const failures = [];
   let activeElectronSocket = electronSocket;
   await cleanupOwnedThreads(ownedRuns(socket, activeElectronSocket, receipt), failures);
@@ -2504,7 +2503,6 @@ async function cleanPendingReceipt(repoRoot, { path, receipt }, connections, fai
     electronSocket: connections.electronSocket,
     io: NodeFS.promises,
     receipt,
-    repoRoot,
     closeSockets: false,
     closeClients: false,
   });

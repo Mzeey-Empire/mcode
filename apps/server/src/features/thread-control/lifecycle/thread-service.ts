@@ -134,9 +134,7 @@ export class ThreadService {
         // Cleanup can wait on a session stop or fail, and a hidden thread must not hold install-when-idle until then.
         this.threadDeletionTeardownService.notifyThreadsHidden([threadId]);
         // Disarm any resume scheduled while cleanup safety checks were pending.
-        await this.resumeScheduler?.unschedule(threadId);
-        broadcast("thread.deleted", { threadId });
-        return true;
+        return this.finishDeletion(threadId, true);
       }
       logger.info("Worktree checkout kept because removal safety could not be proven", {
         threadId,
@@ -151,6 +149,10 @@ export class ThreadService {
       return this.threadRepo.hardDelete(threadId, { preserveActiveDescendants: true });
     });
     // Disarm any resume scheduled during teardown or persistent deletion.
+    return this.finishDeletion(threadId, deleted);
+  }
+
+  private async finishDeletion(threadId: string, deleted: boolean): Promise<boolean> {
     await this.resumeScheduler?.unschedule(threadId);
     if (deleted) broadcast("thread.deleted", { threadId });
     return deleted;
