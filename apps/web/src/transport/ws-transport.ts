@@ -369,6 +369,10 @@ export function createWsTransport(
   let idCounter = 0;
   let pending = new Map<string, PendingCall>();
   let lateResponseHandlers = new Map<string, LateResponseHandler>();
+  const replayClient = import.meta.env.DEV
+    ? import("@/features/replay/replay-client").then(({ createReplayClient }) =>
+      createReplayClient((method, params) => rpc<unknown>(method, params)))
+    : null;
   // Each reservation holds a terminal create until it either resolves or its
   // late response can clean up the unknown terminal. The cap bounds a stalled
   // server while allowing normal retries after one visible timeout.
@@ -546,6 +550,32 @@ export function createWsTransport(
     emitPushMessage(message);
   }
 
+  async function handleDevelopmentMessage(data: unknown): Promise<void> {
+    const client = await replayClient;
+    if (!client || data instanceof ArrayBuffer) {
+      handleSocketMessage(data);
+      return;
+    }
+    if (typeof data !== "string") return;
+    const message = parseSocketMessage(data);
+    if (!message) return;
+    if (!client.acceptsReply(message.replay)) {
+      const id = typeof message.id === "string" ? message.id : null;
+      if (id) {
+        const call = pending.get(id);
+        pending.delete(id);
+        call?.reject(new Error("Replay generation changed"));
+        lateResponseHandlers.delete(id);
+      }
+      return;
+    }
+    if (message.type === "push") {
+      if (!client.acceptsPush(message.channel, message.data)) return;
+      if (client.handlePush(message.channel, message.data)) return;
+    }
+    if (!handleRpcResponse(message)) emitPushMessage(message);
+  }
+
   function connect(targetUrl?: string) {
     freshTurnDiffThreads.clear();
     resetReady();
@@ -561,6 +591,11 @@ export function createWsTransport(
       consecutiveAuthFailures = 0;
       setAttachmentTransportWsUrl(url);
       resolveReady();
+      if (replayClient) {
+        void replayClient.then((client) => client.connect()).catch(() => {
+          console.warn("[replay] Could not load recordings");
+        });
+      }
       options?.onStatusChange?.("connected");
       startHeartbeat();
       invalidateLiveTurnDiff();
@@ -623,7 +658,13 @@ export function createWsTransport(
         lastInboundAt = performance.now();
         wakeGraceUsed = false;
       }
-      handleSocketMessage(event.data);
+      if (replayClient) {
+        void handleDevelopmentMessage(event.data).catch(() => {
+          console.warn("[replay] Invalid development message");
+        });
+      } else {
+        handleSocketMessage(event.data);
+      }
     };
 
     ws.onclose = (event: CloseEvent) => {
