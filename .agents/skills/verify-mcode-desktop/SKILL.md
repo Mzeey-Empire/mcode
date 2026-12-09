@@ -54,7 +54,15 @@ Features: read the [feature index](../verify-mcode/references/features/README.md
 - Screenshot with `await desktop.capture(root + "/.dev/verification/desktop/after.png")`. Capture the trigger and the resulting state, and check the side effect through the public API as [verify-mcode-api](../verify-mcode-api/SKILL.md) describes.
 - For a hover state or fixture usage on a hand-launched session, run `node scripts/agent/drive/capture.mjs --out <file.png> [--width <px> --height <px>] [--hover <selector>] [--usage-fixture <providerId>]`.
 - A capture taken with `--usage-fixture` shows invented quota readings and gets a `.usage-fixture` file suffix. Say so wherever it appears, including the PR body.
-- For a transition or flow, record video: `ensureFfmpeg` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs), then `var recording = await startVideoRecording(desktop, { outPath })` from [record-video.mjs](../../../scripts/agent/drive/record-video.mjs). Pass the `desktop` returned by `openSession` above; a raw `connectElectronSession` session also works. `await recording.stop()` finalizes the file.
+- For a transition or flow, record video with the `desktop` returned by `openSession` above; a raw `connectElectronSession` session also works. This example uses an already installed `ffmpeg` on PATH. If none is installed, resolve one with `ensureFfmpeg(root)` from [ensure-ffmpeg.mjs](../../../scripts/agent/drive/ensure-ffmpeg.mjs) after approval for its scratch dependency install, then pass that path as `ffmpegPath`. Omitting `outPath` writes under the session's worktree. Await `stop()` to finalize the file.
+
+```js
+var { startVideoRecording } = await import("file:///" + root + "/scripts/agent/drive/record-video.mjs");
+var outPath = root + "/.dev/verification/desktop/recording.mp4";
+var recording = await startVideoRecording(desktop, { outPath, ffmpegPath: "ffmpeg" });
+await new Promise((resolve) => setTimeout(resolve, 3000));
+await recording.stop();
+```
 - Frame probes measure motion that recordings can omit when frames do not repaint: `page.evaluate(installFrameProbe, { selector, label })`, act, then `page.evaluate(readFrameProbe, label)`.
 - Warm each measured path and report sample count, median, minimum, and maximum. One run is not a performance result.
 - Capture only on the default empty database. After `bun run db:seed`, run `bun run agent:reset` first.
