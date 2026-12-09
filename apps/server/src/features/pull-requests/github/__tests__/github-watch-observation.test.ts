@@ -4,6 +4,32 @@ import { GithubPullRequestClient, type GithubPullRequestCommandRunner } from "..
 import { readGithubWatchObservation } from "../github-watch-observation.js";
 import { advanceWatch, initialWatchBaseline, watchBaselineSchema } from "../../status/pull-request-watch-state.js";
 
+it("observes only the latest run of each workflow across pages", async () => {
+  const run = (databaseId: number, conclusion: string, workflow = 1, name = "PR Title") => ({
+    __typename: "CheckRun", name, status: "COMPLETED", conclusion, databaseId,
+    checkSuite: { app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+  });
+  const observe = async (latest: string) => readGithubWatchObservation(
+    { repository: "o/r", number: 42, viewer: "me" },
+    async (path) => path.includes("?") ? [] : { state: "open", draft: false, merged_at: null, head: { sha: "head" }, mergeable_state: "clean" },
+    async (_query, variables) => ({ repository: { pullRequest: { headRefOid: "head", commits: { nodes: [{ commit: {
+      statusCheckRollup: { contexts: {
+        nodes: variables.cursor ? [run(3, latest), run(4, "SUCCESS", 2, "Test"), run(5, "SUCCESS", 2)] : [run(1, "CANCELLED"), run(2, "SUCCESS")],
+        pageInfo: { hasNextPage: !variables.cursor, endCursor: variables.cursor ? null : "next" },
+      } },
+    } }] } } } }),
+  );
+  const passed = await observe("SUCCESS");
+  expect(passed.checks).toBe("passed");
+  expect(passed.failedNames).toEqual([]);
+  expect(JSON.parse(passed.checkFingerprint)).toEqual([
+    { name: "PR Title", state: "SUCCESS" }, { name: "PR Title", state: "SUCCESS" }, { name: "Test", state: "SUCCESS" },
+  ]);
+  const failed = await observe("FAILURE");
+  expect(failed.checks).toBe("failed");
+  expect(failed.failedNames).toEqual(["PR Title"]);
+});
+
 describe("incremental remarks", () => {
   const input = { repository: "o/r", number: 42, viewer: "me" };
   const pull = { state: "open", draft: false, merged_at: null, head: { sha: "head" }, mergeable_state: "clean" };

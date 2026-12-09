@@ -378,6 +378,49 @@ function actor(id = "U_author", login = "author") {
   };
 }
 
+describe("latest workflow checks", () => {
+  const run = (databaseId: number, conclusion: string, workflow = 1, name = "PR Title") => ({
+    ...failedCheckRun(`CR_${databaseId}`, name, "2026-07-11T11:59:00.000Z"),
+    databaseId, conclusion,
+    checkSuite: { app: { databaseId: 10 }, workflowRun: { workflow: { databaseId: workflow } } },
+  });
+
+  it.each([
+    { nodes: [run(1, "CANCELLED"), run(2, "SUCCESS"), run(3, "SUCCESS"), run(4, "SUCCESS", 2, "Test")], states: ["passing", "passing"], state: "passing", failing: 0, passing: 2 },
+    { nodes: [run(1, "SUCCESS"), run(2, "FAILURE"), run(3, "SUCCESS", 2)], states: ["failing", "passing"], state: "failing", failing: 1, passing: 1 },
+  ])("uses the newest runs for lists and detail ($state)", async ({ nodes, states, state, failing, passing }) => {
+    const rollup = { state: "FAILURE", contexts: {
+      totalCount: nodes.length, nodes, pageInfo: { hasNextPage: false, endCursor: null },
+      checkRunCountsByState: [{ state: "CANCELLED", count: 1 }, { state: "SUCCESS", count: nodes.length - 1 }],
+    } };
+    const client = new GithubPullRequestClient({ run: async () => ({ stdout: JSON.stringify({ data: {
+      repositoryNode: repositoryNode(detailNode({ commits: { nodes: [{ commit: { oid: "a".repeat(40), committedDate: "2026-07-11T11:00:00.000Z", statusCheckRollup: rollup } }] } })),
+    } }), stderr: "" }) });
+    const request = { viewer: viewer(), identity: identity(), signal: new AbortController().signal };
+    const checks = await client.listChecks({ ...request, limit: 100 });
+    expect(checks.items.map((check) => check.state)).toEqual(states);
+    expect(checks.boundedData).toBeNull();
+    const detail = await client.getDetail(request);
+    expect(detail.item).toMatchObject({ checkCount: 2, checks: { state, failing, passing, running: 0 } });
+  });
+
+  it.each([
+    { totalCount: 101, nodes: [run(1, "SUCCESS")], state: "failing", count: 101, passing: 0, failing: 101 },
+    { totalCount: 0, nodes: [], state: "unknown", count: 0, passing: 0, failing: 0 },
+    { totalCount: 2, nodes: [{ ...run(1, "SUCCESS"), databaseId: null }, { ...run(2, "SUCCESS"), databaseId: null }], state: "passing", count: 2, passing: 2, failing: 0 },
+  ])("handles incomplete or unidentifiable rollups ($state, $count)", async ({ totalCount, nodes, state, count, passing, failing }) => {
+    const client = new GithubPullRequestClient({ run: async () => ({ stdout: JSON.stringify({ data: {
+      repositoryNode: repositoryNode(detailNode({ commits: { nodes: [{ commit: {
+        oid: "a".repeat(40), statusCheckRollup: { state: "FAILURE", contexts: {
+          totalCount, nodes, checkRunCountsByState: [{ state: "FAILURE", count: totalCount }],
+        } },
+      } }] } })),
+    } }), stderr: "" }) });
+    const detail = await client.getDetail({ viewer: viewer(), identity: identity(), signal: new AbortController().signal });
+    expect(detail.item).toMatchObject({ checkCount: count, checks: { state, passing, failing, running: 0 } });
+  });
+});
+
 function detailNode(overrides: Record<string, unknown> = {}) {
   return {
     id: "PR_node",

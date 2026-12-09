@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { z } from "zod";
+import { newestGithubCheckRuns } from "./github-check-runs.js";
 import { GithubDirectRunner } from "./github-direct-runner.js";
 import { mergeAsyncBody, mergeAsyncPath, parseMergeAsyncResponse, parseStacksData, stacksQuery, stacksVariables, type GithubRepositoryStack, type GithubStackRef, type StackMergeStatus } from "./github-pull-request-stack.js";
 import { readGithubWatchObservation } from "./github-watch-observation.js";
@@ -541,7 +542,17 @@ const GITHUB_DETAIL_QUERY = `query PullRequestDetail($repositoryId: ID!, $number
               oid
               statusCheckRollup {
                 state
-                contexts(first: 1) { totalCount ${GITHUB_CHECK_COUNTS_SELECTION} }
+                contexts(first: 100) {
+                  totalCount ${GITHUB_CHECK_COUNTS_SELECTION}
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      name status conclusion databaseId
+                      checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+                    }
+                    ... on StatusContext { context state }
+                  }
+                }
               }
             }
           }
@@ -579,6 +590,8 @@ const GITHUB_CHECKS_QUERY = `query PullRequestChecks(
                     __typename
                     ... on CheckRun {
                       id
+                      databaseId
+                      checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
                       name
                       status
                       conclusion
@@ -684,7 +697,10 @@ const GITHUB_COMMIT_CHECKS_SELECTION = `statusCheckRollup {
     totalCount
     nodes {
       __typename
-      ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt }
+      ... on CheckRun {
+        id name status conclusion detailsUrl startedAt completedAt databaseId
+        checkSuite { app { databaseId } workflowRun { workflow { databaseId } } }
+      }
       ... on StatusContext { id context state targetUrl createdAt }
     }
   }
@@ -2789,7 +2805,8 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
         boundedData: null,
       };
     }
-    const items = contexts.nodes.flatMap((node) => {
+    const nodes = newestGithubCheckRuns(contexts.nodes);
+    const items = nodes.flatMap((node) => {
       const normalized = normalizeGithubCheck(node, parsed.data.updatedAt);
       if (!normalized) return [];
       const validated = PullRequestCheckSchema().safeParse(normalized);
@@ -2800,7 +2817,7 @@ implements PullRequestRemoteClient, PullRequestRemoteMutationClient, PullRequest
       endCursor: contexts.pageInfo.endCursor,
       hasNextPage: contexts.pageInfo.hasNextPage,
       snapshotMarker: parsed.data.headRefOid,
-      boundedData: items.length < contexts.nodes.length ? { reason: "record_limit" } : null,
+      boundedData: items.length < nodes.length ? { reason: "record_limit" } : null,
     };
   }
 
