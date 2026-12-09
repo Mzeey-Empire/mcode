@@ -1134,7 +1134,7 @@ export const TerminalView = memo(function TerminalView({
           term.clear();
           // A rejected checkpoint only means the next cold mount may show the old
           // screen; the detach checkpoint on unmount retries with the live state.
-          transport.terminalData.checkpoint(ptyId, throughSeq, serializeAddon.serialize()).catch(() => {});
+          transport.terminalData.checkpoint(ptyId, throughSeq, serializeAddon.serialize(), { cols: term.cols, rows: term.rows }).catch(() => {});
         });
       };
 
@@ -1205,6 +1205,7 @@ export const TerminalView = memo(function TerminalView({
           return {
             seq: checkpointSeq,
             data: serializeAddon.serialize(),
+            size: { cols: term.cols, rows: term.rows },
           };
         }), undefined);
         let detach: Promise<void>;
@@ -1256,6 +1257,9 @@ export const TerminalView = memo(function TerminalView({
           setRecoveryNotice(null);
           if (shownRef.current) focusUnlessAwaitingApproval(term, ptyId);
           if (result.mode === "checkpoint") {
+            // Serialization contains cursor movements and wraps relative to this grid.
+            // Restore it before parsing either the checkpoint or its output delta.
+            if (result.size) term.resize(result.size.cols, result.size.rows);
             lastWrittenSeq = result.checkpointThrough;
             transport.ptySetLastSeq(ptyId, result.checkpointThrough);
             replayPrefix = new TextEncoder().encode(result.checkpoint);

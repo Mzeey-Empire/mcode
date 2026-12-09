@@ -16,6 +16,13 @@ import {
   onPtyReconnectGap,
 } from "@/features/terminal/adapters/pty-data-registry";
 import { dropRemountAnchor } from "../terminalRemountScroll";
+import type { Terminal as XTerminal } from "@xterm/xterm";
+import type { SerializeAddon as XSerializeAddon } from "@xterm/addon-serialize";
+import { TerminalDataSocket } from "../../adapters/terminal-data-socket";
+import { TerminalDataClientFrameSchema } from "@mcode/contracts/ws/terminal-data-channel";
+import type { TerminalCheckpoint } from "../../adapters/terminal-client";
+import { TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { TerminalDataPlane } from "../../../../../../server/src/features/terminal/io/terminal-data-plane";
 
 // jsdom doesn't implement ResizeObserver; TerminalView instantiates one in
 // its mount effect. A no-op stub is enough — fit is exercised via the
@@ -69,6 +76,8 @@ const bufferActive = {
 let onDataListener: ((data: string) => void) | null = null;
 let onSelectionListener: (() => void) | null = null;
 let serializedScreen = "serialized-screen";
+let realTerminal: XTerminal | undefined;
+let realSerializeAddon: XSerializeAddon | undefined;
 let lastTerminalOptions: Record<string, unknown> | undefined;
 type RestoreResult =
   | { mode: "delta"; replayThrough?: number }
@@ -130,6 +139,7 @@ const transport = {
 vi.mock("@xterm/xterm", () => {
   class Terminal {
     constructor(options: Record<string, unknown>) {
+      if (realTerminal) return realTerminal;
       lastTerminalOptions = options;
       Object.assign(term.options, options);
       return term as unknown as Terminal;
@@ -140,6 +150,8 @@ vi.mock("@xterm/xterm", () => {
 
 vi.mock("@xterm/addon-fit", () => {
   class FitAddon {
+    activate() {}
+    dispose() {}
     fit = vi.fn();
     proposeDimensions = vi.fn(() => ({ cols: 80, rows: 24 }));
   }
@@ -148,7 +160,10 @@ vi.mock("@xterm/addon-fit", () => {
 
 vi.mock("@xterm/addon-serialize", () => ({
   SerializeAddon: class {
-    serialize = vi.fn(() => serializedScreen);
+    constructor() {
+      if (realSerializeAddon) return realSerializeAddon;
+    }
+    serialize() { return serializedScreen; }
   },
 }));
 
@@ -197,11 +212,11 @@ beforeEach(() => {
   });
   vi.mocked(mockTransport.terminalDetachForSwitch).mockReset().mockImplementation(async (
     ptyId: string,
-    checkpoint?: Promise<{ seq: number; data: string } | undefined>,
+    checkpoint?: Promise<TerminalCheckpoint | undefined>,
   ) => {
     const state = checkpoint ? await checkpoint : undefined;
     if (state) {
-      await transport.dataCheckpoint(ptyId, state.seq, state.data);
+      await transport.dataCheckpoint(ptyId, state.seq, state.data, state.size);
     }
   });
   vi.mocked(mockTransport.terminalData.reattach).mockReset().mockImplementation(() =>
@@ -284,6 +299,8 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     linkProvider = undefined;
     lastTerminalOptions = undefined;
     serializedScreen = "serialized-screen";
+    realTerminal = undefined;
+    realSerializeAddon = undefined;
     Object.assign(term.options, { scrollback: 0, disableStdin: false });
     useSettingsStore.setState({ settings: getDefaultSettings(), loaded: true });
     term.write.mockImplementation((_data: string | Uint8Array, cb?: () => void) => cb?.());
@@ -511,6 +528,86 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     expect(transport.dataReattach).toHaveBeenCalledWith("pty-1", -1, true);
   });
 
+  it("restores an exited terminal checkpoint at its original size without corrupting buffer text", async () => {
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const { SerializeAddon } = await vi.importActual<typeof import("@xterm/addon-serialize")>("@xterm/addon-serialize");
+    const createTerminal = (cols: number, rows: number) => {
+      const terminal = new Terminal({ cols, rows, allowProposedApi: true });
+      // Keep the real parser, buffer and serializer; only the DOM renderer is absent.
+      vi.spyOn(terminal, "open").mockImplementation(() => {});
+      vi.spyOn(terminal, "focus").mockImplementation(() => {});
+      vi.spyOn(terminal, "refresh").mockImplementation(() => {});
+      realTerminal = terminal;
+      realSerializeAddon = new SerializeAddon();
+      return terminal;
+    };
+    const bufferText = (terminal: XTerminal) => Array.from(
+      { length: terminal.buffer.active.length },
+      (_, line) => terminal.buffer.active.getLine(line)!.translateToString(true),
+    ).join("\n").trimEnd();
+    const parsed = (terminal: XTerminal) => new Promise<void>((resolve) => terminal.write("", resolve));
+    const deliver = (bytes: Uint8Array) => socket.onmessage?.({
+      data: bytes[0] === TERMINAL_DATA_TAG ? Uint8Array.from(bytes).buffer : new TextDecoder().decode(bytes),
+    });
+    const plane = new TerminalDataPlane({
+      frame: (_ptyId, bytes) => deliver(bytes),
+      actionOutput: () => {}, releaseExit: () => {}, overflow: () => {},
+    }, { scrollback: 1_000, highBytes: 1_048_576, lowBytes: 524_288 });
+    class ReplaySocket {
+      binaryType: BinaryType = "arraybuffer";
+      readonly readyState = 1;
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
+      close() {}
+      send(raw: string | ArrayBufferLike | Blob | ArrayBufferView) {
+        const frame = TerminalDataClientFrameSchema().parse(JSON.parse(String(raw)));
+        if (frame.t === "checkpoint") {
+          const result = plane.checkpoint(frame.ptyId, frame.seq, frame.data, frame.size);
+          socket.onmessage?.({ data: JSON.stringify({ t: "checkpointed", id: frame.id, ...result }) });
+        } else if (frame.t === "reattach") {
+          const replay = plane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
+          for (const chunk of replay.chunks) deliver(chunk.bytes);
+          socket.onmessage?.({ data: JSON.stringify({ t: "reattached", id: frame.id, result: replay.result }) });
+          plane.resume(frame.ptyId);
+        }
+      }
+    }
+    const socket = new ReplaySocket();
+    const client = new TerminalDataSocket({ resolveUrl: async () => "ws://fixture.invalid", connect: () => socket });
+    client.connect();
+    await settle();
+    socket.onopen?.();
+    transport.dataReattach.mockImplementation((...args) => client.reattach(...args));
+    transport.dataCheckpoint.mockImplementation((...args) => client.checkpoint(...args));
+    plane.open("pty-1");
+    useTerminalStore.getState().addTerminal("thread-1", "pty-1", "shell", { runSeq: 1, state: "running" });
+    const live = createTerminal(43, 12);
+    const first = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    await act(async () => {
+      plane.inject("pty-1", new TextEncoder().encode("PS C:\\dev-wt\\mcode-terminal-io\\.dev\\fixture-repo> \r\nFINAL_OUTPUT\r\n"));
+      plane.exited("pty-1", 0, 1);
+      await parsed(live);
+    });
+    const expected = bufferText(live);
+    expect(expected).toContain("FINAL_OUTPUT");
+    expect(expected).toContain("[Process exited with code 0]");
+    first.unmount();
+    await settle();
+    const restored = createTerminal(80, 24);
+    const second = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} sessionState="exited" />);
+    await settle();
+    await act(async () => { await parsed(restored); });
+    try {
+      expect(bufferText(restored)).toBe(expected);
+    } finally {
+      second.unmount();
+      await settle();
+      client.dispose();
+    }
+  });
+
   it("shows replayed output and subsequent live output after mounting", async () => {
     let finishReattach: (value: { mode: "delta" }) => void = () => {};
     transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
@@ -684,6 +781,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       "pty-cold",
       7,
       "painted",
+      { cols: 80, rows: 24 },
     );
     expect(transport.dataResume).not.toHaveBeenCalled();
     expect(term.dispose).toHaveBeenCalledOnce();
@@ -726,6 +824,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       "pty-exit",
       1,
       expect.stringContaining("Process exited with code 1"),
+      { cols: 80, rows: 24 },
     );
     expect(term.dispose).toHaveBeenCalledOnce();
   });

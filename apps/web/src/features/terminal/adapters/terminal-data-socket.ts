@@ -2,6 +2,7 @@ import {
   TerminalDataServerFrameSchema,
   type TerminalDataClientFrame,
   type TerminalDataServerFrame,
+  type TerminalCheckpointSize,
 } from "@mcode/contracts/ws/terminal-data-channel";
 import { TERMINAL_DATA_TAG, decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import {
@@ -38,7 +39,7 @@ export interface TerminalDataClient {
   /** Replays retained output as output frames on this socket, then resolves with how it was restored. */
   reattach(ptyId: string, lastSeq: number, cold?: boolean): Promise<TerminalClientReattachResult>;
   /** Saves a bounded serialized renderer state for a later cold mount. */
-  checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }>;
+  checkpoint(ptyId: string, seq: number, data: string, size?: TerminalCheckpointSize): Promise<{ accepted: boolean }>;
 }
 
 /** The slice of a browser WebSocket the data socket uses. */
@@ -215,8 +216,8 @@ export class TerminalDataSocket implements TerminalDataClient {
     return result as TerminalClientReattachResult;
   }
 
-  async checkpoint(ptyId: string, seq: number, data: string): Promise<{ accepted: boolean }> {
-    return (await this.request((id) => ({ t: "checkpoint", id, ptyId, seq, data }))) as { accepted: boolean };
+  async checkpoint(ptyId: string, seq: number, data: string, size?: TerminalCheckpointSize): Promise<{ accepted: boolean }> {
+    return (await this.request((id) => ({ t: "checkpoint", id, ptyId, seq, data, size }))) as { accepted: boolean };
   }
 
   private isOpen(): boolean {

@@ -53,7 +53,7 @@ export class LegacyTerminalClient implements TerminalClient {
       ? await withTerminalTimeout(checkpoint).catch(() => undefined)
       : undefined;
     await withTerminalTimeout(
-      (state ? this.data.checkpoint(ptyId, state.seq, state.data) : Promise.resolve())
+      (state ? this.data.checkpoint(ptyId, state.seq, state.data, state.size) : Promise.resolve())
         .catch(() => undefined)
         .then(() => this.data.pause(ptyId)),
     );

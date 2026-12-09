@@ -12,6 +12,13 @@ import { lazySchema } from "../utils/lazySchema.js";
 const ptyId = z.string().min(1).max(255);
 const requestId = z.number().int().nonnegative();
 const seq = z.number().int().min(-1);
+const checkpointSize = z.object({
+  cols: z.number().int().positive().max(1_000),
+  rows: z.number().int().positive().max(500),
+}).strict();
+
+/** The terminal grid against which a renderer checkpoint was serialized. */
+export type TerminalCheckpointSize = z.infer<typeof checkpointSize>;
 
 /** How a reattaching client restores a terminal: replayed delta, renderer checkpoint, or reset. */
 export const TerminalReattachResultSchema = lazySchema(() =>
@@ -21,6 +28,7 @@ export const TerminalReattachResultSchema = lazySchema(() =>
       mode: z.literal("checkpoint"),
       checkpoint: z.string(),
       checkpointThrough: z.number().int().min(-1),
+      size: checkpointSize.optional(),
       replayThrough: z.number().int().min(-1).optional(),
     }),
     z.object({
@@ -42,7 +50,7 @@ export const TerminalDataClientFrameSchema = lazySchema(() =>
     z.object({ t: z.literal("pause"), ptyId }).strict(),
     z.object({ t: z.literal("resume"), ptyId }).strict(),
     z.object({ t: z.literal("reattach"), id: requestId, ptyId, lastSeq: seq, cold: z.boolean().optional() }).strict(),
-    z.object({ t: z.literal("checkpoint"), id: requestId, ptyId, seq, data: z.string().max(8 * 1024 * 1024) }).strict(),
+    z.object({ t: z.literal("checkpoint"), id: requestId, ptyId, seq, data: z.string().max(8 * 1024 * 1024), size: checkpointSize.optional() }).strict(),
   ]),
 );
 

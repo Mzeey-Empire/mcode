@@ -476,7 +476,7 @@ function sendBufferedInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string, 
 
 function receiveCheckpointFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "checkpoint" }>): void {
   try {
-    sendFrame(socket, JSON.stringify({ t: "checkpointed", id: frame.id, ...dataPlane.checkpoint(frame.ptyId, frame.seq, frame.data) } satisfies TerminalDataServerFrame));
+    sendFrame(socket, JSON.stringify({ t: "checkpointed", id: frame.id, ...dataPlane.checkpoint(frame.ptyId, frame.seq, frame.data, frame.size) } satisfies TerminalDataServerFrame));
   } catch (error) {
     sendFrame(socket, JSON.stringify({ t: "failed", id: frame.id, error: errorMessage(error) } satisfies TerminalDataServerFrame));
   }

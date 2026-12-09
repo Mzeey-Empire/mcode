@@ -87,10 +87,12 @@ describe("LegacyTerminalClient", () => {
       pause: vi.fn(() => { order.push("pause"); }),
     });
 
-    await new LegacyTerminalClient(vi.fn(), data).detachForSwitch("pty", Promise.resolve({ seq: 4, data: "screen" }));
+    await new LegacyTerminalClient(vi.fn(), data).detachForSwitch("pty", Promise.resolve({
+      seq: 4, data: "screen", size: { cols: 43, rows: 35 },
+    }));
 
     expect(order).toEqual(["checkpoint", "pause"]);
-    expect(data.checkpoint).toHaveBeenCalledWith("pty", 4, "screen");
+    expect(data.checkpoint).toHaveBeenCalledWith("pty", 4, "screen", { cols: 43, rows: 35 });
   });
 
   it("still holds the output when the checkpoint is rejected", async () => {

@@ -1,15 +1,13 @@
 import type { LegacyTerminalRecord, LegacyTerminalCreateResult } from "@mcode/contracts/ws/terminal-legacy";
 import type { TerminalDiagnosticsBundle } from "@mcode/contracts/models/terminal-diagnostics";
 import type { TerminalExitMetadata, TerminalGap } from "@mcode/contracts/models/terminal";
+import type { TerminalCheckpointSize, TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 
 /** Upper bound for renderer-side Terminal cleanup RPCs. */
 export const TERMINAL_CLEANUP_TIMEOUT_MS = 2_000;
 
 /** Reattachment result returned by the legacy Terminal transport. */
-export type TerminalClientReattachResult =
-  | { mode: "delta"; replayThrough?: number }
-  | { mode: "checkpoint"; checkpoint: string; checkpointThrough: number; replayThrough?: number }
-  | { mode: "reset"; discardThrough: number };
+export type TerminalClientReattachResult = TerminalReattachResult;
 
 /** Raw JSON RPC function used by Terminal client adapters. */
 export type TerminalRpcCall = (
@@ -64,6 +62,7 @@ export interface TerminalClientSubscription {
 export interface TerminalCheckpoint {
   readonly seq: number;
   readonly data: string;
+  readonly size?: TerminalCheckpointSize;
 }
 
 /** Server-authoritative Terminal session projected into the renderer store. */

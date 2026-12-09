@@ -10,7 +10,7 @@ import * as NodeBuffer from "node:buffer";
 import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import type { PtyHostEvent } from "../host/pty-host-protocol.js";
 import type { PtyHostRoute } from "../host/pty-host-adapter.js";
-import type { TerminalDataServerFrame, TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
+import type { TerminalCheckpointSize, TerminalDataServerFrame, TerminalReattachResult } from "@mcode/contracts/ws/terminal-data-channel";
 import { TerminalReplayBuffer, replayCapBytesForScrollback } from "../backends/legacy/terminal-replay-buffer.js";
 import { TerminalFlowControl } from "./terminal-flow-control.js";
 import { getDefaultTerminalSettingsDocument } from "@mcode/contracts/models/terminal-settings";
@@ -308,6 +308,7 @@ export class TerminalDataPlane {
         result: {
           mode: "checkpoint", checkpoint: restore.checkpoint.data,
           checkpointThrough: restore.checkpoint.seq, replayThrough: replay.latest,
+          size: restore.checkpoint.size,
         },
       };
     }
@@ -318,8 +319,8 @@ export class TerminalDataPlane {
   }
 
   /** Saves a bounded serialized renderer state for a later cold mount. */
-  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
-    return { accepted: this.require(ptyId).replay.checkpointAt(seq, data) };
+  checkpoint(ptyId: string, seq: number, data: string, size?: TerminalCheckpointSize): { accepted: boolean } {
+    return { accepted: this.require(ptyId).replay.checkpointAt(seq, data, size) };
   }
 
   private recordHostOutput(ptyId: string, event: HostOutput): void {
