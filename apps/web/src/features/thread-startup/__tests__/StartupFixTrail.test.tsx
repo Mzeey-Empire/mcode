@@ -170,7 +170,7 @@ describe("fix thread links in the startup trail", () => {
       block: undefined,
     });
 
-    it("shows Fixed setup in the fix duration and Setup running while the server has not started the rerun", () => {
+    it("shows Fixed setup in the fix duration and Rerunning setup while the server has not started the rerun", () => {
       act(() => useStartupFixStore.getState().apply(ended("completed", { followUp: "pending" })));
       renderTrail(failedSetup());
 
@@ -178,7 +178,7 @@ describe("fix thread links in the startup trail", () => {
       expect(screen.getByRole("link", { name: "Fix setup: install" })).toBeInTheDocument();
       expect(outcome().compareDocumentPosition(screen.getByTestId("startup-step-setup")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "live");
-      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Running setup");
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Rerunning setup");
       expect(screen.getByRole("status")).toHaveTextContent("Rerunning setup");
       expect(screen.queryByTestId("startup-detail")).toBeNull();
       expect(screen.queryByRole("button", { name: "Fix with agent" })).toBeNull();
@@ -191,7 +191,16 @@ describe("fix thread links in the startup trail", () => {
 
       expect(outcome()).toHaveTextContent(/^Fixed setup in Fix setup: install41s$/);
       expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "live");
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Rerunning setup");
       expect(screen.getByRole("status")).toHaveTextContent("Rerunning setup");
+    });
+
+    it.each([undefined, "failed", "stopped"] as const)("keeps Running setup for a manual retry after a %s fix", (state) => {
+      if (state) act(() => useStartupFixStore.getState().apply(ended(state)));
+      renderTrail(rerunningSetup());
+
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Running setup/);
+      expect(screen.getByRole("status")).toHaveTextContent("Running setup");
     });
 
     it("returns the failed step and its three actions under Fixed setup when the rerun fails again", () => {
@@ -206,13 +215,11 @@ describe("fix thread links in the startup trail", () => {
       expect(screen.getByTestId("startup-trail")).not.toHaveTextContent(/attempt|again/i);
     });
 
-    it("shows Fix failed in ink, not the error colour, and offers Fix with agent again", () => {
+    it("shows Fix failed and offers Fix with agent again", () => {
       act(() => useStartupFixStore.getState().apply(ended("failed", { endedAt: at(60) })));
       renderTrail(failedSetup());
 
       expect(outcome()).toHaveTextContent(/^Fix failed in Fix setup: install52s$/);
-      expect(outcome().querySelector(".text-ink")).not.toBeNull();
-      expect(outcome().innerHTML).not.toContain("text-error");
       expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "failed");
       expect(screen.getByRole("status")).toHaveTextContent("Fix failed");
       expect(buttonNames()).toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);

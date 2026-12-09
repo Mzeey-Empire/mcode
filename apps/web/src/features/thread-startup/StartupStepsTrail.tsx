@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, Minus, Pause, Wrench } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, CirclePause, CircleX, Minus, Wrench } from "lucide-react";
 import type { ThreadStartup, ThreadStartupKind } from "@mcode/contracts/thread-startup";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
@@ -276,9 +276,8 @@ function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: numbe
 
 const OUTCOME_ROW: Record<EndedStartupFix["state"], { readonly label: string; readonly mark: ReactNode; readonly labelClass: string }> = {
   completed: { label: "Fixed setup", mark: <Check size={12} className="text-muted" />, labelClass: "text-muted" },
-  // Ink, not error: only the Setup failed row below stays in the error colour.
-  failed: { label: "Fix failed", mark: <CircleAlert size={14} className="text-ink" />, labelClass: "font-medium text-ink" },
-  stopped: { label: "Fix stopped", mark: <Pause size={14} className="text-muted" />, labelClass: "text-muted" },
+  failed: { label: "Fix failed", mark: <CircleAlert size={14} className="text-error" />, labelClass: "font-medium text-ink" },
+  stopped: { label: "Fix stopped", mark: <CirclePause size={14} className="text-muted" />, labelClass: "text-muted" },
 };
 
 /** What the fix did, above the Setup step: Fixed setup, Fix failed or Fix stopped, with the fix thread as the link and how long it ran. */
@@ -309,7 +308,7 @@ function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCar
   readonly decision: ReactNode;
 }) {
   const now = useLiveNow(startupHasLiveStep(startup) || fixing !== undefined);
-  const rows = startup ? startupTrailRows(startup, { now, setupCommand: view.commands.at(-1), failedAction: view.failedActionName }) : placeholderTrailRows(kind);
+  const rows = startup ? startupTrailRows(startup, { now, setupCommand: view.commands.at(-1), failedAction: view.failedActionName, rerunningSetup: outcome?.state === "completed" }) : placeholderTrailRows(kind);
   return rows.map((row) => (
     <div key={row.phase} className="flex flex-col gap-0.5">
       {outcome && row.phase === "setup" && !fixing ? <FixOutcomeRow fix={outcome} /> : null}
