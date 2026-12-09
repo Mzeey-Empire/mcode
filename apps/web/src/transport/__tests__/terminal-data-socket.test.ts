@@ -113,6 +113,32 @@ describe("terminal data socket", () => {
     expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4000/?token=secret&terminalData=1"]);
   });
 
+  it.each(["failed", "portless"])("recovers %s capabilities without mounting a terminal", async (discovery) => {
+    transport.close();
+    FakeSocket.instances = [];
+    transport = createWsTransport("ws://fixture.invalid:4000/?token=secret");
+    main = FakeSocket.instances[0]!;
+    main.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const id = latestCapabilitiesRequest(main);
+    if (discovery === "failed") {
+      main.deliver(JSON.stringify({ id, error: { code: -32603, message: "Temporary discovery failure" } }));
+    } else {
+      main.reply(id, { ...CAPABILITIES, dataChannel: undefined });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(latestCapabilitiesRequest(main)).not.toBe(id);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dataSockets()).toHaveLength(1);
+    useTerminalStore.getState().addTerminal("thread", "recovered", "shell", { runSeq: 1, state: "running" });
+    const data = dataSockets()[0]!;
+    data.open();
+    data.deliver(JSON.stringify({ t: "lifecycle", ptyId: "recovered", runSeq: 1, exitCode: 7 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ state: "exited", exitCode: 7 });
+  });
+
   it.each(["lifecycle", "exit"])("records %s while paused with no view mounted", async (kind) => {
     useTerminalStore.getState().addTerminal("thread", "pty-a", "shell", { runSeq: 1, state: "running" });
     const data = dataSockets()[0]!;
