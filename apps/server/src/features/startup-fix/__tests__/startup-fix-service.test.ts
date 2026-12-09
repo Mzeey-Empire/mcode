@@ -119,7 +119,7 @@ async function harness() {
 describe("startup fix service", () => {
   it("releases surviving parents when a workspace teardown aborts", async () => {
     const h = await harness();
-    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "direct", null);
+    const sibling = await h.threads.create(h.parent.workspace_id, "Sibling", "direct", "main");
     const failure = new Error("Sibling teardown failed");
     const deletion = new ThreadDeletionTeardownService(
       h.threads,
