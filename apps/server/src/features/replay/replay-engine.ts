@@ -174,7 +174,8 @@ export class ReplayEngine {
 
   private play(playback: Playback): void {
     const { status, fixture } = playback;
-    if (status.cursor === fixture.events.length || status.offsetMs === status.durationMs) this.rebuild(playback, 0, 0);
+    // Completion is the cursor alone: stepping into events tied at durationMs leaves events still to apply.
+    if (status.cursor === fixture.events.length) this.rebuild(playback, 0, 0);
     status.playing = fixture.events.length > 0;
   }
 
