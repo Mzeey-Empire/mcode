@@ -173,7 +173,8 @@ describe("fix thread links in the startup trail", () => {
     const firstRow = container.querySelector('[data-message-id="first"]')!;
     const bubble = firstRow.querySelector("[data-selected-text-content]")!;
     expect(firstRow).toContainElement(parent);
-    expect(parent.parentElement).toBe(bubble.parentElement);
+    expect(parent.parentElement).toBe(firstRow);
+    expect(bubble.parentElement).not.toContainElement(parent);
     expect(parent.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(container.querySelector('[data-message-id="second"]')).not.toContainElement(parent);
     expect(parent.closest("header")).toBeNull();

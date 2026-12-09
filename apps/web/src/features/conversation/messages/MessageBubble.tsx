@@ -711,9 +711,9 @@ function UserMessageContent({
   ].join(" · ") : "";
   return (
     <>
-      <div className="group/msg flex justify-end" data-message-id={message.id} data-message-role={message.role} data-thread-id={message.thread_id}>
+      <div className="group/msg flex flex-col items-end gap-1.5" data-message-id={message.id} data-message-role={message.role} data-thread-id={message.thread_id}>
+        {isFirstUserMessage && <StartupFixParentLink threadId={message.thread_id} />}
         <div className="min-w-0 max-w-[min(82%,56rem)] space-y-1.5">
-          {isFirstUserMessage && <StartupFixParentLink threadId={message.thread_id} />}
           <UserMessageQuote message={message} onScrollToMessage={onScrollToMessage} />
           <MessageImageAttachments message={message} images={imageAttachments} align="end" interactive={interactive} onOpenPreview={setImagePreviewIndex} />
           <MessageFileAttachments files={fileAttachments} align="end" />
