@@ -1,4 +1,5 @@
 import * as NodeAssertStrict from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -325,6 +326,21 @@ NodeTest.test("traces the active client subscription, exact invalidation, and po
   NodeAssertStrict.ok(refresh.composer.sequence > invalidation.sequence);
   await trace.close();
   NodeAssertStrict.equal(listeners.get("detached"), true);
+});
+
+NodeTest.test("selects only tracked focused test files and excludes the retired retry test", async () => {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
+  const trackedFiles = new Set(NodeChildProcess.execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" }).split("\0"));
+  const selectedFiles = [];
+  await runFocusedEvidenceGates(repoRoot, {}, async ({ args }) => {
+    const workspace = args[args.indexOf("--cwd") + 1];
+    const files = args.slice(args.indexOf("--") + 1).filter((argument) => !argument.startsWith("--"));
+    selectedFiles.push(...files.map((file) => NodePath.posix.join(workspace, file)));
+    return { exitCode: 0, output: "" };
+  });
+  const untrackedFiles = selectedFiles.filter((file) => !trackedFiles.has(file));
+  NodeAssertStrict.deepEqual(untrackedFiles, [], "Focused test files must exist in git ls-files");
+  NodeAssertStrict.equal(selectedFiles.includes("apps/server/src/features/agents/orchestration/__tests__/agent-service-transient-retry.test.ts"), false);
 });
 
 NodeTest.test("records focused gates once under their true owner and preserves them through provider prerequisite updates", async () => {
