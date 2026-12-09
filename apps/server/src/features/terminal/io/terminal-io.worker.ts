@@ -68,7 +68,6 @@ interface Route {
   commandSeq: bigint;
   /** Set once close is sent: the host accepts nothing after its close barrier. */
   closing: boolean;
-  inputRejected: boolean;
 }
 
 interface PartialInput {
@@ -84,6 +83,8 @@ const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
 const sockets = new Set<Bun.ServerWebSocket<unknown>>();
 const partialInput = new WeakMap<Bun.ServerWebSocket<unknown>, { inputs: Map<string, PartialInput>; bytes: number }>();
+// Reject one logical write, then discard only its remaining continuation frames.
+const discardedInput = new WeakMap<Bun.ServerWebSocket<unknown>, Set<string>>();
 
 const dataPlane = new TerminalDataPlane({
   output: (ptyId, seq, bytes) => {
@@ -205,7 +206,6 @@ function commandTarget(message: HostCommand): CommandTarget | string {
   if (!route) return `PTY not found: ${message.ptyId}`;
   if (message.kind === "close" && message.hostSessionId !== route.hostSessionId) return "PTY host session is stale";
   if (route.closing) return "PTY is not running";
-  if (message.kind === "input" && route.inputRejected) return "PTY input was rejected; reopen the terminal";
   const hostId = hostIdsByGeneration.get(route.hostGeneration);
   const child = hostId === undefined ? undefined : hosts.get(hostId);
   if (hostId === undefined || !child) return "PTY host channel is closed";
@@ -324,25 +324,31 @@ function receiveInputFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<
     });
     return;
   }
+  const discarded = discardedInput.get(socket);
+  if (discarded?.has(frame.ptyId)) {
+    if (!frame.more) discarded.delete(frame.ptyId);
+    return;
+  }
   receiveWriteFrame(socket, frame);
 }
 
-function rejectInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string): void {
+function rejectInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string, more = false): void {
   const held = partialInput.get(socket);
   if (held) {
     held.bytes -= held.inputs.get(ptyId)?.bytes ?? 0;
     held.inputs.delete(ptyId);
   }
-  const route = routes.get(ptyId);
-  if (route) route.inputRejected = true;
+  if (more) {
+    const discarded = discardedInput.get(socket) ?? new Set<string>();
+    discarded.add(ptyId);
+    discardedInput.set(socket, discarded);
+  }
   const notice = JSON.stringify({ t: "inputRejected", ptyId } satisfies TerminalDataServerFrame);
-  // All clients must stop sending suffixes to a terminal with incomplete input.
-  if (route) broadcast(notice);
-  else sendFrame(socket, notice);
+  sendFrame(socket, notice);
 }
 
 function receiveWriteFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "write" }>): void {
-  const reject = () => rejectInput(socket, frame.ptyId);
+  const reject = () => rejectInput(socket, frame.ptyId, frame.more);
   if (inputAdmission && Atomics.load(inputAdmission, 0) !== 0) return reject();
   const target = commandTarget({ kind: "input", ptyId: frame.ptyId, data: "" });
   if (typeof target === "string") return reject();
@@ -381,7 +387,7 @@ function sendBufferedInput(socket: Bun.ServerWebSocket<unknown>, ptyId: string, 
   for (const data of chunks) {
     if (failed) break;
     sendCommand({ kind: "input", ptyId, data }, (error) => {
-      if (error !== undefined) {
+      if (error !== undefined && !failed) {
         failed = true;
         rejectInput(socket, ptyId);
       }
@@ -477,7 +483,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
 function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): void {
   routes.set(message.ptyId, {
     hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
-    phase: message.phase, commandSeq: 0n, closing: false, inputRejected: false,
+    phase: message.phase, commandSeq: 0n, closing: false,
   });
   dataPlane.route(message);
 }

@@ -189,63 +189,12 @@ describe("terminal data socket", () => {
     expect(data.readyState).toBe(FakeSocket.OPEN);
   });
 
-  it.each(["a".repeat(1_048_577), "é".repeat(524_288)])("rejects connecting queue exhaustion and blocks its suffix and Enter %#", (paste) => {
-    let rejected = false;
-    const unsubscribe = onPtyInputRejected("pty-a", () => { rejected = true; });
-    transport.terminalData.write("pty-a", "prefix");
-    transport.terminalData.write("pty-a", paste);
-    transport.terminalData.write("pty-a", "suffix\r");
-    const data = dataSockets()[0]!;
-    data.open();
-    expect(data.frames().filter((frame) => frame.t === "write")).toEqual([]);
-    expect(rejected).toBe(true);
-    unsubscribe();
-  });
-
   it("preserves a Unicode byte-order mark at a frame boundary", () => {
     const data = dataSockets()[0]!;
     data.open();
     const paste = "a".repeat(65_536) + "\ufeffé\r";
     transport.terminalData.write("pty-a", paste);
     expect(data.frames().map((frame) => frame.data).join("")).toBe(paste);
-  });
-
-  it.each([false, true])("rejects Enter after a paste loses its suffix, queued=%s", async (queued) => {
-    const data = dataSockets()[0]!;
-    let rejected = false;
-    const unsubscribe = onPtyInputRejected("pty-a", () => { rejected = true; });
-    data.dropAfterWrites = 1;
-    if (!queued) data.open();
-    transport.terminalData.write("pty-a", "x".repeat(131_072));
-    if (queued) data.open();
-    transport.terminalData.write("pty-a", "\r");
-    await vi.advanceTimersByTimeAsync(5_000);
-    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
-    await vi.advanceTimersByTimeAsync(0);
-    const replacement = dataSockets()[1]!;
-    replacement.open();
-    expect(rejected).toBe(true);
-    expect(data.frames().filter((frame) => frame.t === "write")).toEqual([
-      { t: "write", ptyId: "pty-a", data: "x".repeat(65_536), more: true },
-    ]);
-    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([]);
-    unsubscribe();
-  });
-
-  it("rejects Enter when closure arrives after every paste send returned", async () => {
-    const data = dataSockets()[0]!;
-    data.open();
-    transport.terminalData.write("pty-a", "x".repeat(131_072));
-    expect(data.frames().filter((frame) => frame.t === "write")).toHaveLength(2);
-    // send() only queues bytes: the peer may have received just the first frame.
-    data.serverClose();
-    transport.terminalData.write("pty-a", "\r");
-    await vi.advanceTimersByTimeAsync(5_000);
-    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
-    await vi.advanceTimersByTimeAsync(0);
-    const replacement = dataSockets()[1]!;
-    replacement.open();
-    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([]);
   });
 
   it("delivers final reconnect output before exit when the reattach reply arrives last", async () => {
@@ -270,13 +219,16 @@ describe("terminal data socket", () => {
     expect(seen).toEqual(["final output", "exit"]);
   });
 
-  it("stops sending input after the worker reports rejection", () => {
+  it("attempts the next write after the worker reports rejection", () => {
     const data = dataSockets()[0]!;
     data.open();
     data.deliver(JSON.stringify({ t: "inputRejected", ptyId: "pty-a" }));
     transport.terminalData.write("pty-a", "suffix\r");
     transport.terminalData.write("pty-b", "safe\r");
-    expect(data.frames()).toEqual([{ t: "write", ptyId: "pty-b", data: "safe\r" }]);
+    expect(data.frames()).toEqual([
+      { t: "write", ptyId: "pty-a", data: "suffix\r" },
+      { t: "write", ptyId: "pty-b", data: "safe\r" },
+    ]);
   });
 
   it("merges replacement-socket live output behind reconnect replay", async () => {
@@ -299,19 +251,20 @@ describe("terminal data socket", () => {
     expect(seen).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
   });
 
-  it("keeps a connecting terminal's resize ahead of subsequent input", () => {
+  it("restores connecting dimensions but drops disconnected input", () => {
     void transport.terminalData.resize("pty-a", 120, 40);
     transport.terminalData.write("pty-a", "pwd\r");
     const data = dataSockets()[0]!;
     data.open();
     expect(data.frames()).toEqual([
       { t: "resize", ptyId: "pty-a", cols: 120, rows: 40 },
-      { t: "write", ptyId: "pty-a", data: "pwd\r" },
     ]);
     expect(main.frames().some((frame) => frame.method === "terminal.resize")).toBe(false);
   });
 
-  it("holds input typed while the socket connects and sends it in order once open", async () => {
+  it("drops input typed while connecting, reports it, and accepts the next write", async () => {
+    let notices = 0;
+    const unsubscribe = onPtyInputRejected("pty-a", () => { notices += 1; });
     transport.terminalData.write("pty-a", "e");
     transport.terminalData.write("pty-a", "cho\r");
     const data = dataSockets()[0]!;
@@ -320,10 +273,33 @@ describe("terminal data socket", () => {
     data.open();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(data.frames()).toEqual([
-      { t: "write", ptyId: "pty-a", data: "e" },
-      { t: "write", ptyId: "pty-a", data: "cho\r" },
+    expect(data.frames()).toEqual([]);
+    expect(notices).toBe(2);
+    transport.terminalData.write("pty-a", "safe\r");
+    expect(data.frames()).toEqual([{ t: "write", ptyId: "pty-a", data: "safe\r" }]);
+    unsubscribe();
+  });
+
+  it("drops outage input and an interrupted paste without blocking the replacement socket", async () => {
+    const data = dataSockets()[0]!;
+    data.open();
+    data.dropAfterWrites = 1;
+    let notices = 0;
+    const unsubscribe = onPtyInputRejected("pty-a", () => { notices += 1; });
+    transport.terminalData.write("pty-a", "x".repeat(131_072));
+    transport.terminalData.write("pty-a", "outage\r");
+    expect(notices).toBe(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([]);
+    transport.terminalData.write("pty-a", "safe\r");
+    expect(replacement.frames().filter((frame) => frame.t === "write")).toEqual([
+      { t: "write", ptyId: "pty-a", data: "safe\r" },
     ]);
+    unsubscribe();
   });
 
   it("delivers replayed output before the reattach reply on the one socket", async () => {
@@ -345,6 +321,23 @@ describe("terminal data socket", () => {
 
     await expect(reply).resolves.toEqual({ mode: "delta", replayThrough: 1 });
     expect(seen).toEqual([0, 1, "reply"]);
+  });
+
+  it("reconciles an exit between the initial snapshot and the first data connection", async () => {
+    useTerminalStore.setState({
+      terminals: { "thread-1": [{ id: "pty-1", threadId: "thread-1", label: "PowerShell", state: "running" }] },
+      ptyToThread: { "pty-1": "thread-1" },
+    });
+    dataSockets()[0]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const request = main.frames().filter((frame) => frame.method === "terminal.listActive").at(-1);
+    expect(request?.id).toEqual(expect.any(String));
+    main.reply(String(request?.id), [{
+      ptyId: "pty-1", threadId: "thread-1", state: "exited", exitCode: 7,
+      exit: { code: 7, signal: null, reason: "natural" },
+    }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().terminals["thread-1"]?.[0]).toMatchObject({ state: "exited", exitCode: 7 });
   });
 
   it("tells the view its terminal exited and keeps the exited terminal until it is closed", async () => {

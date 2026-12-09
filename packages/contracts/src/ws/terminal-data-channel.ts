@@ -58,7 +58,7 @@ export const TerminalDataServerFrameSchema = lazySchema(() =>
     z.object({ t: z.literal("checkpointed"), id: requestId, accepted: z.boolean() }).strict(),
     /** A reattach or checkpoint the server could not serve, such as one for a closed terminal. */
     z.object({ t: z.literal("failed"), id: requestId, error: z.string() }).strict(),
-    /** Input was rejected; this terminal must be reopened before accepting more input. */
+    /** One write was rejected; subsequent writes may still be attempted. */
     z.object({ t: z.literal("inputRejected"), ptyId }).strict(),
     /** Follows the terminal's final output frame on the same socket. */
     z.object({ t: z.literal("exit"), ptyId, code: z.number(), exitCode: z.number().int().nullable().optional() }).strict(),

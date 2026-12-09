@@ -90,6 +90,8 @@ export class TerminalDataPlane {
   private readonly routedSessions = new Map<string, string>();
   private readonly fences = new Map<string, Fence>();
   private readonly abandonedSessions = new Map<string, string>();
+  // A silent exit can beat main's route. Consume its completion on route or unroute.
+  private readonly completedSessions = new Set<string>();
   private fencedBytes = 0;
 
   constructor(
@@ -139,7 +141,7 @@ export class TerminalDataPlane {
     const terminal = this.require(route.ptyId);
     if (terminal.route) this.routedSessions.delete(terminal.route.hostSessionId);
     terminal.route = {
-      completed: false,
+      completed: this.completedSessions.delete(route.hostSessionId),
       hostSessionId: route.hostSessionId, hostGeneration: route.hostGeneration,
       phase: route.phase, outputOffset: terminal.sequence,
     };
@@ -167,6 +169,7 @@ export class TerminalDataPlane {
   }
 
   private abandon(hostSessionId: string, hostGeneration: string | undefined): void {
+    if (this.completedSessions.delete(hostSessionId)) return;
     // A session main gave up on before routing it: its output has no terminal
     // to land in, but main still needs its exit.
     const fence = this.takeFence(hostSessionId);
@@ -202,23 +205,32 @@ export class TerminalDataPlane {
    * exit only after that output is recorded. Returns false when nothing is held.
    */
   holdExit(event: HostExit): boolean {
-    this.abandonedSessions.delete(event.sessionId);
+    const abandoned = this.abandonedSessions.delete(event.sessionId);
     const ptyId = this.routedSessions.get(event.sessionId);
     const route = ptyId === undefined ? undefined : this.terminals.get(ptyId)?.route;
     if (route?.hostSessionId === event.sessionId && route.hostGeneration === event.hostGeneration) route.completed = true;
     const fence = this.fences.get(event.sessionId);
-    if (!fence) return false;
+    if (!fence) {
+      if (!route && !abandoned) this.completedSessions.add(event.sessionId);
+      return false;
+    }
     fence.exit = event;
     return true;
   }
 
   /** Forgets output held for a host generation that has exited. */
   hostExited(hostGeneration: string): void {
+    for (const terminal of this.terminals.values()) {
+      if (terminal.route?.hostGeneration === hostGeneration) terminal.route.completed = true;
+    }
     for (const [sessionId, generation] of this.abandonedSessions) {
       if (generation === hostGeneration) this.abandonedSessions.delete(sessionId);
     }
     for (const [sessionId, fence] of this.fences) {
-      if (fence.hostGeneration === hostGeneration) this.takeFence(sessionId);
+      if (fence.hostGeneration === hostGeneration) {
+        this.completedSessions.add(sessionId);
+        this.takeFence(sessionId);
+      }
     }
   }
 

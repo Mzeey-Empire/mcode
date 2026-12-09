@@ -30,24 +30,16 @@ const dataListeners = new Map<string, PtyDataCallback>();
 const exitListeners = new Map<string, Set<PtyExitCallback>>();
 const reconnectGapListeners = new Map<string, PtyReconnectGapCallback>();
 const inputRejectedListeners = new Map<string, () => void>();
-const rejectedInput = new Set<string>();
 
-/** Observes input rejection, including a rejection before the view mounted. */
+/** Observes each rejected write. */
 export function onPtyInputRejected(ptyId: string, callback: () => void): () => void {
   inputRejectedListeners.set(ptyId, callback);
-  if (rejectedInput.has(ptyId)) callback();
   return () => { inputRejectedListeners.delete(ptyId); };
 }
 
-/** Makes a rejected paste visible and keeps the notice across view remounts. */
+/** Makes a rejected write visible without blocking subsequent input. */
 export function emitPtyInputRejected(ptyId: string): void {
-  rejectedInput.add(ptyId);
   inputRejectedListeners.get(ptyId)?.();
-}
-
-/** Forgets rejection when the owning data client is disposed. */
-export function clearPtyInputRejected(ptyId: string): void {
-  rejectedInput.delete(ptyId);
 }
 
 /**

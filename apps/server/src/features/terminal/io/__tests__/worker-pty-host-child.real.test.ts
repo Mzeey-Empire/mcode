@@ -130,6 +130,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       await vi.waitFor(() => expect(ready).toBe(true));
       terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const paste = "a".repeat(65_535) + "😀" + "é".repeat(32_768) + "終\r";
+      await client.reattach("terminal", -1);
       client.write("terminal", paste);
       await vi.waitFor(() => expect(received.join("")).toBe(paste));
     } finally {
@@ -193,6 +194,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     try {
       await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
       terminalIo.open("terminal");
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "gap" }));
+      await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
+      frames.length = 0;
       terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous", more: true }));
       socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
@@ -200,64 +204,17 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       terminalIo.route({ ptyId: "terminal", hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
       // A main-thread command result proves the new route has been installed.
       await terminalIo.resize("terminal", 80, 24);
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "discarded-middle", more: true }));
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "\r" }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
       expect(received).toEqual([]);
+      socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "safe\r" }));
+      await vi.waitFor(() => expect(received).toEqual(["safe\r"]));
+      expect(frames.filter((frame) => typeof frame === "object" && frame !== null && "t" in frame && frame.t === "inputRejected")).toEqual([
+        { t: "inputRejected", ptyId: "terminal" },
+      ]);
     } finally {
       socket.close();
-      child.kill("SIGKILL");
-      child.disposeContainment?.();
-    }
-  }, 20_000);
-
-  it("blocks Enter after all paste sends return but the worker receives only a prefix", async () => {
-    const terminalIo = createTestTerminalIo();
-    const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
-    const received: string[] = [];
-    let ready = false;
-    child.on("message", (message: unknown) => {
-      if (typeof message !== "object" || message === null || !("kind" in message)) return;
-      if (message.kind === "ready") ready = true;
-      if (message.kind === "received" && "data" in message && typeof message.data === "string") received.push(message.data);
-    });
-    const { port } = await terminalIo.dataChannelReady();
-    const sockets: WebSocket[] = [];
-    let writes = 0;
-    const client = new TerminalDataSocket({
-      resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`),
-      connect: (url) => {
-        const socket = new WebSocket(url);
-        if (sockets.length === 0) {
-          const send = socket.send.bind(socket);
-          vi.spyOn(socket, "send").mockImplementation((raw) => {
-            if (typeof raw === "string" && JSON.parse(raw).t === "write" && ++writes > 1) return;
-            send(raw);
-          });
-        }
-        sockets.push(socket);
-        return socket;
-      },
-    });
-    try {
-      await vi.waitFor(() => expect(ready).toBe(true));
-      terminalIo.open("terminal");
-      terminalIo.route({ ptyId: "terminal", hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
-      client.connect();
-      await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(WebSocket.OPEN));
-      client.write("terminal", "x".repeat(131_072));
-      expect(writes).toBe(2);
-      // This ordered reply proves the actual worker consumed the prefix.
-      await client.reattach("terminal", -1);
-      sockets[0]!.close();
-      await vi.waitFor(() => expect(sockets[0]!.readyState).toBe(WebSocket.CLOSED));
-      client.write("terminal", "\r");
-      await vi.waitFor(() => expect(sockets[1]?.readyState).toBe(WebSocket.OPEN));
-      await client.reattach("terminal", -1);
-      await terminalIo.input("terminal", "barrier");
-      await vi.waitFor(() => expect(received).toContain("barrier"));
-      expect(received).toEqual(["barrier"]);
-    } finally {
-      client.dispose();
       child.kill("SIGKILL");
       child.disposeContainment?.();
     }
@@ -331,7 +288,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     }
   }, 40_000);
 
-  it("reports stalled host IPC exhaustion and refuses later suffixes after the pipe drains", async () => {
+  it("reports stalled host IPC exhaustion and accepts later writes after the pipe drains", async () => {
     const terminalIo = createTestTerminalIo();
     const child = terminalIo.spawnHost({ ...hostOptions(), entryPath: NodePath.join(tempDir, "input-host.cjs") }, "1");
     const received: string[] = [];
@@ -356,11 +313,8 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       for (let index = 0; index < 32; index += 1) write("x".repeat(65_536));
       await vi.waitFor(() => expect(controls).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
       await new Promise((resolve) => setTimeout(resolve, 2_100));
-      const rejections = controls.length;
       write("suffix\r");
-      await vi.waitFor(() => expect(controls.length).toBeGreaterThan(rejections));
-      await expect(terminalIo.input("terminal", "barrier")).rejects.toThrow();
-      expect(received).not.toContain("suffix\r");
+      await vi.waitFor(() => expect(received).toContain("suffix\r"));
     } finally {
       socket.close();
       child.kill("SIGKILL");

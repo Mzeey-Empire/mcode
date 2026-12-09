@@ -32,6 +32,23 @@ function createPlane() {
 }
 
 describe("TerminalDataPlane", () => {
+  it("forgets a silent exit received before routing when main later unroutes", () => {
+    const { plane } = createPlane();
+    expect(plane.holdExit({ contractVersion: 1, kind: "exit", sessionId: FIRST_SESSION,
+      hostGeneration: "1", code: 0, finalOutputSeq: "0", signal: null, reason: "natural" })).toBe(false);
+    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.unroute("terminal", FIRST_SESSION);
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+  });
+
+  it("does not recreate an abandoned session after host generation cleanup", () => {
+    const { plane } = createPlane();
+    plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });
+    plane.hostExited("1");
+    plane.unroute("terminal", FIRST_SESSION);
+    expect(Reflect.get(plane, "abandonedSessions").size).toBe(0);
+  });
+
   it("forgets completed sessions when main unroutes them", () => {
     const { plane } = createPlane();
     plane.route({ ptyId: "terminal", hostSessionId: FIRST_SESSION, hostGeneration: "1", phase: "command" });

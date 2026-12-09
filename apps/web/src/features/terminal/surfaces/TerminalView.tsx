@@ -673,7 +673,6 @@ export const TerminalView = memo(function TerminalView({
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [recoveryAction, setRecoveryAction] = useState<"reload" | null>(null);
   const exitedRef = useRef(false);
-  const inputRejectedRef = useRef(false);
   const sessionEndedRef = useRef(sessionState === "exited" || sessionState === "failed");
   sessionEndedRef.current = sessionState === "exited" || sessionState === "failed";
   /** Cancels in-flight {@link loadRenderer} when the thread goes dormant or the effect cleans up. */
@@ -710,7 +709,6 @@ export const TerminalView = memo(function TerminalView({
     const fitHost = fitHostRef.current;
     if (!container || !fitHost) return;
 
-    inputRejectedRef.current = false;
     let disposedNotified = false;
     let disposed = false;
     const mountStart = performance.now();
@@ -1082,7 +1080,6 @@ export const TerminalView = memo(function TerminalView({
       // Show a reconnect banner when the server signals that the replay window
       // was exceeded and some output may have been missed.
       const unsubReconnectGap = transport.terminalSubscribe(ptyId, { onReconnectGap: (gap) => {
-        if (inputRejectedRef.current) return;
         setRecoveryAction("reload");
         setRecoveryNotice(
           gap
@@ -1095,10 +1092,7 @@ export const TerminalView = memo(function TerminalView({
       }});
 
       const unsubInputRejected = onPtyInputRejected(ptyId, () => {
-        inputRejectedRef.current = true;
-        term.options.disableStdin = true;
-        setRecoveryAction(null);
-        setRecoveryNotice("Terminal input could not be delivered in full. Input is blocked. Close this terminal and open a new one.");
+        trackedWrite("\r\n\x1b[90m[Terminal input was not sent. The terminal may be reconnecting or unavailable.]\x1b[0m\r\n");
       });
 
       // Listen for PTY exit via the direct callback registry (attached
@@ -1245,10 +1239,8 @@ export const TerminalView = memo(function TerminalView({
           .reattach(ptyId, lastSeq, mode === "cold")
         .then((result) => {
           if (disposed) return;
-          if (!inputRejectedRef.current) {
-            setRecoveryAction(null);
-            setRecoveryNotice(null);
-          }
+          setRecoveryAction(null);
+          setRecoveryNotice(null);
           if (shownRef.current) focusUnlessAwaitingApproval(term, ptyId);
           if (result.mode === "checkpoint") {
             lastWrittenSeq = result.checkpointThrough;
@@ -1276,10 +1268,8 @@ export const TerminalView = memo(function TerminalView({
           // Release the gate so any buffered live frames still paint, while
           // keeping the failure visible beside the affected Terminal.
           if (disposed) return;
-          if (!inputRejectedRef.current) {
-            setRecoveryAction("reload");
-            setRecoveryNotice("Terminal output could not be reattached. Reload available output or close this terminal.");
-          }
+          setRecoveryAction("reload");
+          setRecoveryNotice("Terminal output could not be reattached. Reload available output or close this terminal.");
           flushReplayGate();
         })
         .finally(() => {
@@ -1525,7 +1515,7 @@ export const TerminalView = memo(function TerminalView({
     const ended = terminalSessionEnded(sessionState);
     if (!ended) exitedRef.current = false;
     const term = termRef.current;
-    if (term) term.options.disableStdin = ended || inputRejectedRef.current;
+    if (term) term.options.disableStdin = ended;
   }, [sessionState]);
 
   useEffect(() => {
