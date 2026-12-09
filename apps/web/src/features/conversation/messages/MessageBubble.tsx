@@ -579,7 +579,7 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
   const hasMentions = !userGoal && Boolean(message.mentions?.length);
   return (
     <div
-      className="overflow-hidden break-words rounded-lg rounded-br-md bg-selected px-3 py-1.5 text-sm text-ink"
+      className="overflow-hidden break-words rounded-lg rounded-br-md bg-selected px-3 py-1.5 text-body text-ink"
       data-selected-text-content
       data-selected-text-eligible="true"
     >

@@ -758,7 +758,7 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(threadState.setForkMode).not.toHaveBeenCalled();
   });
 
-  it("focuses the title editor after Rename in the header menu", async () => {
+  it("focuses the title editor after Rename closes the header menu and ends rename on Escape", async () => {
     const user = userEvent.setup();
     await renderChatView();
 
@@ -766,7 +766,11 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Rename thread" }));
 
     const input = await screen.findByTestId("chat-header-title-input");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await waitFor(() => expect(input).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("chat-header-title-input")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-header-title")).toHaveTextContent("My Thread");
   });
 
   it("saves new title on Enter key", async () => {

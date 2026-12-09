@@ -168,7 +168,7 @@ function ThreadOverviewSources({ sources, onOpen }: ThreadOverviewSourcesProps) 
 
   return (
     <div data-testid="thread-overview-sources" className="flex w-full flex-col px-3 pb-2">
-      <div className="flex h-6 items-center text-caption font-medium text-muted">Sources</div>
+      <div className="flex h-6 items-center text-body-small font-medium text-muted">Sources</div>
       <div className="flex flex-wrap gap-1">
         {sources.map((source, index) => (
           <Tooltip key={source.url}>
@@ -181,11 +181,11 @@ function ThreadOverviewSources({ sources, onOpen }: ThreadOverviewSourcesProps) 
                   aria-label={source.url}
                   data-testid="thread-overview-source"
                   onClick={(event) => onOpen(event, source.url)}
-                  className="h-6 max-w-full gap-1.5 rounded-md px-1.5 text-caption text-muted hover:bg-hover/50 hover:text-ink"
+                  className="h-6 max-w-full gap-1.5 rounded-md px-1.5 text-body-small text-muted hover:bg-hover/50 hover:text-ink"
                 >
                   <SiteFavicon
                     src={source.faviconUrl}
-                    fallback={<Globe className="size-3.5 text-muted" />}
+                    fallback={<Globe className="size-4 text-muted" />}
                   />
                   {/* The detail tells same-host chips apart and is shortened to fit, so the host's far larger
                       shrink factor makes it give up its width first; the detail fades only when it kept its full text. */}
@@ -210,7 +210,7 @@ function ThreadOverviewSources({ sources, onOpen }: ThreadOverviewSourcesProps) 
                 </Button>
               }
             />
-            <TooltipContent side="top" className="max-w-xs break-all text-caption">
+            <TooltipContent side="top" className="max-w-xs break-all text-body-small">
               {source.url}
             </TooltipContent>
           </Tooltip>

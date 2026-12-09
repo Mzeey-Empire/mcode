@@ -52,7 +52,7 @@ function TargetRowContent({ Icon, children, open, problem }: TargetRowContentPro
     {open === undefined ? null : (
       <ChevronDown
         aria-hidden
-        className={cn("-mr-0.5 shrink-0 text-muted transition-transform duration-150", open && "rotate-180")}
+        className={cn("-mr-0.5 size-4.5 shrink-0 text-muted transition-transform duration-150", open && "rotate-180")}
       />
     )}
   </>);

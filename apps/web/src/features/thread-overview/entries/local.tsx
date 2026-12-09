@@ -48,10 +48,10 @@ function ThreadOverviewLocalMenu({ pathLabel, worktreePath, branch, branchCopyab
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5">
           <span className="min-w-0">
-            <span className="block text-caption font-medium text-ink">{pathLabel}</span>
+            <span className="block text-body-small font-medium text-ink">{pathLabel}</span>
             <span
               data-testid="thread-overview-local-path"
-              className="block max-w-56 text-fade font-mono text-caption text-muted"
+              className="block max-w-56 text-fade font-mono text-body-small text-muted"
             >
               {worktreePath ?? "Unavailable"}
             </span>
@@ -67,16 +67,16 @@ function ThreadOverviewLocalMenu({ pathLabel, worktreePath, branch, branchCopyab
             }}
             className="shrink-0"
           >
-            {copied === "path" ? <Check /> : <Copy />}
+            {copied === "path" ? <Check className="size-4.5" /> : <Copy className="size-4.5" />}
           </Button>
         </div>
 
         <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5">
           <span className="min-w-0">
-            <span className="block text-caption font-medium text-ink">Branch</span>
+            <span className="block text-body-small font-medium text-ink">Branch</span>
             <span
               data-testid="thread-overview-local-branch"
-              className="block max-w-56 text-fade font-mono text-caption text-muted"
+              className="block max-w-56 text-fade font-mono text-body-small text-muted"
             >
               {branch}
             </span>
@@ -90,7 +90,7 @@ function ThreadOverviewLocalMenu({ pathLabel, worktreePath, branch, branchCopyab
               onClick={() => void copyValue("branch", branch)}
               className="shrink-0"
             >
-              {copied === "branch" ? <Check /> : <Copy />}
+              {copied === "branch" ? <Check className="size-4.5" /> : <Copy className="size-4.5" />}
             </Button>
           ) : null}
         </div>
@@ -135,7 +135,7 @@ function LocalEntry({ thread }: { thread: Thread }) {
           <ChevronDown
             aria-hidden
             className={cn(
-              "-mr-0.5 shrink-0 text-muted transition-transform duration-150",
+              "-mr-0.5 size-4.5 shrink-0 text-muted transition-transform duration-150",
               localOpen && "rotate-180",
             )}
           />

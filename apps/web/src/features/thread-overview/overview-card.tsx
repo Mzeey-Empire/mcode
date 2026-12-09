@@ -58,7 +58,7 @@ export function OverviewCard({ subject, scope, entries, presentation, className,
       <div ref={scrollerRef} onScroll={measure} className="min-h-0 overflow-y-auto">
         <div ref={contentRef} className="flex flex-col gap-1 p-4">
           <div data-testid="thread-overview-card-header" className="-mr-2 flex h-8 shrink-0 items-center">
-            <span className="min-w-0 flex-1 text-fade text-sm font-medium text-muted">Overview</span>
+            <span className="min-w-0 flex-1 text-fade text-body font-medium text-muted">Overview</span>
             <OverviewProjectSettingsButton scope={scope} />
           </div>
           <div className="flex flex-col gap-1">

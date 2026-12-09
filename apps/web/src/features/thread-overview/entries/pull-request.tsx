@@ -84,9 +84,9 @@ function PullRequestLineLabel({ entry, name }: { entry: OverviewPrLink; name: st
   return (
     <>
       <OverviewRowIcon>
-        <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={16} />
+        <PullRequestStateIcon state={entry.state === "unresolved" ? null : entry.state} size={18} />
       </OverviewRowIcon>
-      <span className="shrink-0 font-mono text-caption font-normal tabular-nums text-muted">#{entry.number}</span>
+      <span className="shrink-0 font-mono text-body-small font-normal tabular-nums text-muted">#{entry.number}</span>
       <span className={cn("text-fade min-w-0 flex-1", !entry.title?.trim() && "sr-only")}>{name}</span>
     </>
   );
@@ -146,7 +146,7 @@ function PullRequestLine({
           onClick={open}
           actionProps={actionProps}
           menu={
-            <DropdownMenuItem data-testid="workspace-menu-new-pr" label="Create new PR" icon={<Plus />} onClick={onCreatePr} />
+            <DropdownMenuItem data-testid="workspace-menu-new-pr" className="text-body [&_svg]:size-4.5" label="Create new PR" icon={<Plus />} onClick={onCreatePr} />
           }
         >
           {label}

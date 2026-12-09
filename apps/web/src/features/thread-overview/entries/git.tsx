@@ -102,7 +102,7 @@ function GitSplitRow({ plan, run, onMenuOpenChange, loading, actionRender, child
       menuTriggerProps={{ className: OVERVIEW_SPLIT_CHEVRON_CLASS }}
       menu={plan.alternates.map((step) => {
         const { label, icon: Icon, testId } = GIT_STEP_PRESENTATION[step];
-        return <DropdownMenuItem key={step} data-testid={testId} label={label} icon={<Icon />} onClick={() => run(step)} />;
+        return <DropdownMenuItem key={step} data-testid={testId} className="text-body [&_svg]:size-4.5" label={label} icon={<Icon />} onClick={() => run(step)} />;
       })}
     >
       <GitStepContent step={plan.main} />
@@ -163,7 +163,7 @@ function useFailureCard(failure: GitPushFailure["data"] | null) {
 /** The quiet marker at the row's end; the card holds the reason and git's lines. */
 function PushFailedHint({ step }: { step: GitStep }) {
   return (
-    <span aria-hidden className="ml-auto shrink-0 text-caption text-status-label-error">
+    <span aria-hidden className="ml-auto shrink-0 text-body-small text-status-label-error">
       {step === "push" ? "Failed" : "Push failed"}
     </span>
   );
@@ -180,14 +180,14 @@ function GitPushFailureCard({ failure, anchor }: { failure: GitPushFailure["data
       data-testid="thread-overview-git-error-detail"
       className="w-[356px] p-0"
     >
-      <div className="flex h-row-compact items-center justify-between gap-2 pl-3.5 pr-1.5 text-caption text-muted">
+      <div className="flex h-row-compact items-center justify-between gap-2 pl-3.5 pr-1.5 text-body-small text-muted">
         <span className="text-fade min-w-0">
           <span className="text-status-label-error">Push failed</span>
           {reason ? ` · ${reason}` : null}
         </span>
         <CopyButton text={failure.detail} label="Copy git output" />
       </div>
-      <pre className="mx-3.5 mb-3.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-hover/50 p-2 font-mono text-caption text-ink">
+      <pre className="mx-3.5 mb-3.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-hover/50 p-2 font-mono text-body-small text-ink">
         {failure.detail}
       </pre>
     </PopoverContent>

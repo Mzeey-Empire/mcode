@@ -61,7 +61,7 @@ function SubagentsEntry({ thread }: { thread: Thread }) {
       </OverviewRowIcon>
       <span className="text-fade min-w-0 grow font-medium text-ink">Subagents</span>
       <ProviderDiscStack providers={providers} />
-      <span className="shrink-0 text-caption tabular-nums text-muted">{copy}</span>
+      <span className="shrink-0 text-body-small tabular-nums text-muted">{copy}</span>
     </Button>
   </ThreadOverviewWhen>);
 }

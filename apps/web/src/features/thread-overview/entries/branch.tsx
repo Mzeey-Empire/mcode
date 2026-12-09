@@ -172,13 +172,13 @@ function ThreadOverviewBranchMenu({
         Branch rows carry no glyph, so the search glyph starts on their text edge and the menu reads from one left edge.
       */}
       <div className="flex h-control-compact items-center gap-2 px-3">
-        <Search aria-hidden className="size-[1.4rem] shrink-0 text-muted" />
+        <Search aria-hidden className="size-4 shrink-0 text-muted" />
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search branches"
           aria-label="Search branches"
-          className="min-w-0 flex-1 bg-transparent text-body-small text-ink outline-none placeholder:text-muted"
+          className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-muted"
         />
       </div>
 
@@ -239,9 +239,9 @@ function ThreadOverviewBranchRows({
           onOpenChange={onOpenChange}
         />
       )) : null}
-      {isEmpty ? <div className="px-3 py-2 text-body-small text-muted">No branches match</div> : null}
+      {isEmpty ? <div className="px-3 py-2 text-body text-muted">No branches match</div> : null}
       {data.status === "failed" ? (
-        <div className="px-3 py-2 text-body-small text-muted">
+        <div className="px-3 py-2 text-body text-muted">
           Couldn't load branches{" "}
           <button
             type="button"
@@ -286,7 +286,7 @@ function ThreadOverviewBranchRow({
       aria-current={isCurrent ? "true" : undefined}
       data-testid={isCurrent ? "thread-overview-current-branch" : undefined}
       // The check alone marks the current branch, as in the shared menus; a fill would read as hover.
-      className={cn(MENU_ROW_CLASS, "h-auto min-h-row-compact justify-between border-0 py-1 font-normal")}
+      className={cn(MENU_ROW_CLASS, "h-auto min-h-row-compact justify-between border-0 py-1 text-body font-normal")}
     >
       <span className="min-w-0">
         {branch.detached ? (
@@ -297,12 +297,12 @@ function ThreadOverviewBranchRow({
           <span className="block text-fade font-mono">{branch.name}</span>
         )}
         {isCurrent && currentBranchUncommittedLabel ? (
-          <span className="block text-fade text-caption text-muted">
+          <span className="block text-fade text-body-small text-muted">
             {currentBranchUncommittedLabel}
           </span>
         ) : null}
       </span>
-      {isCurrent ? <Check className="shrink-0 text-muted" /> : null}
+      {isCurrent ? <Check className="size-4.5 shrink-0 text-muted" /> : null}
     </Button>
   );
 }
@@ -325,7 +325,7 @@ function ThreadOverviewBranchCreateAction({
         type="button"
         disabled={blocker !== null}
         data-testid="thread-overview-create-checkout-branch"
-        className={cn(MENU_ROW_CLASS, "justify-start border-0 font-normal disabled:opacity-60")}
+        className={cn(MENU_ROW_CLASS, "justify-start border-0 text-body font-normal disabled:opacity-60")}
         onClick={() => {
           if (blocker !== null) return;
           onOpenChange(false);
@@ -390,7 +390,7 @@ function BranchEntry({ thread }: { thread: Thread }) {
             <ChevronDown
               aria-hidden
               className={cn(
-                "-mr-0.5 shrink-0 text-muted transition-transform duration-150",
+                "-mr-0.5 size-4.5 shrink-0 text-muted transition-transform duration-150",
                 branchOpen && "rotate-180",
               )}
             />

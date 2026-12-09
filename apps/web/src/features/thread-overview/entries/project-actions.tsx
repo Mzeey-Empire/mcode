@@ -51,7 +51,7 @@ function liveStatus(run: WorkspaceEnvironmentActionRun | null): LiveStatus | nul
   return run?.status === "running" || run?.status === "awaiting-approval" ? run.status : null;
 }
 
-const HINT_TONE_CLASS = "shrink-0 text-caption text-muted group-hover/action:text-ink group-focus-visible/action:text-ink";
+const HINT_TONE_CLASS = "shrink-0 text-body-small text-muted group-hover/action:text-ink group-focus-visible/action:text-ink";
 
 /**
  * The main part's trailing hint. Unlike the menu's, it shows at rest, so the row reads as an action
@@ -61,7 +61,7 @@ const HINT_TONE_CLASS = "shrink-0 text-caption text-muted group-hover/action:tex
  */
 function ProjectActionHint({ status }: { readonly status: LiveStatus | null }) {
   if (status === null) {
-    return <span aria-hidden className={cn(HINT_TONE_CLASS, "flex items-center gap-1")}><Play className="size-3" />Run</span>;
+    return <span aria-hidden className={cn(HINT_TONE_CLASS, "flex items-center gap-1")}><Play className="size-3.5" />Run</span>;
   }
   return (
     <span aria-hidden className={cn(HINT_TONE_CLASS, "grid justify-items-end")}>
@@ -69,7 +69,7 @@ function ProjectActionHint({ status }: { readonly status: LiveStatus | null }) {
         {LIVE_STATUS_LABEL[status]}
       </span>
       <span className="invisible col-start-1 row-start-1 flex items-center gap-1 group-hover/action:visible group-focus-visible/action:visible">
-        <SquareTerminal className="size-3" />Open
+        <SquareTerminal className="size-3.5" />Open
       </span>
     </span>
   );
@@ -135,7 +135,7 @@ function ProjectActionsRow({ thread }: { readonly thread: Thread }) {
               <OverviewRowIcon><Play /></OverviewRowIcon>
               <span className="text-fade font-medium">Project actions</span>
             </span>
-            <ChevronDown aria-hidden className="-mr-0.5 shrink-0 text-muted" />
+            <ChevronDown aria-hidden className="-mr-0.5 size-4.5 shrink-0 text-muted" />
           </Button>
         }
       />
@@ -158,7 +158,7 @@ function ProjectActionsRow({ thread }: { readonly thread: Thread }) {
         {...menuProps}
         trigger={
           <Button variant="ghost" size="icon-compact" type="button" aria-label="Project actions" className={OVERVIEW_SPLIT_CHEVRON_CLASS}>
-            <ChevronDown aria-hidden />
+            <ChevronDown aria-hidden className="size-4.5" />
           </Button>
         }
       />

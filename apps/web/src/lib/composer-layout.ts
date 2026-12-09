@@ -53,7 +53,7 @@ export function rightPanelPosture(contentRowWidth: number): RightPanelPosture {
 }
 
 /** Overview card width, from the Paper board. */
-export const OVERVIEW_CARD_WIDTH = 360;
+export const OVERVIEW_CARD_WIDTH = 340;
 
 /** Overview card offset from the top of the chat canvas, clearing the header. */
 export const OVERVIEW_CARD_TOP = 56;
@@ -84,5 +84,8 @@ export function overviewCanvasReserve(canvasWidth: number): number {
  */
 export const OVERVIEW_CANVAS_RESERVE_CSS = `clamp(0px, calc(var(--container-reading) + ${2 * OVERVIEW_CANVAS_RESERVE}px - 100cqw), ${OVERVIEW_CANVAS_RESERVE}px)`;
 
-/** Narrowest chat canvas that docks the card and still leaves the composer its minimum width. */
-export const OVERVIEW_DOCK_MIN_CANVAS = 976;
+/**
+ * Narrowest chat canvas that docks the card and still leaves the composer its minimum width: the card's column plus a
+ * 520px composer between the two 24px gutters the conversation uses while the card is docked.
+ */
+export const OVERVIEW_DOCK_MIN_CANVAS = OVERVIEW_CANVAS_RESERVE + 520 + 2 * 24;
