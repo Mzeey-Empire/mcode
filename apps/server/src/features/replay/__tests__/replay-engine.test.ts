@@ -173,6 +173,23 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
 }
 
 describe("server replay engine", () => {
+  it("restores compatibility rows and their generation when a seek fails during display projection", async () => {
+    const { engine, db, canonical, rosterChanges } = await harness();
+    await engine.command("synthetic", { type: "seek", offsetMs: 150 });
+    const previous = await engine.status("synthetic");
+    const parent = engine.threadId("synthetic", "parent");
+    const messagesBefore = db.query("SELECT id, content FROM messages ORDER BY id").all();
+    const changesBefore = rosterChanges.length;
+    db.exec(`CREATE TRIGGER fail_replay_display BEFORE INSERT ON messages
+      WHEN NEW.content = 'right' BEGIN SELECT RAISE(ABORT, 'synthetic display failure'); END`);
+    expect(await engine.command("synthetic", { type: "seek", offsetMs: 400 })).toMatchObject({
+      generation: previous.generation, cursor: previous.cursor, error: "Replay write failed",
+    });
+    expect(db.query("SELECT id, content FROM messages ORDER BY id").all()).toEqual(messagesBefore);
+    expect(contents(canonical, parent)).toEqual(["parent"]);
+    expect(rosterChanges).toHaveLength(changesBefore);
+  });
+
   it("moves persisted replay ownership to a UUID workspace before rebuilding after restart", async () => {
     const { db, engine } = await harness();
     engine.dispose();
