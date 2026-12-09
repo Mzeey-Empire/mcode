@@ -135,9 +135,12 @@ export class TerminalDataSocket implements TerminalDataClient {
     this.lastSeq.set(ptyId, Math.max(this.lastSeq.get(ptyId) ?? -1, seq));
   }
 
-  /** Forgets a closed view's last seq. */
+  /** Forgets a closed view's replay and flow state. */
   deleteLastSeq(ptyId: string): void {
     this.lastSeq.delete(ptyId);
+    this.flow.delete(ptyId);
+    this.needsCatchUp.delete(ptyId);
+    this.reconnectOutput.delete(ptyId);
   }
 
   write(ptyId: string, data: string): void {

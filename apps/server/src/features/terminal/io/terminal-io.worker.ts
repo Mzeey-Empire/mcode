@@ -309,6 +309,7 @@ function streamFrame(bytes: Uint8Array): string | Uint8Array {
 }
 
 function updateReaderPause(ptyId: string): void {
+  if (!dataPlane.has(ptyId)) return;
   let readers = 0;
   let paused = 0;
   for (const [socket, terminals] of subscriptions) {
@@ -374,6 +375,7 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
 }
 
 function receiveFlowFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "pause" | "resume" }>): void {
+  if (!dataPlane.has(frame.ptyId)) return;
   const terminals = subscriptions.get(socket) ?? new Set<string>();
   terminals.add(frame.ptyId);
   subscriptions.set(socket, terminals);
@@ -381,11 +383,7 @@ function receiveFlowFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<T
   if (frame.t === "pause") paused.add(frame.ptyId);
   else paused.delete(frame.ptyId);
   pausedReaders.set(socket, paused);
-  try {
-    updateReaderPause(frame.ptyId);
-  } catch {
-    // The terminal closed; its view unmounts once it reads the exit.
-  }
+  updateReaderPause(frame.ptyId);
 }
 
 function inputAdmissionStopped(): boolean {

@@ -147,6 +147,25 @@ describe("terminal data socket", () => {
     expect(replacement.frames().filter((frame) => frame.t === "pause")).toEqual([{ t: "pause", ptyId: "pty-a" }]);
   });
 
+  it("forgets a closed terminal's flow before reconnecting", async () => {
+    useTerminalStore.getState().reconcileActiveSessions([
+      { ptyId: "removed", threadId: "thread", state: "running", runSeq: 1 },
+      { ptyId: "retained", threadId: "thread", state: "running", runSeq: 1 },
+    ]);
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.pause("removed");
+    transport.terminalData.pause("retained");
+    useTerminalStore.getState().removeTerminal("removed");
+    data.serverClose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    main.reply(latestCapabilitiesRequest(main), CAPABILITIES);
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = dataSockets()[1]!;
+    replacement.open();
+    expect(replacement.frames()).toEqual([{ t: "pause", ptyId: "retained" }]);
+  });
+
   it.each(["ws://localhost:4000/", "wss://fixture.invalid:443/"])("keeps a browser's tunnel or TLS endpoint at %s", async (endpoint) => {
     transport.close();
     transport = createWsTransport(`${endpoint}?token=secret`);

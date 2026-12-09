@@ -198,6 +198,37 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       terminalIo.remove("hidden");
     }
   });
+  it("keeps retained terminals usable when a stale subscription disconnects", async () => {
+    const terminalIo = createTestTerminalIo();
+    const { port } = await terminalIo.dataChannelReady();
+    terminalIo.open("removed");
+    terminalIo.open("retained");
+    const lost: string[] = [];
+    terminalIo.subscribeTerminalData((event) => {
+      if (event.kind === "lost") lost.push(event.ptyId);
+    });
+    const url = `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`;
+    const stale = new TerminalDataSocket({ resolveUrl: async () => url });
+    const survivor = new TerminalDataSocket({ resolveUrl: async () => url });
+    const output: string[] = [];
+    const stopData = onPtyData("retained", ({ payload }) => output.push(new TextDecoder().decode(payload)));
+    try {
+      await survivor.reattach("retained", -1);
+      terminalIo.remove("removed");
+      stale.pause("removed");
+      await stale.checkpoint("retained", 0, "");
+      stale.dispose();
+      await expect(survivor.checkpoint("retained", -1, "")).resolves.toEqual({ accepted: true });
+      terminalIo.inject("retained", new TextEncoder().encode("still retained"));
+      await vi.waitFor(() => expect(output).toEqual(["still retained"]));
+      expect(lost).toEqual([]);
+    } finally {
+      stale.dispose();
+      survivor.dispose();
+      stopData();
+      terminalIo.remove("retained");
+    }
+  });
   it("replays final output before exit when a paused reader reattaches on the same socket", async () => {
     const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();

@@ -113,6 +113,11 @@ export class TerminalDataPlane {
     return { t: "lifecycleSnapshot", terminals: [...this.terminals.values()].map(({ lifecycle }) => lifecycle) };
   }
 
+  /** Whether a terminal still owns retained output. */
+  has(ptyId: string): boolean {
+    return this.terminals.has(ptyId);
+  }
+
   /** Drops a closed terminal's output state. */
   remove(ptyId: string): void {
     const terminal = this.terminals.get(ptyId);

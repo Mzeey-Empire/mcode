@@ -787,6 +787,7 @@ export function createWsTransport(
     });
   }
 
+  let unsubscribeTerminalStore: (() => void) | undefined;
   const terminalData = new TerminalDataSocket({
     resolveUrl: async (fresh) => {
       const capabilities = await (fresh ? selectTerminalClientWithRecovery() : terminalCapabilities());
@@ -802,8 +803,16 @@ export function createWsTransport(
       }
       return dataUrl.toString();
     },
-    onLifecycle: import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) =>
-      (entry: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number]) => {
+    onLifecycle: import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) => {
+      if (!closed) {
+        unsubscribeTerminalStore = useTerminalStore.subscribe((state, previous) => {
+          if (state.ptyToThread === previous.ptyToThread) return;
+          for (const ptyId of Object.keys(previous.ptyToThread)) {
+            if (!(ptyId in state.ptyToThread)) terminalData.deleteLastSeq(ptyId);
+          }
+        });
+      }
+      return (entry: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number]) => {
         if (entry.state === "running") {
           useTerminalStore.getState().recordTerminalRestart(entry.ptyId, entry.runSeq);
           return;
@@ -811,8 +820,8 @@ export function createWsTransport(
         useTerminalStore.getState().recordTerminalExit(entry.ptyId, {
           code: entry.exitCode, signal: null, reason: "natural",
         }, entry.runSeq);
-      },
-    ),
+      };
+    }),
   });
 
   const terminalClient = new LegacyTerminalClient(
@@ -1584,6 +1593,7 @@ export function createWsTransport(
       rejectReady(new Error("Transport closed"));
       rejectPending("Transport closed");
       terminalData.dispose();
+      unsubscribeTerminalStore?.();
       ws.close();
     },
   };
