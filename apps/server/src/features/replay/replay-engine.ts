@@ -130,8 +130,7 @@ export class ReplayEngine {
     const { status, fixture } = playback;
     switch (command.type) {
       case "play":
-        if (status.cursor === fixture.events.length || status.offsetMs === status.durationMs) this.rebuild(playback, 0, 0);
-        status.playing = fixture.events.length > 0;
+        this.play(playback);
         break;
       case "pause": status.playing = false; break;
       case "setSpeed": status.speed = command.speed; break;
@@ -150,7 +149,12 @@ export class ReplayEngine {
       case "setLoop": status.loop = { a: command.a, b: command.b }; break;
       case "clearLoop": status.loop = null; break;
     }
-    if (command.type !== "play" && status.cursor === fixture.events.length) status.playing = false;
+  }
+
+  private play(playback: Playback): void {
+    const { status, fixture } = playback;
+    if (status.cursor === fixture.events.length || status.offsetMs === status.durationMs) this.rebuild(playback, 0, 0);
+    status.playing = fixture.events.length > 0;
   }
 
   private settle(playback: Playback): void {
@@ -177,6 +181,7 @@ export class ReplayEngine {
     playback.status.cursor = cursor;
     playback.status.offsetMs = offsetMs;
     playback.status.replayTime = this.timestamp(playback.fixture, offsetMs);
+    if (cursor === playback.fixture.events.length) playback.status.playing = false;
   }
 
   private cursorAt(fixture: ReplayFixtureV1, offset: number): number {

@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { createMockMessage } from "@mcode/contracts/testing";
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { ReplayFixtureV1Schema, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../agents/__tests__/agent-storage-fixture.js";
@@ -74,10 +75,9 @@ function fixture() {
     add(id, atMs, { type: "turn.started", startedAt: NOW }, `turn-${id}`);
     add(id, atMs, { type: "item.recorded", item: {
       id: `item-${id}`, threadId: id, turnId: `turn-${id}`, kind: "message", providerIdentities: [],
-      payload: { role: "assistant", content: id, projection: "message", message: {
-        id: `message-${id}`, thread_id: id, role: "assistant", content: id, tool_calls: null, files_changed: null,
-        cost_usd: null, tokens_used: null, timestamp: NOW, sequence: 1, attachments: null,
-      } }, createdAt: NOW, updatedAt: NOW,
+      payload: { role: "assistant", content: id, projection: "message", message: createMockMessage({
+        id: `message-${id}`, thread_id: id, role: "assistant", content: id, timestamp: NOW, sequence: 1,
+      }) }, createdAt: NOW, updatedAt: NOW,
     } }, `turn-${id}`);
   }
   start("parent", 0);
