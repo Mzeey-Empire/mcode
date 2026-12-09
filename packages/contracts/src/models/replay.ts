@@ -72,6 +72,30 @@ export const ReplayFixtureV1Schema = lazySchema(() => z.object({
     }
     executionSequences.set(envelope.routing.executionId, envelope.acceptedSequence);
   }
+}).superRefine((fixture, context) => {
+  const threadIds = new Set(fixture.threads.map((thread) => thread.id));
+  function checkThreadReference(id: string | undefined, path: (string | number)[]): void {
+    if (id !== undefined && !threadIds.has(id)) {
+      context.addIssue({ code: "custom", path, message: "Missing related thread" });
+    }
+  }
+  for (const [index, event] of fixture.events.entries()) {
+    const payload = event.envelope.payload;
+    const payloadPath = ["events", index, "envelope", "payload"];
+    if (payload.type === "thread.recorded" || payload.type === "child-thread.recorded") {
+      const recordField = payload.type === "thread.recorded" ? "thread" : "childThread";
+      const thread = payload.type === "thread.recorded" ? payload.thread : payload.childThread;
+      for (const field of ["id", "parentThreadId", "rootThreadId", "owningParentThreadId"] satisfies (keyof typeof thread)[]) {
+        checkThreadReference(thread[field], [...payloadPath, recordField, field]);
+      }
+    }
+    if (payload.type === "child-thread.recorded" || payload.type === "child-thread.bound") {
+      checkThreadReference(payload.parentThreadId, [...payloadPath, "parentThreadId"]);
+    }
+    if (payload.type === "child-thread.bound") {
+      checkThreadReference(payload.childThreadId, [...payloadPath, "childThreadId"]);
+    }
+  }
 }));
 
 /** Validated version-one replay fixture. */

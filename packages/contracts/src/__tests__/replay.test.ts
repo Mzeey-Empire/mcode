@@ -82,6 +82,57 @@ describe("replay fixture contract", () => {
     expect(replaySchema.safeParse(backwardSequence).success).toBe(false);
   });
 
+  describe.each(["thread.recorded", "child-thread.recorded"])("%s lineage", (kind) => {
+    function recordedThread() {
+      const input = fixture();
+      const thread = {
+        id: "child", workspaceId: "workspace", parentThreadId: "root", rootThreadId: "root",
+        owningParentThreadId: "root", providerId: "codex", providerIdentities: [], activityState: "Idle",
+        conversationRevision: 0, rosterRevision: 0,
+        createdAt: "2000-01-01T00:00:00.000Z", updatedAt: "2000-01-01T00:00:00.000Z",
+      };
+      const payload = kind === "thread.recorded"
+        ? { type: kind, thread }
+        : { type: kind, parentThreadId: "root", childThread: thread };
+      return { thread, input: { ...input, events: input.events.map((event, index) => index === 1
+        ? { ...event, envelope: { ...event.envelope, payload } } : event) } };
+    }
+
+    it("accepts canonical references within the family", () => {
+      expect(replaySchema.parse(recordedThread().input).events[1]?.envelope.payload.type).toBe(kind);
+    });
+
+    it.each(["id", "parentThreadId", "rootThreadId", "owningParentThreadId"])("rejects dangling %s", (field) => {
+      const { input, thread } = recordedThread();
+      Object.assign(thread, { [field]: "absent" });
+      const result = replaySchema.safeParse(input);
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error("Expected dangling thread reference rejection");
+      expect(result.error.issues.map((issue) => issue.path)).toContainEqual([
+        "events", 1, "envelope", "payload", kind === "thread.recorded" ? "thread" : "childThread", field,
+      ]);
+    });
+  });
+
+  it.each(["child-thread.recorded", "child-thread.bound"])("rejects a dangling canonical parent in %s", (kind) => {
+    const input = fixture();
+    const payload = kind === "child-thread.recorded"
+      ? { type: kind, parentThreadId: "absent", childThread: {
+        id: "child", workspaceId: "workspace", rootThreadId: "root", providerId: "codex", providerIdentities: [],
+        activityState: "Idle", conversationRevision: 0, rosterRevision: 0,
+        createdAt: "2000-01-01T00:00:00.000Z", updatedAt: "2000-01-01T00:00:00.000Z",
+      } }
+      : { type: kind, parentThreadId: "absent", childThreadId: "child",
+        providerIdentity: { providerId: "codex", scope: "thread", provenance: "generated", value: "synthetic-child" } };
+    const result = replaySchema.safeParse({ ...input, events: input.events.map((event, index) => index === 1
+      ? { ...event, envelope: { ...event.envelope, payload } } : event) });
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("Expected dangling parent rejection");
+    expect(result.error.issues.map((issue) => issue.path)).toContainEqual([
+      "events", 1, "envelope", "payload", "parentThreadId",
+    ]);
+  });
+
   it("rejects events beyond the declared duration and invalid canonical payloads", () => {
     expect(replaySchema.safeParse({ ...fixture(), durationMs: 9 }).success).toBe(false);
     const invalidPayload = fixture();

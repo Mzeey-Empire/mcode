@@ -2328,7 +2328,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "af27e73c-ad4d-46fe-8597-5b9edfdfbc17",
+                  "id": "assistant-text:af27e73cad4d26fe65975b9edfdfbc17fba018470b192611f6a40b6ba7cccf24",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxx xxxx xxxx xxxxxxxxxxx xxxx-xxxx xxxxx xx `xxx`x xxx xxx xxx xxxxxxxxxxxxx xxx xxx xxxxxx xxxxxxxx xxx xxx xxxxx-xxxxx xxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxxx xxxxxx xxx xxxxx xxxxxx xxx xxxxxxxx xxxxx xxx xxx xxxxxxxxx xxxxxx",
                   "started_at": "2000-01-01T00:00:09.731Z",
@@ -2382,7 +2382,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "af27e73c-ad4d-46fe-8597-5b9edfdfbc17",
+                  "textItemId": "assistant-text:af27e73cad4d26fe65975b9edfdfbc17fba018470b192611f6a40b6ba7cccf24",
                   "content": "xxxx xxxxx xxxx xxxx xxxxxxxxxxx xxxx-xxxx xxxxx xx `xxx`x xxx xxx xxx xxxxxxxxxxxxx xxx xxx xxxxxx xxxxxxxx xxx xxx xxxxx-xxxxx xxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxxx xxxxxx xxx xxxxx xxxxxx xxx xxxxxxxx xxxxx xxx xxx xxxxxxxxx xxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -2432,7 +2432,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "af27e73c-ad4d-46fe-8597-5b9edfdfbc17",
+                  "id": "assistant-text:af27e73cad4d26fe65975b9edfdfbc17fba018470b192611f6a40b6ba7cccf24",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxx xxxx xxxx xxxxxxxxxxx xxxx-xxxx xxxxx xx `xxx`x xxx xxx xxx xxxxxxxxxxxxx xxx xxx xxxxxx xxxxxxxx xxx xxx xxxxx-xxxxx xxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxxx xxxxxx xxx xxxxx xxxxxx xxx xxxxxxxx xxxxx xxx xxx xxxxxxxxx xxxxxx",
                   "started_at": "2000-01-01T00:00:09.731Z",
@@ -2476,7 +2476,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "af27e73c-ad4d-46fe-8597-5b9edfdfbc17",
+            "textItemId": "assistant-text:af27e73cad4d26fe65975b9edfdfbc17fba018470b192611f6a40b6ba7cccf24",
             "content": "xxxx xxxxx xxxx xxxx xxxxxxxxxxx xxxx-xxxx xxxxx xx `xxx`x xxx xxx xxx xxxxxxxxxxxxx xxx xxx xxxxxx xxxxxxxx xxx xxx xxxxx-xxxxx xxx xxxxxxxxxxxxxxxx xxxxxxxxxx xxxx xxxxxx xxx xxxxx xxxxxx xxx xxxxxxxx xxxxx xxx xxx xxxxxxxxx xxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -5281,7 +5281,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "817b6966-91f0-4711-8b22-74bcd58edd31",
+                  "id": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxx",
                   "started_at": "2000-01-01T00:00:36.238Z",
@@ -5457,7 +5457,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "817b6966-91f0-4711-8b22-74bcd58edd31",
+                  "id": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxx xxx xxxxxxx xx xxxxxxxxx xxx xxxxx x",
                   "started_at": "2000-01-01T00:00:36.238Z",
@@ -5508,7 +5508,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "817b6966-91f0-4711-8b22-74bcd58edd31",
+                  "id": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxx xxx xxxxxxx xx xxxxxxxxx xxx xxxxx x xxxxx xxxx-xxxx xxxxxx xxxxx xx xxx xxxxx xxxxxx xxx xxxxxxxxx xxx xxxxxxx xx x xxx xxxxxxxxx xxxxx xxxxxxx xxxxxx xxxx xxxxx x xxxxxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:00:36.238Z",
@@ -5562,7 +5562,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "817b6966-91f0-4711-8b22-74bcd58edd31",
+                  "textItemId": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
                   "content": "xxx xxxxx xxxxx xxx xxxxxxx xx xxxxxxxxx xxx xxxxx x xxxxx xxxx-xxxx xxxxxx xxxxx xx xxx xxxxx xxxxxx xxx xxxxxxxxx xxx xxxxxxx xx x xxx xxxxxxxxx xxxxx xxxxxxx xxxxxx xxxx xxxxx x xxxxxx xxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -5612,7 +5612,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "817b6966-91f0-4711-8b22-74bcd58edd31",
+                  "id": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxx xxx xxxxxxx xx xxxxxxxxx xxx xxxxx x xxxxx xxxx-xxxx xxxxxx xxxxx xx xxx xxxxx xxxxxx xxx xxxxxxxxx xxx xxxxxxx xx x xxx xxxxxxxxx xxxxx xxxxxxx xxxxxx xxxx xxxxx x xxxxxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:00:36.238Z",
@@ -5656,7 +5656,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "817b6966-91f0-4711-8b22-74bcd58edd31",
+            "textItemId": "assistant-text:817b696691f027117b2274bcd58edd31e3d16aab7fa2dc9062c89efa5c41aa7b",
             "content": "xxx xxxxx xxxxx xxx xxxxxxx xx xxxxxxxxx xxx xxxxx x xxxxx xxxx-xxxx xxxxxx xxxxx xx xxx xxxxx xxxxxx xxx xxxxxxxxx xxx xxxxxxx xx x xxx xxxxxxxxx xxxxx xxxxxxx xxxxxx xxxx xxxxx x xxxxxx xxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -12126,7 +12126,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -12374,7 +12374,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -12478,7 +12478,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -13733,7 +13733,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx xxxxxxx xxxx xx `xxxx` xxxxx xxxx xxxxxxxx xxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xxxxxxxxxxxxx xxxxxxxx xxxxxx xxxxxxxxxxx xxx xxxxxxxxx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -13784,7 +13784,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx xxxxxxx xxxx xx `xxxx` xxxxx xxxx xxxxxxxx xxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xxxxxxxxxxxxx xxxxxxxx xxxxxx xxxxxxxxxxx xxx xxxxxxxxx xxxxxxxxxxx xxxx xxxxxx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxx xxxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxx xxxxx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -13838,7 +13838,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "textItemId": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "content": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx xxxxxxx xxxx xx `xxxx` xxxxx xxxx xxxxxxxx xxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xxxxxxxxxxxxx xxxxxxxx xxxxxx xxxxxxxxxxx xxx xxxxxxxxx xxxxxxxxxxx xxxx xxxxxx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxx xxxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxx xxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -13888,7 +13888,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+                  "id": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx xxxxxxx xxxx xx `xxxx` xxxxx xxxx xxxxxxxx xxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xxxxxxxxxxxxx xxxxxxxx xxxxxx xxxxxxxxxxx xxx xxxxxxxxx xxxxxxxxxxx xxxx xxxxxx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxx xxxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxx xxxxx",
                   "started_at": "2000-01-01T00:00:50.712Z",
@@ -13932,7 +13932,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "de19fbe2-10f0-4d39-89fd-c35ff01a85f8",
+            "textItemId": "assistant-text:de19fbe210f08d3919fdc35ff01a85f8592c36dc0c95bd744eb79b23a1b299b2",
             "content": "xxxx xx x xxxx-xxxx xxxxxxxxxx xxx xxx-xxxxxxxx xxxxx xx `xxx`x xxxxx xxxxxxxxx xxxxxx xxxxxxx xxxxxxxxxx xxxxxxx xxxxxxx xxxx xx `xxxx` xxxxx xxxx xxxxxxxx xxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xxxxxxxxxxxxx xxxxxxxx xxxxxx xxxxxxxxxxx xxx xxxxxxxxx xxxxxxxxxxx xxxx xxxxxx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxx xxxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxx xxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -14331,7 +14331,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "d53ff320-a5a1-4822-8088-d65b7ce91519",
+                  "id": "assistant-text:d53ff320a5a148220088d65b7ce9151978bc085bb0a052c7d304372ec553c61f",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxx x xxxx-xxxx xxxxxxxx xxxx xx `xxx`x xxxxx xxxxxxxx xxx xxxxx xxx xxxx xxxx xxxxxxxxxxx `xxxx` xxxxxxxxxxxxxxxxx xxxxxxx xxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxx xxxx xxxxx xxxxxxxxxx xxx xxxxxx xxx xxxxxx xx xxxxxxxxx xxxxxxxx xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:00:55.422Z",
@@ -14385,7 +14385,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-                  "textItemId": "d53ff320-a5a1-4822-8088-d65b7ce91519",
+                  "textItemId": "assistant-text:d53ff320a5a148220088d65b7ce9151978bc085bb0a052c7d304372ec553c61f",
                   "content": "xxxx xxx x xxxx-xxxx xxxxxxxx xxxx xx `xxx`x xxxxx xxxxxxxx xxx xxxxx xxx xxxx xxxx xxxxxxxxxxx `xxxx` xxxxxxxxxxxxxxxxx xxxxxxx xxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxx xxxx xxxxx xxxxxxxxxx xxx xxxxxx xxx xxxxxx xx xxxxxxxxx xxxxxxxx xxxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -14435,7 +14435,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "d53ff320-a5a1-4822-8088-d65b7ce91519",
+                  "id": "assistant-text:d53ff320a5a148220088d65b7ce9151978bc085bb0a052c7d304372ec553c61f",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxx x xxxx-xxxx xxxxxxxx xxxx xx `xxx`x xxxxx xxxxxxxx xxx xxxxx xxx xxxx xxxx xxxxxxxxxxx `xxxx` xxxxxxxxxxxxxxxxx xxxxxxx xxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxx xxxx xxxxx xxxxxxxxxx xxx xxxxxx xxx xxxxxx xx xxxxxxxxx xxxxxxxx xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:00:55.422Z",
@@ -14479,7 +14479,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-            "textItemId": "d53ff320-a5a1-4822-8088-d65b7ce91519",
+            "textItemId": "assistant-text:d53ff320a5a148220088d65b7ce9151978bc085bb0a052c7d304372ec553c61f",
             "content": "xxxx xxx x xxxx-xxxx xxxxxxxx xxxx xx `xxx`x xxxxx xxxxxxxx xxx xxxxx xxx xxxx xxxx xxxxxxxxxxx `xxxx` xxxxxxxxxxxxxxxxx xxxxxxx xxxxxxx xxxxxxxx xxxxxxxxxx xxxxxxxxx xxxx xxxxx xxxxxxxxxx xxx xxxxxx xxx xxxxxx xx xxxxxxxxx xxxxxxxx xxxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -14732,7 +14732,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "dfb4c2cd-7def-4047-8558-6222f9ddb38a",
+                  "id": "assistant-text:dfb4c2cd7def4047c5586222f9ddb38a3dd19f834abacc0511f57ecbec0e77cf",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxxxx x xxxx-xxxx xxxxxxxxxx xxxx xx `xxx`x xxxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxxx xxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxx xxxxxx xxxx xxxxxx xxxxxxxxxx xxxx xxxxx xxxxxxx xx xxxxxxxx xxxxxxx xxxxx xxxxxx xxx xxxxxxxx xxxxxx xx xxxxx xxx xxxxxxx",
                   "started_at": "2000-01-01T00:00:59.835Z",
@@ -14786,7 +14786,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "dfb4c2cd-7def-4047-8558-6222f9ddb38a",
+                  "textItemId": "assistant-text:dfb4c2cd7def4047c5586222f9ddb38a3dd19f834abacc0511f57ecbec0e77cf",
                   "content": "xxxx xxxxxxx x xxxx-xxxx xxxxxxxxxx xxxx xx `xxx`x xxxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxxx xxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxx xxxxxx xxxx xxxxxx xxxxxxxxxx xxxx xxxxx xxxxxxx xx xxxxxxxx xxxxxxx xxxxx xxxxxx xxx xxxxxxxx xxxxxx xx xxxxx xxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -14836,7 +14836,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "dfb4c2cd-7def-4047-8558-6222f9ddb38a",
+                  "id": "assistant-text:dfb4c2cd7def4047c5586222f9ddb38a3dd19f834abacc0511f57ecbec0e77cf",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxxxx x xxxx-xxxx xxxxxxxxxx xxxx xx `xxx`x xxxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxxx xxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxx xxxxxx xxxx xxxxxx xxxxxxxxxx xxxx xxxxx xxxxxxx xx xxxxxxxx xxxxxxx xxxxx xxxxxx xxx xxxxxxxx xxxxxx xx xxxxx xxx xxxxxxx",
                   "started_at": "2000-01-01T00:00:59.835Z",
@@ -14880,7 +14880,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "dfb4c2cd-7def-4047-8558-6222f9ddb38a",
+            "textItemId": "assistant-text:dfb4c2cd7def4047c5586222f9ddb38a3dd19f834abacc0511f57ecbec0e77cf",
             "content": "xxxx xxxxxxx x xxxx-xxxx xxxxxxxxxx xxxx xx `xxx`x xxxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxxx xxxxxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxx xxxxxx xxxx xxxxxx xxxxxxxxxx xxxx xxxxx xxxxxxx xx xxxxxxxx xxxxxxx xxxxx xxxxxx xxx xxxxxxxx xxxxxx xx xxxxx xxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -17661,7 +17661,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+                  "id": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxx xx xxxxxxxxxx xxx xxx",
                   "started_at": "2000-01-01T00:01:32.658Z",
@@ -17712,7 +17712,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+                  "id": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxx xx xxxxxxxxxx xxx xxx xx xxxxxxxxx (`xxx xxxxxxxxxxxxxxxx`)x `xxx` xxx xxxx xxx-xxxxx xxxxxxxxxxxx xxx xxx xxxxxxx xxxx xxxx xxxxxx-xxxxx xxxxxxxx xxxxxxxx xxxx xxx xxxxxx xxxxxxxxx xxxxx xxxxxxxxxx xxxxx xxxxxx xxxxxxxx",
                   "started_at": "2000-01-01T00:01:32.658Z",
@@ -17763,7 +17763,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+                  "id": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxx xx xxxxxxxxxx xxx xxx xx xxxxxxxxx (`xxx xxxxxxxxxxxxxxxx`)x `xxx` xxx xxxx xxx-xxxxx xxxxxxxxxxxx xxx xxx xxxxxxx xxxx xxxx xxxxxx-xxxxx xxxxxxxx xxxxxxxx xxxx xxx xxxxxx xxxxxxxxx xxxxx xxxxxxxxxx xxxxx xxxxxx xxxxxxxxx xxx xxxx xxxx xxxx xxx xxxxxxx xxxxxxx xxx xxxx-xxxxxxxxxx xxxxxxxxxx xx `xxxx` xxxxx xx xxx xxx xxxxxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:01:32.658Z",
@@ -17817,7 +17817,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+                  "textItemId": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
                   "content": "xxx xxxxxx xx xxxxxxxxxx xxx xxx xx xxxxxxxxx (`xxx xxxxxxxxxxxxxxxx`)x `xxx` xxx xxxx xxx-xxxxx xxxxxxxxxxxx xxx xxx xxxxxxx xxxx xxxx xxxxxx-xxxxx xxxxxxxx xxxxxxxx xxxx xxx xxxxxx xxxxxxxxx xxxxx xxxxxxxxxx xxxxx xxxxxx xxxxxxxxx xxx xxxx xxxx xxxx xxx xxxxxxx xxxxxxx xxx xxxx-xxxxxxxxxx xxxxxxxxxx xx `xxxx` xxxxx xx xxx xxx xxxxxxxxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -17867,7 +17867,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+                  "id": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxx xx xxxxxxxxxx xxx xxx xx xxxxxxxxx (`xxx xxxxxxxxxxxxxxxx`)x `xxx` xxx xxxx xxx-xxxxx xxxxxxxxxxxx xxx xxx xxxxxxx xxxx xxxx xxxxxx-xxxxx xxxxxxxx xxxxxxxx xxxx xxx xxxxxx xxxxxxxxx xxxxx xxxxxxxxxx xxxxx xxxxxx xxxxxxxxx xxx xxxx xxxx xxxx xxx xxxxxxx xxxxxxx xxx xxxx-xxxxxxxxxx xxxxxxxxxx xx `xxxx` xxxxx xx xxx xxx xxxxxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:01:32.658Z",
@@ -17911,7 +17911,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "f715f7a3-4df3-4395-8bf3-7d68fc646769",
+            "textItemId": "assistant-text:f715f7a34df323957bf37d68fc646769d2afa3714bda929849fa6767eec4e8a1",
             "content": "xxx xxxxxx xx xxxxxxxxxx xxx xxx xx xxxxxxxxx (`xxx xxxxxxxxxxxxxxxx`)x `xxx` xxx xxxx xxx-xxxxx xxxxxxxxxxxx xxx xxx xxxxxxx xxxx xxxx xxxxxx-xxxxx xxxxxxxx xxxxxxxx xxxx xxx xxxxxx xxxxxxxxx xxxxx xxxxxxxxxx xxxxx xxxxxx xxxxxxxxx xxx xxxx xxxx xxxx xxx xxxxxxx xxxxxxx xxx xxxx-xxxxxxxxxx xxxxxxxxxx xx `xxxx` xxxxx xx xxx xxx xxxxxxxxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -18752,7 +18752,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "45e28cb2-44d2-4c5b-809e-6d85bd9e13b9",
+                  "id": "assistant-text:45e28cb244d20c5b509e6d85bd9e13b9e7e7cc9e137dcca69a2a3675c27a6f2f",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xxxxx xx `xxxx` xxxx xxxxxxxx xxxxx xxx xxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxx xxxx xxx xxxxxx `xxxx` xxxxxxxxxxx xx xxxxxxxx xxxxxx xxx xxxxxx x xxxxxxxxx",
                   "started_at": "2000-01-01T00:01:41.293Z",
@@ -18803,7 +18803,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "45e28cb2-44d2-4c5b-809e-6d85bd9e13b9",
+                  "id": "assistant-text:45e28cb244d20c5b509e6d85bd9e13b9e7e7cc9e137dcca69a2a3675c27a6f2f",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xxxxx xx `xxxx` xxxx xxxxxxxx xxxxx xxx xxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxx xxxx xxx xxxxxx `xxxx` xxxxxxxxxxx xx xxxxxxxx xxxxxx xxx xxxxxx x xxxxxxxxx-xxxxx xxxx xx xxxx xxxxxx xxx xxxxxxxx xxxxxxxxx xxx xxxx xxxxxxx xxxxxx xxxx xxxxxxxx xxx xxxxx xxxxx xx xxxxxxxxx",
                   "started_at": "2000-01-01T00:01:41.293Z",
@@ -18857,7 +18857,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "45e28cb2-44d2-4c5b-809e-6d85bd9e13b9",
+                  "textItemId": "assistant-text:45e28cb244d20c5b509e6d85bd9e13b9e7e7cc9e137dcca69a2a3675c27a6f2f",
                   "content": "xxx xxxxx xxxx xxxxx xx `xxxx` xxxx xxxxxxxx xxxxx xxx xxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxx xxxx xxx xxxxxx `xxxx` xxxxxxxxxxx xx xxxxxxxx xxxxxx xxx xxxxxx x xxxxxxxxx-xxxxx xxxx xx xxxx xxxxxx xxx xxxxxxxx xxxxxxxxx xxx xxxx xxxxxxx xxxxxx xxxx xxxxxxxx xxx xxxxx xxxxx xx xxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -18907,7 +18907,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "45e28cb2-44d2-4c5b-809e-6d85bd9e13b9",
+                  "id": "assistant-text:45e28cb244d20c5b509e6d85bd9e13b9e7e7cc9e137dcca69a2a3675c27a6f2f",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xxxxx xx `xxxx` xxxx xxxxxxxx xxxxx xxx xxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxx xxxx xxx xxxxxx `xxxx` xxxxxxxxxxx xx xxxxxxxx xxxxxx xxx xxxxxx x xxxxxxxxx-xxxxx xxxx xx xxxx xxxxxx xxx xxxxxxxx xxxxxxxxx xxx xxxx xxxxxxx xxxxxx xxxx xxxxxxxx xxx xxxxx xxxxx xx xxxxxxxxx",
                   "started_at": "2000-01-01T00:01:41.293Z",
@@ -18951,7 +18951,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "45e28cb2-44d2-4c5b-809e-6d85bd9e13b9",
+            "textItemId": "assistant-text:45e28cb244d20c5b509e6d85bd9e13b9e7e7cc9e137dcca69a2a3675c27a6f2f",
             "content": "xxx xxxxx xxxx xxxxx xx `xxxx` xxxx xxxxxxxx xxxxx xxx xxxxxx xxxxxx xxxxxxxxxx xxx xxxxxxx xxxx xxx xxxxxx `xxxx` xxxxxxxxxxx xx xxxxxxxx xxxxxx xxx xxxxxx x xxxxxxxxx-xxxxx xxxx xx xxxx xxxxxx xxx xxxxxxxx xxxxxxxxx xxx xxxx xxxxxxx xxxxxx xxxx xxxxxxxx xxx xxxxx xxxxx xx xxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -22850,7 +22850,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1336f322-2315-455a-864d-2c9a6425547e",
+                  "id": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx",
                   "started_at": "2000-01-01T00:02:20.936Z",
@@ -22953,7 +22953,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1336f322-2315-455a-864d-2c9a6425547e",
+                  "id": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxx-xxxxx xxxx xx xxxxx xxxxxxx xxxxxx `xxx`x xx xxxxx xxx xxxxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:20.936Z",
@@ -23057,7 +23057,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+                  "id": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.698Z",
@@ -23161,7 +23161,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23212,7 +23212,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1336f322-2315-455a-864d-2c9a6425547e",
+                  "id": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxx-xxxxx xxxx xx xxxxx xxxxxxx xxxxxx `xxx`x xx xxxxx xxx xxxxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxx xxx xxx xxxxxxxxxx xxxxxxxxx xxxx",
                   "started_at": "2000-01-01T00:02:20.936Z",
@@ -23266,7 +23266,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "1336f322-2315-455a-864d-2c9a6425547e",
+                  "textItemId": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
                   "content": "xxx xxxxxxxxx-xxxxx xxxx xx xxxxx xxxxxxx xxxxxx `xxx`x xx xxxxx xxx xxxxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxx xxx xxx xxxxxxxxxx xxxxxxxxx xxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -23316,7 +23316,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1336f322-2315-455a-864d-2c9a6425547e",
+                  "id": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxx-xxxxx xxxx xx xxxxx xxxxxxx xxxxxx `xxx`x xx xxxxx xxx xxxxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxx xxx xxx xxxxxxxxxx xxxxxxxxx xxxx",
                   "started_at": "2000-01-01T00:02:20.936Z",
@@ -23360,7 +23360,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "1336f322-2315-455a-864d-2c9a6425547e",
+            "textItemId": "assistant-text:1336f3222315755a764d2c9a6425547e744db090bbab27701c4c2bfd55d67e61",
             "content": "xxx xxxxxxxxx-xxxxx xxxx xx xxxxx xxxxxxx xxxxxx `xxx`x xx xxxxx xxx xxxxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxx xxx xxx xxxxxxxxxx xxxxxxxxx xxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -23404,7 +23404,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+                  "id": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxxxxx xx xx xxxxxxxxxx xxxxxx xx xxxxx xxxxxxx xx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.698Z",
@@ -23455,7 +23455,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+                  "id": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxxxxx xx xx xxxxxxxxxx xxxxxx xx xxxxx xxxxxxx xx xxxxxxxx xxxx xxx xxxxxxx xxx xxx xxxxx xxxx xxx xxxxx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.698Z",
@@ -23509,7 +23509,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-                  "textItemId": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+                  "textItemId": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
                   "content": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxxxxx xx xx xxxxxxxxxx xxxxxx xx xxxxx xxxxxxx xx xxxxxxxx xxxx xxx xxxxxxx xxx xxx xxxxx xxxx xxx xxxxx xxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -23559,7 +23559,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+                  "id": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxxxxx xx xx xxxxxxxxxx xxxxxx xx xxxxx xxxxxxx xx xxxxxxxx xxxx xxx xxxxxxx xxx xxx xxxxx xxxx xxx xxxxx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.698Z",
@@ -23603,7 +23603,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-            "textItemId": "8688255e-c0cc-470b-8738-b7be0fb8035a",
+            "textItemId": "assistant-text:8688255ec0cc170bf738b7be0fb8035abe9260bbdf722410cdc9704b867ba008",
             "content": "xxx xxxxx xxx xxx xxx xxxxxxxxxx xxx xxxxxxxxx xxxxxxxx xxxx xx xxxxx xxxxxxxx xx xx xxxxxxxxxx xxxxxx xx xxxxx xxxxxxx xx xxxxxxxx xxxx xxx xxxxxxx xxx xxx xxxxx xxxx xxx xxxxx xxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -23647,7 +23647,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23698,7 +23698,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23749,7 +23749,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx x",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23800,7 +23800,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23851,7 +23851,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxx xxxxxxxxxx xx xx xxxxxxxxx xxx xxxxx xxxxxxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23905,7 +23905,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "textItemId": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "content": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxx xxxxxxxxxx xx xx xxxxxxxxx xxx xxxxx xxxxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -23955,7 +23955,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+                  "id": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxx xxxxxxxxxx xx xx xxxxxxxxx xxx xxxxx xxxxxxxxxxxx",
                   "started_at": "2000-01-01T00:02:21.665Z",
@@ -23999,7 +23999,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "57d7b18e-42ac-487f-8866-a2fa1af85773",
+            "textItemId": "assistant-text:57d7b18e42aca87f9866a2fa1af857731f83556210827131f59734c3f58747d4",
             "content": "xxx xxxx xxxx xx xxxxx xxxxxxx xxxxx xx xxxxxxxx xxxxx xx xxxxxxxx xxx x xxxxx-xxxxxx xxxxxxxxxx xx xxx xxx xxxxxxx xxx xxxxxxx xxx xxxx xxxxxx xxxx xx xxxxxx xxxxxx xxxx xxxxxxxxxx xx xx xxxxxxxxx xxx xxxxx xxxxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -24241,7 +24241,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "c7068cba-2112-420f-8ff2-f6390919ef0f",
+                  "id": "assistant-text:c7068cba2112720feff2f6390919ef0f368a474b0ecc98bd97f35be926920d63",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxx x xxx xxx-xxxxx xxxxxxxxxxx xxxxxx xxxxxxxxx `xxxxxxxxxxxxxxxx`x xxx xxx xx xxxxxxxxxx xxx xxxxx xxxxxxxxx xxxxxxxxxx xxxx xx xxxxx xxxxxxxx xx xxx xxxxx x xxxxxxxx xxxxxxxx-xxxxx xxxxx-xxxxx xx xxxxx xxxxxxxxx x xxxx xxxxxxxxx",
                   "started_at": "2000-01-01T00:02:32.736Z",
@@ -24292,7 +24292,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "c7068cba-2112-420f-8ff2-f6390919ef0f",
+                  "id": "assistant-text:c7068cba2112720feff2f6390919ef0f368a474b0ecc98bd97f35be926920d63",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxx x xxx xxx-xxxxx xxxxxxxxxxx xxxxxx xxxxxxxxx `xxxxxxxxxxxxxxxx`x xxx xxx xx xxxxxxxxxx xxx xxxxx xxxxxxxxx xxxxxxxxxx xxxx xx xxxxx xxxxxxxx xx xxx xxxxx x xxxxxxxx xxxxxxxx-xxxxx xxxxx-xxxxx xx xxxxx xxxxxxxxx x xxxx xxxxxxxxx xxx xx xxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:02:32.736Z",
@@ -24346,7 +24346,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "c7068cba-2112-420f-8ff2-f6390919ef0f",
+                  "textItemId": "assistant-text:c7068cba2112720feff2f6390919ef0f368a474b0ecc98bd97f35be926920d63",
                   "content": "xxx xxxxx xxxxxxxx x xxx xxx-xxxxx xxxxxxxxxxx xxxxxx xxxxxxxxx `xxxxxxxxxxxxxxxx`x xxx xxx xx xxxxxxxxxx xxx xxxxx xxxxxxxxx xxxxxxxxxx xxxx xx xxxxx xxxxxxxx xx xxx xxxxx x xxxxxxxx xxxxxxxx-xxxxx xxxxx-xxxxx xx xxxxx xxxxxxxxx x xxxx xxxxxxxxx xxx xx xxxxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -24396,7 +24396,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "c7068cba-2112-420f-8ff2-f6390919ef0f",
+                  "id": "assistant-text:c7068cba2112720feff2f6390919ef0f368a474b0ecc98bd97f35be926920d63",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxx x xxx xxx-xxxxx xxxxxxxxxxx xxxxxx xxxxxxxxx `xxxxxxxxxxxxxxxx`x xxx xxx xx xxxxxxxxxx xxx xxxxx xxxxxxxxx xxxxxxxxxx xxxx xx xxxxx xxxxxxxx xx xxx xxxxx x xxxxxxxx xxxxxxxx-xxxxx xxxxx-xxxxx xx xxxxx xxxxxxxxx x xxxx xxxxxxxxx xxx xx xxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:02:32.736Z",
@@ -24440,7 +24440,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "c7068cba-2112-420f-8ff2-f6390919ef0f",
+            "textItemId": "assistant-text:c7068cba2112720feff2f6390919ef0f368a474b0ecc98bd97f35be926920d63",
             "content": "xxx xxxxx xxxxxxxx x xxx xxx-xxxxx xxxxxxxxxxx xxxxxx xxxxxxxxx `xxxxxxxxxxxxxxxx`x xxx xxx xx xxxxxxxxxx xxx xxxxx xxxxxxxxx xxxxxxxxxx xxxx xx xxxxx xxxxxxxx xx xxx xxxxx x xxxxxxxx xxxxxxxx-xxxxx xxxxx-xxxxx xx xxxxx xxxxxxxxx x xxxx xxxxxxxxx xxx xx xxxxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -28518,7 +28518,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "9cf5b6c8-5804-4329-8a44-0499a821eef8",
+                  "id": "assistant-text:9cf5b6c85804e3290a440499a821eef81722a111544ec0ac95bf334680b3b9a5",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxx xxxxxxxxxx xxxxxxxxx xxxx xxx xxxxxxxx xx xxxxx xxxxx xxxxx xx xxxxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxx xxx xxxxxxxxx xx x xxxxxx `xx`-xxxxx xxxxxxxxx xxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxx",
                   "started_at": "2000-01-01T00:03:57.207Z",
@@ -28569,7 +28569,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "9cf5b6c8-5804-4329-8a44-0499a821eef8",
+                  "id": "assistant-text:9cf5b6c85804e3290a440499a821eef81722a111544ec0ac95bf334680b3b9a5",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxx xxxxxxxxxx xxxxxxxxx xxxx xxx xxxxxxxx xx xxxxx xxxxx xxxxx xx xxxxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxx xxx xxxxxxxxx xx x xxxxxx `xx`-xxxxx xxxxxxxxx xxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:03:57.207Z",
@@ -28623,7 +28623,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "9cf5b6c8-5804-4329-8a44-0499a821eef8",
+                  "textItemId": "assistant-text:9cf5b6c85804e3290a440499a821eef81722a111544ec0ac95bf334680b3b9a5",
                   "content": "xxx xxx xxxxxxxxxx xxxxxxxxx xxxx xxx xxxxxxxx xx xxxxx xxxxx xxxxx xx xxxxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxx xxx xxxxxxxxx xx x xxxxxx `xx`-xxxxx xxxxxxxxx xxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -28673,7 +28673,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "9cf5b6c8-5804-4329-8a44-0499a821eef8",
+                  "id": "assistant-text:9cf5b6c85804e3290a440499a821eef81722a111544ec0ac95bf334680b3b9a5",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxx xxxxxxxxxx xxxxxxxxx xxxx xxx xxxxxxxx xx xxxxx xxxxx xxxxx xx xxxxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxx xxx xxxxxxxxx xx x xxxxxx `xx`-xxxxx xxxxxxxxx xxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:03:57.207Z",
@@ -28717,7 +28717,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "9cf5b6c8-5804-4329-8a44-0499a821eef8",
+            "textItemId": "assistant-text:9cf5b6c85804e3290a440499a821eef81722a111544ec0ac95bf334680b3b9a5",
             "content": "xxx xxx xxxxxxxxxx xxxxxxxxx xxxx xxx xxxxxxxx xx xxxxx xxxxx xxxxx xx xxxxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxx xxx xxxxxxxxx xx x xxxxxx `xx`-xxxxx xxxxxxxxx xxxxx xxxx xxxxx xxx xxxxxxxx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -29308,7 +29308,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+                  "id": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxx",
                   "started_at": "2000-01-01T00:04:01.209Z",
@@ -29411,7 +29411,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+                  "id": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxxx xx xxx xxxxxxx xxxxx xxx xxxxxxxx xxxx xxxxxxxx xxxxxxx xxx xxxxxxxxx xx x xxxxxx xxxxxxxx-xxxxx xxxxxxxxxx xxxxxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxxx xxxx xxxxxxx xxxxxxxxxxx xxxx xxxxxxxx xxxx xxxxx xxxxxxxxxx xxxx xxx xxxxxxxxx xxxx xxxxx xxx xxxxxxxx xxxxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:04:01.209Z",
@@ -29462,7 +29462,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+                  "id": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxxx xx xxx xxxxxxx xxxxx xxx xxxxxxxx xxxx xxxxxxxx xxxxxxx xxx xxxxxxxxx xx x xxxxxx xxxxxxxx-xxxxx xxxxxxxxxx xxxxxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxxx xxxx xxxxxxx xxxxxxxxxxx xxxx xxxxxxxx xxxx xxxxx xxxxxxxxxx xxxx xxx xxxxxxxxx xxxx xxxxx xxx xxxxxxxx xxxxx xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:04:01.209Z",
@@ -29516,7 +29516,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+                  "textItemId": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
                   "content": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxxx xx xxx xxxxxxx xxxxx xxx xxxxxxxx xxxx xxxxxxxx xxxxxxx xxx xxxxxxxxx xx x xxxxxx xxxxxxxx-xxxxx xxxxxxxxxx xxxxxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxxx xxxx xxxxxxx xxxxxxxxxxx xxxx xxxxxxxx xxxx xxxxx xxxxxxxxxx xxxx xxx xxxxxxxxx xxxx xxxxx xxx xxxxxxxx xxxxx xxxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -29566,7 +29566,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+                  "id": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxxx xx xxx xxxxxxx xxxxx xxx xxxxxxxx xxxx xxxxxxxx xxxxxxx xxx xxxxxxxxx xx x xxxxxx xxxxxxxx-xxxxx xxxxxxxxxx xxxxxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxxx xxxx xxxxxxx xxxxxxxxxxx xxxx xxxxxxxx xxxx xxxxx xxxxxxxxxx xxxx xxx xxxxxxxxx xxxx xxxxx xxx xxxxxxxx xxxxx xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:04:01.209Z",
@@ -29610,7 +29610,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "13aa62d5-7af4-42b7-8c32-7063bba8aede",
+            "textItemId": "assistant-text:13aa62d57af4f2b71c327063bba8aedecc7e4fdcc823933b8ba62cd4c059766a",
             "content": "xxx xxxxx xxxxxxxxx xx xxxxxxxx xxx xxxx xxxxxxxxxxx xxxxxx xxxxxxxxxxxxxxxx xxxxxx xx xx xx xxx x xxxxxx xxxxxxx xxxxx xx xxx xxxxxxx xxxxx xxx xxxxxxxx xxxx xxxxxxxx xxxxxxx xxx xxxxxxxxx xx x xxxxxx xxxxxxxx-xxxxx xxxxxxxxxx xxxxxxxxx xxxxxxxxxx xxxxxxx xxx xxxxxx xxxxxxxx xxxx xxxxxxx xxxxxxxxxxx xxxx xxxxxxxx xxxx xxxxx xxxxxxxxxx xxxx xxx xxxxxxxxx xxxx xxxxx xxx xxxxxxxx xxxxx xxxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -37696,7 +37696,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "72958fca-334f-4a09-8c31-07abdea41189",
+                  "id": "assistant-text:72958fca334fba099c3107abdea4118946300fbdf3783288680a313caff063c6",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xx xxxxxxxxxx xxxx xxxxxxx xxxx xxxxxxxx xxx xxx xxx xxxxxxx xxx xxxxxxx xxxx xxx xxxxxxxx xx xx xxxxxx xxxxxx xxx xxxxxxxxx xxxx-xxxx xxxxxx xx xx xxxxxxx",
                   "started_at": "2000-01-01T00:05:41.053Z",
@@ -38069,7 +38069,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "72958fca-334f-4a09-8c31-07abdea41189",
+                  "id": "assistant-text:72958fca334fba099c3107abdea4118946300fbdf3783288680a313caff063c6",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xx xxxxxxxxxx xxxx xxxxxxx xxxx xxxxxxxx xxx xxx xxx xxxxxxx xxx xxxxxxx xxxx xxx xxxxxxxx xx xx xxxxxx xxxxxx xxx xxxxxxxxx xxxx-xxxx xxxxxx xx xx xxxxxxx xxx xxxx xxx xxxxxxx xxxx xxxxxx xxxx xx x xxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxx xxxxxxxxxxxxx",
                   "started_at": "2000-01-01T00:05:41.053Z",
@@ -38123,7 +38123,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-                  "textItemId": "72958fca-334f-4a09-8c31-07abdea41189",
+                  "textItemId": "assistant-text:72958fca334fba099c3107abdea4118946300fbdf3783288680a313caff063c6",
                   "content": "xxx xxxx xx xxxxxxxxxx xxxx xxxxxxx xxxx xxxxxxxx xxx xxx xxx xxxxxxx xxx xxxxxxx xxxx xxx xxxxxxxx xx xx xxxxxx xxxxxx xxx xxxxxxxxx xxxx-xxxx xxxxxx xx xx xxxxxxx xxx xxxx xxx xxxxxxx xxxx xxxxxx xxxx xx x xxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxx xxxxxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -38173,7 +38173,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "72958fca-334f-4a09-8c31-07abdea41189",
+                  "id": "assistant-text:72958fca334fba099c3107abdea4118946300fbdf3783288680a313caff063c6",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xx xxxxxxxxxx xxxx xxxxxxx xxxx xxxxxxxx xxx xxx xxx xxxxxxx xxx xxxxxxx xxxx xxx xxxxxxxx xx xx xxxxxx xxxxxx xxx xxxxxxxxx xxxx-xxxx xxxxxx xx xx xxxxxxx xxx xxxx xxx xxxxxxx xxxx xxxxxx xxxx xx x xxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxx xxxxxxxxxxxxx",
                   "started_at": "2000-01-01T00:05:41.053Z",
@@ -38217,7 +38217,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-            "textItemId": "72958fca-334f-4a09-8c31-07abdea41189",
+            "textItemId": "assistant-text:72958fca334fba099c3107abdea4118946300fbdf3783288680a313caff063c6",
             "content": "xxx xxxx xx xxxxxxxxxx xxxx xxxxxxx xxxx xxxxxxxx xxx xxx xxx xxxxxxx xxx xxxxxxx xxxx xxx xxxxxxxx xx xx xxxxxx xxxxxx xxx xxxxxxxxx xxxx-xxxx xxxxxx xx xx xxxxxxx xxx xxxx xxx xxxxxxx xxxx xxxxxx xxxx xx x xxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxx xxxxxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -41554,7 +41554,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "bd930782-6892-4305-8cb8-ca8ad72e5fdf",
+                  "id": "assistant-text:bd93078268926305fcb8ca8ad72e5fdf9bbd4fc72d27a21b64c1b15f37ed1c39",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxx xxxxxxxx xxxxx xxxx xxxxxxx xxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxxx xxxxxxx xxxxx xxxxxxx xxxxx xxxx xx xxx xxxx `xxxxx` xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxxx xxxxxxx xxxxx xxxxxx xxxxxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:06:44.275Z",
@@ -41608,7 +41608,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "bd930782-6892-4305-8cb8-ca8ad72e5fdf",
+                  "textItemId": "assistant-text:bd93078268926305fcb8ca8ad72e5fdf9bbd4fc72d27a21b64c1b15f37ed1c39",
                   "content": "xxx xxxxx xxxxxxxx xxxxxxxx xxxxx xxxx xxxxxxx xxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxxx xxxxxxx xxxxx xxxxxxx xxxxx xxxx xx xxx xxxx `xxxxx` xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxxx xxxxxxx xxxxx xxxxxx xxxxxxxxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -41658,7 +41658,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "bd930782-6892-4305-8cb8-ca8ad72e5fdf",
+                  "id": "assistant-text:bd93078268926305fcb8ca8ad72e5fdf9bbd4fc72d27a21b64c1b15f37ed1c39",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxxxxxx xxxxxxxx xxxxx xxxx xxxxxxx xxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxxx xxxxxxx xxxxx xxxxxxx xxxxx xxxx xx xxx xxxx `xxxxx` xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxxx xxxxxxx xxxxx xxxxxx xxxxxxxxx xxxxxxx",
                   "started_at": "2000-01-01T00:06:44.275Z",
@@ -41702,7 +41702,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "bd930782-6892-4305-8cb8-ca8ad72e5fdf",
+            "textItemId": "assistant-text:bd93078268926305fcb8ca8ad72e5fdf9bbd4fc72d27a21b64c1b15f37ed1c39",
             "content": "xxx xxxxx xxxxxxxx xxxxxxxx xxxxx xxxx xxxxxxx xxx xxxxxx xxxxxxxxxx xxx xxxxxxxx xxxxxxxxx xxxxxxx xxxxx xxxxxxx xxxxx xxxx xx xxx xxxx `xxxxx` xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxxx xxxxxxx xxxxx xxxxxx xxxxxxxxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -46919,7 +46919,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "e14cf68b-da6a-40b4-8671-3e9dffe6e733",
+                  "id": "assistant-text:e14cf68bda6ad0b496713e9dffe6e7334d8abea5d72450e50870e2d095169f11",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxx-xxxx xxxx xxxxx xx xxxxxx-xxxxxx xxxxxxxx xxxxxx xxx xx `xxxxxxxxxx`x xxx xxxxxxxxxx xxxxxx xxxxxxx xxx xxxxx xxxxxxxxxx xxxxxx xxx xxxxxx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxx xxxx xxxxxxxxxxxx xx x xxxxxxxx xxx xxxxxx xx xxx xxxxx xxxx xxx xxxxxxxx xxxx",
                   "started_at": "2000-01-01T00:07:34.247Z",
@@ -46970,7 +46970,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "e14cf68b-da6a-40b4-8671-3e9dffe6e733",
+                  "id": "assistant-text:e14cf68bda6ad0b496713e9dffe6e7334d8abea5d72450e50870e2d095169f11",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxx-xxxx xxxx xxxxx xx xxxxxx-xxxxxx xxxxxxxx xxxxxx xxx xx `xxxxxxxxxx`x xxx xxxxxxxxxx xxxxxx xxxxxxx xxx xxxxx xxxxxxxxxx xxxxxx xxx xxxxxx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxx xxxx xxxxxxxxxxxx xx x xxxxxxxx xxx xxxxxx xx xxx xxxxx xxxx xxx xxxxxxxx xxxx xxxxx",
                   "started_at": "2000-01-01T00:07:34.247Z",
@@ -47024,7 +47024,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "e14cf68b-da6a-40b4-8671-3e9dffe6e733",
+                  "textItemId": "assistant-text:e14cf68bda6ad0b496713e9dffe6e7334d8abea5d72450e50870e2d095169f11",
                   "content": "xxx xxxxxxx-xxxx xxxx xxxxx xx xxxxxx-xxxxxx xxxxxxxx xxxxxx xxx xx `xxxxxxxxxx`x xxx xxxxxxxxxx xxxxxx xxxxxxx xxx xxxxx xxxxxxxxxx xxxxxx xxx xxxxxx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxx xxxx xxxxxxxxxxxx xx x xxxxxxxx xxx xxxxxx xx xxx xxxxx xxxx xxx xxxxxxxx xxxx xxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -47074,7 +47074,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "e14cf68b-da6a-40b4-8671-3e9dffe6e733",
+                  "id": "assistant-text:e14cf68bda6ad0b496713e9dffe6e7334d8abea5d72450e50870e2d095169f11",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxx-xxxx xxxx xxxxx xx xxxxxx-xxxxxx xxxxxxxx xxxxxx xxx xx `xxxxxxxxxx`x xxx xxxxxxxxxx xxxxxx xxxxxxx xxx xxxxx xxxxxxxxxx xxxxxx xxx xxxxxx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxx xxxx xxxxxxxxxxxx xx x xxxxxxxx xxx xxxxxx xx xxx xxxxx xxxx xxx xxxxxxxx xxxx xxxxx",
                   "started_at": "2000-01-01T00:07:34.247Z",
@@ -47118,7 +47118,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "e14cf68b-da6a-40b4-8671-3e9dffe6e733",
+            "textItemId": "assistant-text:e14cf68bda6ad0b496713e9dffe6e7334d8abea5d72450e50870e2d095169f11",
             "content": "xxx xxxxxxx-xxxx xxxx xxxxx xx xxxxxx-xxxxxx xxxxxxxx xxxxxx xxx xx `xxxxxxxxxx`x xxx xxxxxxxxxx xxxxxx xxxxxxx xxx xxxxx xxxxxxxxxx xxxxxx xxx xxxxxx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxx xxx xxxxxxxx xxx xxxx xxxxxxxxxxxx xx x xxxxxxxx xxx xxxxxx xx xxx xxxxx xxxx xxx xxxxxxxx xxxx xxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -47721,7 +47721,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "a5e3c5ae-b6f9-41f4-8c0a-246543b9cca0",
+                  "id": "assistant-text:a5e3c5aeb6f9b1f46c0a246543b9cca06ccfbdacfca6d9d20b4eddee43fa1f60",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxxxxxxxx xxxxx xxx xxxxxxxx xxxxxxxxxx `xxxx` xxxxx xxx xxx `xxxx` xxxxxxxxxxx xxxxx xxxxx `xxxxxx` xxx `xxxxxx`x xxx xxxxxx xxx xxxxxx xxxxxx-xxxxxxxx xxxxxxxxxxx xxx xxxxxxxxxx xxxxx xxxxx xxxx `xxx xxx-xxxxx` xxx xxxxxx",
                   "started_at": "2000-01-01T00:07:40.616Z",
@@ -47772,7 +47772,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "a5e3c5ae-b6f9-41f4-8c0a-246543b9cca0",
+                  "id": "assistant-text:a5e3c5aeb6f9b1f46c0a246543b9cca06ccfbdacfca6d9d20b4eddee43fa1f60",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxxxxxxxx xxxxx xxx xxxxxxxx xxxxxxxxxx `xxxx` xxxxx xxx xxx `xxxx` xxxxxxxxxxx xxxxx xxxxx `xxxxxx` xxx `xxxxxx`x xxx xxxxxx xxx xxxxxx xxxxxx-xxxxxxxx xxxxxxxxxxx xxx xxxxxxxxxx xxxxx xxxxx xxxx `xxx xxx-xxxxx` xxx xxxxxx xxxxxxxxxxxxx xxxx xxx xxxxxxxxxx xxxxxxxx xxxx-xxxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxxxxx xxxxx `xxxx` xxxx xx x xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:07:40.616Z",
@@ -47826,7 +47826,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "a5e3c5ae-b6f9-41f4-8c0a-246543b9cca0",
+                  "textItemId": "assistant-text:a5e3c5aeb6f9b1f46c0a246543b9cca06ccfbdacfca6d9d20b4eddee43fa1f60",
                   "content": "xxx xxxx xxxxxxxx xxxxxxxxx xxxxx xxx xxxxxxxx xxxxxxxxxx `xxxx` xxxxx xxx xxx `xxxx` xxxxxxxxxxx xxxxx xxxxx `xxxxxx` xxx `xxxxxx`x xxx xxxxxx xxx xxxxxx xxxxxx-xxxxxxxx xxxxxxxxxxx xxx xxxxxxxxxx xxxxx xxxxx xxxx `xxx xxx-xxxxx` xxx xxxxxx xxxxxxxxxxxxx xxxx xxx xxxxxxxxxx xxxxxxxx xxxx-xxxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxxxxx xxxxx `xxxx` xxxx xx x xxxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -47876,7 +47876,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "a5e3c5ae-b6f9-41f4-8c0a-246543b9cca0",
+                  "id": "assistant-text:a5e3c5aeb6f9b1f46c0a246543b9cca06ccfbdacfca6d9d20b4eddee43fa1f60",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxxxxxxxx xxxxx xxx xxxxxxxx xxxxxxxxxx `xxxx` xxxxx xxx xxx `xxxx` xxxxxxxxxxx xxxxx xxxxx `xxxxxx` xxx `xxxxxx`x xxx xxxxxx xxx xxxxxx xxxxxx-xxxxxxxx xxxxxxxxxxx xxx xxxxxxxxxx xxxxx xxxxx xxxx `xxx xxx-xxxxx` xxx xxxxxx xxxxxxxxxxxxx xxxx xxx xxxxxxxxxx xxxxxxxx xxxx-xxxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxxxxx xxxxx `xxxx` xxxx xx x xxxxxxxxxxx",
                   "started_at": "2000-01-01T00:07:40.616Z",
@@ -47920,7 +47920,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "a5e3c5ae-b6f9-41f4-8c0a-246543b9cca0",
+            "textItemId": "assistant-text:a5e3c5aeb6f9b1f46c0a246543b9cca06ccfbdacfca6d9d20b4eddee43fa1f60",
             "content": "xxx xxxx xxxxxxxx xxxxxxxxx xxxxx xxx xxxxxxxx xxxxxxxxxx `xxxx` xxxxx xxx xxx `xxxx` xxxxxxxxxxx xxxxx xxxxx `xxxxxx` xxx `xxxxxx`x xxx xxxxxx xxx xxxxxx xxxxxx-xxxxxxxx xxxxxxxxxxx xxx xxxxxxxxxx xxxxx xxxxx xxxx `xxx xxx-xxxxx` xxx xxxxxx xxxxxxxxxxxxx xxxx xxx xxxxxxxxxx xxxxxxxx xxxx-xxxxxxxxxx xxxxxxxxxx xxxxxx xxxx xxxxxxxx xxxxx `xxxx` xxxx xx x xxxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -52674,7 +52674,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1ba4cc48-6c54-4f63-81cf-1e04b03122f7",
+                  "id": "assistant-text:1ba4cc486c54ff6301cf1e04b03122f70839004550a6aca8cbdeb7fab1da15dd",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xx xxxxxxxx xxx xxxx xxxxxxxxxx xxxx xxx xxxxxx xxxxxxxx xxxxx xx xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:08:52.158Z",
@@ -52725,7 +52725,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1ba4cc48-6c54-4f63-81cf-1e04b03122f7",
+                  "id": "assistant-text:1ba4cc486c54ff6301cf1e04b03122f70839004550a6aca8cbdeb7fab1da15dd",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xx xxxxxxxx xxx xxxx xxxxxxxxxx xxxx xxx xxxxxx xxxxxxxx xxxxx xx xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxxxxx xxx xxxxxxxxx xxxx xxx xxxx xxxxxxxx xxxxx xxxxxxx `xxxx` xxxxxxxx xxxxxxxx xxxx xxxxx xxxxxx xx xxxxxx",
                   "started_at": "2000-01-01T00:08:52.158Z",
@@ -52779,7 +52779,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-                  "textItemId": "1ba4cc48-6c54-4f63-81cf-1e04b03122f7",
+                  "textItemId": "assistant-text:1ba4cc486c54ff6301cf1e04b03122f70839004550a6aca8cbdeb7fab1da15dd",
                   "content": "xxx xxxxx xxxx xx xxxxxxxx xxx xxxx xxxxxxxxxx xxxx xxx xxxxxx xxxxxxxx xxxxx xx xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxxxxx xxx xxxxxxxxx xxxx xxx xxxx xxxxxxxx xxxxx xxxxxxx `xxxx` xxxxxxxx xxxxxxxx xxxx xxxxx xxxxxx xx xxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -52829,7 +52829,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "1ba4cc48-6c54-4f63-81cf-1e04b03122f7",
+                  "id": "assistant-text:1ba4cc486c54ff6301cf1e04b03122f70839004550a6aca8cbdeb7fab1da15dd",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx xxxx xx xxxxxxxx xxx xxxx xxxxxxxxxx xxxx xxx xxxxxx xxxxxxxx xxxxx xx xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxxxxx xxx xxxxxxxxx xxxx xxx xxxx xxxxxxxx xxxxx xxxxxxx `xxxx` xxxxxxxx xxxxxxxx xxxx xxxxx xxxxxx xx xxxxxx",
                   "started_at": "2000-01-01T00:08:52.158Z",
@@ -52873,7 +52873,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "77219457-887c-45c1-87e0-e3c4a7bfc74e",
-            "textItemId": "1ba4cc48-6c54-4f63-81cf-1e04b03122f7",
+            "textItemId": "assistant-text:1ba4cc486c54ff6301cf1e04b03122f70839004550a6aca8cbdeb7fab1da15dd",
             "content": "xxx xxxxx xxxx xx xxxxxxxx xxx xxxx xxxxxxxxxx xxxx xxx xxxxxx xxxxxxxx xxxxx xx xxxxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxx xxx xxxxxxxx xxxx xxxx-xxxx xxxxxxx xxx xxxxxxxxx xxxx xxx xxxx xxxxxxxx xxxxx xxxxxxx `xxxx` xxxxxxxx xxxxxxxx xxxx xxxxx xxxxxx xx xxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "8a645e1e-b18c-4350-8423-03801986337b"
@@ -55858,7 +55858,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f5d2ee0a-23ce-4746-8274-51378fa58393",
+                  "id": "assistant-text:f5d2ee0a23ce9746d27451378fa58393123e98ff5f4e5bcb7c1258ce398c7c84",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxxx xxxxxxxxx xxx xxx xxx xxxxxxxx xxxxx xxx xxxxx x xxxx xxxxxxxxxxxxx xx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxxx xxx xxxxx xxxxxxx xxx xxxxxxxxxxxx xx xxxxxxxxxx xxxxxx-xxxxxx xxxxxx xx xxx xxxxxxxxx xxx xxxx xxxx-xxxx xxxxxxxxxx xxxx xxxxx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xxxxxxxx xx xxxxxxx xxxx",
                   "started_at": "2000-01-01T00:09:46.494Z",
@@ -55961,7 +55961,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f5d2ee0a-23ce-4746-8274-51378fa58393",
+                  "id": "assistant-text:f5d2ee0a23ce9746d27451378fa58393123e98ff5f4e5bcb7c1258ce398c7c84",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxxx xxxxxxxxx xxx xxx xxx xxxxxxxx xxxxx xxx xxxxx x xxxx xxxxxxxxxxxxx xx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxxx xxx xxxxx xxxxxxx xxx xxxxxxxxxxxx xx xxxxxxxxxx xxxxxx-xxxxxx xxxxxx xx xxx xxxxxxxxx xxx xxxx xxxx-xxxx xxxxxxxxxx xxxx xxxxx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xxxxxxxx xx xxxxxxx xxxx xx xxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxx xxx xxxxxxxx xxxx xx xxxxxxxxxxx xxxxx xxxx xxxxx xxxxx",
                   "started_at": "2000-01-01T00:09:46.494Z",
@@ -56015,7 +56015,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-                  "textItemId": "f5d2ee0a-23ce-4746-8274-51378fa58393",
+                  "textItemId": "assistant-text:f5d2ee0a23ce9746d27451378fa58393123e98ff5f4e5bcb7c1258ce398c7c84",
                   "content": "xxx xxxxxxxxxx xxxxxxxxx xxx xxx xxx xxxxxxxx xxxxx xxx xxxxx x xxxx xxxxxxxxxxxxx xx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxxx xxx xxxxx xxxxxxx xxx xxxxxxxxxxxx xx xxxxxxxxxx xxxxxx-xxxxxx xxxxxx xx xxx xxxxxxxxx xxx xxxx xxxx-xxxx xxxxxxxxxx xxxx xxxxx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xxxxxxxx xx xxxxxxx xxxx xx xxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxx xxx xxxxxxxx xxxx xx xxxxxxxxxxx xxxxx xxxx xxxxx xxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -56065,7 +56065,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f5d2ee0a-23ce-4746-8274-51378fa58393",
+                  "id": "assistant-text:f5d2ee0a23ce9746d27451378fa58393123e98ff5f4e5bcb7c1258ce398c7c84",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxxxxxxx xxxxxxxxx xxx xxx xxx xxxxxxxx xxxxx xxx xxxxx x xxxx xxxxxxxxxxxxx xx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxxx xxx xxxxx xxxxxxx xxx xxxxxxxxxxxx xx xxxxxxxxxx xxxxxx-xxxxxx xxxxxx xx xxx xxxxxxxxx xxx xxxx xxxx-xxxx xxxxxxxxxx xxxx xxxxx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xxxxxxxx xx xxxxxxx xxxx xx xxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxx xxx xxxxxxxx xxxx xx xxxxxxxxxxx xxxxx xxxx xxxxx xxxxx",
                   "started_at": "2000-01-01T00:09:46.494Z",
@@ -56109,7 +56109,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "a1f5e745-e8ca-4670-85a7-32b866c27a78",
-            "textItemId": "f5d2ee0a-23ce-4746-8274-51378fa58393",
+            "textItemId": "assistant-text:f5d2ee0a23ce9746d27451378fa58393123e98ff5f4e5bcb7c1258ce398c7c84",
             "content": "xxx xxxxxxxxxx xxxxxxxxx xxx xxx xxx xxxxxxxx xxxxx xxx xxxxx x xxxx xxxxxxxxxxxxx xx xxxxxxxxx xxxxx xxxxxx xxxxxxxxxxx xxx xxxxx xxxxxxx xxx xxxxxxxxxxxx xx xxxxxxxxxx xxxxxx-xxxxxx xxxxxx xx xxx xxxxxxxxx xxx xxxx xxxx-xxxx xxxxxxxxxx xxxx xxxxx xxxxxx xxxxxx xxxxxxxx xxx xxxxxxxx xxxxxxxx xx xxxxxxx xxxx xx xxxxxxxxx xxx xxxxxxxxxx xxxxxxxxxxx xxxxxx xxx xxxxxxxx xxxx xx xxxxxxxxxxx xxxxx xxxx xxxxx xxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "3cad423b-e187-4edc-8db1-ced3f798f6b5"
@@ -56258,7 +56258,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f9600e35-fa53-4127-8288-92ce904d1020",
+                  "id": "assistant-text:f9600e35fa536127128892ce904d1020b96f11286c3cc7e1ace89d885227261b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxx xx xxxxxx xxxxxxx xxx xxxxx xxxx xx `xxxxxxxxxx`x xxxxx xxx xx xxxxxxx-xxxx xxxxxx xxxxxxx xxx xx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxx xxx xxxxx xxxxx xx xxxxxxxxxx xxx xxxxxxxx xx xxx",
                   "started_at": "2000-01-01T00:09:54.007Z",
@@ -56309,7 +56309,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f9600e35-fa53-4127-8288-92ce904d1020",
+                  "id": "assistant-text:f9600e35fa536127128892ce904d1020b96f11286c3cc7e1ace89d885227261b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxx xx xxxxxx xxxxxxx xxx xxxxx xxxx xx `xxxxxxxxxx`x xxxxx xxx xx xxxxxxx-xxxx xxxxxx xxxxxxx xxx xx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxx xxx xxxxx xxxxx xx xxxxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxxx xxx xxxxxxxx xxxxxx xxxx xxxxxxx",
                   "started_at": "2000-01-01T00:09:54.007Z",
@@ -56363,7 +56363,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-                  "textItemId": "f9600e35-fa53-4127-8288-92ce904d1020",
+                  "textItemId": "assistant-text:f9600e35fa536127128892ce904d1020b96f11286c3cc7e1ace89d885227261b",
                   "content": "xxx xxxx xxxxxxxx xxx xx xxxxxx xxxxxxx xxx xxxxx xxxx xx `xxxxxxxxxx`x xxxxx xxx xx xxxxxxx-xxxx xxxxxx xxxxxxx xxx xx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxx xxx xxxxx xxxxx xx xxxxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxxx xxx xxxxxxxx xxxxxx xxxx xxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -56413,7 +56413,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "f9600e35-fa53-4127-8288-92ce904d1020",
+                  "id": "assistant-text:f9600e35fa536127128892ce904d1020b96f11286c3cc7e1ace89d885227261b",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxx xxxxxxxx xxx xx xxxxxx xxxxxxx xxx xxxxx xxxx xx `xxxxxxxxxx`x xxxxx xxx xx xxxxxxx-xxxx xxxxxx xxxxxxx xxx xx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxx xxx xxxxx xxxxx xx xxxxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxxx xxx xxxxxxxx xxxxxx xxxx xxxxxxx",
                   "started_at": "2000-01-01T00:09:54.007Z",
@@ -56457,7 +56457,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "6315e1af-e07f-4b87-8496-bdb46e34bb77",
-            "textItemId": "f9600e35-fa53-4127-8288-92ce904d1020",
+            "textItemId": "assistant-text:f9600e35fa536127128892ce904d1020b96f11286c3cc7e1ace89d885227261b",
             "content": "xxx xxxx xxxxxxxx xxx xx xxxxxx xxxxxxx xxx xxxxx xxxx xx `xxxxxxxxxx`x xxxxx xxx xx xxxxxxx-xxxx xxxxxx xxxxxxx xxx xx xxxxxxxxxxxxxxx xxxxxx xxxxxxxxxx xxxx xx xxxx xxxxxxx xxx xxxxx xxx xxxxx xxxxx xx xxxxxxxxxx xxx xxxxxxxx xx xxx xxxxxxxxxx xxx xxxxxxxx xxxxxx xxxx xxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "317ac7a6-83c9-4756-844d-6d26e2af03b7"
@@ -60729,7 +60729,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "face6733-8121-4dd4-8264-190b7d0d21f9",
+                  "id": "assistant-text:face67338121cdd4c264190b7d0d21f9d45ce483ebf1478903f44f113600d9dc",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx-xxxxx xx xxx xxxxxxxx xxxxxx xx xxxxxxx x xxxxx xx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxx xx xx xxx-xxxxxx xxxxxxx xx `xx`x xxx xxxxx xxx xxxxx xxxxxxxxxxxxx xx xxx xxxxxxxxx xxxxx xxx xxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxx xxx xxxxxxxxxxx xxxxxxx xxxxxxxx xxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:11:06.141Z",
@@ -60783,7 +60783,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "face6733-8121-4dd4-8264-190b7d0d21f9",
+                  "textItemId": "assistant-text:face67338121cdd4c264190b7d0d21f9d45ce483ebf1478903f44f113600d9dc",
                   "content": "xxx xxxxx-xxxxx xx xxx xxxxxxxx xxxxxx xx xxxxxxx x xxxxx xx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxx xx xx xxx-xxxxxx xxxxxxx xx `xx`x xxx xxxxx xxx xxxxx xxxxxxxxxxxxx xx xxx xxxxxxxxx xxxxx xxx xxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxx xxx xxxxxxxxxxx xxxxxxx xxxxxxxx xxx xxxxxxxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -60833,7 +60833,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "face6733-8121-4dd4-8264-190b7d0d21f9",
+                  "id": "assistant-text:face67338121cdd4c264190b7d0d21f9d45ce483ebf1478903f44f113600d9dc",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxx xxxxx-xxxxx xx xxx xxxxxxxx xxxxxx xx xxxxxxx x xxxxx xx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxx xx xx xxx-xxxxxx xxxxxxx xx `xx`x xxx xxxxx xxx xxxxx xxxxxxxxxxxxx xx xxx xxxxxxxxx xxxxx xxx xxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxx xxx xxxxxxxxxxx xxxxxxx xxxxxxxx xxx xxxxxxxxxx",
                   "started_at": "2000-01-01T00:11:06.141Z",
@@ -60877,7 +60877,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "face6733-8121-4dd4-8264-190b7d0d21f9",
+            "textItemId": "assistant-text:face67338121cdd4c264190b7d0d21f9d45ce483ebf1478903f44f113600d9dc",
             "content": "xxx xxxxx-xxxxx xx xxx xxxxxxxx xxxxxx xx xxxxxxx x xxxxx xx xxxxxxxx xxxxxx xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxx xx xx xxx-xxxxxx xxxxxxx xx `xx`x xxx xxxxx xxx xxxxx xxxxxxxxxxxxx xx xxx xxxxxxxxx xxxxx xxx xxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxx xxx xxxxxxxxxxx xxxxxxx xxxxxxxx xxx xxxxxxxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -63311,7 +63311,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "e2dabac1-8512-4822-84e0-236117ddf8a6",
+                  "textItemId": "assistant-text:e2dabac18512082264e0236117ddf8a6dc5bc0072ff0b39853c3f6ec880b5071",
                   "content": "x xxxxx **xx xxxxxxxx xxxxxx xxxxxxxx** xx `xx`x\n\nxxxx xxxx\n\n- `xxxxx-xxxxxx-xxxxx`\n- `xxxxx-xxxxxxxxxx`\n- `xxxxx-xxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxxxxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxx-xxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxx-xxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxxx-xxxxxxxxxx`\n\nxxxxxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxxxx xx **xx xxx-xxxxxx xxxxxxx**x xxx xxxxx xxxxxxxx xx **xx xxxxxx xxxxxx xxxxxxxxxxxx**x",
                   "isFinalResponse": true,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -63395,7 +63395,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "e2dabac1-8512-4822-84e0-236117ddf8a6",
+            "textItemId": "assistant-text:e2dabac18512082264e0236117ddf8a6dc5bc0072ff0b39853c3f6ec880b5071",
             "content": "x xxxxx **xx xxxxxxxx xxxxxx xxxxxxxx** xx `xx`x\n\nxxxx xxxx\n\n- `xxxxx-xxxxxx-xxxxx`\n- `xxxxx-xxxxxxxxxx`\n- `xxxxx-xxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxxxxxxxxxxxxxx`\n- `xxxxxxx-xx-xxxxxxx-xxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxx-xxxx-xxxxxx`\n- `xxxxxxx-xx-xxxxxxxxxxxxxxxx-xxxxxxxxxx`\n\nxxxxxxx xxxx xxx xxx xxxxxxxxxx xxxx xxxxxx xx **xx xxx-xxxxxx xxxxxxx**x xxx xxxxx xxxxxxxx xx **xx xxxxxx xxxxxx xxxxxxxxxxxx**x",
             "isFinalResponse": true,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -63824,7 +63824,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "e1c83af2-0b89-4a0d-8694-ca947083a73e",
+                  "id": "assistant-text:e1c83af20b893a0d6694ca947083a73ea5cf459b3af669fe3f65c5073ae3cf75",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxx xxx xxxxx xxxxxxxxx xxxx xxxxxxx xxx xxx xxxxxxx xxxxxxx xx xxxxxxxxxxxx xxxxxxxx xxxx xxxxxxxxx xxxx xxxx xxx xxxxxxxxx xxxxx xxxxx",
                   "started_at": "2000-01-01T00:11:28.412Z",
@@ -63878,7 +63878,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "e1c83af2-0b89-4a0d-8694-ca947083a73e",
+                  "textItemId": "assistant-text:e1c83af20b893a0d6694ca947083a73ea5cf459b3af669fe3f65c5073ae3cf75",
                   "content": "xxxx xxxxx xxx xxxxx xxxxxxxxx xxxx xxxxxxx xxx xxx xxxxxxx xxxxxxx xx xxxxxxxxxxxx xxxxxxxx xxxx xxxxxxxxx xxxx xxxx xxx xxxxxxxxx xxxxx xxxxx",
                   "isFinalResponse": false,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -63928,7 +63928,7 @@
               "narrative": {
                 "kind": "narrationSegment",
                 "record": {
-                  "id": "e1c83af2-0b89-4a0d-8694-ca947083a73e",
+                  "id": "assistant-text:e1c83af20b893a0d6694ca947083a73ea5cf459b3af669fe3f65c5073ae3cf75",
                   "message_id": "9581be13-1bf6-49e7-8440-aaf41b91d7d8",
                   "text": "xxxx xxxxx xxx xxxxx xxxxxxxxx xxxx xxxxxxx xxx xxx xxxxxxx xxxxxxx xx xxxxxxxxxxxx xxxxxxxx xxxx xxxxxxxxx xxxx xxxx xxx xxxxxxxxx xxxxx xxxxx",
                   "started_at": "2000-01-01T00:11:28.412Z",
@@ -63972,7 +63972,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "e1c83af2-0b89-4a0d-8694-ca947083a73e",
+            "textItemId": "assistant-text:e1c83af20b893a0d6694ca947083a73ea5cf459b3af669fe3f65c5073ae3cf75",
             "content": "xxxx xxxxx xxx xxxxx xxxxxxxxx xxxx xxxxxxx xxx xxx xxxxxxx xxxxxxx xx xxxxxxxxxxxx xxxxxxxx xxxx xxxxxxxxx xxxx xxxx xxx xxxxxxxxx xxxxx xxxxx",
             "isFinalResponse": false,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -65225,7 +65225,7 @@
                 "event": {
                   "type": "assistantMessageBoundary",
                   "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-                  "textItemId": "6a9b5af6-342e-4a4c-8ee2-5cc192788cf2",
+                  "textItemId": "assistant-text:6a9b5af6342e0a4cfee25cc192788cf289c9d8a8b72900408ea0279b9cd539cb",
                   "content": "xxx xxxxx xxxxxxxxx xxxxx xxxxxxxx xx **xxxxxxxxx** xxxx xx xxxxxxx xxxxxxx xxxxxxxxxx\n\nxxx xxxxxxx xxxxx xxxxxxxxx xxxxxxx xxxxx xx xx xxxxxxxxx xxxxx xxxxxxxx xxxxx\n\n- **xx xxxxxx xxxxxx xxxxxxxx**\n- **xx xxx-xxxxxx xxxxxxxxxxxxxxxxx** xxxxxxxxxxxx xxxx",
                   "isFinalResponse": true,
                   "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
@@ -65309,7 +65309,7 @@
           "event": {
             "type": "assistantMessageBoundary",
             "threadId": "c5dc345f-b2d1-4ea0-8884-eb62ed330831",
-            "textItemId": "6a9b5af6-342e-4a4c-8ee2-5cc192788cf2",
+            "textItemId": "assistant-text:6a9b5af6342e0a4cfee25cc192788cf289c9d8a8b72900408ea0279b9cd539cb",
             "content": "xxx xxxxx xxxxxxxxx xxxxx xxxxxxxx xx **xxxxxxxxx** xxxx xx xxxxxxx xxxxxxx xxxxxxxxxx\n\nxxx xxxxxxx xxxxx xxxxxxxxx xxxxxxx xxxxx xx xx xxxxxxxxx xxxxx xxxxxxxx xxxxx\n\n- **xx xxxxxx xxxxxx xxxxxxxx**\n- **xx xxx-xxxxxx xxxxxxxxxxxxxxxxx** xxxxxxxxxxxx xxxx",
             "isFinalResponse": true,
             "turnExecutionId": "4af12d49-ba99-4461-8412-7061311a0e7d"
