@@ -2,6 +2,8 @@ import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { runServerOperation, ServerLockInvalid } from "./supervision-errors.js";
 
 /** Maximum wait for an existing server health endpoint. */
 const EXISTING_SERVER_HEALTH_TIMEOUT_MS = 3_000;
@@ -251,37 +253,37 @@ function restoreQuarantinedLock(
 }
 
 /** Read a new lock until its auth token is available; fail at the deadline even if a read hangs. */
-export async function readServerLockWithRetry(
+export function readServerLockWithRetry(
   lockPath: string,
   maxAttempts: number,
   intervalMs: number,
   timeoutMs: number,
 ): Promise<ServerLock> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timeoutId = setTimeout(
-      () => reject(new Error(`Server lock file not read within ${timeoutMs}ms after health check passed`)),
-      timeoutMs,
-    );
-  });
-  try {
-    return await Promise.race([pollServerLock(lockPath, maxAttempts, intervalMs), timeout]);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return runServerOperation(readServerLockWithRetryEffect(lockPath, maxAttempts, intervalMs, timeoutMs));
 }
 
-async function pollServerLock(
+/** Read readiness identity with scoped polling and a cancellable deadline. */
+export function readServerLockWithRetryEffect(
   lockPath: string,
   maxAttempts: number,
   intervalMs: number,
-): Promise<ServerLock> {
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const lock = await readServerLockAsync(lockPath);
-    if (lock?.authToken) return lock;
-    await delay(intervalMs);
-  }
-  throw new Error("Server lock file not available after health check passed");
+  timeoutMs: number,
+): Effect.Effect<ServerLock, ServerLockInvalid> {
+  const poll = Effect.gen(function* () {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const lock = yield* Effect.tryPromise({
+        try: () => readServerLockAsync(lockPath),
+        catch: (cause) => new ServerLockInvalid({ cause }),
+      });
+      if (lock?.authToken) return lock;
+      yield* Effect.sleep(intervalMs);
+    }
+    return yield* Effect.fail(new ServerLockInvalid({ cause: new Error("Server lock file not available after health check passed") }));
+  });
+  const deadline = Effect.sleep(timeoutMs).pipe(Effect.andThen(
+    Effect.fail(new ServerLockInvalid({ cause: new Error(`Server lock file not read within ${timeoutMs}ms after health check passed`) })),
+  ));
+  return Effect.raceFirst(poll, deadline);
 }
 
 /** Read and validate a lock file without blocking the main process. */

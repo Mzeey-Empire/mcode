@@ -5,7 +5,7 @@
  */
 
 import { app } from "electron";
-import { Effect } from "effect";
+import { Cause, Effect, Exit, Scope } from "effect";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import type { LaunchEvent } from "../../launch-window/launch-state.js";
 import { readStartupWork } from "../../launch-window/progress-reader.js";
@@ -31,7 +31,7 @@ import {
   isPortInRange,
   lockFilePath,
   readPreferredPort,
-  readServerLockWithRetry,
+  readServerLockWithRetryEffect,
   sameOwnedServerIdentity,
   tryExistingServer,
   type OwnedServerIdentity,
@@ -42,7 +42,7 @@ import {
   createStartupLockDependencies,
   findAvailablePort,
 } from "./startup.js";
-import { runServerOperation, ServerProcessStartFailed } from "./supervision-errors.js";
+import { runServerOperation, ServerLockInvalid, ServerProcessStartFailed, ServerReadinessFailed, ServerShutdownFailed } from "./supervision-errors.js";
 import { forceKillServerProcessTree, stopServerHeldByLock } from "./shutdown.js";
 import { serverLogTail } from "./server-log-tail.js";
 import { diskFullRefusalError, isDiskFullError, readStartupRefusal, ServerStartupRefusedError } from "./startup-failure.js";
@@ -83,6 +83,7 @@ export class ServerManager {
   }
   private serverProcess: NodeChildProcess.ChildProcess | null = null;
   private serverProcessGeneration = 0;
+  private supervisionScope: Scope.Closeable | null = null;
   private ownedServerIdentity: OwnedServerIdentity | null = null;
   private ownedServerProcess: NodeChildProcess.ChildProcess | null = null;
   private _port = 0;
@@ -171,11 +172,7 @@ export class ServerManager {
             ),
           );
           if (startupLock.kind === "existing") return startupLock;
-          // Until child acquisition moves into this scope, finish legacy startup before releasing its token.
-          const server = yield* Effect.uninterruptible(Effect.tryPromise({
-            try: () => this.startNewServer(),
-            catch: (cause) => new ServerProcessStartFailed({ cause }),
-          }));
+          const server = yield* this.startNewServer();
           return { kind: "started" as const, server };
         });
         const startupLock = await runServerOperation(Effect.scoped(startup), this.runner);
@@ -339,46 +336,104 @@ export class ServerManager {
   }
 
   /** Find a port, spawn the child, and retain the server lock identity. */
-  private async startNewServer(): Promise<{ port: number; authToken: string }> {
-    this._port = await this.findStartupPort();
-    this.startupId = NodeCrypto.randomUUID();
-    this.serverExitCode = null;
-    const launchId = this.launchServerSpawned ? undefined : this.launch?.launchId;
-    this.launchServerSpawned = true;
-    const paths = await runServerOperation(resolveServerPathsEffect(this.platform), this.runner);
-    // The quit can arrive while port or binary resolution is pending.
-    if (this.startCancelled) {
-      throw new Error("Server start was cancelled because the app is quitting");
-    }
-    const spawned = spawnServerProcess(this._port, this.platform, this.startupId, launchId, paths);
-    this.reportSpawned();
-    this.launch?.mark("serverSpawned");
-    const generation = this.assignServerProcess(spawned.child);
-    this.registerSpawnedServer(spawned.child, spawned.stderrStream, generation);
-    try {
-      await this.waitForReady(SERVER_STARTUP_TIMEOUT_MS);
-      this.launch?.healthy("spawned");
-      const lock = await readServerLockWithRetry(
-        lockFilePath(getMcodeDir()),
-        LOCK_READ_ATTEMPTS,
-        LOCK_READ_INTERVAL_MS,
-        LOCK_READ_TIMEOUT_MS,
-      );
-      this.applyOwnedServerLock(lock, spawned.child, generation);
-      return { port: this._port, authToken: this._authToken };
-    } catch (error) {
-      try {
-        this.stopFailedStartup(spawned.child, spawned.stderrStream, generation);
-      } catch (stopError) {
-        const startupMessage = error instanceof Error ? error.message : String(error);
-        const stopMessage = stopError instanceof Error ? stopError.message : String(stopError);
-        throw new AggregateError(
-          [error, stopError],
-          `${startupMessage}\n\n${stopMessage}. The server may still be running.`,
-        );
+  private startNewServer() {
+    return Effect.gen({ self: this }, function* () {
+      this._port = yield* Effect.tryPromise({
+        try: () => this.findStartupPort(),
+        catch: (cause) => new ServerProcessStartFailed({ cause }),
+      });
+      this.startupId = NodeCrypto.randomUUID();
+      this.serverExitCode = null;
+      const launchId = this.launchServerSpawned ? undefined : this.launch?.launchId;
+      this.launchServerSpawned = true;
+      const paths = yield* resolveServerPathsEffect(this.platform);
+      // The quit can arrive while port or binary resolution is pending.
+      if (this.startCancelled) {
+        return yield* Effect.fail(new ServerProcessStartFailed({
+          cause: new Error("Server start was cancelled because the app is quitting"),
+        }));
       }
-      throw error;
-    }
+      // Keep acquisition and failure cleanup registration atomic; readiness remains interruptible.
+      return yield* Effect.uninterruptibleMask((restore) => Effect.gen({ self: this }, function* () {
+        const scope = Scope.makeUnsafe();
+        let generation = 0;
+        let unregister = () => {};
+        const spawned = yield* Effect.acquireRelease(
+          Effect.try({
+            try: () => {
+              const spawned = spawnServerProcess(this._port, this.platform, this.startupId, launchId, paths);
+              generation = this.assignServerProcess(spawned.child);
+              this.supervisionScope = scope;
+              unregister = this.registerSpawnedServer(spawned.child, generation);
+              return spawned;
+            },
+            catch: (cause) => new ServerProcessStartFailed({ cause }),
+          }),
+          (spawned) => Effect.sync(() => {
+            unregister();
+            this.plannedExitProcesses.delete(spawned.child);
+            spawned.stderrStream?.end();
+            if (this.serverProcess === spawned.child && this.serverProcessGeneration === generation) {
+              this.serverProcessGeneration += 1;
+              this.serverProcess = null;
+              this.supervisionScope = null;
+            }
+          }),
+        ).pipe(Scope.provide(scope));
+        const ready = Effect.gen({ self: this }, function* () {
+          this.reportSpawned();
+          this.launch?.mark("serverSpawned");
+          yield* this.waitForReady(SERVER_STARTUP_TIMEOUT_MS);
+          this.launch?.healthy("spawned");
+          const lock = yield* readServerLockWithRetryEffect(
+            lockFilePath(getMcodeDir()),
+            LOCK_READ_ATTEMPTS,
+            LOCK_READ_INTERVAL_MS,
+            LOCK_READ_TIMEOUT_MS,
+          );
+          yield* Effect.try({
+            try: () => this.applyOwnedServerLock(lock, spawned.child, generation),
+            catch: (cause) => new ServerLockInvalid({ cause }),
+          });
+          return { port: this._port, authToken: this._authToken };
+        });
+        return yield* restore(ready).pipe(
+          Effect.catchTags({
+            ServerReadinessFailed: (error) => this.failStartup(error, spawned.child, generation),
+            ServerLockInvalid: (error) => this.failStartup(error, spawned.child, generation),
+          }),
+          Effect.onExit((exit) => Exit.isFailure(exit)
+            ? Effect.gen({ self: this }, function* () {
+              // Interruption and defects bypass typed failure handlers.
+              if (Cause.hasInterrupts(exit.cause) || Cause.hasDies(exit.cause)) {
+                yield* Effect.try({
+                  try: () => this.killAsPlannedExit(spawned.child),
+                  catch: (cause) => new ServerShutdownFailed({ cause }),
+                });
+              }
+            }).pipe(Effect.ensuring(Scope.close(scope, Exit.void)))
+            : Effect.void),
+        );
+      }));
+    });
+  }
+
+  private failStartup(error: ServerReadinessFailed | ServerLockInvalid, child: NodeChildProcess.ChildProcess, generation: number) {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.try({
+        try: () => this.stopFailedStartup(child, generation),
+        catch: (stopError) => {
+          const startupError = error.cause;
+          const startupMessage = startupError instanceof Error ? startupError.message : String(startupError);
+          const stopMessage = stopError instanceof Error ? stopError.message : String(stopError);
+          return new ServerShutdownFailed({ cause: new AggregateError(
+            [startupError, stopError],
+            `${startupMessage}\n\n${stopMessage}. The server may still be running.`,
+          ) });
+        },
+      });
+      return yield* Effect.fail(error);
+    });
   }
 
   /** Prefer the previous valid port before scanning the bounded mode port band. */
@@ -399,12 +454,12 @@ export class ServerManager {
   /** Register cleanup, stderr flushing, and unexpected-exit handling for a child. */
   private registerSpawnedServer(
     child: NodeChildProcess.ChildProcess,
-    stderrStream: NodeFS.WriteStream | undefined,
     generation: number,
-  ): void {
-    attachServerExitHandler({
+  ): () => void {
+    return attachServerExitHandler({
       child,
-      stderrStream,
+      // The supervision scope owns the parent log handle, including exit cleanup.
+      stderrStream: undefined,
       plannedExitProcesses: this.plannedExitProcesses,
       isCurrentProcess: () =>
         this.serverProcess === child &&
@@ -425,7 +480,6 @@ export class ServerManager {
   /** Release references and stop the child when startup fails. */
   private stopFailedStartup(
     child: NodeChildProcess.ChildProcess,
-    stderrStream: NodeFS.WriteStream | undefined,
     generation: number,
   ): void {
     if (
@@ -434,9 +488,8 @@ export class ServerManager {
     ) {
       return;
     }
-    this.detachServerProcess();
-    stderrStream?.end();
     this.killAsPlannedExit(child);
+    this.detachServerProcess();
   }
 
   /** Apply the lock data written by a newly ready server. */
@@ -490,15 +543,18 @@ export class ServerManager {
 
   /** Assign a generation to a newly spawned child before attaching its exit handler. */
   private assignServerProcess(child: NodeChildProcess.ChildProcess): number {
-    this.serverProcessGeneration += 1;
+    this.detachServerProcess();
     this.serverProcess = child;
     return this.serverProcessGeneration;
   }
 
   /** Detach the active child so delayed exits cannot affect a newer server generation. */
   private detachServerProcess(): void {
+    const scope = this.supervisionScope;
+    this.supervisionScope = null;
     this.serverProcessGeneration += 1;
     this.serverProcess = null;
+    if (scope) void runServerOperation(Scope.close(scope, Exit.void), this.runner);
   }
 
   /** Forget ownership when the lock no longer identifies this manager's child. */
@@ -544,20 +600,25 @@ export class ServerManager {
   }
 
   /** Poll the server health endpoint until it becomes ready or its child exits. */
-  private async waitForReady(timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    let nextProgressRead = 0;
-    while (Date.now() < deadline) {
-      if (!this.serverProcess) throw this.createStartupFailureError();
-      if (Date.now() >= nextProgressRead) {
-        nextProgressRead = Date.now() + 100;
-        const work = readStartupWork(getMcodeDir(), this.startupId);
-        if (work) this.onStartupEvent?.({ type: "work", startupId: this.startupId, work });
+  private waitForReady(timeoutMs: number) {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = Date.now() + timeoutMs;
+      let nextProgressRead = 0;
+      while (Date.now() < deadline) {
+        if (!this.serverProcess) return yield* Effect.fail(new ServerReadinessFailed({ cause: this.createStartupFailureError() }));
+        if (Date.now() >= nextProgressRead) {
+          nextProgressRead = Date.now() + 100;
+          const work = readStartupWork(getMcodeDir(), this.startupId);
+          if (work) this.onStartupEvent?.({ type: "work", startupId: this.startupId, work });
+        }
+        if (yield* Effect.tryPromise({
+          try: () => this.isHealthy(),
+          catch: (cause) => new ServerReadinessFailed({ cause }),
+        })) return;
+        yield* Effect.sleep(HEALTH_POLL_INTERVAL);
       }
-      if (await this.isHealthy()) return;
-      await delay(HEALTH_POLL_INTERVAL);
-    }
-    throw this.createStartupTimeoutError(timeoutMs);
+      return yield* Effect.fail(new ServerReadinessFailed({ cause: this.createStartupTimeoutError(timeoutMs) }));
+    });
   }
 
   private createStartupFailureError(): Error {
