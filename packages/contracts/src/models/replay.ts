@@ -151,6 +151,7 @@ export const ReplayStatusSchema = lazySchema(() => z.object({
   threadIds: z.array(AgentThreadIdSchema).min(1),
   generation: z.number().int().positive().safe(),
   cursor: replayCursor,
+  eventCount: replayCursor,
   offsetMs: replayTime,
   durationMs: replayTime,
   playing: z.boolean(),

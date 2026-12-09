@@ -15,6 +15,9 @@ export function createReplayState(
   }
 
   return {
+    getStatuses(): ReplayStatus[] {
+      return [...fixtures.values()].map((fixture) => fixture.status);
+    },
     getStatus(threadId: string): ReplayStatus | undefined {
       return fixtureForThread(threadId)?.status;
     },

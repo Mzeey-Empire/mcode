@@ -5,7 +5,7 @@ import { createReplayClient } from "../replay-client";
 function status(generation = 1): ReplayStatus {
   return {
     fixtureId: "fixture", title: "Recording", rootThreadId: "root",
-    threadIds: ["root", "child"], generation, cursor: 0, offsetMs: 0,
+    threadIds: ["root", "child"], generation, cursor: 0, eventCount: 10, offsetMs: 0,
     durationMs: 60_000, playing: false, speed: 1, loop: null,
     replayTime: "2020-01-01T00:00:00.000Z", error: null,
   };
@@ -41,6 +41,9 @@ describe("replay client", () => {
     expect(invalidated).toEqual([["root", "child"]]);
     expect(client.acceptsReply({ fixtureId: "fixture", generation: 1 })).toBe(false);
     expect(client.acceptsPush("subagents.changed", {
+      replay: { fixtureId: "fixture", generation: 1 },
+    })).toBe(false);
+    expect(client.acceptsPush("agent.canonical", {
       replay: { fixtureId: "fixture", generation: 1 },
     })).toBe(false);
     expect(client.acceptsPush("subagents.changed", {

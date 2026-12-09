@@ -49,7 +49,7 @@ export class ReplayEngine {
         const status: ReplayStatus = { fixtureId: fixture.id, title: fixture.title,
           rootThreadId: replayIdentity(fixture.id, fixture.rootThreadId),
           threadIds: fixture.threads.map((thread) => replayIdentity(fixture.id, thread.id)),
-          generation, cursor: 0, offsetMs: 0, durationMs: fixture.durationMs, playing: false, speed: 1,
+          generation, cursor: 0, eventCount: fixture.events.length, offsetMs: 0, durationMs: fixture.durationMs, playing: false, speed: 1,
           loop: null, replayTime: new Date(timestampAnchor).toISOString(), error: null };
         this.playbacks.set(fixture.id, { fixture, status, timestampAnchor, anchorTime: this.clock.now(), anchorOffset: 0, timerEpoch: 0 });
       }
