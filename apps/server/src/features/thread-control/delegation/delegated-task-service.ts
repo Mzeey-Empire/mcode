@@ -178,18 +178,22 @@ export class DelegatedTaskService {
       const replay = task.plan.replay;
       if (replay) return this.replayRosterEntry(task, replay);
       const call = this.sourceCall(coordinatorThreadId, task, callsByTurn);
-      const snapshot = this.snapshot(task);
-      const status = rosterStatus(snapshot.state);
-      return {
-        id: delegatedTaskRosterEntryId(task.taskId), provider: task.plan.providerId, model: task.plan.modelId,
-        title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null, resultSummary: null,
-        status, startedAt: new Date(task.createdAt).toISOString(),
-        endedAt: this.latestAttempt(task)?.endedAt ?? null,
-        tier: snapshot.threadId ? "transcript" : "meta", canStop: isLiveSubagentStatus(status),
-        childThreadId: snapshot.threadId ?? null, sourceToolCallId: call?.id ?? null,
-        sourceMessageId: call?.messageId ?? null, parentEntryId: null,
-      };
+      return this.currentRosterEntry(task, call);
     });
+  }
+
+  private currentRosterEntry(task: DelegatedTask, call: ReturnType<DelegatedTaskRepo["sourceCalls"]>[number] | undefined): SubagentRosterEntry {
+    const snapshot = this.snapshot(task);
+    const status = rosterStatus(snapshot.state);
+    return {
+      id: delegatedTaskRosterEntryId(task.taskId), provider: task.plan.providerId, model: task.plan.modelId,
+      title: task.plan.title, prompt: task.plan.prompt, subagentType: null, reasoningEffort: task.plan.reasoningLevel ?? null, stepCount: 0, latestStep: null, resultSummary: null,
+      status, startedAt: new Date(task.createdAt).toISOString(),
+      endedAt: this.latestAttempt(task)?.endedAt ?? null,
+      tier: snapshot.threadId ? "transcript" : "meta", canStop: isLiveSubagentStatus(status),
+      childThreadId: snapshot.threadId ?? null, sourceToolCallId: call?.id ?? null,
+      sourceMessageId: call?.messageId ?? null, parentEntryId: null,
+    };
   }
 
   private replayRosterEntry(task: DelegatedTask, replay: NonNullable<DelegatedTaskPlan["replay"]>): SubagentRosterEntry {
