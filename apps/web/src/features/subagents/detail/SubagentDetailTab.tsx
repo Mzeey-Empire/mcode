@@ -15,7 +15,7 @@ import { showChatAdaptive } from "@/lib/right-panel-layout";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { cn } from "@/lib/utils";
 import { useThreadRecord } from "@/stores/thread-selectors";
-import { useDevThreadTools, useReadOnlyThread } from "@/stores/dev-thread-tools";
+import { DevThreadToolbar, useDevThreadTools, useReadOnlyThread } from "@/stores/dev-thread-tools";
 import { useToastStore } from "@/stores/toastStore";
 import { getTransport } from "@/transport";
 import { useSubagentRoster, useSubagentRosterStore } from "../state/subagentRosterStore";
@@ -34,23 +34,30 @@ function providerName(entry: SubagentRosterEntry): string {
 
 /** One roster entry as its own rail tab: what the parent asked, then what the entry's tier can show. */
 export function SubagentDetailTab({ threadId, entryId }: { readonly threadId: string; readonly entryId: string }) {
-  const tools = useDevThreadTools((state) => state.threads.get(threadId));
-  const Toolbar = tools?.Toolbar;
+  const generation = useDevThreadTools((state) => state.threads.get(threadId)?.generation);
   const roster = useSubagentRoster(threadId);
   const rosterLost = useSubagentRosterStore((state) => state.loads.get(threadId)?.kind === "failed");
   const entry = roster?.entries.find((candidate) => candidate.id === entryId);
-  if (!entry) {
-    if (Toolbar) return <section className="flex min-h-0 flex-1 flex-col">
-      <Toolbar threadId={threadId} />
-      <p className="px-6 py-6 text-sm text-muted">This subagent has not started at this position.</p>
-    </section>;
-    return roster || rosterLost
-      ? <p data-testid="subagent-detail-missing" className="px-6 py-6 text-sm text-muted">This subagent is no longer available.</p>
-      : null;
-  }
   return (
-    <section className="flex min-h-0 flex-1 flex-col" aria-label={`${entry.title} subagent details`}>
-      {Toolbar && <Toolbar threadId={entry.childThreadId ?? threadId} />}
+    <section className="flex min-h-0 flex-1 flex-col" aria-label={entry ? `${entry.title} subagent details` : "Subagent details"}>
+      <DevThreadToolbar threadId={threadId} />
+      {entry
+        ? <SubagentDetailContent key={generation} threadId={threadId} entry={entry} roster={roster} />
+        : <MissingSubagent threadId={threadId} known={roster !== undefined || rosterLost} />}
+    </section>
+  );
+}
+
+function MissingSubagent({ threadId, known }: { threadId: string; known: boolean }) {
+  const readOnly = useReadOnlyThread(threadId);
+  if (readOnly) return <p className="px-6 py-6 text-sm text-muted">This subagent has not started at this position.</p>;
+  return known ? <p data-testid="subagent-detail-missing" className="px-6 py-6 text-sm text-muted">This subagent is no longer available.</p> : null;
+}
+
+function SubagentDetailContent({ threadId, entry, roster }: {
+  readonly threadId: string; readonly entry: SubagentRosterEntry; readonly roster: SubagentRoster | undefined;
+}) {
+  return <>
       <DetailHeader threadId={threadId} entry={entry} />
       <span role="status" className="sr-only">{subagentStatusLabel(entry.status)}</span>
       {entry.tier === "transcript" && entry.childThreadId
@@ -59,10 +66,9 @@ export function SubagentDetailTab({ threadId, entryId }: { readonly threadId: st
             {entry.prompt && <ParentPromptBubble prompt={entry.prompt} />}
             {entry.tier === "meta"
               ? <MetaTier threadId={threadId} entry={entry} />
-              : <StepsTier key={tools?.generation} threadId={threadId} entry={entry} roster={roster} />}
+              : <StepsTier threadId={threadId} entry={entry} roster={roster} />}
           </DetailBody>}
-    </section>
-  );
+  </>;
 }
 
 function DetailBody({ children }: { readonly children: ReactNode }) {

@@ -11,6 +11,67 @@ import { formatReplayTime } from "./replay-state";
 type Boundary = NonNullable<ReplayStatus["loop"]>["a"];
 const SPEEDS = [0.5, 1, 1.5, 2, 4, 8];
 
+function usePlaybackOffset(status: ReplayStatus): number {
+  const [clock, setClock] = useState({ status, offsetMs: status.offsetMs });
+  useEffect(() => {
+    if (!status.playing) return;
+    const receivedAt = performance.now();
+    const tick = window.setInterval(() => {
+      const end = status.loop?.b.offsetMs ?? status.durationMs;
+      const offsetMs = Math.min(end, status.offsetMs + (performance.now() - receivedAt) * status.speed);
+      setClock({ status, offsetMs });
+    }, 100);
+    return () => window.clearInterval(tick);
+  }, [status]);
+  return clock.status === status ? clock.offsetMs : status.offsetMs;
+}
+
+function useLoopControls(status: ReplayStatus, send: (command: ReplayCommand) => void) {
+  const [markers, setMarkers] = useState<{ a: Boundary | null; b: Boundary | null }>({ a: null, b: null });
+  const { a, b } = status.loop ?? markers;
+  const validLoop = a !== null && b !== null && a.cursor < b.cursor && a.offsetMs <= b.offsetMs;
+  const canMarkB = a !== null && status.cursor > a.cursor && status.offsetMs >= a.offsetMs;
+  const markA = () => {
+    const next = { cursor: status.cursor, offsetMs: status.offsetMs };
+    setMarkers({ a: next, b: b && next.cursor < b.cursor ? b : null });
+    if (status.loop) send({ type: "clearLoop" });
+  };
+  const markB = () => {
+    if (!canMarkB) return;
+    setMarkers({ a, b: { cursor: status.cursor, offsetMs: status.offsetMs } });
+    if (status.loop) send({ type: "clearLoop" });
+  };
+  const loop = () => {
+    if (status.loop) {
+      setMarkers(status.loop);
+      send({ type: "clearLoop" });
+    } else if (validLoop && a && b) {
+      send({ type: "setLoop", a, b });
+    }
+  };
+  return { a, b, validLoop, canMarkB, markA, markB, loop };
+}
+
+function stepCommand(status: ReplayStatus, direction: -1 | 1): ReplayCommand | null {
+  if (direction === -1 && status.cursor === 0) return null;
+  if (direction === 1 && status.cursor >= status.eventCount) return null;
+  return { type: "step", direction };
+}
+
+function shortcutCommand(key: string, shift: boolean, status: ReplayStatus, offset: number): ReplayCommand | null {
+  switch (key) {
+    case " ": return { type: status.playing ? "pause" : "play" };
+    case "Home": return { type: "restart" };
+    case "ArrowLeft":
+    case "ArrowRight": {
+      const direction = key === "ArrowLeft" ? -1 : 1;
+      if (!shift) return stepCommand(status, direction);
+      return { type: "seek", offsetMs: Math.max(0, Math.min(status.durationMs, offset + direction * 5_000)) };
+    }
+    default: return null;
+  }
+}
+
 function Control({ label, children, onClick, disabled, primary = false, pressed }: {
   label: string; children: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean; pressed?: boolean;
 }) {
@@ -27,68 +88,29 @@ export function ReplayTransportBar({ status, command }: {
   readonly command: (command: ReplayCommand) => void;
 }) {
   const [preview, setPreview] = useState<{ offsetMs: number; generation: number } | null>(null);
-  const [boundaries, setBoundaries] = useState<{ a: Boundary | null; b: Boundary | null }>(() => ({ a: status.loop?.a ?? null, b: status.loop?.b ?? null }));
-  const [elapsed, setElapsed] = useState(status.offsetMs);
-  useEffect(() => {
-    setElapsed(status.offsetMs);
-    if (!status.playing) return;
-    const receivedAt = performance.now();
-    const tick = window.setInterval(() => {
-      const end = status.loop?.b.offsetMs ?? status.durationMs;
-      setElapsed(Math.min(end, status.offsetMs + (performance.now() - receivedAt) * status.speed));
-    }, 100);
-    return () => window.clearInterval(tick);
-  }, [status]);
-  useEffect(() => {
-    if (status.loop) setBoundaries({ a: status.loop.a, b: status.loop.b });
-  }, [status.loop]);
-
+  const elapsed = usePlaybackOffset(status);
   const offset = preview?.generation === status.generation ? preview.offsetMs : elapsed;
   const atStart = status.cursor === 0;
   const atEnd = status.cursor >= status.eventCount;
-  const { a, b } = boundaries;
-  const validLoop = a !== null && b !== null && a.cursor < b.cursor && a.offsetMs <= b.offsetMs;
   const send = (next: ReplayCommand) => {
     // Defer server work until the control's own pressed feedback has painted.
     requestAnimationFrame(() => window.setTimeout(() => command(next), 0));
   };
   const toggle = () => send({ type: status.playing ? "pause" : "play" });
   const step = (direction: -1 | 1) => {
-    if (direction === -1 ? !atStart : !atEnd) send({ type: "step", direction });
+    const next = stepCommand(status, direction);
+    if (next) send(next);
   };
-  const markA = () => {
-    const next = { cursor: status.cursor, offsetMs: status.offsetMs };
-    setBoundaries({ a: next, b: b && next.cursor < b.cursor ? b : null });
-    if (status.loop) send({ type: "clearLoop" });
-  };
-  const markB = () => {
-    if (!a || status.cursor <= a.cursor || status.offsetMs < a.offsetMs) return;
-    setBoundaries({ a, b: { cursor: status.cursor, offsetMs: status.offsetMs } });
-    if (status.loop) send({ type: "clearLoop" });
-  };
-  const loop = () => {
-    if (status.loop) send({ type: "clearLoop" });
-    else if (validLoop && a && b) send({ type: "setLoop", a, b });
-  };
+  const { a, b, validLoop, canMarkB, markA, markB, loop } = useLoopControls(status, send);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof Element && event.target.closest('[role="slider"], [role="combobox"], [role="menu"]')) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    switch (event.key) {
-      case " ": toggle(); break;
-      case "ArrowLeft":
-      case "ArrowRight": {
-        const direction = event.key === "ArrowLeft" ? -1 : 1;
-        if (event.shiftKey) send({ type: "seek", offsetMs: Math.max(0, Math.min(status.durationMs, offset + direction * 5_000)) });
-        else step(direction);
-        break;
-      }
-      case "Home": send({ type: "restart" }); break;
-      default: return;
-    }
+    const next = shortcutCommand(event.key, event.shiftKey, status, offset);
+    if (!next) return;
+    send(next);
     event.preventDefault();
     event.stopPropagation();
   };
-  const canMarkB = a !== null && status.cursor > a.cursor && status.offsetMs >= a.offsetMs;
   return (
     <div className="@container/replay border-b border-border bg-background px-3 py-1">
       <div role="toolbar" aria-label="Replay controls" tabIndex={0} onKeyDown={onKeyDown}

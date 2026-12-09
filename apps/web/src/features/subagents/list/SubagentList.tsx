@@ -117,7 +117,7 @@ function SubagentListRow({ row, now, onSelect, onStop }: {
 /** The Subagents panel list: running children, a divider, then finished children. */
 export function SubagentList({ roster, error, viewportRef, onRetry, onSelect, onStop }: SubagentListProps) {
   const { running, finished } = partitionRows(roster?.entries ?? []);
-  const now = useNow(running.length > 0, roster?.owningParentThreadId);
+  const now = useNow(running.length > 0);
   const renderRow = (row: SubagentRosterEntry) => <SubagentListRow key={row.id} row={row} now={now} onSelect={onSelect} onStop={onStop} />;
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="Subagents">
