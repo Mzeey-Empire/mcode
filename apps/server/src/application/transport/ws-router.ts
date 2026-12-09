@@ -396,13 +396,7 @@ export async function routeMessage(
   if (!parsedRequest.ok) return parsedRequest.response;
   const request = parsedRequest.request;
 
-  if (request.method.startsWith("replay.")) {
-    if (process.env.NODE_ENV !== "development" || !deps.replay) {
-      return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } };
-    }
-    try { return await deps.replay.route(request, deps.replay.engine); }
-    catch (error) { return mapRouteError(request, error); }
-  }
+  if (request.method.startsWith("replay.")) return routeReplayRequest(request, deps.replay);
 
   if (isTerminalDiagnosticsMethod(request.method)) {
     return routeTerminalDiagnostics(
@@ -428,15 +422,7 @@ export async function routeMessage(
   if (!validatedParams.ok) return validatedParams.response;
 
   try {
-    const replayThreadId = [validatedParams.params].flatMap((params) => {
-      if (!params || typeof params !== "object") return [];
-      return ["threadId", "owningParentThreadId", "childThreadId"].flatMap((key) => {
-        const value = Reflect.get(params, key);
-        return typeof value === "string" && deps.replay?.engine.generationForThread(value) ? [value] : [];
-      });
-    })[0];
-    const replay = replayThreadId ? deps.replay?.engine.generationForThread(replayThreadId) : undefined;
-    if (replayThreadId && !REPLAY_READ_METHODS.has(request.method)) deps.replay?.engine.assertMutable(replayThreadId);
+    const replay = requestReplayGeneration(request, validatedParams.params, deps.replay);
     const result = await dispatch(
       request.method as WsMethodName,
       validatedParams.params,
@@ -458,7 +444,7 @@ export async function routeMessage(
         receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
       });
     }
-    return { id: request.id, result, ...(replay ? { replay } : {}) };
+    return { id: request.id, result, replay };
   } catch (error) {
     const response = mapRouteError(request, error);
     if (context.connection) {
@@ -480,6 +466,27 @@ const REPLAY_READ_METHODS = new Set([
   "message.list", "turn.load", "narrative.list", "thread.getTasks", "toolCallRecord.list", "toolCallRecord.listByParent",
   "backgroundCommand.list", "approval.listPending", "thread.acknowledgeSeen", "push.subscribeThread", "push.unsubscribeThread",
 ]);
+
+async function routeReplayRequest(request: WebSocketRequest, replay: ReplayRuntime | undefined): Promise<WebSocketResponse> {
+  if (process.env.NODE_ENV !== "development" || !replay) {
+    return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } };
+  }
+  try { return await replay.route(request, replay.engine); }
+  catch (error) { return mapRouteError(request, error); }
+}
+
+function requestReplayGeneration(request: WebSocketRequest, params: unknown, replay: ReplayRuntime | undefined) {
+  if (!replay || !params || typeof params !== "object") return undefined;
+  for (const field of ["threadId", "owningParentThreadId", "childThreadId", "parentThreadId", "sourceThreadId"]) {
+    const value: unknown = Reflect.get(params, field);
+    if (typeof value !== "string") continue;
+    const generation = replay.engine.generationForThread(value);
+    if (!generation) continue;
+    if (!REPLAY_READ_METHODS.has(request.method)) replay.engine.assertMutable(value);
+    return generation;
+  }
+  return undefined;
+}
 
 type ValidatedRpcParameters =
   | { ok: true; params: unknown }
