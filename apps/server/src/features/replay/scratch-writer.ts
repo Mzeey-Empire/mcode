@@ -50,6 +50,18 @@ function envelopeMapper(fixture: ReplayFixtureV1, generation: number, anchor: nu
   const first = fixture.events[0];
   const recordedAnchor = first ? Date.parse(first.envelope.serverTimestamps.acceptedAt) - first.atMs : 0;
   const identities = new Map<string, string>();
+  function mapReference(value: string, field: string): string {
+    const normalizedField = field.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+    if (!isReferenceField(normalizedField) && !value.startsWith("assistant-text:")
+      && !(value.length === 36 && executionIds.has(value))) return value;
+    const key = JSON.stringify([field, value]);
+    const cached = identities.get(key);
+    if (cached !== undefined) return cached;
+    const mapped = mapIdentity(fixture.id, generation, executionIds, value, field);
+    if (mapped !== value) identities.set(key, mapped);
+    return mapped;
+  }
+
   function map(value: unknown, field: string): unknown {
     if (Array.isArray(value)) return value.map((entry) => map(entry, field));
     if (value !== null && typeof value === "object") {
@@ -60,15 +72,7 @@ function envelopeMapper(fixture: ReplayFixtureV1, generation: number, anchor: nu
       && (field.endsWith("At") || field.endsWith("_at") || field === "timestamp")) {
       return new Date(anchor + Date.parse(value) - recordedAnchor).toISOString();
     }
-    const normalizedField = field.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
-    if (!isReferenceField(normalizedField) && !value.startsWith("assistant-text:")
-      && !(value.length === 36 && executionIds.has(value))) return value;
-    const key = JSON.stringify([field, value]);
-    const cached = identities.get(key);
-    if (cached !== undefined) return cached;
-    const mapped = mapIdentity(fixture.id, generation, executionIds, value, field);
-    if (mapped !== value) identities.set(key, mapped);
-    return mapped;
+    return mapReference(value, field);
   }
   return (event: ReplayFixtureV1["events"][number], acceptedSequence: number): AcceptedCanonicalAgentEventEnvelope => {
     const mapped = CanonicalAgentEventEnvelopeSchema.parse(map(event.envelope, ""));
@@ -88,6 +92,18 @@ function endsTurn(payload: CanonicalAgentEventDraft["payload"]): boolean {
   if (payload.type === "collaboration.observed") return payload.changes.some((change) => change.kind === "turn-terminal");
   return payload.type === "turn.completed" || payload.type === "turn.cancelled" || payload.type === "turn.interrupted"
     || payload.type === "turn.errored" || payload.type === "ingest.overflow";
+}
+
+function batchEnd(fixture: ReplayFixtureV1, first: ReplayFixtureV1["events"][number], start: number, to: number): number {
+  let end = start + 1;
+  if (endsTurn(first.envelope.payload)) return end;
+  while (end < to && end - start < 256 && sameExecution(first, fixture.events[end])) {
+    // Display materialization must see pending messages before terminal visibility rules take effect.
+    const next = fixture.events[end];
+    if (next && endsTurn(next.envelope.payload)) break;
+    end++;
+  }
+  return end;
 }
 
 function recordedItems(payload: CanonicalAgentEventDraft["payload"]): AgentItem[] {
@@ -231,13 +247,7 @@ export class ReplayScratchWriter {
     for (let start = from; start < to;) {
       const first = fixture.events[start];
       if (!first) throw new Error("Replay cursor outside fixture");
-      let end = start + 1;
-      while (end < to && end - start < 256 && sameExecution(first, fixture.events[end])) {
-        // Display materialization must see pending messages before terminal visibility rules take effect.
-        const next = fixture.events[end];
-        if (endsTurn(first.envelope.payload) || (next && endsTurn(next.envelope.payload))) break;
-        end++;
-      }
+      const end = batchEnd(fixture, first, start, to);
       const drafts = fixture.events.slice(start, end).map((event) => {
         const executionId = event.envelope.routing.executionId;
         const sequence = (sequences.get(executionId) ?? 0) + 1;

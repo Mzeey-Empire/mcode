@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { performance } from "node:perf_hooks";
+import * as NodePerfHooks from "node:perf_hooks";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../src/features/agents/__tests__/agent-storage-fixture.js";
 import { CanonicalAgentBoundary } from "../src/features/agents/canonical/canonical-agent-boundary.js";
 import { CanonicalAgentWriterClient } from "../src/features/agents/canonical/canonical-agent-writer-client.js";
@@ -32,12 +32,12 @@ function trace(prototype: object, name: string) {
   const original = Reflect.get(prototype, name);
   if (typeof original !== "function") throw new Error("Unknown benchmark phase");
   Reflect.set(prototype, name, function (this: unknown, ...args: unknown[]) {
-    const start = performance.now();
+    const start = NodePerfHooks.performance.now();
     try { return Reflect.apply(original, this, args); }
     finally {
       const total = phases.get(name) ?? { calls: 0, ms: 0 };
       total.calls++;
-      total.ms += performance.now() - start;
+      total.ms += NodePerfHooks.performance.now() - start;
       phases.set(name, total);
     }
   });
@@ -64,9 +64,7 @@ class Clock implements ReplayClock {
 const fixture = (await loadReplayFixtures(NodePath.join(root, "fixtures/replays")))
   .find((candidate) => candidate.events.length === 1327);
 if (!fixture) throw new Error("Benchmark recording is missing");
-const results: object[] = [];
-try {
-  for (let trial = 0; trial < (profile || process.argv.includes("--single") ? 1 : 5); trial++) {
+async function runTrial(trial: number) {
     const db = openAgentStorageTestDatabase();
     const writer = agentStorageTestWriter(db);
     const boundary = new CanonicalAgentBoundary(db, writer, new CanonicalAgentWriterClient(writer), () => {});
@@ -78,15 +76,15 @@ try {
     let publications = 0;
     const clock = new Clock();
     const scratch = new ReplayScratchWriter(db, (generation, events) => {
-      const started = performance.now();
+      const started = NodePerfHooks.performance.now();
       JSON.stringify(events);
       notifyCommittedCanonicalEvents(events, { replay: { fixtureId: fixture.id, generation } });
-      notificationMs += performance.now() - started;
+      notificationMs += NodePerfHooks.performance.now() - started;
       publications++;
     }, (fixtureId, generation, ids) => {
-      const started = performance.now();
+      const started = NodePerfHooks.performance.now();
       for (const id of ids) roster.replayChanged(id, { fixtureId, generation });
-      notificationMs += performance.now() - started;
+      notificationMs += NodePerfHooks.performance.now() - started;
     });
     const engine = new ReplayEngine([fixture], scratch, clock);
     function verify(cursor: number, offsetMs: number) {
@@ -100,10 +98,10 @@ try {
     }
     try {
       await engine.initialize();
-      const rebuildStart = performance.now();
+      const rebuildStart = NodePerfHooks.performance.now();
       const rebuildCpu = process.cpuUsage();
       const sought = await engine.command(fixture.id, { type: "seek", offsetMs: fixture.durationMs * 0.68 });
-      const rebuildMs = performance.now() - rebuildStart;
+      const rebuildMs = NodePerfHooks.performance.now() - rebuildStart;
       const cpu = process.cpuUsage(rebuildCpu);
       const rebuildCpuMs = (cpu.user + cpu.system) / 1000;
       if (sought.error) throw new Error("Benchmark seek failed");
@@ -122,22 +120,22 @@ try {
         const pending = clock.pending;
         clock.pending = undefined;
         clock.time = pending.at;
-        const started = performance.now();
+        const started = NodePerfHooks.performance.now();
         const batchCpu = process.cpuUsage();
         const previousPublications = publications;
         const previousNotifications = notificationMs;
         pending.callback();
         await engine.idle();
-        batchMaxMs = Math.max(batchMaxMs, performance.now() - started);
+        batchMaxMs = Math.max(batchMaxMs, NodePerfHooks.performance.now() - started);
         const usedCpu = process.cpuUsage(batchCpu);
         batchMaxCpuMs = Math.max(batchMaxCpuMs, (usedCpu.user + usedCpu.system) / 1000);
         const status = await engine.status(fixture.id);
         if (status.error) throw new Error("Benchmark advance failed");
         verify(status.cursor, status.offsetMs);
         if (publications !== previousPublications || notificationMs !== previousNotifications) {
-          const rosterStart = performance.now();
+          const rosterStart = NodePerfHooks.performance.now();
           for (const threadId of status.threadIds) roster.loadRoster({ owningParentThreadId: threadId });
-          rosterMaxMs = Math.max(rosterMaxMs, performance.now() - rosterStart);
+          rosterMaxMs = Math.max(rosterMaxMs, NodePerfHooks.performance.now() - rosterStart);
           rosterRefreshes++;
         }
         batches++;
@@ -154,7 +152,11 @@ try {
       stopObserving();
       await closeAgentStorageTestDatabases();
     }
-  }
+}
+
+const results: object[] = [];
+try {
+  for (let trial = 0; trial < (profile || process.argv.includes("--single") ? 1 : 5); trial++) await runTrial(trial);
   if (profile) process.stdout.write(`${JSON.stringify({ phases: Object.fromEntries(phases) })}\n`);
   NodeFS.writeFileSync(NodePath.join(directory, profile ? "profile.json" : "latest.json"), JSON.stringify(results, null, 2));
 } catch {
