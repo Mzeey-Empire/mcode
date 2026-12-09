@@ -54,6 +54,7 @@ export class StartupFixService {
   private readonly followUps = new Map<string, Promise<void>>();
   private readonly checkouts = new Map<string, StartupFixCheckout>();
   private readonly parentOperations = new Map<string, Promise<unknown>>();
+  private readonly deletingParents = new Set<string>();
   constructor(private readonly deps: StartupFixDeps) {}
 
   /** Replay a pending claim through Setup's serialized expected-attempt guard. */
@@ -190,6 +191,7 @@ export class StartupFixService {
   /** Start once per request and exclude any other running fix for the parent. */
   async start(input: StartupFixStartInput): Promise<StartupFix> {
     const parsed = StartupFixStartInputSchema().parse(input);
+    this.requireParentAvailable(parsed.threadId);
     const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
     if (replay) return replay;
     this.requireInactive(parsed.threadId);
@@ -197,6 +199,7 @@ export class StartupFixService {
   }
 
   private async startFix(parsed: StartupFixStartInput): Promise<StartupFix> {
+    this.requireParentAvailable(parsed.threadId);
     const replay = this.deps.store.findByRequest(parsed.threadId, parsed.clientRequestId);
     if (replay) return replay;
     this.requireInactive(parsed.threadId);
@@ -227,8 +230,30 @@ export class StartupFixService {
   }
 
   private requireClaimStillAvailable(fix: StartupFix): void {
+    this.requireParentAvailable(fix.parentThreadId);
     this.requireParentIdle(fix.parentThreadId);
     if (fix.target.kind === "setup" && this.requireFailedSetup(fix.parentThreadId).attempt.id !== fix.target.attemptId) throw unavailable();
+  }
+
+  private requireParentAvailable(parentThreadId: string): void {
+    const parent = this.deps.threads.findById(parentThreadId);
+    if (!parent || parent.deleted_at || this.deletingParents.has(parentThreadId)) throw unavailable();
+  }
+
+  /** Fence new claims before draining claims already queued for this parent. */
+  async beginParentDeletion(parentThreadId: string): Promise<void> {
+    this.deletingParents.add(parentThreadId);
+    try {
+      await this.runParentOperation(parentThreadId, () => this.stop(parentThreadId, "thread-deleted"));
+    } catch (error) {
+      this.finishParentDeletion(parentThreadId);
+      throw error;
+    }
+  }
+
+  /** Release the fence after deletion finishes or aborts. */
+  finishParentDeletion(parentThreadId: string): void {
+    this.deletingParents.delete(parentThreadId);
   }
 
   /** Commit Stop before touching runtime so a racing completion cannot rerun Setup. */

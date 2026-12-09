@@ -27,10 +27,12 @@ export interface ThreadCreateLifecycle {
 @injectable()
 export class ThreadService {
   private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
+  private finishStartupFixDeletion: ((threadId: string) => void) | undefined;
 
   /** Compose repair containment before admission to immediate or deferred deletion. */
-  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>): void {
+  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>, finish?: (threadId: string) => void): void {
     this.stopStartupFix = stop;
+    this.finishStartupFixDeletion = finish;
   }
 
   private async containStartupFix(threadId: string): Promise<void> {
@@ -136,31 +138,35 @@ export class ThreadService {
     if (!thread || thread.deleted_at !== null) return false;
     this.acceptedProgress?.assertThreadDeletionSupported(threadId);
     await this.containStartupFix(threadId);
-    await this.deleteDelegatedChildren(thread, cleanupWorktree);
+    try {
+      await this.deleteDelegatedChildren(thread, cleanupWorktree);
 
-    if (cleanupWorktree && thread.worktree_path) {
-      // Stop the scheduled resume before asynchronous cleanup safety checks can admit it.
-      await this.resumeScheduler?.unschedule(threadId);
-      if (await this.projectWorktreeService.scheduleCleanup(threadId)) {
-        // Cleanup can wait on a session stop or fail, and a hidden thread must not hold install-when-idle until then.
-        this.threadDeletionTeardownService.notifyThreadsHidden([threadId]);
-        // Disarm any resume scheduled while cleanup safety checks were pending.
-        return this.finishDeletion(threadId, true);
+      if (cleanupWorktree && thread.worktree_path) {
+        // Stop the scheduled resume before asynchronous cleanup safety checks can admit it.
+        await this.resumeScheduler?.unschedule(threadId);
+        if (await this.projectWorktreeService.scheduleCleanup(threadId)) {
+          // Cleanup can wait on a session stop or fail, and a hidden thread must not hold install-when-idle until then.
+          this.threadDeletionTeardownService.notifyThreadsHidden([threadId]);
+          // Disarm any resume scheduled while cleanup safety checks were pending.
+          return this.finishDeletion(threadId, true);
+        }
+        logger.info("Worktree checkout kept because removal safety could not be proven", {
+          threadId,
+          worktreePath: thread.worktree_path,
+        });
       }
-      logger.info("Worktree checkout kept because removal safety could not be proven", {
-        threadId,
-        worktreePath: thread.worktree_path,
-      });
-    }
 
-    await this.threadDeletionTeardownService.teardownThread(threadId);
-    const deleted = await this.threadDeletionTeardownService.deletePersistentData([threadId], async () => {
-      this.attachmentService.removeForThread(threadId);
-      await this.handoffStorage.deleteThreadFiles(threadId);
-      return this.threadRepo.hardDelete(threadId, { preserveActiveDescendants: true });
-    });
-    // Disarm any resume scheduled during teardown or persistent deletion.
-    return this.finishDeletion(threadId, deleted);
+      await this.threadDeletionTeardownService.teardownThread(threadId);
+      const deleted = await this.threadDeletionTeardownService.deletePersistentData([threadId], async () => {
+        this.attachmentService.removeForThread(threadId);
+        await this.handoffStorage.deleteThreadFiles(threadId);
+        return this.threadRepo.hardDelete(threadId, { preserveActiveDescendants: true });
+      });
+      // Disarm any resume scheduled during teardown or persistent deletion.
+      return this.finishDeletion(threadId, deleted);
+    } finally {
+      this.finishStartupFixDeletion?.(threadId);
+    }
   }
 
   private async finishDeletion(threadId: string, deleted: boolean): Promise<boolean> {

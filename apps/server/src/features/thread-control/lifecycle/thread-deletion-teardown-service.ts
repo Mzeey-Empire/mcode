@@ -15,10 +15,12 @@ import { ThreadStartupService } from "../../thread-startup/thread-startup-servic
 @injectable()
 export class ThreadDeletionTeardownService {
   private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
+  private finishStartupFixDeletion: ((threadId: string) => void) | undefined;
 
   /** Compose repair containment before deleting its parent or releasing its checkout. */
-  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>): void {
+  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>, finish?: (threadId: string) => void): void {
     this.stopStartupFix = stop;
+    this.finishStartupFixDeletion = finish;
   }
 
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
@@ -52,6 +54,7 @@ export class ThreadDeletionTeardownService {
       return result;
     } finally {
       for (const id of threadIds) progress.finishThreadDeletion(id, deleted);
+      for (const id of threadIds) this.finishStartupFixDeletion?.(id);
       this.notifyDeletionListeners([]);
     }
   }
@@ -90,25 +93,30 @@ export class ThreadDeletionTeardownService {
   /** Stop thread work and detach its file watcher before persistent data is removed. */
   async teardownThread(threadId: string): Promise<void> {
     await this.stopStartupFix?.(threadId);
-    await this.resumeScheduler?.unschedule(threadId);
-    const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
-    let releaseActionAdmission: (() => void) | undefined;
     try {
-      releaseActionAdmission = await this.projectActionService.beginThreadTeardown(threadId);
-      const thread = this.threadRepo.findById(threadId);
-      await this.workspaceEnvironmentService.cancelSetupForThread(threadId);
-      if (thread) await this.retireSupersededStartups(thread.workspace_id);
-      await this.teardownStartup(threadId);
-      await this.projectActionService.stopForThread(threadId);
-      if (thread?.worktree_path) {
-        await this.githubService.cancelForRepoPath(thread.worktree_path);
+      await this.resumeScheduler?.unschedule(threadId);
+      const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
+      let releaseActionAdmission: (() => void) | undefined;
+      try {
+        releaseActionAdmission = await this.projectActionService.beginThreadTeardown(threadId);
+        const thread = this.threadRepo.findById(threadId);
+        await this.workspaceEnvironmentService.cancelSetupForThread(threadId);
+        if (thread) await this.retireSupersededStartups(thread.workspace_id);
+        await this.teardownStartup(threadId);
+        await this.projectActionService.stopForThread(threadId);
+        if (thread?.worktree_path) {
+          await this.githubService.cancelForRepoPath(thread.worktree_path);
+        }
+        await this.ciWatcherService.teardownThread(threadId);
+        await this.threadTeardownService.teardownThread(threadId);
+        this.gitWatcherService.unwatchThreadWorktree(threadId);
+      } finally {
+        releaseActionAdmission?.();
+        releaseDeletionBarrier();
       }
-      await this.ciWatcherService.teardownThread(threadId);
-      await this.threadTeardownService.teardownThread(threadId);
-      this.gitWatcherService.unwatchThreadWorktree(threadId);
-    } finally {
-      releaseActionAdmission?.();
-      releaseDeletionBarrier();
+    } catch (error) {
+      this.finishStartupFixDeletion?.(threadId);
+      throw error;
     }
   }
 

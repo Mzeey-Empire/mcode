@@ -28,8 +28,8 @@ export function registerStartupFix(input: {
   const unsubscribe = store.subscribe(input.publish);
   input.runtime.bindStartupFixGuard((threadId, reserve) => service.admitParentTurn(threadId, reserve));
   input.environment.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
-  input.deletion.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
-  input.threads.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
+  input.deletion.bindStartupFixStop((threadId) => service.beginParentDeletion(threadId), (threadId) => service.finishParentDeletion(threadId));
+  input.threads.bindStartupFixStop((threadId) => service.beginParentDeletion(threadId), (threadId) => service.finishParentDeletion(threadId));
   const observer = new StartupFixOutcomeObserver(store, input.owners.startups, undefined, (fix) => service.runFollowUp(fix));
   const unsubscribeRuntime = input.agentService.onRuntimeReleased((threadId) => {
     void service.onRuntimeReleased(threadId).catch((error: unknown) => {

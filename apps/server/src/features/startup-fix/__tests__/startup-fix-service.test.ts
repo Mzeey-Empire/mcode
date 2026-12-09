@@ -117,6 +117,53 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it("drains an inserting fix claim before deletion cleanup", async () => {
+    const h = await harness();
+    const inserting = deferred();
+    const releaseInsert = deferred();
+    const insert = h.store.insert.bind(h.store);
+    h.store.insert = async (...args) => {
+      inserting.resolve();
+      await releaseInsert.promise;
+      return insert(...args);
+    };
+    const starting = expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    await inserting.promise;
+    const deleting = h.service.beginParentDeletion(h.parent.id);
+    releaseInsert.resolve();
+    await Promise.all([starting, deleting]);
+    expect(h.admitted).toEqual([]);
+    expect(h.store.listAsParent(h.parent.id)).toMatchObject([{ state: "failed", fixThreadId: null }]);
+    await h.threads.hardDelete(h.parent.id);
+    h.service.finishParentDeletion(h.parent.id);
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+  });
+
+  it.each(["setup", "action"] as const)("fences %s fix claims through teardown and persistent removal", async (target) => {
+    const h = target === "setup" ? await harness() : await actionHarness();
+    const cleanup = deferred();
+    const releaseCleanup = deferred();
+    const deletion = new ThreadDeletionTeardownService(
+      h.threads,
+      { beginThreadDeletion: () => () => {}, cancelSetupForThread: async () => {} },
+      { beginThreadTeardown: async () => () => {}, stopForThread: async () => {} },
+      { cancelForRepoPath: async () => {} }, { teardownThread: async () => {} },
+      { teardownThread: async () => { cleanup.resolve(); await releaseCleanup.promise; } },
+      { unwatchThreadWorktree: () => {} },
+    );
+    deletion.bindStartupFixStop((id) => h.service.beginParentDeletion(id), (id) => h.service.finishParentDeletion(id));
+    deletion.bindAcceptedProgress({ discardThreads: async () => {}, finishThreadDeletion: () => {} });
+    const deleting = deletion.teardownThread(h.parent.id);
+    await cleanup.promise;
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    releaseCleanup.resolve();
+    await deleting;
+    await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    await deletion.deletePersistentData([h.parent.id], () => h.threads.hardDelete(h.parent.id));
+    expect(h.threads.findById(h.parent.id)).toBeNull();
+    expect(h.admitted).toEqual([]);
+  });
+
   it.each(["retry", "continue"] as const)("serializes Setup %s behind a pending fix claim", async (kind) => {
     const h = await harness();
     const environment = new WorkspaceEnvironmentService({ threads: h.threads, database: h.db, databaseWriter: h.writer });
