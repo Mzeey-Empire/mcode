@@ -108,6 +108,23 @@ export class ReplayScratchWriter {
     return this.db.query("SELECT thread_id FROM dev_replay_threads WHERE thread_id = ?").get(threadId) !== null;
   }
 
+  /** Project ownership survives user-visible name and path changes. */
+  ownsProject(workspaceId: string): boolean {
+    return this.db.query("SELECT workspace_id FROM dev_replay_projects WHERE workspace_id = ?").get(workspaceId) !== null;
+  }
+
+  /** Resolves compatibility message reads to their owning thread before dispatch. */
+  threadForMessage(messageId: string): string | undefined {
+    return this.db.query<{ thread_id: string }, [string]>("SELECT thread_id FROM messages WHERE id = ?").get(messageId)?.thread_id;
+  }
+
+  /** Parent tool reads belong to the thread that owns the parent record's message. */
+  threadForToolCall(toolCallId: string): string | undefined {
+    return this.db.query<{ thread_id: string }, [string]>(
+      "SELECT messages.thread_id FROM tool_call_records JOIN messages ON messages.id = tool_call_records.message_id WHERE tool_call_records.id = ?",
+    ).get(toolCallId)?.thread_id;
+  }
+
   /** Atomically replaces all family projections; a throw restores the old readable generation. */
   rebuild(fixture: ReplayFixtureV1, generation: number, cursor: number): void {
     this.db.transaction(() => {
