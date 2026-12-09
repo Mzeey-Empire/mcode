@@ -22,7 +22,7 @@ test("resolves RPC and Electron from the managed desktop runtime despite standal
     serverPort: 43101,
     webPort: 43102,
     instanceToken: "fixture-instance-token-for-mermaid-proof",
-    seedLogin: { cookieName: "fixture-session", token: "fixture-login", userId: "fixture-user" },
+    seedLogin: { email: "agent@seed.local", cookieName: "mcode-auth", token: "fixture-login", authHeader: "Bearer fixture-login" },
   });
   NodeFS.writeFileSync(NodePath.join(root, ".dev", "ports.json"), JSON.stringify(ports));
   NodeFS.writeFileSync(NodePath.join(root, ".dev", "electron-agent-runtime.json"), "{}");
@@ -31,7 +31,9 @@ test("resolves RPC and Electron from the managed desktop runtime despite standal
   const runtime = resolveMermaidRuntime(root);
   const endpoint = new URL(runtime.serverUrl);
   NodeAssert.equal(endpoint.origin, "ws://127.0.0.1:43101");
-  NodeAssert.equal(endpoint.searchParams.get("token"), "fixture-instance-token-for-mermaid-proof");
+  NodeAssert.equal(endpoint.searchParams.get("token"), "fixture-login");
+  NodeAssert.equal(endpoint.searchParams.get("instanceToken"), "fixture-instance-token-for-mermaid-proof");
+  NodeAssert.equal(endpoint.searchParams.get("worktree"), root);
   NodeAssert.deepEqual(runtime.electronOptions, {
     repoRoot: root,
     sessionFileName: "electron-agent-runtime.json",

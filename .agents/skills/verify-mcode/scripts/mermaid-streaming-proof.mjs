@@ -3,7 +3,7 @@
  * Live proof: a mermaid fence inside a still-streaming assistant response
  * renders as an SVG diagram before the turn completes.
  *
- * Drives the owned Electron session (scripts/agent/drive/start-electron.mjs)
+ * Drives the managed Electron runtime (bun run --shell system agent:up --desktop)
  * and the controlled Codex-protocol fixture (transcript-provider-fixture.mjs,
  * "mermaid streaming" scenario) against .dev/fixture-repo only. Restores the
  * previous Codex CLI setting on every exit path.
@@ -16,12 +16,29 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
-import { assertInsideDevDir, getRuntimePaths, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
-import { openDesktopSocket, findFixtureWorkspace } from "./thread-lifecycle.mjs";
+import { assertInsideDevDir, getRuntimePaths, readPortsFile, resolveRepoRoot } from "../../../../scripts/agent/runtime-contract.mjs";
+import { MANAGED_DESKTOP_SESSION_FILE } from "../../../../scripts/agent/managed-desktop.mjs";
+import { findFixtureWorkspace } from "./thread-lifecycle.mjs";
+import { openVerificationSocketUrl } from "./runtime.mjs";
 import { renderFixtureWrapper } from "./codex-protocol-notices.mjs";
 import { connectElectronSession, disconnectElectronSession } from "../../../../scripts/agent/drive/electron-session.mjs";
 
-const DESKTOP_RUNTIME = ".dev/electron-live-testing/runtime";
+/** Resolves both connections from the worktree's managed desktop runtime. */
+export function resolveMermaidRuntime(repoRoot) {
+  const ports = readPortsFile(repoRoot);
+  const sessionFile = NodePath.join(getRuntimePaths(repoRoot).devDir, MANAGED_DESKTOP_SESSION_FILE);
+  if (ports?.mode !== "desktop" || ports.serverPort === null || !NodeFS.existsSync(sessionFile)) {
+    throw new Error("Run 'bun run --shell system agent:up --desktop', then 'bun run agent:ready' before this proof.");
+  }
+  const serverUrl = new URL(`ws://127.0.0.1:${ports.serverPort}`);
+  serverUrl.searchParams.set("instanceToken", ports.instanceToken);
+  serverUrl.searchParams.set("worktree", ports.worktreeIdentity);
+  serverUrl.searchParams.set("token", ports.seedLogin.token);
+  return {
+    serverUrl: serverUrl.toString(),
+    electronOptions: { repoRoot, sessionFileName: MANAGED_DESKTOP_SESSION_FILE },
+  };
+}
 
 /** Reloads the app and expands the workspace thread list until the new thread shows. */
 async function openThreadInUi(page, title, workspaceName) {
@@ -96,6 +113,7 @@ async function assertSettled(page, stopButton, response, note) {
 
 async function main() {
   const repoRoot = resolveRepoRoot();
+  const runtime = resolveMermaidRuntime(repoRoot);
   const require = NodeModule.createRequire(NodePath.join(repoRoot, ".dev", "playwright-scratch", "package.json"));
   const playwright = require("playwright");
 
@@ -113,11 +131,11 @@ async function main() {
   let socket;
   let originalCli;
   try {
-    session = await connectElectronSession({ playwright, repoRoot });
+    session = await connectElectronSession({ playwright, ...runtime.electronOptions });
     const page = session.page;
     note("electron-session-connected", { pid: session.pid, url: page.url() });
 
-    socket = await openDesktopSocket(repoRoot, NodePath.join(repoRoot, DESKTOP_RUNTIME));
+    socket = await openVerificationSocketUrl(repoRoot, runtime.serverUrl);
     note("desktop-socket-open");
 
     const wrapperDir = NodePath.join(evidenceDir, "fixture-cli");
@@ -222,7 +240,7 @@ async function main() {
   console.log(JSON.stringify({ ok: receipt.ok === true, evidenceDir }, null, 2));
 }
 
-main().catch((error) => {
+if (import.meta.main) main().catch((error) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
