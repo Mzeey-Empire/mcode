@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AgentEventSchema } from "@mcode/contracts/events/agent-event";
 import { captureReplay } from "../capture.js";
 import { obfuscateReplay } from "../obfuscate.js";
 import { scanReplay } from "../scan.js";
@@ -83,6 +84,35 @@ describe("recorded replay capture", () => {
     try { obfuscateReplay(capture, "synthetic", "test-key"); } catch (error) { expect(String(error)).not.toContain("do-not-echo"); }
     envelope.payload.event.type = "private-unknown-kind";
     expect(() => obfuscateReplay(capture, "synthetic", "test-key")).toThrow(/event.type/);
+  });
+
+  it("preserves assistant text identity contracts and links across publications and routing", () => {
+    const capture = captureReplay(snapshot(), "root");
+    const textItemId = `assistant-text:${"a".repeat(64)}`;
+    capture.events[0]!.envelope.routing.itemId = textItemId;
+    capture.events[0]!.envelope.payload = {
+      type: "publication.recorded", publicationId: "1", event: {
+        type: "assistantMessageBoundary", threadId: "root", textItemId, isFinalResponse: true,
+      },
+    };
+    capture.events[1]!.envelope.payload = {
+      type: "publication.recorded", publicationId: "2", event: {
+        type: "assistantMessageBoundary", threadId: "root", textItemId, isFinalResponse: false,
+      },
+    };
+    const output = obfuscateReplay(capture, "synthetic", "test-key");
+    const publications = output.events.flatMap(({ envelope }) => envelope.payload.type === "publication.recorded"
+      ? [AgentEventSchema().parse(envelope.payload.event)] : []);
+    expect(publications.map((event) => event.type)).toEqual(["assistantMessageBoundary", "assistantMessageBoundary"]);
+    const boundary = publications[0];
+    const earlierBoundary = publications[1];
+    if (boundary?.type !== "assistantMessageBoundary" || earlierBoundary?.type !== "assistantMessageBoundary") {
+      throw new Error("Unexpected synthetic publication");
+    }
+    expect(boundary.textItemId).toMatch(/^assistant-text:[a-f0-9]{64}$/);
+    expect(boundary.textItemId).not.toBe(textItemId);
+    expect(earlierBoundary.textItemId).toBe(boundary.textItemId);
+    expect(output.events[0]?.envelope.routing.itemId).toBe(boundary.textItemId);
   });
 
   it("reports only the canonical field path when schema validation rejects an unknown field", () => {
