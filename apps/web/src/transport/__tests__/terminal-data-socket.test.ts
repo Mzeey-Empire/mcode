@@ -113,6 +113,18 @@ describe("terminal data socket", () => {
     expect(dataSockets().map((socket) => socket.url)).toEqual(["ws://fixture.invalid:4000/?token=secret&terminalData=1"]);
   });
 
+  it.each(["lifecycle", "exit"])("records %s while paused with no view mounted", async (kind) => {
+    useTerminalStore.getState().addTerminal("thread", "pty-a", "shell", { runSeq: 1, state: "running" });
+    const data = dataSockets()[0]!;
+    data.open();
+    transport.terminalData.pause("pty-a");
+    data.deliver(JSON.stringify(kind === "lifecycle"
+      ? { t: "lifecycle", ptyId: "pty-a", runSeq: 1, exitCode: 7 }
+      : { t: "exit", ptyId: "pty-a", seq: 2, runSeq: 1, code: 7, exitCode: 7 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
   it("keeps a newer run's reader paused when an old exit arrives", async () => {
     useTerminalStore.setState({
       terminals: { thread: [{ id: "pty-a", threadId: "thread", label: "shell", runSeq: 2, state: "running" }] },

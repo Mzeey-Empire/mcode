@@ -555,6 +555,7 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
       return;
     case "exited":
       dataPlane.exited(message.ptyId, message.code, message.runSeq);
+      sendLifecycleNotice(message);
       return;
     case "remove":
       for (const socket of sockets) {
@@ -566,6 +567,15 @@ function receiveDataPlaneMessage(message: Extract<MainToIoMessage, { kind: "open
     case "settings":
       dataPlane.updateSettings(message);
       return;
+  }
+}
+
+function sendLifecycleNotice(message: Extract<MainToIoMessage, { kind: "exited" }>): void {
+  const notice = JSON.stringify({
+    t: "lifecycle", ptyId: message.ptyId, runSeq: message.runSeq, exitCode: message.code,
+  } satisfies TerminalDataServerFrame);
+  for (const [socket, terminals] of subscriptions) {
+    if (terminals.has(message.ptyId)) sendFrame(socket, notice);
   }
 }
 

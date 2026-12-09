@@ -103,6 +103,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       socket.binaryType = "arraybuffer";
       const output: string[] = [];
       const events: string[] = [];
+      const notices: Array<{ runSeq: number; exitCode: number | null }> = [];
       let nextId = 1;
       const replies = new Map<number, () => void>();
       socket.onmessage = (event: MessageEvent<unknown>) => {
@@ -113,12 +114,13 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
         } else if (typeof event.data === "string") {
           const frame = JSON.parse(event.data);
           if (frame.t === "exit") events.push(`exit:${frame.code}`);
+          if (frame.t === "lifecycle") notices.push({ runSeq: frame.runSeq, exitCode: frame.exitCode });
           replies.get(frame.id)?.();
         }
       };
       await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
       return {
-        socket, output, events,
+        socket, output, events, notices,
         pause: () => new Promise<void>((resolve) => {
           socket.send(JSON.stringify({ t: "pause", ptyId: "terminal" }));
           const id = nextId++;
@@ -153,10 +155,13 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       terminalIo.exited("terminal", 7, 1);
       await vi.waitFor(() => expect(b.output).toEqual(["first", "live", "second"]));
       await vi.waitFor(() => expect(b.events).toEqual(["first", "live", "second", "exit:7"]));
-      await vi.waitFor(() => expect(replacement.events).toEqual(["first", "live", "exit:7"]));
+      await vi.waitFor(() => expect(replacement.notices).toEqual([{ runSeq: 1, exitCode: 7 }]));
+      expect(replacement.events).toEqual(["first", "live"]);
       replacement.events.length = 0;
       await replacement.reattach(2);
       expect(replacement.output).toEqual(["first", "live", "second"]);
+      expect(replacement.events).toEqual(["second", "exit:7"]);
+      await replacement.reattach(4);
       expect(replacement.events).toEqual(["second", "exit:7"]);
     } finally {
       for (const socket of readers) socket.close();

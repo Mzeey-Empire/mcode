@@ -1,5 +1,6 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
+import type { TerminalDataServerFrame } from "@mcode/contracts/ws/terminal-data-channel";
 import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { FileChangedLines, FileReadResult, WorkspaceFileChanges, WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
@@ -801,15 +802,13 @@ export function createWsTransport(
       }
       return dataUrl.toString();
     },
-    onExit: async (exit) => {
-      const { useTerminalStore } = await import("@/features/terminal/state/terminalStore");
-      useTerminalStore.getState().recordTerminalExit(exit.ptyId, {
-        code: exit.exitCode === undefined ? exit.code : exit.exitCode, signal: null, reason: "natural",
-      }, exit.runSeq);
-      const state = useTerminalStore.getState();
-      const terminal = state.terminals[state.ptyToThread[exit.ptyId]]?.find((record) => record.id === exit.ptyId);
-      return !terminal || (terminal.runSeq ?? 0) === exit.runSeq;
-    },
+    onLifecycle: import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) =>
+      (exit: Extract<TerminalDataServerFrame, { t: "lifecycle" }>) => {
+        useTerminalStore.getState().recordTerminalExit(exit.ptyId, {
+          code: exit.exitCode, signal: null, reason: "natural",
+        }, exit.runSeq);
+      },
+    ),
     // Exits that happened while the socket was down never reached the store.
     onReconnect: () => {
       void reconcileTerminalRecords().catch((error: unknown) => {

@@ -47,14 +47,16 @@ export type TerminalDataWebSocket = Pick<
   "binaryType" | "readyState" | "onopen" | "onclose" | "onmessage" | "send" | "close"
 >;
 
+type LifecycleHandler = (exit: Extract<TerminalDataServerFrame, { t: "lifecycle" }>) => void;
+
 /** How a data socket finds its server and reports what the rest of the app must hear. */
 export interface TerminalDataSocketOptions {
   /** The data socket's URL; `fresh` is set on a retry, when the server may have restarted on another port. */
   readonly resolveUrl: (fresh: boolean) => Promise<string>;
   /** Opens a WebSocket; replaced by tests. */
   readonly connect?: (url: string) => TerminalDataWebSocket;
-  /** Called when a terminal exits, after its view has been told. */
-  readonly onExit?: (exit: PtyExitPayload) => boolean | void | Promise<boolean | void>;
+  /** Updates lifecycle immediately, including while the view is paused or absent. */
+  readonly onLifecycle?: LifecycleHandler | Promise<LifecycleHandler>;
   /** Called on every successful connection so retained records can be reconciled. */
   readonly onReconnect?: () => void;
 }
@@ -78,6 +80,7 @@ const OPEN = 1;
  * a drop reattaches every view that is still listening with that view's last seq.
  */
 export class TerminalDataSocket implements TerminalDataClient {
+  private onLifecycle: LifecycleHandler | undefined;
   private socket: TerminalDataWebSocket | null = null;
   private connecting = false;
   private disposed = false;
@@ -103,8 +106,13 @@ export class TerminalDataSocket implements TerminalDataClient {
     // After any drop the server may have restarted on another port, so ask again.
     const fresh = this.hasOpened || this.attempts > 0;
     this.attempts += 1;
-    this.options.resolveUrl(fresh).then(
-      (url) => this.openSocket(url),
+    // Loading the store after transport initialization avoids an import cycle;
+    // opening only after it loads keeps lifecycle delivery synchronous.
+    Promise.all([this.options.resolveUrl(fresh), this.options.onLifecycle]).then(
+      ([url, onLifecycle]) => {
+        this.onLifecycle = onLifecycle;
+        this.openSocket(url);
+      },
       () => {
         this.connecting = false;
         this.scheduleReconnect();
@@ -303,7 +311,7 @@ export class TerminalDataSocket implements TerminalDataClient {
     for (const frame of output.frames) {
       if (frame.seq <= lastSeq) continue;
       if ("payload" in frame) emitPtyData(frame);
-      else void this.emitExit(frame);
+      else this.emitExit(frame);
       lastSeq = frame.seq;
     }
   }
@@ -356,23 +364,22 @@ export class TerminalDataSocket implements TerminalDataClient {
   }
 
   private handleControl(raw: string): void {
-    let parsed: ReturnType<ReturnType<typeof TerminalDataServerFrameSchema>["safeParse"]>;
+    let frame: TerminalDataServerFrame;
     try {
-      parsed = TerminalDataServerFrameSchema().safeParse(JSON.parse(raw));
+      frame = TerminalDataServerFrameSchema().parse(JSON.parse(raw));
     } catch {
       return;
     }
-    if (!parsed.success) return;
-    const frame = parsed.data;
+    if (frame.t === "lifecycle") {
+      this.onLifecycle?.(frame);
+      return;
+    }
     if (frame.t === "written" || frame.t === "inputRejected") {
       this.handleWriteResult(frame);
       return;
     }
     if (frame.t === "exit") {
-      const exit: PtyExitPayload = { ptyId: frame.ptyId, seq: frame.seq, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };
-      const output = this.reconnectOutput.get(frame.ptyId);
-      if (output) output.frames.push(exit);
-      else if (exit.seq > (this.lastSeq.get(exit.ptyId) ?? -1)) void this.emitExit(exit);
+      this.handleExit(frame);
       return;
     }
     const request = this.pending.get(frame.id);
@@ -384,11 +391,21 @@ export class TerminalDataSocket implements TerminalDataClient {
     else request.reject(new Error(frame.error));
   }
 
-  private async emitExit(exit: PtyExitPayload): Promise<void> {
+  private handleExit(frame: Extract<TerminalDataServerFrame, { t: "exit" }>): void {
+    this.onLifecycle?.({
+      t: "lifecycle", ptyId: frame.ptyId, runSeq: frame.runSeq,
+      exitCode: frame.exitCode === undefined ? frame.code : frame.exitCode,
+    });
+    const exit: PtyExitPayload = { ptyId: frame.ptyId, seq: frame.seq, runSeq: frame.runSeq, code: frame.code, exitCode: frame.exitCode };
+    const output = this.reconnectOutput.get(frame.ptyId);
+    if (output) output.frames.push(exit);
+    else if (exit.seq > (this.lastSeq.get(exit.ptyId) ?? -1)) this.emitExit(exit);
+  }
+
+  private emitExit(exit: PtyExitPayload): void {
     // This reader may have missed final output while another reader kept the
     // terminal flowing. Its reattach will replay that output and the exit.
     if (this.flow.get(exit.ptyId) === "pause") return;
-    if (this.options.onExit && (await this.options.onExit(exit)) === false) return;
     emitPtyExit(exit);
   }
 
