@@ -72,7 +72,7 @@ const TONE_BY_STATE: Record<ThreadStartupStepState, TrailRowTone> = {
 
 const SKIP_REASON_COPY: Record<Exclude<NonNullable<SetupDetail["skipReason"]>, "user-skipped">, string> = {
   delegation: "delegated task",
-  "fixing-setup": "fixing setup",
+  "fixing-setup": "· fixing setup",
   "plan-implement": "implementing a plan",
   "not-configured": "not configured",
   "thread-running-here": "thread running here",

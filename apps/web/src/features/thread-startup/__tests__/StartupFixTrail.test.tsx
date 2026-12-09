@@ -196,20 +196,23 @@ describe("fix thread links in the startup trail", () => {
     expect(screen.queryByTestId("startup-fix-parent")).toBeNull();
   });
 
-  it("reads Skipped setup, fixing setup on the fix thread's trail", () => {
+  it("keeps the completed fix thread's skipped setup and its reason visible", () => {
     renderTrail({
       ...failedSetup(),
-      state: "running",
+      state: "completed",
       phase: "agent",
       block: undefined,
       threadId: "fix-1",
       steps: [
         { phase: "thread", state: "completed" },
+        { phase: "worktree", state: "completed", detail: { phase: "worktree", mode: "opened", folderName: "mcode-3f2a", path: "/w/mcode-3f2a" } },
         { phase: "setup", state: "skipped", detail: { phase: "setup", skipReason: "fixing-setup" } },
-        { phase: "agent", state: "running", startedAt: at(2) },
+        { phase: "agent", state: "completed", startedAt: at(2), endedAt: at(3) },
       ],
     });
-    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setupfixing setup$/);
+    expect(screen.getByTestId("startup-step-worktree")).toHaveTextContent(/^Opened worktreemcode-3f2a$/);
+    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setup· fixing setup$/);
     expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "skipped");
+    expect(screen.getByTestId("startup-step-agent")).toHaveTextContent(/^Started thread/);
   });
 });

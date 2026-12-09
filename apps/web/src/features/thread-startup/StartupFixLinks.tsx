@@ -18,7 +18,7 @@ export function ThreadLink({ threadId, children, className }: { readonly threadI
   );
 }
 
-/** "From <parent>" on a fix thread, in full muted so it keeps 4.5:1 contrast. Draws nothing for any other thread or a parent this client cannot open. */
+/** "From <parent>" on a fix thread, linking back to its parent. Draws nothing for any other thread or a parent this client cannot open. */
 export function StartupFixParentLink({ threadId }: { readonly threadId: string }) {
   const fix = useFixForThread(threadId);
   const parent = useWorkspaceStore((state) => fix ? state.threads.find((thread) => thread.id === fix.parentThreadId) : undefined);
@@ -26,7 +26,7 @@ export function StartupFixParentLink({ threadId }: { readonly threadId: string }
   return (
     <p data-testid="startup-fix-parent" className="m-0 flex w-full min-w-0 items-center justify-end gap-1 text-right font-mono text-caption leading-4 text-muted [font-variant-ligatures:none]">
       <span className="shrink-0">From</span>{" "}
-      <ThreadLink threadId={parent.id} className="text-fade min-w-0 text-muted">{parent.title}</ThreadLink>
+      <ThreadLink threadId={parent.id} className="text-fade min-w-0">{parent.title}</ThreadLink>
     </p>
   );
 }
