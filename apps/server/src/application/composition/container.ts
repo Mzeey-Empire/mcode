@@ -44,6 +44,7 @@ import { DelegationTargetResolver } from "../../features/agents/collaboration/de
 import { SettingsEffects, SettingsService } from "../../features/settings/settings-service.js";
 import { Effect, Layer } from "effect";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
+import { AgentResources } from "../../features/agents/composition/agent-resources.js";
 import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
 import { ScopedPreGrantService } from "../../features/agents/permissions/scoped-pre-grant.js";
@@ -207,6 +208,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
   effectRunner?: BoundaryRunner<never>;
   executionMailbox?: typeof ExecutionMailbox.Service;
+  agentResources?: typeof AgentResources.Service;
   codexLifecycle?: CodexLifecyclePort;
   claudeLifecycle?: ClaudeLifecyclePort;
   acpLifecycle?: AcpLifecyclePort;
@@ -215,6 +217,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   settingsService?: SettingsService;
   resolveEffectServices?: () => Promise<{
     executionMailbox?: typeof ExecutionMailbox.Service;
+    agentResources?: typeof AgentResources.Service;
     codexLifecycle?: CodexLifecyclePort;
     claudeLifecycle?: ClaudeLifecyclePort;
     acpLifecycle?: AcpLifecyclePort;
@@ -334,7 +337,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { useClass: AttachmentService },
     { lifecycle: Lifecycle.Singleton },
   );
-  registerAgentServices(container);
+  registerAgentServices(container, effectServices?.agentResources ?? options.agentResources);
   registerWorktreeRepository(container);
   registerThreadStartupServices(container);
   registerPullRequestServices(container, effectServices);

@@ -1,3 +1,6 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
@@ -40,5 +43,35 @@ export class TaskRepo {
 
   delete(threadId: Parameters<TaskStore["delete"]>[0]): Promise<ReturnType<TaskStore["delete"]>> {
     return this.writer.execute(taskWriteOperations.delete, [threadId]);
+  }
+
+  /** Commits upsert through the Promise facade with typed persistence failures. */
+  upsertEffect(...args: Parameters<TaskRepo["upsert"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["upsert"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.upsert.name, () => this.upsert(...args));
+  }
+
+  /** Commits upsertGroup through the Promise facade with typed persistence failures. */
+  upsertGroupEffect(...args: Parameters<TaskRepo["upsertGroup"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["upsertGroup"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.upsertGroup.name, () => this.upsertGroup(...args));
+  }
+
+  /** Commits appendTask through the Promise facade with typed persistence failures. */
+  appendTaskEffect(...args: Parameters<TaskRepo["appendTask"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["appendTask"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.appendTask.name, () => this.appendTask(...args));
+  }
+
+  /** Commits updateTask through the Promise facade with typed persistence failures. */
+  updateTaskEffect(...args: Parameters<TaskRepo["updateTask"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["updateTask"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.updateTask.name, () => this.updateTask(...args));
+  }
+
+  /** Commits removeTask through the Promise facade with typed persistence failures. */
+  removeTaskEffect(...args: Parameters<TaskRepo["removeTask"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["removeTask"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.removeTask.name, () => this.removeTask(...args));
+  }
+
+  /** Commits delete through the Promise facade with typed persistence failures. */
+  deleteEffect(...args: Parameters<TaskRepo["delete"]>): Effect.Effect<Awaited<ReturnType<TaskRepo["delete"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(taskWriteOperations.delete.name, () => this.delete(...args));
   }
 }

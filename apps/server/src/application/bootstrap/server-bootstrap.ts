@@ -115,6 +115,7 @@ import {
   startAgentOrchestration,
 } from "../../features/agents";
 import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
+import { AgentResources } from "../../features/agents/composition/agent-resources.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapshot-ref-pins.js";
@@ -415,6 +416,7 @@ const browserAutomationTelemetry = new BrowserAutomationTelemetry({
   sink: (event) => logger.info("Browser automation lifecycle", event),
 });
 const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
+  AgentResources.layer(),
   ExecutionMailbox.layer,
   makeServerServices({ diagnosticsScope }),
   GithubRemoteLive,
@@ -438,6 +440,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
       effectRunner,
       resolveEffectServices: () => effectRunner.run(Effect.all({
         executionMailbox: ExecutionMailbox,
+        agentResources: AgentResources,
         codexLifecycle: CodexLifecycle,
         claudeLifecycle: ClaudeLifecycle,
         acpLifecycle: AcpLifecycle,

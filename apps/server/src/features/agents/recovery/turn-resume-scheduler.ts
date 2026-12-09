@@ -16,6 +16,11 @@ export interface TurnResumeSchedulerClock {
   clearTimeout(timer: ResumeTimer): void;
 }
 
+/** The agent layer owns each firing independently of the timer that admitted it. */
+export interface TurnResumeSchedulerTasks {
+  run(callback: (signal: AbortSignal) => Promise<void>): Promise<void>;
+}
+
 /** `firing` is set once the resume is being admitted; the entry stays so a cancellation meanwhile can still remove it. */
 type ArmedResume = { row: TurnResumeScheduleRow; timer?: ResumeTimer; firing?: boolean };
 
@@ -37,6 +42,7 @@ export class TurnResumeScheduler {
     private readonly dispatch: Parameters<TurnRecoveryService["resumeTurn"]>[1],
     private publish: (event: { threadId: string; resume: ScheduledTurnResume | null }) => void,
     private readonly clock: TurnResumeSchedulerClock = systemClock,
+    private readonly tasks?: TurnResumeSchedulerTasks,
   ) {}
 
   /** Bind the application's combined WebSocket and desktop push publisher before startup. */
@@ -144,21 +150,27 @@ export class TurnResumeScheduler {
   }
 
   private async fire(entry: ArmedResume): Promise<void> {
-    const operation = this.fireResume(entry).catch((error: unknown) => {
+    const run = (signal?: AbortSignal) => this.fireResume(entry, signal).catch((error: unknown) => {
       logger.error("Scheduled turn resume failed", { threadId: entry.row.threadId,
         error: error instanceof Error ? error.message : String(error) });
     });
+    const operation = this.tasks ? this.tasks.run(run) : run();
     this.firing.add(operation);
     try { await operation; } finally { this.firing.delete(operation); }
   }
 
-  private async fireResume(entry: ArmedResume): Promise<void> {
+  private async fireResume(entry: ArmedResume, signal?: AbortSignal): Promise<void> {
     const { threadId, turnId, executionId } = entry.row;
     if (this.armed.get(threadId) !== entry) return;
     const stored = this.store.get(threadId);
     await this.store.delete(threadId);
     // A send, cancellation, or replacement during the writer await wins over this callback.
     if (this.armed.get(threadId) !== entry) return;
+    if (signal?.aborted) {
+      await this.restore(entry, stored);
+      if (this.armed.get(threadId) === entry) this.armed.delete(threadId);
+      return;
+    }
     entry.firing = true;
     this.publish({ threadId, resume: null });
     try {
@@ -181,10 +193,15 @@ export class TurnResumeScheduler {
       await this.recovery.resumeTurn({ threadId, turnId }, this.dispatch);
     } catch (error) {
       if (!this.stopping || this.armed.get(threadId) !== entry) throw error;
-      await this.store.upsert(stored);
-      this.publish({ threadId, resume: { turnId, at: stored.runAt } });
+      await this.restore(entry, stored);
       logger.info("Scheduled turn resume left for the next start", { threadId,
         error: error instanceof Error ? error.message : String(error) });
     }
+  }
+
+  private async restore(entry: ArmedResume, stored: TurnResumeScheduleRow | null): Promise<void> {
+    if (!stored || this.armed.get(stored.threadId) !== entry) return;
+    await this.store.upsert(stored);
+    this.publish({ threadId: stored.threadId, resume: { turnId: stored.turnId, at: stored.runAt } });
   }
 }

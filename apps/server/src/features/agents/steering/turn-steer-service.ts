@@ -4,7 +4,12 @@
  * section 6 for the step order this follows.
  */
 import * as NodeCrypto from "node:crypto";
+import { Data, Effect, Result } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { inject, injectable } from "tsyringe";
+import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
+import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
+import { AgentResources } from "../composition/agent-resources.js";
 import { SessionOccupancyRegistry, type UserMessageStamp } from "../../session-occupancy/session-occupancy-registry.js";
 import { logger } from "@mcode/shared";
 import { MAX_HELD_STEERS, type ListHeldSteersResult, type SettleUnknownSteerParams, type SettleUnknownSteerResult, type TurnSteerParams, type TurnSteerResult } from "@mcode/contracts/models/turn-steer";
@@ -36,6 +41,13 @@ import {
  * adds it to the transcript.
  */
 export const TURN_STEER_SAVE_TIMEOUT_MS = 10_000;
+
+/** Adapter uncertainty cannot be treated as a refusal that is safe to resend. */
+export class TurnSteerFailure extends Data.TaggedError("TurnSteerFailure")<{
+  readonly code: "steer_rejected" | "turn_not_running" | "delivery_unknown";
+  readonly detail: string;
+  readonly cause: unknown;
+}> {}
 
 /** Test-only points where a steer stops as if the server died there. */
 export type TurnSteerFaultPoint = "after-provider-accepted";
@@ -80,6 +92,9 @@ export class TurnSteerService {
     @inject(TurnSteerRuntimePort) private readonly runtime: TurnSteerRuntime,
     @inject(FileService) private readonly files: MentionFiles,
     @inject(SessionOccupancyRegistry) private readonly occupancy: SessionOccupancyRegistry,
+    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Add a message to the running turn. Every thrown `TurnSteerError` means the provider never took it. */
@@ -102,7 +117,19 @@ export class TurnSteerService {
     }
     const stamp = this.occupancy.stamp({ providerId: turn.providerId, threadId: params.threadId });
     // Registered before the first await, so a concurrent replay joins this call.
-    const result = this.deliver({ params, payload, inputsHash, turn, stamp }, options);
+    const result = this.resources.run(this.runner, Effect.result(this.deliver({ params, payload, inputsHash, turn, stamp }, options)))
+      .then((result) => {
+        if (Result.isFailure(result)) {
+          const failure = result.failure;
+          if (failure instanceof TurnSteerFailure) {
+            if (failure.code === "delivery_unknown") throw failure.cause;
+            throw rejectionError({ code: failure.code, detail: failure.detail });
+          }
+          if (failure instanceof TurnSteerMentionError) throw failure;
+          throw failure.cause;
+        }
+        return result.success;
+      });
     this.inFlight.set(params.messageId, { inputsHash, result });
     const forget = () => { this.inFlight.delete(params.messageId); };
     result.then(forget, forget);
@@ -178,46 +205,63 @@ export class TurnSteerService {
     }
   }
 
-  private async deliver(steer: NewSteer, options: TurnSteerOptions): Promise<TurnSteerResult> {
-    const { params, payload, inputsHash, turn } = steer;
-    const messageId = params.messageId;
-    // Before the row, so a mention whose file cannot be read leaves nothing held.
-    const message = await this.providerMessage(turn, params);
-    await this.repo.insertPending({ messageId, threadId: params.threadId, turnExecutionId: params.turnExecutionId,
-      inputsHash, payload });
-    const outcome = await this.callAdapter(turn, params, message);
-    if (outcome.outcome === "rejected") {
-      const rejection: TurnSteerRejection = { code: outcome.reason === "turn_not_running" ? "turn_not_running" : "steer_rejected",
-        detail: outcome.detail };
-      await this.repo.settle(messageId, { state: "rejected", rejection });
-      throw rejectionError(rejection);
-    }
-    this.recordUserActivity(steer, options);
-    if (outcome.outcome === "unknown") return this.markUnknown(messageId);
-    stopAt(options, "after-provider-accepted");
-    try {
-      await withinSaveTimeout(this.runtime.recordDelivered({ threadId: params.threadId, turnExecutionId: params.turnExecutionId,
-        messageId, content: payload.content, ...(payload.mentions ? { mentions: payload.mentions } : {}),
-        ...(payload.systemNotice ? { systemNotice: payload.systemNotice } : {}) }));
-    } catch (error) {
-      // The provider holds the message, so it is delivered even though the transcript may not have it
-      // yet. Held as uncertain, it would offer Send again and the agent could get it twice.
-      logger.error("Steered message was taken but not saved", { threadId: params.threadId, messageId,
-        errorType: error instanceof Error ? error.name : "unknown" });
-      if (!await this.repo.settle(messageId, { state: "delivered" })) return this.replayStored(messageId);
-    }
-    return { status: "delivered", messageId };
+  private deliver(steer: NewSteer, options: TurnSteerOptions) {
+    return Effect.gen({ self: this }, function* () {
+      const { params, payload, inputsHash, turn } = steer;
+      const messageId = params.messageId;
+      // Before the row, so a mention whose file cannot be read leaves nothing held.
+      const message = yield* Effect.tryPromise({ try: () => this.providerMessage(turn, params),
+        catch: (cause) => cause instanceof TurnSteerMentionError ? cause : new TurnSteerMentionError(cause) });
+      yield* this.repo.insertPendingEffect({ messageId, threadId: params.threadId, turnExecutionId: params.turnExecutionId,
+        inputsHash, payload });
+      const outcome = yield* Effect.result(this.callAdapter(turn, params, message));
+      if (Result.isFailure(outcome)) {
+        const failure = outcome.failure;
+        if (failure.code === "delivery_unknown") {
+          this.recordUserActivity(steer, options);
+          if (yield* this.repo.settleEffect(messageId, { state: "delivery_unknown" })) {
+            return { status: "delivery_unknown", messageId } satisfies TurnSteerResult;
+          }
+          return yield* Effect.promise(() => this.replayStored(messageId));
+        }
+        yield* this.repo.settleEffect(messageId, { state: "rejected", rejection: { code: failure.code, detail: failure.detail } });
+        return yield* Effect.fail(failure);
+      }
+      this.recordUserActivity(steer, options);
+      yield* Effect.sync(() => stopAt(options, "after-provider-accepted"));
+      // The layer owns the wait, but neither its disposal nor the response deadline owns the accepted save.
+      const save = this.persistence.run(Effect.result(repositoryWriteEffect("turn-steer.recordDelivered", () =>
+        this.runtime.recordDelivered({ threadId: params.threadId, turnExecutionId: params.turnExecutionId,
+          messageId, content: payload.content, ...(payload.mentions ? { mentions: payload.mentions } : {}),
+          ...(payload.systemNotice ? { systemNotice: payload.systemNotice } : {}) }))));
+      const saved = yield* Effect.result(Effect.raceFirst(
+        Effect.flatMap(Effect.promise(() => save), (result) => Result.isFailure(result) ? Effect.fail(result.failure) : Effect.void),
+        this.resources.sleep(TURN_STEER_SAVE_TIMEOUT_MS).pipe(Effect.andThen(Effect.fail(new TurnSteerSaveTimeout()))),
+      ));
+      if (Result.isFailure(saved)) {
+        // The provider holds the message, so it is delivered even though the transcript may not have it
+        // yet. Held as uncertain, it would offer Send again and the agent could get it twice.
+        logger.error("Steered message was taken but not saved", { threadId: params.threadId, messageId,
+          errorType: saved.failure.name });
+        if (!(yield* this.repo.settleEffect(messageId, { state: "delivered" }))) {
+          return yield* Effect.promise(() => this.replayStored(messageId));
+        }
+      }
+      return { status: "delivered", messageId } satisfies TurnSteerResult;
+    });
   }
 
-  private async callAdapter(turn: NewSteer["turn"], params: TurnSteerParams, message: TurnSteerMessage) {
-    try {
-      return await turn.steer(message);
-    } catch (error) {
+  private callAdapter(turn: NewSteer["turn"], params: TurnSteerParams, message: TurnSteerMessage) {
+    return Effect.tryPromise({ try: () => turn.steer(message), catch: (cause) => {
       // A throw after the request may have gone out cannot prove the provider refused it.
       logger.warn("Steer adapter call failed", { threadId: params.threadId, messageId: params.messageId,
-        errorType: error instanceof Error ? error.name : "unknown" });
-      return { outcome: "unknown" as const, detail: error instanceof Error ? error.message : String(error) };
-    }
+        errorType: cause instanceof Error ? cause.name : "unknown" });
+      return new TurnSteerFailure({ code: "delivery_unknown", detail: cause instanceof Error ? cause.message : String(cause), cause });
+    } }).pipe(Effect.flatMap((outcome) => {
+      if (outcome.outcome === "accepted") return Effect.void;
+      return Effect.fail(new TurnSteerFailure({ code: outcome.outcome === "unknown" ? "delivery_unknown"
+        : outcome.reason === "turn_not_running" ? "turn_not_running" : "steer_rejected", detail: outcome.detail, cause: outcome }));
+    }));
   }
 
   private async markUnknown(messageId: string): Promise<TurnSteerResult> {
@@ -264,18 +308,6 @@ function rejectionError(rejection: TurnSteerRejection): TurnSteerError {
   return rejection.code === "turn_not_running"
     ? new TurnSteerError("turn_not_running", "The turn ended before the provider took the message.")
     : new TurnSteerError("steer_rejected", "The provider refused the message.", rejection.detail);
-}
-
-async function withinSaveTimeout(save: Promise<void>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TurnSteerSaveTimeout()), TURN_STEER_SAVE_TIMEOUT_MS);
-  });
-  try {
-    await Promise.race([save, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 class TurnSteerSaveTimeout extends Error {

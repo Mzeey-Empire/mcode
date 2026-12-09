@@ -1,3 +1,6 @@
+import type { Effect } from "effect";
+import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
+import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { CreateToolCallRecordInput } from "./tool-call-record-store.js";
 import { commitNarrativeBatches } from "../../conversation/narrative/persistence/narrative-write-batches.js";
 import { ACTIVE_TURN_WRITE_BATCH_LIMITS, type WriteBatchLimits, type WriteBatchResult } from "../../../../runtime/persistence/sqlite/bounded-write-batches.js";
@@ -47,5 +50,25 @@ export class ToolCallRecordRepo {
   /** Await bounded commands and continue from their committed prefixes. */
   bulkCreateBatched(inputs: readonly CreateToolCallRecordInput[], limits: WriteBatchLimits = ACTIVE_TURN_WRITE_BATCH_LIMITS, replaceExisting = false): Promise<WriteBatchResult> {
     return commitNarrativeBatches(this.writer, toolCallRecordWriteOperations.createBoundedBatch, inputs, limits, replaceExisting);
+  }
+
+  /** Commits create through the Promise facade with typed persistence failures. */
+  createEffect(...args: Parameters<ToolCallRecordRepo["create"]>): Effect.Effect<Awaited<ReturnType<ToolCallRecordRepo["create"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(toolCallRecordWriteOperations.create.name, () => this.create(...args));
+  }
+
+  /** Commits bulkCreate through the Promise facade with typed persistence failures. */
+  bulkCreateEffect(...args: Parameters<ToolCallRecordRepo["bulkCreate"]>): Effect.Effect<Awaited<ReturnType<ToolCallRecordRepo["bulkCreate"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(toolCallRecordWriteOperations.bulkCreate.name, () => this.bulkCreate(...args));
+  }
+
+  /** Commits updateSubagentIdentity through the Promise facade with typed persistence failures. */
+  updateSubagentIdentityEffect(...args: Parameters<ToolCallRecordRepo["updateSubagentIdentity"]>): Effect.Effect<Awaited<ReturnType<ToolCallRecordRepo["updateSubagentIdentity"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(toolCallRecordWriteOperations.updateSubagentIdentity.name, () => this.updateSubagentIdentity(...args));
+  }
+
+  /** Commits bulkCreateBatched through the Promise facade with typed persistence failures. */
+  bulkCreateBatchedEffect(...args: Parameters<ToolCallRecordRepo["bulkCreateBatched"]>): Effect.Effect<Awaited<ReturnType<ToolCallRecordRepo["bulkCreateBatched"]>>, PersistenceFailure> {
+    return repositoryWriteEffect(toolCallRecordWriteOperations.createBoundedBatch.name, () => this.bulkCreateBatched(...args));
   }
 }
