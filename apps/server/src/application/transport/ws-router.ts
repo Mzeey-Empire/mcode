@@ -398,6 +398,15 @@ export async function routeMessage(
 
   if (request.method.startsWith("replay.")) return routeReplayRequest(request, deps.replay);
 
+  return routeStandardRequest(request, deps, context, receivedAt);
+}
+
+async function routeStandardRequest(
+  request: WebSocketRequest,
+  deps: RouterDeps,
+  context: { client?: WebSocket; connection?: { conn: string; client: string }; browserAutomationAuthorization?: BrowserAutomationHostConnectionAuthorization | null },
+  receivedAt: number,
+): Promise<WebSocketResponse> {
   if (isTerminalDiagnosticsMethod(request.method)) {
     return routeTerminalDiagnostics(
       request.id,
