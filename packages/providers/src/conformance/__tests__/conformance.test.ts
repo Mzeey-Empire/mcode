@@ -495,12 +495,26 @@ describe("Provider conformance registry", () => {
       {
         scenario: "captured Cursor ACP tool and child lifecycle envelope replay",
         coveredProfiles: ["core", "build"],
-        emittedEventTypes: ["toolUse", "toolUse", "toolResult", "toolUse", "toolUse", "toolResult"],
-        toolNames: ["Agent", "Agent", "Read", "Read"],
+        emittedEventTypes: [
+          "toolUse", "toolUse", "toolResult", "toolUse", "toolUse", "toolResult",
+          "reasoningDelta", "toolUse", "toolUse", "toolUse", "toolUse", "reasoningDelta",
+          "toolResult", "toolUse", "toolResult", "toolUse", "toolResult", "textDelta",
+        ],
+        toolNames: ["Agent", "Agent", "Read", "Read", "Read", "Grep", "Bash", "Grep", "Bash", "Read"],
         unsupportedMethods: [],
         planCaptureCount: 0,
       },
     ]);
+  });
+
+  it("preserves reasoning order and classification and tool invocation order with out-of-order results", async () => {
+    const fixture = loadProviderFixtureManifest(NodePath.resolve(import.meta.dirname, "../fixtures/cursor-core.captured.json"));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      await runCursorAcpTraceProfile(fixture);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("registers a sanitized Codex adversarial fixture without private content", () => {
@@ -519,6 +533,27 @@ describe("Provider conformance registry", () => {
 
 describe("Provider fixture pipeline", () => {
   const fixtureFile = ENABLED_PROVIDER_CONFORMANCE.find(({ providerId }) => providerId === "codex")!.fixtureFiles[0]!;
+
+  it.each([
+    { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "private reasoning" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "CALL_3", status: "completed", rawInput: { file_path: "C:/private/file.txt" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "CALL_3", status: "completed", rawOutput: { content: "private result" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "CALL_3", status: "completed", rawInput: { password: "private secret" } },
+  ])("rejects unreviewed Cursor narrative payload %#", (update) => {
+    const fixture = loadProviderFixtureManifest(NodePath.resolve(import.meta.dirname, "../fixtures/cursor-core.captured.json"));
+    const input = {
+      ...fixture.input,
+      cursorAcpTrace: {
+        ...fixture.input.cursorAcpTrace,
+        envelopes: [{ sequence: 1, kind: "session/update", sessionId: "SESSION_1", update }],
+      },
+    };
+    expect(() => validateProviderFixtureManifest({
+      ...fixture,
+      input,
+      sourceHash: providerFixtureSourceHash(input),
+    })).toThrow();
+  });
 
   it("replays structural protocol input into validated canonical drafts", () => {
     const fixture = loadProviderFixtureManifest(fixtureFile);
@@ -581,7 +616,7 @@ describe("Provider fixture pipeline", () => {
     })).toThrow("requires redaction review");
   });
 
-  it("sanitizes raw rows without retaining private fields or native identifiers", () => {
+  it("sanitizes raw rows and preserves native Cursor call associations with aliased IDs", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-conformance-"));
     const priorCwd = process.cwd();
     try {
@@ -612,6 +647,40 @@ describe("Provider fixture pipeline", () => {
       expect(output).not.toContain("private-native-id");
       expect(output).not.toContain("private prompt");
       expect(output).not.toContain("private output");
+
+      NodeFS.writeFileSync(".conformance-raw/native.jsonl", [
+        { kind: "turn", status: "started" },
+        { method: "session/update", params: { sessionId: "private-session", update: { sessionUpdate: "tool_call", toolCallId: "private-read", title: "Read File", kind: "read", status: "pending" } } },
+        { method: "session/update", params: { sessionId: "private-session", update: { sessionUpdate: "tool_call", toolCallId: "private-search", title: "Search", kind: "search", status: "pending" } } },
+        { method: "session/update", params: { sessionId: "private-session", update: { sessionUpdate: "tool_call_update", toolCallId: "private-search", status: "completed", rawOutput: { content: "search result" } } } },
+        { kind: "terminal", status: "completed" },
+      ].map((row) => JSON.stringify(row)).join("\n"));
+      const native = sanitizeProviderFixtureFile({
+        rawFile: ".conformance-raw/native.jsonl",
+        outputFile: "src/conformance/fixtures/native.json",
+        metadata: {
+          providerId: "cursor",
+          cliVersion: "synthetic",
+          protocolVersion: "acp",
+          provenance: "synthetic",
+          requiredProfiles: ["core"],
+          scenario: "native call association",
+          expected: { orderedKinds: ["turn", "terminal"], terminal: "completed", toolPairs: [] },
+          cursorAcpExpected: {
+            emittedEventTypes: ["toolUse", "toolUse", "toolUse", "toolResult"],
+            toolNames: ["Read", "Grep", "Grep"],
+            planCaptureCount: 0,
+            permissionOutcomes: [],
+            unsupportedMethods: [],
+            ignoredForeignSessionUpdateCount: 0,
+          },
+        },
+      });
+      expect(native.input.cursorAcpTrace?.envelopes).toEqual([
+        { sequence: 1, kind: "session/update", sessionId: "SESSION_1", update: { sessionUpdate: "tool_call", toolCallId: "CALL_1", title: "Read File", kind: "read", status: "pending" } },
+        { sequence: 2, kind: "session/update", sessionId: "SESSION_1", update: { sessionUpdate: "tool_call", toolCallId: "CALL_2", title: "Search", kind: "search", status: "pending" } },
+        { sequence: 3, kind: "session/update", sessionId: "SESSION_1", update: { sessionUpdate: "tool_call_update", toolCallId: "CALL_2", status: "completed", rawOutput: { content: "search result" } } },
+      ]);
     } finally {
       process.chdir(priorCwd);
       NodeFS.rmSync(root, { recursive: true, force: true });

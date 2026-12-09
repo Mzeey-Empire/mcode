@@ -8,7 +8,7 @@ import type {
   ProviderFixtureManifest,
   SanitizedTraceEvent,
 } from "./types.js";
-import { PROVIDER_CONFORMANCE_CONTRACT_VERSION } from "./types.js";
+import { PROVIDER_CONFORMANCE_CONTRACT_VERSION, CursorNarrativeInputSchema, CursorSemanticEventSchema } from "./types.js";
 import { ClaudeNativeTraceSchema } from "./claude-native-trace-schema.js";
 import { parseCopilotCapturedTrace } from "./copilot-trace.js";
 import { SyntheticPlanTraceSchema } from "./synthetic-plan-trace.js";
@@ -34,13 +34,13 @@ const PROFILES = new Set([
 ]);
 const EVENT_KINDS = new Set(["session", "turn", "item", "terminal"]);
 const EVENT_STATUSES = new Set(["started", "completed", "interrupted", "errored"]);
-const CURSOR_ACP_UPDATE_TYPES = new Set(["tool_call", "tool_call_update", "session_info_update"]);
-const CURSOR_ACP_TOOL_KINDS = new Set(["read", "other"]);
+const CURSOR_ACP_UPDATE_TYPES = new Set(["tool_call", "tool_call_update", "session_info_update", "agent_thought_chunk", "agent_message_chunk"]);
+const CURSOR_ACP_TOOL_KINDS = new Set(["read", "other", "search", "execute"]);
 const CURSOR_ACP_TOOL_CALL_STATUSES = new Set(["pending", "in_progress"]);
 const CURSOR_ACP_TOOL_UPDATE_STATUSES = new Set(["in_progress", "completed", "failed"]);
 const CURSOR_ACP_EXT_METHODS = new Set(["cursor/task", "cursor/create_plan", "cursor/continue"]);
-const CURSOR_ACP_EVENT_TYPES = new Set(["toolUse", "toolResult"]);
-const CURSOR_ACP_TOOL_NAMES = new Set(["Read", "Agent"]);
+const CURSOR_ACP_EVENT_TYPES = new Set(["toolUse", "toolResult", "reasoningDelta", "textDelta"]);
+const CURSOR_ACP_TOOL_NAMES = new Set(["Read", "Agent", "Grep", "Bash"]);
 const CURSOR_ACP_UNSUPPORTED_METHODS = new Set(["cursor/task", "cursor/continue"]);
 const FORBIDDEN_KEYS = /^(?:prompt|response|text|content|secret|token|password|environment|env|path|raw|rawOutput|toolOutput)$/i;
 const ABSOLUTE_PATH = /^(?:[a-z]:[\\/]|\\\\|\/(?:home|users|private|tmp|var|etc)\/)/i;
@@ -244,7 +244,8 @@ function parseCursorAcpTrace(value: unknown): CursorAcpTraceFixture {
   };
 }
 
-function parseCursorAcpEnvelope(value: unknown, index: number): CursorAcpTraceEnvelope {
+/** Validates one allowlisted native envelope before replay or sanitization. */
+export function parseCursorAcpEnvelope(value: unknown, index: number): CursorAcpTraceEnvelope {
   const envelope = requireRecord(value, `Cursor ACP trace envelope ${index}`);
   if (typeof envelope.kind !== "string") {
     throw new TypeError(`Cursor ACP trace envelope ${index} kind is invalid`);
@@ -285,6 +286,16 @@ function parseCursorAcpSessionUpdate(
     throw new TypeError("Cursor ACP session/update type is invalid");
   }
   switch (update.sessionUpdate) {
+    case "agent_thought_chunk":
+      return z.object({
+        sessionUpdate: z.literal("agent_thought_chunk"),
+        content: z.object({ type: z.literal("text"), text: z.enum(["Reasoning A.", "Reasoning B."]) }).strict(),
+      }).strict().parse(update);
+    case "agent_message_chunk":
+      return z.object({
+        sessionUpdate: z.literal("agent_message_chunk"),
+        content: z.object({ type: z.literal("text"), text: z.literal("Fixture complete.") }).strict(),
+      }).strict().parse(update);
     case "tool_call":
       return parseCursorAcpToolCall(update);
     case "tool_call_update":
@@ -313,7 +324,9 @@ function parseCursorAcpToolCall(
 function parseCursorAcpToolCallUpdate(
   update: Record<string, unknown>,
 ): Extract<CursorAcpTraceEnvelope, { kind: "session/update" }>["update"] {
-  requireExactKeys(update, ["sessionUpdate", "toolCallId", "status"], "Cursor ACP tool_call_update");
+  requireExactKeys(update, ["sessionUpdate", "toolCallId", "status", "rawInput", "rawOutput"], "Cursor ACP tool_call_update");
+  if (update.rawInput !== undefined) CursorNarrativeInputSchema.parse(update.rawInput);
+  if (update.rawOutput !== undefined) z.object({ content: z.enum(["read result", "search result", "bash result"]) }).strict().parse(update.rawOutput);
   requireBoundedString(update.toolCallId, "Cursor ACP toolCallId", 256);
   if (typeof update.status !== "string" || !CURSOR_ACP_TOOL_UPDATE_STATUSES.has(update.status)) {
     throw new TypeError("Cursor ACP tool update status is invalid");
@@ -400,6 +413,8 @@ function parseCursorAcpExpected(value: unknown): CursorAcpTraceExpectedSemantics
   const expected = requireRecord(value, "Cursor ACP trace expected semantics");
   requireExactKeys(expected, [
     "emittedEventTypes",
+    "semanticEvents",
+    "semanticFromSequence",
     "toolNames",
     "planCaptureCount",
     "permissionOutcomes",
@@ -440,6 +455,8 @@ function parseCursorAcpExpected(value: unknown): CursorAcpTraceExpectedSemantics
     throw new TypeError("Cursor ACP trace ignoredForeignSessionUpdateCount is invalid");
   }
   return {
+    ...(expected.semanticEvents === undefined ? {} : { semanticEvents: z.array(CursorSemanticEventSchema).max(1_000).parse(expected.semanticEvents) }),
+    ...(expected.semanticFromSequence === undefined ? {} : { semanticFromSequence: z.number().int().positive().max(1_000).parse(expected.semanticFromSequence) }),
     emittedEventTypes: emittedEventTypes as CursorAcpTraceExpectedSemantics["emittedEventTypes"],
     toolNames: toolNames as CursorAcpTraceExpectedSemantics["toolNames"],
     planCaptureCount: Number(expected.planCaptureCount),
@@ -476,6 +493,11 @@ function rejectForbiddenArray(value: readonly unknown[], key: string, depth: num
 
 function rejectForbiddenRecord(value: object, depth: number): void {
   for (const [childKey, childValue] of Object.entries(value)) {
+    if (childKey === "cursorAcpTrace") {
+      parseCursorAcpTrace(childValue);
+      rejectCursorForbiddenStrings(childValue);
+      continue;
+    }
     if (childKey === "toolCall") {
       const toolCall = CursorPermissionToolCallSchema.parse(childValue);
       rejectForbiddenContent({ title: toolCall.title, toolCallId: toolCall.toolCallId, kind: toolCall.kind }, childKey, depth + 1);
@@ -485,6 +507,12 @@ function rejectForbiddenRecord(value: object, depth: number): void {
     if (FORBIDDEN_KEYS.test(childKey) && !fixedRedaction) throw new TypeError(`Provider fixture contains forbidden field: ${childKey}`);
     rejectForbiddenContent(childValue, childKey, depth + 1);
   }
+}
+
+function rejectCursorForbiddenStrings(value: unknown): void {
+  if (typeof value === "string") rejectForbiddenString(value, "Cursor ACP trace");
+  else if (Array.isArray(value)) value.forEach(rejectCursorForbiddenStrings);
+  else if (value && typeof value === "object") Object.values(value).forEach(rejectCursorForbiddenStrings);
 }
 
 function canonicalJson(value: unknown): string {

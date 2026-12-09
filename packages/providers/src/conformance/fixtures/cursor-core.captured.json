@@ -6,35 +6,61 @@
   "provenance": "captured",
   "requiredProfiles": ["core", "build"],
   "scenario": "captured Cursor ACP tool and child lifecycle envelope replay",
-  "sourceHash": "085dea7e66a378d3900264009710a8e96f08d9ba160b2dd1e9f66dac1011a6f1",
-  "redaction": { "reviewed": true, "removedFields": ["prompt", "response", "environment", "absolute paths"] },
+  "sourceHash": "e3ba75bbb91aa3e5b0ec2ca3649ca540a4d7cd8e45e263511cbacd6706d90ef9",
+  "redaction": { "reviewed": true, "removedFields": ["prompt", "response", "text", "environment", "raw tool output", "absolute paths"] },
   "input": {
     "events": [
-      { "kind": "session", "sequence": 1, "nativeId": "CURSOR_SESSION_CAPTURE", "status": "started" },
-      { "kind": "turn", "sequence": 2, "nativeId": "CURSOR_TURN_CAPTURE", "status": "started" },
-      { "kind": "item", "sequence": 3, "nativeId": "CURSOR_TOOL_CAPTURE", "pairId": "CURSOR_TOOL_CAPTURE", "size": 1, "status": "started" },
-      { "kind": "item", "sequence": 4, "nativeId": "CURSOR_TOOL_CAPTURE", "pairId": "CURSOR_TOOL_CAPTURE", "size": 1, "status": "completed" },
-      { "kind": "terminal", "sequence": 5, "nativeId": "CURSOR_TURN_CAPTURE", "status": "completed" }
+      { "kind": "session", "sequence": 1, "nativeId": "NATIVE_8000da25", "status": "started" },
+      { "kind": "turn", "sequence": 2, "nativeId": "NATIVE_3212b7c2", "status": "started" },
+      { "kind": "item", "sequence": 3, "nativeId": "NATIVE_59f67ae7", "pairId": "PAIR_59f67ae7", "size": 1, "status": "started" },
+      { "kind": "item", "sequence": 4, "nativeId": "NATIVE_59f67ae7", "pairId": "PAIR_59f67ae7", "size": 1, "status": "completed" },
+      { "kind": "terminal", "sequence": 5, "nativeId": "NATIVE_3212b7c2", "status": "completed" }
     ],
     "cursorAcpTrace": {
       "envelopes": [
-        { "sequence": 1, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call", "toolCallId": "CURSOR_CAPTURE_CHILD", "title": "Task: Subagent task", "kind": "other", "status": "pending" } },
-        { "sequence": 2, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CURSOR_CAPTURE_CHILD", "status": "in_progress" } },
-        { "sequence": 3, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CURSOR_CAPTURE_CHILD", "status": "completed" } },
-        { "sequence": 4, "kind": "ext-method", "method": "cursor/task", "params": { "toolCallId": "CURSOR_CAPTURE_CHILD" } },
-        { "sequence": 5, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call", "toolCallId": "CURSOR_CAPTURE_READ", "title": "Read File", "kind": "read", "status": "pending" } },
-        { "sequence": 6, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CURSOR_CAPTURE_READ", "status": "in_progress" } },
-        { "sequence": 7, "kind": "session/update", "sessionId": "CURSOR_CAPTURE_SESSION", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CURSOR_CAPTURE_READ", "status": "completed" } }
+        { "sequence": 1, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call", "toolCallId": "CALL_1", "title": "Task: Subagent task", "kind": "other", "status": "pending" } },
+        { "sequence": 2, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_1", "status": "in_progress" } },
+        { "sequence": 3, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_1", "status": "completed" } },
+        { "sequence": 4, "kind": "ext-method", "method": "cursor/task", "params": { "toolCallId": "CALL_1" } },
+        { "sequence": 5, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call", "toolCallId": "CALL_2", "title": "Read File", "kind": "read", "status": "pending" } },
+        { "sequence": 6, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_2", "status": "in_progress" } },
+        { "sequence": 7, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_2", "status": "completed" } },
+        { "sequence": 8, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Reasoning A." } } },
+        { "sequence": 9, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call", "toolCallId": "CALL_3", "title": "Read File", "kind": "read", "status": "in_progress" } },
+        { "sequence": 10, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call", "toolCallId": "CALL_4", "title": "Search", "kind": "search", "status": "in_progress" } },
+        { "sequence": 11, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call", "toolCallId": "CALL_5", "title": "Terminal", "kind": "execute", "status": "in_progress" } },
+        { "sequence": 12, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_4", "status": "in_progress", "rawInput": { "pattern": "fixture-needle" } } },
+        { "sequence": 13, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_3", "status": "in_progress" } },
+        { "sequence": 14, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Reasoning B." } } },
+        { "sequence": 15, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_4", "status": "completed", "rawOutput": { "content": "search result" } } },
+        { "sequence": 16, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_5", "status": "completed", "rawInput": { "command": "echo fixture" }, "rawOutput": { "content": "bash result" } } },
+        { "sequence": 17, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "CALL_3", "status": "completed", "rawInput": { "file_path": "fixture.txt" }, "rawOutput": { "content": "read result" } } },
+        { "sequence": 18, "kind": "session/update", "sessionId": "SESSION_1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Fixture complete." } } }
       ],
       "expected": {
-        "emittedEventTypes": ["toolUse", "toolUse", "toolResult", "toolUse", "toolUse", "toolResult"],
-        "toolNames": ["Agent", "Agent", "Read", "Read"],
+        "emittedEventTypes": ["toolUse", "toolUse", "toolResult", "toolUse", "toolUse", "toolResult", "reasoningDelta", "toolUse", "toolUse", "toolUse", "toolUse", "reasoningDelta", "toolResult", "toolUse", "toolResult", "toolUse", "toolResult", "textDelta"],
+        "toolNames": ["Agent", "Agent", "Read", "Read", "Read", "Grep", "Bash", "Grep", "Bash", "Read"],
         "planCaptureCount": 0,
         "permissionOutcomes": [],
         "unsupportedMethods": [],
-        "ignoredForeignSessionUpdateCount": 0
+        "ignoredForeignSessionUpdateCount": 0,
+        "semanticFromSequence": 8,
+        "semanticEvents": [
+          { "type": "reasoningDelta", "delta": "Reasoning A." },
+          { "type": "toolUse", "toolCallId": "CALL_3", "toolName": "Read", "toolInput": {} },
+          { "type": "toolUse", "toolCallId": "CALL_4", "toolName": "Grep", "toolInput": {} },
+          { "type": "toolUse", "toolCallId": "CALL_5", "toolName": "Bash", "toolInput": {} },
+          { "type": "toolUse", "toolCallId": "CALL_4", "toolName": "Grep", "toolInput": { "pattern": "fixture-needle" } },
+          { "type": "reasoningDelta", "delta": "Reasoning B." },
+          { "type": "toolResult", "toolCallId": "CALL_4", "output": "search result", "isError": false },
+          { "type": "toolUse", "toolCallId": "CALL_5", "toolName": "Bash", "toolInput": { "command": "echo fixture" } },
+          { "type": "toolResult", "toolCallId": "CALL_5", "output": "bash result", "isError": false },
+          { "type": "toolUse", "toolCallId": "CALL_3", "toolName": "Read", "toolInput": { "file_path": "fixture.txt" } },
+          { "type": "toolResult", "toolCallId": "CALL_3", "output": "read result", "isError": false },
+          { "type": "textDelta", "delta": "Fixture complete.", "isFinalResponse": true }
+        ]
       }
     }
   },
-  "expected": { "orderedKinds": ["session", "turn", "item", "item", "terminal"], "terminal": "completed", "toolPairs": [["CURSOR_TOOL_CAPTURE", "CURSOR_TOOL_CAPTURE"]] }
+  "expected": { "orderedKinds": ["session", "turn", "item", "item", "terminal"], "terminal": "completed", "toolPairs": [["PAIR_59f67ae7", "PAIR_59f67ae7"]] }
 }

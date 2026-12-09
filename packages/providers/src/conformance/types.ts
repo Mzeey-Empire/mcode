@@ -5,6 +5,39 @@ import type {
 import type { ProviderBoundary, ProviderFactoryInput } from "../factory-types.js";
 import type { ProviderEventDraft } from "../host-ports.js";
 import type { ClaudeNativeTrace } from "./claude-native-trace-schema.js";
+import { z } from "zod";
+
+/** Reviewed synthetic payloads allowed in the Cursor narrative capture. */
+export const CursorNarrativeInputSchema = z.object({
+  file_path: z.literal("fixture.txt").optional(),
+  pattern: z.literal("fixture-needle").optional(),
+  command: z.literal("echo fixture").optional(),
+}).strict();
+
+/** Content-bearing events retained for semantic replay, without volatile timing. */
+export const CursorSemanticEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("reasoningDelta"),
+    delta: z.enum(["Reasoning A.", "Reasoning B."]),
+  }).strict(),
+  z.object({
+    type: z.literal("textDelta"),
+    delta: z.literal("Fixture complete."),
+    isFinalResponse: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    type: z.literal("toolUse"),
+    toolCallId: z.string().min(1).max(256),
+    toolName: z.enum(["Read", "Grep", "Bash", "Agent"]),
+    toolInput: CursorNarrativeInputSchema,
+  }).strict(),
+  z.object({
+    type: z.literal("toolResult"),
+    toolCallId: z.string().min(1).max(256),
+    output: z.enum(["read result", "search result", "bash result"]),
+    isError: z.boolean(),
+  }).strict(),
+]);
 
 /** Current version of the committed Provider conformance fixture contract. */
 export const PROVIDER_CONFORMANCE_CONTRACT_VERSION = 1 as const;
@@ -28,14 +61,18 @@ export type CursorAcpTraceSessionUpdate =
     sessionUpdate: "tool_call";
     toolCallId: string;
     title: string;
-    kind: "read" | "other";
+    kind: "read" | "other" | "search" | "execute";
     status: "pending" | "in_progress";
   }
   | {
     sessionUpdate: "tool_call_update";
     toolCallId: string;
     status: "in_progress" | "completed" | "failed";
+    rawInput?: z.infer<typeof CursorNarrativeInputSchema>;
+    rawOutput?: { content: "read result" | "search result" | "bash result" };
   }
+  | { sessionUpdate: "agent_thought_chunk"; content: { type: "text"; text: "Reasoning A." | "Reasoning B." } }
+  | { sessionUpdate: "agent_message_chunk"; content: { type: "text"; text: "Fixture complete." } }
   | { sessionUpdate: "session_info_update" };
 
 /** Sanitized native Cursor ACP `session/update` envelope. */
@@ -90,8 +127,10 @@ export type CursorAcpTraceEnvelope =
 
 /** Semantic output expected after Cursor ACP trace replay. */
 export interface CursorAcpTraceExpectedSemantics {
-  emittedEventTypes: readonly ("toolUse" | "toolResult")[];
-  toolNames: readonly ("Read" | "Agent")[];
+  emittedEventTypes: readonly ("toolUse" | "toolResult" | "reasoningDelta" | "textDelta")[];
+  toolNames: readonly ("Read" | "Agent" | "Grep" | "Bash")[];
+  semanticEvents?: readonly z.infer<typeof CursorSemanticEventSchema>[];
+  semanticFromSequence?: number;
   planCaptureCount: number;
   permissionOutcomes: readonly "selected"[];
   unsupportedMethods: readonly ("cursor/task" | "cursor/continue")[];

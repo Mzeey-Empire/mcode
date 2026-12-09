@@ -87,10 +87,16 @@ export async function runCursorAcpTraceProfile(
 ): Promise<CursorAcpTraceProfileResult> {
   const { validatedFixture, trace } = getCursorAcpTraceFixture(fixture);
   const replay = createCursorAcpTraceReplay(trace);
-  for (const envelope of trace.envelopes) await replayCursorAcpEnvelope(envelope, replay);
+  let semanticStart = 0;
+  for (const envelope of trace.envelopes) {
+    if (envelope.sequence === trace.expected.semanticFromSequence) semanticStart = replay.emittedEvents.length;
+    await replayCursorAcpEnvelope(envelope, replay);
+  }
 
   const actual = summarizeCursorAcpTraceReplay(replay);
-  if (JSON.stringify(actual) !== JSON.stringify(trace.expected)) {
+  const { semanticEvents, semanticFromSequence: _semanticFromSequence, ...expectedSummary } = trace.expected;
+  if (semanticEvents) assertCursorSemanticEvents(replay.emittedEvents.slice(semanticStart), semanticEvents);
+  if (JSON.stringify(actual) !== JSON.stringify(expectedSummary)) {
     throw new Error(`Cursor ACP trace semantics differ for ${validatedFixture.scenario}`);
   }
   return {
@@ -101,6 +107,40 @@ export async function runCursorAcpTraceProfile(
     unsupportedMethods: actual.unsupportedMethods,
     planCaptureCount: actual.planCaptureCount,
   };
+}
+
+function assertCursorSemanticEvents(
+  events: readonly AgentEvent[],
+  expected: NonNullable<CursorAcpTraceFixture["expected"]["semanticEvents"]>,
+): void {
+  const actual = events.flatMap<{ type: string } & Record<string, unknown>>((event) => {
+    switch (event.type) {
+      case "reasoningDelta":
+        return [{ type: event.type, delta: event.delta }];
+      case "textDelta":
+        return [{
+          type: event.type,
+          delta: event.delta,
+          ...(event.isFinalResponse === undefined ? {} : { isFinalResponse: event.isFinalResponse }),
+        }];
+      case "toolUse":
+        return [{ type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, toolInput: event.toolInput }];
+      case "toolResult":
+        return [{ type: event.type, toolCallId: event.toolCallId, output: event.output, isError: event.isError }];
+      default:
+        return [];
+    }
+  });
+  const failures: string[] = [];
+  const reasoning = (event: { type: string }) => event.type === "reasoningDelta" || event.type === "textDelta";
+  if (JSON.stringify(actual.filter(reasoning)) !== JSON.stringify(expected.filter(reasoning))) {
+    failures.push("reasoning order/content/non-final classification");
+  }
+  if (JSON.stringify(actual.filter((event) => !reasoning(event))) !== JSON.stringify(expected.filter((event) => !reasoning(event)))) {
+    failures.push("tool invocation order/identity/input/result association");
+  }
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push("reasoning/tool interleaving");
+  if (failures.length) throw new Error(`Cursor ACP semantic replay differs: ${failures.join("; ")}`);
 }
 
 /** Replay a plan request through the same Cursor bridge used by native trace fixtures. */
