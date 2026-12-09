@@ -27,6 +27,7 @@ import {
 } from "@mcode/contracts/ws/terminal-data-channel";
 import { extractToken, matchesAuthToken, validateInstanceAttachment, type RequestLike } from "../../../application/transport/auth.js";
 import {
+  PTY_HOST_HEARTBEAT_INTERVAL_MS,
   PtyHostServerMessageSchema,
   parsePtyHostEvent,
   type PtyHostEvent,
@@ -47,6 +48,8 @@ const MAX_COMMAND_QUEUE_BYTES = 1_048_576;
 const MAX_QUEUED_SOCKET_BYTES = 16 * 1_024 * 1_024;
 /** How often socket backpressure is applied to flow control. */
 const BUFFERED_AMOUNT_POLL_MS = 50;
+/** Allow queued IPC messages to drain before recovering a lost process completion. */
+const HOST_MESSAGE_QUIET_MS = PTY_HOST_HEARTBEAT_INTERVAL_MS * 4;
 
 /** A command to stamp and send; main's carry a request id, the data socket's do not. */
 type HostCommand =
@@ -78,7 +81,13 @@ interface PartialInput {
   bytes: number;
 }
 
-const hosts = new Map<number, NodeChildProcess.ChildProcess>();
+interface HostProcess {
+  readonly child: NodeChildProcess.ChildProcess;
+  readonly hostGeneration: string;
+  lastMessageAt: number;
+}
+
+const hosts = new Map<number, HostProcess>();
 const hostIdsByGeneration = new Map<string, number>();
 const commandBytes = new Map<number, number>();
 const routes = new Map<string, Route>();
@@ -105,7 +114,7 @@ const dataPlane = new TerminalDataPlane({
     // The supervisor failed a host whose held events outgrew this bound; the
     // worker holds them now, so it ends the host and main restarts it.
     const hostId = hostIdsByGeneration.get(hostGeneration);
-    if (hostId !== undefined) hosts.get(hostId)?.kill("SIGKILL");
+    if (hostId !== undefined) hosts.get(hostId)?.child.kill("SIGKILL");
   },
 }, defaultTerminalDataSettings());
 
@@ -136,18 +145,12 @@ function spawnHost(message: Extract<MainToIoMessage, { kind: "spawnHost" }>): vo
     post({ kind: "hostError", hostId, message: errorMessage(error) });
     return;
   }
-  hosts.set(hostId, child);
+  hosts.set(hostId, { child, hostGeneration: message.hostGeneration, lastMessageAt: performance.now() });
   hostIdsByGeneration.set(message.hostGeneration, hostId);
   child.on("message", (value: unknown) => receiveHostMessage(hostId, message.hostGeneration, value));
   child.on("error", (error) => post({ kind: "hostError", hostId, message: error.message }));
   child.on("disconnect", () => post({ kind: "hostDisconnect", hostId }));
-  child.on("exit", (code, signal) => {
-    hosts.delete(hostId);
-    commandBytes.delete(hostId);
-    if (hostIdsByGeneration.get(message.hostGeneration) === hostId) hostIdsByGeneration.delete(message.hostGeneration);
-    dataPlane.hostExited(message.hostGeneration);
-    post({ kind: "hostExit", hostId, code, signal });
-  });
+  child.on("exit", (code, signal) => finishHost(hostId, code, signal));
   if (message.forwardStderr) {
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (text: string) => post({ kind: "hostStderr", hostId, text }));
@@ -156,12 +159,42 @@ function spawnHost(message: Extract<MainToIoMessage, { kind: "spawnHost" }>): vo
   if (child.pid !== undefined) post({ kind: "hostSpawned", hostId, pid: child.pid });
 }
 
+function finishHost(hostId: number, code: number | null, signal: NodeJS.Signals | null): void {
+  const host = hosts.get(hostId);
+  if (!host) return;
+  hosts.delete(hostId);
+  commandBytes.delete(hostId);
+  if (hostIdsByGeneration.get(host.hostGeneration) === hostId) hostIdsByGeneration.delete(host.hostGeneration);
+  // A lost disconnect leaves the dead host's IPC channel marked open too.
+  if (host.child.connected) host.child.disconnect();
+  dataPlane.hostExited(host.hostGeneration);
+  post({ kind: "hostExit", hostId, code, signal });
+}
+
+function checkHostLiveness(): void {
+  const now = performance.now();
+  for (const [hostId, host] of hosts) {
+    if (now - host.lastMessageAt < HOST_MESSAGE_QUIET_MS || host.child.pid === undefined) continue;
+    // Bun workers can lose exit, close and disconnect together on Windows.
+    // Heartbeats and output both defer this probe so completion follows queued IPC.
+    try {
+      process.kill(host.child.pid, 0);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+        finishHost(hostId, host.child.exitCode, host.child.signalCode);
+      }
+    }
+  }
+}
+
 /**
  * Keeps output on this thread and passes every other host event to main.
  * Main still validates those, so an invalid output or exit is passed on
  * as it came and fails the host there.
  */
 function receiveHostMessage(hostId: number, hostGeneration: string, value: unknown): void {
+  const host = hosts.get(hostId);
+  if (host) host.lastMessageAt = performance.now();
   const kind = typeof value === "object" && value !== null ? (value as { kind?: unknown }).kind : undefined;
   if (kind === "output" || kind === "exit") {
     let event: PtyHostEvent | null = null;
@@ -189,7 +222,7 @@ function receiveHostEvent(event: PtyHostEvent): boolean {
 
 function sendToHost(message: Extract<MainToIoMessage, { kind: "hostMessage" }>): void {
   const { hostId, id } = message;
-  const child = hosts.get(hostId);
+  const child = hosts.get(hostId)?.child;
   if (!child) {
     post({ kind: "hostSendResult", hostId, id, error: "PTY host channel is closed" });
     return;
@@ -219,7 +252,7 @@ function commandTarget(message: HostCommand): CommandTarget | string {
   if (message.kind === "close" && message.hostSessionId !== route.hostSessionId) return "PTY host session is stale";
   if (route.closing) return "PTY is not running";
   const hostId = hostIdsByGeneration.get(route.hostGeneration);
-  const child = hostId === undefined ? undefined : hosts.get(hostId);
+  const child = hostId === undefined ? undefined : hosts.get(hostId)?.child;
   if (hostId === undefined || !child) return "PTY host channel is closed";
   return { route, hostId, child };
 }
@@ -514,7 +547,7 @@ globalThis.onmessage = (event: MessageEvent<unknown>): void => {
       sendToHost(message);
       return;
     case "killHost":
-      hosts.get(message.hostId)?.kill(message.signal as NodeJS.Signals | undefined);
+      hosts.get(message.hostId)?.child.kill(message.signal as NodeJS.Signals | undefined);
       return;
     case "route":
       receiveRoute(message);
@@ -585,4 +618,5 @@ function sendLifecycleNotice(message: Extract<MainToIoMessage, { kind: "exited" 
 const workerData = TerminalIoWorkerDataSchema().parse(NodeWorkerThreads.workerData ?? { dataChannel: null });
 const { dataChannel } = workerData;
 const inputAdmission = workerData.inputAdmission ? new Int32Array(workerData.inputAdmission) : null;
+setInterval(checkHostLiveness, PTY_HOST_HEARTBEAT_INTERVAL_MS).unref();
 if (dataChannel) listen(dataChannel);
