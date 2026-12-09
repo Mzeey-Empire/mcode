@@ -5,7 +5,7 @@ import { createReplayState, formatReplayTime } from "../replay-state";
 function status(overrides: Partial<ReplayStatus> = {}): ReplayStatus {
   return {
     fixtureId: "fixture", title: "Recording", rootThreadId: "root",
-    threadIds: ["root", "child"], generation: 1, cursor: 3,
+    threadIds: ["root", "child"], generation: 1, cursor: 3, eventCount: 10,
     offsetMs: 1_000, durationMs: 60_000, playing: false, speed: 1,
     loop: null, replayTime: "2020-01-01T00:00:01.000Z", error: null,
     ...overrides,
