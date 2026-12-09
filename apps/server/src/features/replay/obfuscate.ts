@@ -108,15 +108,23 @@ function validateNarrative(record: Record<string, unknown>, policy: string, path
   if (policy === "narrative" && record.kind !== "narrationSegment" && record.kind !== "toolCall") fail(`${path}.kind`);
 }
 
-function textSources(fixture: ReplayFixtureV1): Map<string, string> {
-  const sources = new Map<string, string>();
+function textSources(fixture: ReplayFixtureV1): Map<ReplayFixtureV1["events"][number]["envelope"], string> {
+  type Envelope = ReplayFixtureV1["events"][number]["envelope"];
+  const sources = new Map<Envelope, string>();
+  const versions = new Map<string, { text: string; envelopes: Envelope[] }>();
   for (const { envelope } of fixture.events) {
     const payload = envelope.payload;
     if (payload.type === "item.recorded" && typeof payload.item.payload.content === "string") {
-      sources.set(payload.item.id, payload.item.payload.content);
+      const version = { text: payload.item.payload.content, envelopes: [envelope] };
+      versions.set(payload.item.id, version);
+      sources.set(envelope, version.text);
     } else if (payload.type === "item.content-appended" && envelope.routing.itemId) {
-      const before = sources.get(envelope.routing.itemId) ?? " ".repeat(payload.offset);
-      sources.set(envelope.routing.itemId, before.slice(0, payload.offset) + payload.text);
+      const version = versions.get(envelope.routing.itemId) ?? { text: " ".repeat(payload.offset), envelopes: [] };
+      version.text = version.text.slice(0, payload.offset) + payload.text;
+      version.envelopes.push(envelope);
+      versions.set(envelope.routing.itemId, version);
+      // Appends share a word mapping, but a replacement starts an independent historical version.
+      for (const previous of version.envelopes) sources.set(previous, version.text);
     }
   }
   return sources;
@@ -139,8 +147,7 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
   const sources = textSources(fixture);
   function transformEnvelope(envelope: ReplayFixtureV1["events"][number]["envelope"]): unknown {
     const payload = envelope.payload;
-    const id = payload.type === "item.recorded" ? payload.item.id : envelope.routing.itemId;
-    const source = id ? sources.get(id) : undefined;
+    const source = sources.get(envelope);
     if (source === undefined) return transform(envelope, "envelope", "envelope");
     const offsets: number[] = [];
     const rendered = filler.text(source, offsets);

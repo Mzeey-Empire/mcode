@@ -47,9 +47,25 @@ function sourceLinks(row: z.infer<typeof taskRowSchema>, plan: z.infer<typeof pl
   return { sourceToolCallId, sourceMessageId: narrative?.record.message_id ?? null };
 }
 
+function taskAttemptIds(taskId: string, events: ReplayEvents): Set<string> {
+  const attemptIds = new Set([taskId]);
+  let previousSize = 0;
+  while (previousSize !== attemptIds.size) {
+    previousSize = attemptIds.size;
+    for (const { envelope } of events) {
+      const payload = envelope.payload;
+      if (payload.type === "turn.created" && payload.turn.attemptOf !== null && attemptIds.has(payload.turn.attemptOf)) {
+        attemptIds.add(payload.turn.id);
+      }
+    }
+  }
+  return attemptIds;
+}
+
 function captureTask(row: z.infer<typeof taskRowSchema>, events: ReplayEvents, earliest: number): ReplayTask {
   const plan = planSchema.parse(JSON.parse(row.plan_json));
-  const taskEvents = events.filter(({ envelope }) => envelope.routing.turnId === row.task_id);
+  const attemptIds = taskAttemptIds(row.task_id, events);
+  const taskEvents = events.filter(({ envelope }) => envelope.routing.turnId !== undefined && attemptIds.has(envelope.routing.turnId));
   const childThreadId = taskEvents[0]?.envelope.routing.threadId ?? null;
   const stateChanges: ReplayTask["stateChanges"] = [{ atMs: row.created_at - earliest, state: "pending" }];
   for (const event of taskEvents) {
