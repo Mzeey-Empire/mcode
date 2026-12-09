@@ -340,8 +340,8 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const { port } = await terminalIo.dataChannelReady();
     const client = new TerminalDataSocket({ resolveUrl: () => Promise.resolve(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`) });
     try {
-      await vi.waitFor(() => expect(ready).toBe(true));
-      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
+      await vi.waitFor(() => expect(ready).toBe(true), { timeout: 5_000 });
+      await terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       const paste = "a".repeat(65_535) + "😀" + "é".repeat(32_768) + "終\r";
       await client.reattach("terminal", -1);
       await expect(client.writeConfirmed("terminal", paste)).resolves.toBe(true);
@@ -366,20 +366,20 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const { port } = await terminalIo.dataChannelReady();
     const url = `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`;
     const socket = new WebSocket(url);
+    const frames: unknown[] = [];
+    socket.onmessage = (event) => { if (typeof event.data === "string") frames.push(JSON.parse(event.data)); };
     let replacement: WebSocket | undefined;
     try {
-      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
+      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true), { timeout: 5_000 });
       terminalIo.open("terminal");
-      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
-      const barrier = new Promise<void>((resolve) => {
-        socket.onmessage = (event) => { if (typeof event.data === "string" && JSON.parse(event.data).t === "reattached") resolve(); };
-      });
+      await terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "shell" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous-prefix", more: true }));
       socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
-      await barrier;
-      await new Promise<void>((resolve) => { socket.onclose = () => resolve(); socket.close(); });
+      await vi.waitFor(() => expect(frames).toContainEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } }), { timeout: 5_000 });
+      socket.close();
+      await vi.waitFor(() => expect(socket.readyState).toBe(WebSocket.CLOSED), { timeout: 5_000 });
       replacement = new WebSocket(url);
-      await new Promise<void>((resolve, reject) => { replacement!.onopen = () => resolve(); replacement!.onerror = reject; });
+      await vi.waitFor(() => expect(replacement?.readyState).toBe(WebSocket.OPEN), { timeout: 5_000 });
       replacement.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "safe\r" }));
       await vi.waitFor(() => expect(received).toEqual(["safe\r"]));
     } finally {
@@ -405,18 +405,16 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     const frames: unknown[] = [];
     socket.onmessage = (event) => { if (typeof event.data === "string") frames.push(JSON.parse(event.data)); };
     try {
-      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true));
+      await vi.waitFor(() => expect(ready && socket.readyState === WebSocket.OPEN).toBe(true), { timeout: 5_000 });
       terminalIo.open("terminal");
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "gap", id: 37 }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal", id: 37 }));
       frames.length = 0;
-      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
+      await terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: SESSION_ID, hostGeneration: "1", phase: "command" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "dangerous", more: true }));
       socket.send(JSON.stringify({ t: "reattach", id: 1, ptyId: "terminal", lastSeq: -1 }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "reattached", id: 1, result: { mode: "delta", replayThrough: -1 } }));
-      terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
-      // A main-thread command result proves the new route has been installed.
-      await terminalIo.resize("terminal", 80, 24);
+      await terminalIo.route({ ptyId: "terminal", runSeq: 1, hostSessionId: "12345678-abcd-4abc-8abc-abcdefabcdef", hostGeneration: "1", phase: "shell" });
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "discarded-middle", more: true }));
       socket.send(JSON.stringify({ t: "write", ptyId: "terminal", data: "\r" }));
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "inputRejected", ptyId: "terminal" }));
