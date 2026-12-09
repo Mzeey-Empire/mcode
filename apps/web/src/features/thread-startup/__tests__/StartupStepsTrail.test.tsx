@@ -524,7 +524,27 @@ describe("StartupStepsTrail", () => {
     expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setupthread running here$/);
   });
 
-  it("renders nothing once the startup has completed", () => {
+  it("keeps skipped setup visible after the first turn starts", () => {
+    renderTrail({
+      startup: startup({
+        state: "completed",
+        phase: "agent",
+        steps: [
+          { phase: "thread", state: "completed" },
+          { phase: "worktree", state: "completed", detail: { phase: "worktree", mode: "created", folderName: "mcode-3f2a", path: "/w" } },
+          { phase: "setup", state: "skipped", detail: { phase: "setup", skipReason: "user-skipped" } },
+          { phase: "agent", state: "completed" },
+        ],
+      }),
+      kind: "managed-worktree",
+    });
+    expect(screen.getByTestId("startup-step-worktree")).toHaveTextContent(/^Created worktreemcode-3f2a$/);
+    expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setup$/);
+    expect(screen.getByTestId("startup-step-agent")).toHaveTextContent(/^Started thread$/);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("renders nothing once startup with completed setup has completed", () => {
     seedRun("bun install", { status: "completed", exitCode: 0 });
     const { container } = renderTrail({
       startup: startup({

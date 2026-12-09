@@ -630,6 +630,44 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(chatViewTransportMock.continueAutomaticSetup).toHaveBeenCalledWith(thread.id);
   });
 
+  it.each(["skipped", "completed"] as const)("keeps completed startup history only when setup was %s", async (setupState) => {
+    const thread = makeThread();
+    useThreadStartupStore.getState().apply({
+      startupId: "00000000-0000-4000-8000-000000000003",
+      failureSeenAt: null,
+      workspaceId: thread.workspace_id,
+      kind: "managed-worktree",
+      state: "completed",
+      phase: "agent",
+      steps: [
+        { phase: "thread", state: "completed" },
+        { phase: "worktree", state: "completed", detail: { phase: "worktree", mode: "created", folderName: "mcode-3f2a", path: "/w/mcode-3f2a" } },
+        { phase: "setup", state: setupState, detail: { phase: "setup", ...(setupState === "skipped" ? { skipReason: "user-skipped" } : {}) } },
+        { phase: "agent", state: "completed" },
+      ],
+      transcript: [],
+      cancellation: "none",
+      revision: 1,
+      threadId: thread.id,
+      createdAt: "2026-09-02T12:00:00.000Z",
+      updatedAt: "2026-09-02T12:00:00.000Z",
+    });
+    setupWorkspaceMock(defaultWorkspaceState({ activeThreadId: thread.id, threads: [thread] }));
+    chatViewThreadMockRef.current = defaultThreadState({
+      currentThreadId: thread.id,
+      activeRecord: { ...createEmptyThreadRecord(), messages: [createMockMessage({ thread_id: thread.id, role: "user", content: "Build the feature" })] },
+    });
+
+    await renderChatView();
+
+    if (setupState === "skipped") {
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Skipped setup$/);
+      expect(screen.getByTestId("startup-step-agent")).toHaveTextContent(/^Started thread$/);
+    } else {
+      expect(screen.queryByTestId("startup-trail")).toBeNull();
+    }
+  });
+
   it("names the project before the thread title in the header breadcrumb", async () => {
     await renderChatView();
 

@@ -13,6 +13,7 @@ import {
   placeholderTrailRows,
   latestStartedStep,
   startupDecision,
+  startupTrailVisible,
   startupHasLiveStep,
   startupTrailRows,
   startupTrailAnnouncement,
@@ -323,7 +324,7 @@ function decisionStopPhase(startup: ThreadStartup | undefined): TrailPhase | und
 /**
  * Renders one thread startup as a quiet trail of steps under the first user message.
  *
- * A completed startup renders nothing.
+ * A completed startup stays visible when setup was skipped, so returning readers can see it never ran.
  * A stopped startup shows the Paper 04f decision for its state, and none of them offers Cancel.
  */
 export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTerminal, onEditScript }: StartupStepsTrailProps) {
@@ -344,9 +345,9 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
       onCancel={startup?.state === "blocked" ? undefined : cancel}
     />
   );
-  if (startup?.state === "completed") return null;
+  if (startup && !startupTrailVisible(startup)) return null;
   return (
-    <section aria-label="Thread startup" data-testid="startup-trail" className="mt-6 flex flex-col gap-0.5 pl-2">
+    <section aria-label="Thread startup" data-testid="startup-trail" className="flex flex-col gap-0.5 pl-2">
       <p role="status" className="sr-only">{startupTrailAnnouncement(startup)}</p>
       <TrailSteps startup={startup} kind={kind} view={view} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
       {stopPhase ? null : decision}
