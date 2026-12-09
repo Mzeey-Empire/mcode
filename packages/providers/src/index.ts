@@ -29,6 +29,7 @@ export { CodexLifecycle, makeCodexLifecycleLayer, type CodexLifecyclePort } from
 export { ClaudeLifecycle, makeClaudeLifecycleLayer, type ClaudeLifecyclePort } from "./claude-lifecycle.js";
 export { AcpLifecycle, makeAcpLifecycleLayer, type AcpLifecyclePort } from "./acp-lifecycle.js";
 export { CopilotLifecycle, makeCopilotLifecycleLayer, type CopilotLifecyclePort } from "./copilot-lifecycle.js";
+export { OpenCodeLifecycle, makeOpenCodeLifecycleLayer, type OpenCodeLifecyclePort } from "./opencode-lifecycle.js";
 export type {
   ProviderBrowserLeaseHandle,
   ProviderBrowserLeaseGrant,

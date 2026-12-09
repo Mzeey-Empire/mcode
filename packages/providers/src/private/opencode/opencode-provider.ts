@@ -4,6 +4,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import { z } from "zod";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Cause, Clock, Effect, Exit, Fiber, Scope } from "effect";
 import type { ProviderStatusFacts } from "@mcode/contracts/providers/provider-status";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { ApprovalReviewSupport, IAgentProvider, IApprovalReviewCapable, ISessionEvictable, ProviderTurnDiffUpdate, TurnRequest, NativePlanFileRef } from "@mcode/contracts/providers/interfaces";
@@ -34,7 +36,7 @@ import {
 } from "../canonical-live-event-publisher.js";
 import { OpenCodeServerPool, type OpenCodePoolKey } from "./opencode-server-pool.js";
 import {
-  defaultOpenCodeHttpClient,
+  makeOpenCodeHttpClient,
   OpenCodeReplySessionNotFoundError,
   type OpenCodeEndpoint,
   type OpenCodeHttpClient,
@@ -47,7 +49,7 @@ import {
   synthesizeOpenCodeQuestionRequest,
 } from "./opencode-permission-mapper.js";
 import { formatOpenCodeResumeCursor, parseOpenCodeResumeCursor } from "./opencode-resume-cursor.js";
-import { probeOpenCodeCli } from "./opencode-cli.js";
+import { makeOpenCodeCliProbe } from "./opencode-cli.js";
 
 /** Capabilities supported by OpenCode without version negotiation. */
 export const OPENCODE_SUPPORTED_CAPABILITIES = ["build", "plan", "permissions", "session-eviction", "turn-diff", "session-resume"] as const;
@@ -103,6 +105,7 @@ interface OpenCodePendingAsk {
   kind: "permission" | "question";
   version: OpenCodeRequestVersion;
   signal: AbortSignal;
+  scope: Scope.Closeable;
   routing: CanonicalLiveEventRouting;
   replying: boolean;
 }
@@ -134,6 +137,7 @@ interface OpenCodeTurnState {
   active: boolean;
   aborted: boolean;
   chain: Promise<void>;
+  scope: Scope.Closeable | null;
   /** True while one idle confirmation is polling; prevents poll pileup. */
   idleConfirming: boolean;
   /** A newer idle arrived while confirming; the loop restarts its baseline. */
@@ -346,23 +350,6 @@ function isValidQuestionResponse(
   });
 }
 
-function waitForAbortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, delayMs);
-    const onAbort = (): void => done();
-    function done(): void {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }
-    if (signal.aborted) {
-      done();
-      return;
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 /** Extract the upstream session id an SSE envelope belongs to, if any. */
 export function openCodeEnvelopeSessionId(envelope: unknown): string | undefined {
   const normalized = normalizeOpenCodeEnvelope(envelope);
@@ -417,21 +404,37 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
   private http: OpenCodeHttpClient;
   private probeCli: (cliPath: string, platform: string) => Promise<{ binaryPath: string; version: string }>;
   private idleConfirm: OpenCodeIdleConfirm = { ...DEFAULT_IDLE_CONFIRM };
+  private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
+  private closing = false;
+  private shutdownTask?: Promise<void>;
 
   constructor(
     private readonly host: ProviderHostPorts,
     private readonly ports: OpenCodeProviderPorts,
   ) {
     super();
-    this.canonicalEventPublisher = new CanonicalLiveEventPublisher("unbounded", this.id, this.host.events);
+    const effect = host.effect as ProviderHostPorts["effect"] | undefined;
+    const lifecycle = effect?.opencodeLifecycle;
+    this.effectRunner = lifecycle?.runner ?? effect?.runner ?? { run: runBoundary, start: startBoundary };
+    this.effectScope = lifecycle ? Scope.forkUnsafe(lifecycle.scope) : Scope.makeUnsafe();
+    this.canonicalEventPublisher = new CanonicalLiveEventPublisher("unbounded", this.id, this.host.events, undefined, "provider", (delivery) => new Promise<void>((resolve, reject) => {
+      // Accepted output outlives a turn's cancellation and must reach its durable receipt.
+      this.effectRunner.start(Effect.tryPromise({ try: delivery, catch: (error) => error }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }), Effect.uninterruptible,
+      ));
+    }));
     this.pool = OpenCodeServerPool.withDefaults({
+      lifecycle,
       platform: this.host.runtime.platform,
       terminateTree: (pid) => this.host.processes.terminateTree(pid),
       env: () => ({ ...this.host.environment.snapshot() }),
       createScope: () => this.ports.processScope.create(),
     });
-    this.http = defaultOpenCodeHttpClient;
-    this.probeCli = probeOpenCodeCli;
+    this.http = makeOpenCodeHttpClient(this.effectRunner);
+    this.probeCli = makeOpenCodeCliProbe(this.effectRunner);
+    // Hosts built outside the server may omit Effect ports.
+    lifecycle?.own(() => this.shutdown());
   }
 
   /** Test seam: replace the pool, HTTP client, CLI probe, and idle timings without DI tokens. */
@@ -499,6 +502,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
   }
 
   async sendTurn(req: TurnRequest<"opencode">): Promise<void> {
+    if (this.closing) throw new Error("OpenCode Provider is shutting down");
     const routing: CanonicalLiveEventRouting = {
       threadId: req.threadId,
       turnId: req.turnId,
@@ -507,9 +511,15 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     };
     this.canonicalRoutings.set(routing.executionId, routing);
     const state = this.turnStateFor(req.sessionId, req.threadId);
-    const scheduled = state.chain.then(() => this.runTurn(req, routing, state));
+    const admission = Scope.forkUnsafe(this.effectScope);
+    let scheduled: Promise<void>;
+    const registered = this.effectRunner.run(Scope.addFinalizer(admission, Effect.promise(async () => {
+      await scheduled.then(() => {}, () => {});
+    })));
+    scheduled = state.chain.then(() => registered).then(() => this.runTurn(req, routing, state));
     state.chain = scheduled.then(() => {}, () => {});
-    await scheduled;
+    try { await scheduled; }
+    finally { await this.effectRunner.run(Scope.close(admission, Exit.void)); }
   }
 
   /** Reconcile only a plan file proved by this thread's still-known upstream session. */
@@ -535,11 +545,13 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state.aborted = true;
     this.drainPendingForSession(sessionId);
     state.abortController.abort();
-    if (state.upstreamSessionId && state.lease) {
-      await this.http.abortSession(state.lease.endpoint, state.upstreamSessionId).catch((error: unknown) => {
+    const scope = state.scope;
+    const abort = state.upstreamSessionId && state.lease
+      ? this.http.abortSession(state.lease.endpoint, state.upstreamSessionId).catch((error: unknown) => {
         logger.debug("OpenCode abort failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
-      });
-    }
+      }) : Promise.resolve();
+    if (scope) await this.effectRunner.run(Scope.close(scope, Exit.void));
+    await abort;
   }
 
   async discardSession(sessionId: string): Promise<void> {
@@ -551,7 +563,13 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     this.turns.delete(sessionId);
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    this.closing = true;
+    this.shutdownTask ??= this.performShutdown().finally(() => this.effectRunner.run(Scope.close(this.effectScope, Exit.void)));
+    return this.shutdownTask;
+  }
+
+  private async performShutdown(): Promise<void> {
     const pendingTurns = [...this.turns.values()].map((state) => state.chain);
     for (const [sessionId, state] of this.turns) {
       state.aborted = true;
@@ -560,6 +578,8 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
     this.drainAllPending();
     const results = await Promise.allSettled([this.pool.shutdown()]);
+    results.push(...await Promise.allSettled([...this.turns.values()].flatMap((state) => state.scope
+      ? [this.effectRunner.run(Scope.close(state.scope, Exit.void))] : [])));
     results.push(...await Promise.allSettled(pendingTurns));
     results.push(...await Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()]));
     this.turns.clear();
@@ -580,7 +600,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
     entry.replying = true;
     try {
-      await this.relayDecision(entry, response);
+      await this.runOwned(Effect.tryPromise({ try: () => this.relayDecision(entry, response), catch: (error) => error }), entry.scope);
       if (!this.ownsPendingAsk(entry)) return { status: "not_pending" };
       const outcome: ApprovalOutcome = approvalOutcome(choice, response);
       this.resolvePendingAsk(entry, outcome);
@@ -632,7 +652,8 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
 
   /** True only while this turn still exclusively owns the upstream ask. */
   private ownsPendingAsk(entry: OpenCodePendingAsk): boolean {
-    return this.pendingPermissions.get(entry.request.requestId) === entry && !entry.signal.aborted;
+    return this.pendingPermissions.get(entry.request.requestId) === entry && !entry.signal.aborted
+      && this.turns.get(entry.sessionId)?.scope === entry.scope;
   }
 
   /** Remove one owned ask and publish its local outcome exactly once. */
@@ -650,6 +671,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
 
   /** Surface a typed missing reply-session through the canonical invalidation path. */
   private invalidateReplySession(entry: OpenCodePendingAsk): void {
+    if (!this.ownsPendingAsk(entry)) return;
     const state = this.turns.get(entry.sessionId);
     if (!state || state.abortController.signal !== entry.signal) return;
     const goneId = state.upstreamSessionId;
@@ -735,6 +757,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       active: false,
       aborted: false,
       chain: Promise.resolve(),
+      scope: null,
       idleConfirming: false,
       idleRestart: false,
       idleConfirmPromise: null,
@@ -786,9 +809,16 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       if (event.type === "turnComplete" || event.type === "ended" || event.type === "error") this.drainPendingForSession(req.sessionId, "turn_ended");
       this.publishTurnEvent(routing, req.sessionId, event);
     };
-    state.aborted = false;
+    state.aborted = this.closing;
     state.nativePlanPath = null;
     state.abortController = new AbortController();
+    const scope = Scope.forkUnsafe(this.effectScope);
+    const controller = state.abortController;
+    state.scope = scope;
+    await this.effectRunner.run(Scope.addFinalizer(scope, Effect.sync(() => {
+      controller.abort();
+      if (state.scope === scope) state.scope = null;
+    })));
     state.messageRoles.clear();
     state.childSessionCalls.clear();
     state.forwardedText.clear();
@@ -796,20 +826,24 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state.nativeDiff = new OpenCodeNativeTurnDiff();
     state.nativeDiffRevision = 0;
     emit({ type: AgentEventType.TurnStarted, threadId } satisfies AgentEvent);
-    const lease = await this.acquireTurnLease(req, routing, state, emit);
-    if (!lease) {
-      this.drainPendingForSession(req.sessionId);
-      return;
-    }
-    const settler = new OpenCodeTurnSettler(emit, threadId, req.turnExecutionId, state);
-    state.abortController.signal.addEventListener("abort", settler.onAbort, { once: true });
+    if (state.aborted) controller.abort();
     try {
-      await this.streamTurn(req, state, lease.endpoint, settler);
+      const lease = await this.acquireTurnLease(req, routing, state, emit);
+      if (!lease) return;
+      const settler = new OpenCodeTurnSettler(emit, threadId, req.turnExecutionId, state);
+      await this.effectRunner.run(Effect.acquireRelease(
+        Effect.sync(() => {
+          controller.signal.addEventListener("abort", settler.onAbort, { once: true });
+          if (controller.signal.aborted) settler.onAbort();
+        }),
+        () => Effect.sync(() => controller.signal.removeEventListener("abort", settler.onAbort)),
+      ).pipe(Scope.provide(scope)));
+      try { await this.streamTurn(req, state, lease.endpoint, settler); }
+      finally { this.releaseServeLease(lease); }
     } finally {
       this.drainPendingForSession(req.sessionId);
-      state.abortController.signal.removeEventListener("abort", settler.onAbort);
       state.active = false;
-      this.releaseServeLease(lease);
+      await this.effectRunner.run(Scope.close(scope, Exit.void));
       await this.waitForCanonicalExecution(routing.executionId);
     }
   }
@@ -840,6 +874,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     settler: OpenCodeTurnSettler,
   ): Promise<void> {
     state.active = true;
+    if (state.aborted) { settler.settle("cancelled"); return; }
     try {
       await this.promptUpstream(req, state, endpoint, settler, false);
     } catch (error) {
@@ -863,24 +898,20 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     retried: boolean,
   ): Promise<void> {
     const threadId = this.threadIdFor(req.sessionId);
-    const emit = (event: AgentEvent): void => this.publishTurnEvent(
-      { threadId: req.threadId, turnId: req.turnId, executionId: req.turnExecutionId, deliveryAttempt: req.deliveryAttempt ?? 1 },
-      req.sessionId,
-      event,
-    );
+    const scope = state.scope;
+    const signal = state.abortController.signal;
+    const emit = (event: AgentEvent): void => {
+      if (state.scope !== scope || signal.aborted) return;
+      this.publishTurnEvent(
+        { threadId: req.threadId, turnId: req.turnId, executionId: req.turnExecutionId, deliveryAttempt: req.deliveryAttempt ?? 1 },
+        req.sessionId,
+        event,
+      );
+    };
     await this.ensureUpstreamSession(req, state, endpoint, emit, retried);
     const upstreamId = state.upstreamSessionId;
-    const subscribe = this.http.subscribeEvents(endpoint, state.abortController.signal, (envelope) => {
-      this.handleTurnEnvelope(envelope, req, state, endpoint, upstreamId, settler);
-    }, () => this.canonicalEventPublisher.waitForCapacity(req.threadId, state.abortController.signal)).catch((error: unknown) => {
-      logger.debug("OpenCode event subscription ended", {
-        sessionId: req.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
     try {
-      await this.http.promptAsync(endpoint, upstreamId, openCodePromptBody(req));
-      await subscribe;
+      await this.subscribeAndPrompt(req, state, endpoint, upstreamId, settler);
       // The stream ended. An in-flight idle confirmation owns settling now;
       // otherwise settle only if nothing did: an abort cancels, while a dead
       // stream without terminal proof is an interruption, never a success.
@@ -900,6 +931,29 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       }
       throw error;
     }
+  }
+
+  private async subscribeAndPrompt(
+    req: TurnRequest<"opencode">,
+    state: OpenCodeTurnState,
+    endpoint: OpenCodeEndpoint,
+    upstreamId: string,
+    settler: OpenCodeTurnSettler,
+  ): Promise<void> {
+    const scope = state.scope;
+    const signal = state.abortController.signal;
+    if (!scope || signal.aborted) return;
+    const subscribe = this.runOwned(Effect.tryPromise({ try: () => this.http.subscribeEvents(endpoint, signal, (envelope) => {
+      if (state.scope !== scope || signal.aborted) return;
+      this.handleTurnEnvelope(envelope, req, state, endpoint, upstreamId, settler);
+    }, () => this.canonicalEventPublisher.waitForCapacity(req.threadId, signal)), catch: (error) => error }), scope, () => {}).catch((error: unknown) => {
+      logger.debug("OpenCode event subscription ended", {
+        sessionId: req.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    await this.http.promptAsync(endpoint, upstreamId, openCodePromptBody(req));
+    await subscribe;
   }
 
   /**
@@ -949,8 +1003,14 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
 
   /** Subscribe to complete native turn diffs without routing their bytes through renderer events. */
   onTurnDiff(handler: (event: ProviderTurnDiffUpdate) => void): () => void {
+    if (this.closing) return () => {};
+    const subscription = Scope.forkUnsafe(this.effectScope);
     this.turnDiffListeners.add(handler);
-    return () => this.turnDiffListeners.delete(handler);
+    this.effectRunner.start(Scope.addFinalizer(subscription, Effect.sync(() => this.turnDiffListeners.delete(handler))));
+    return () => {
+      this.turnDiffListeners.delete(handler);
+      this.effectRunner.start(Scope.close(subscription, Exit.void));
+    };
   }
 
   /**
@@ -1066,7 +1126,8 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       return;
     }
     state.idleConfirming = true;
-    const confirmation = this.pollIdleConfirmation(req, state, endpoint, upstreamId, settler);
+    if (!state.scope) { state.idleConfirming = false; return; }
+    const confirmation = this.runOwned(this.pollIdleConfirmation(req, state, endpoint, upstreamId, settler), state.scope, () => {});
     state.idleConfirmPromise = confirmation;
     try {
       await confirmation;
@@ -1076,45 +1137,49 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
   }
 
-  private async pollIdleConfirmation(
+  private pollIdleConfirmation(
     req: TurnRequest<"opencode">,
     state: OpenCodeTurnState,
     endpoint: OpenCodeEndpoint,
     upstreamId: string,
     settler: OpenCodeTurnSettler,
-  ): Promise<void> {
-    const confirm: IdleConfirmProgress = {
-      startedActivity: settler.activityCount,
-      idlePolls: 0,
-      pollErrors: 0,
-      deadline: Date.now() + this.idleConfirm.timeoutMs,
-    };
-    for (;;) {
-      const gate = this.idleConfirmGate(req, state, settler, confirm);
-      if (gate === "stop") return;
-      if (gate === "restart") continue;
-      await waitForAbortableDelay(this.idleConfirm.intervalMs, state.abortController.signal);
-      const poll = await this.pollIdleStep(
-        endpoint,
-        upstreamId,
-        state.abortController.signal,
-        Math.max(1, confirm.deadline - Date.now()),
-      );
-      const after = this.idleConfirmGate(req, state, settler, confirm);
-      if (after === "restart") continue;
-      if (after === "stop") return;
-      const noted = this.noteIdlePoll(confirm, settler, poll);
-      if (noted === "next") continue;
-      if (noted === "stop") return;
-      if (await this.completeIdleTurn(req, state, settler, confirm) === "restart") continue;
-      return;
-    }
+  ): Effect.Effect<void> {
+    return Effect.gen(function* (this: OpenCodeProvider) {
+      const confirm: IdleConfirmProgress = {
+        startedActivity: settler.activityCount,
+        idlePolls: 0,
+        pollErrors: 0,
+        deadline: (yield* Clock.currentTimeMillis) + this.idleConfirm.timeoutMs,
+      };
+      for (;;) {
+        const gate = this.idleConfirmGate(req, state, settler, confirm, yield* Clock.currentTimeMillis);
+        if (gate === "stop") return;
+        if (gate === "restart") continue;
+        yield* Effect.sleep(this.idleConfirm.intervalMs);
+        const remaining = Math.max(1, confirm.deadline - (yield* Clock.currentTimeMillis));
+        const poll = yield* Effect.promise(() => this.pollIdleStep(
+          endpoint,
+          upstreamId,
+          state.abortController.signal,
+          remaining,
+        ));
+        const now = yield* Clock.currentTimeMillis;
+        const after = this.idleConfirmGate(req, state, settler, confirm, now);
+        if (after === "restart") continue;
+        if (after === "stop") return;
+        const noted = this.noteIdlePoll(confirm, settler, poll, now);
+        if (noted === "next") continue;
+        if (noted === "stop") return;
+        if ((yield* Effect.promise(() => this.completeIdleTurn(req, state, settler, confirm))) === "restart") continue;
+        return;
+      }
+    }.bind(this));
   }
 
   private async completeIdleTurn(req: TurnRequest<"opencode">, state: OpenCodeTurnState,
     settler: OpenCodeTurnSettler, confirm: IdleConfirmProgress): Promise<"restart" | "stop"> {
     const capture = await this.readNativePlan(state);
-    const gate = this.idleConfirmGate(req, state, settler, confirm, false);
+    const gate = this.idleConfirmGate(req, state, settler, confirm, await this.effectRunner.run(Clock.currentTimeMillis), false);
     if (gate !== "go") return gate;
     const routing = this.canonicalRoutings.get(req.turnExecutionId);
     if (routing && capture?.outcome === "captured") {
@@ -1141,10 +1206,11 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     confirm: IdleConfirmProgress,
     settler: OpenCodeTurnSettler,
     poll: { kind: "error" } | { kind: "quiet" } | { kind: "active" },
+    now: number,
   ): "settle" | "stop" | "next" {
     if (poll.kind === "error") {
       confirm.pollErrors += 1;
-      if (confirm.pollErrors >= this.idleConfirm.maxPollErrors || Date.now() >= confirm.deadline) {
+      if (confirm.pollErrors >= this.idleConfirm.maxPollErrors || now >= confirm.deadline) {
         settler.settle("errored", "OpenCode session status unavailable");
         return "settle";
       }
@@ -1154,7 +1220,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     confirm.pollErrors = 0;
     confirm.idlePolls += 1;
     if (confirm.idlePolls >= this.idleConfirm.requiredPolls) return "settle";
-    if (Date.now() >= confirm.deadline) return "settle";
+    if (now >= confirm.deadline) return "settle";
     return "next";
   }
 
@@ -1168,6 +1234,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state: OpenCodeTurnState,
     settler: OpenCodeTurnSettler,
     confirm: IdleConfirmProgress,
+    now: number,
     checkDeadline = true,
   ): "restart" | "stop" | "go" {
     if (state.aborted || settler.isSettled()) return "stop";
@@ -1180,7 +1247,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     }
     if (settler.activityCount !== confirm.startedActivity) return "stop";
     if (this.hasPendingAskForSession(req.sessionId)) return "stop";
-    if (checkDeadline && Date.now() >= confirm.deadline) {
+    if (checkDeadline && now >= confirm.deadline) {
       settler.settle("errored", "OpenCode session status confirmation timed out");
       return "stop";
     }
@@ -1229,7 +1296,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     if (!normalized) return;
     const threadId = this.threadIdFor(req.sessionId);
     const state = this.turns.get(req.sessionId);
-    if (!state || state.abortController.signal.aborted) return;
+    if (!state?.scope || state.abortController.signal.aborted) return;
     const routing: CanonicalLiveEventRouting = {
       threadId: req.threadId,
       turnId: req.turnId,
@@ -1247,7 +1314,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     this.pendingPermissions.set(synthesized.requestId, {
       request: synthesized, sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint,
       kind: "question", version: askVersion(normalized.type),
-      signal: state.abortController.signal, routing, replying: false,
+      signal: state.abortController.signal, scope: state.scope, routing, replying: false,
     });
     this.emit("approval_request", synthesized);
   }
@@ -1267,6 +1334,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     state: OpenCodeTurnState,
     routing: CanonicalLiveEventRouting,
   ): void {
+    if (!state.scope) return;
     const threadId = this.threadIdFor(req.sessionId);
     const request = synthesizeOpenCodeApprovalRequest({ threadId, properties: normalized.properties, origin: source.origin });
     if (!request) {
@@ -1277,7 +1345,7 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
           choices: [{ id: "deny", intent: "deny", label: "Deny" }], origin: source.origin,
         } },
         sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint, kind: "permission",
-        version: askVersion(normalized.type), signal: state.abortController.signal, routing, replying: false, unanswerable: true,
+        version: askVersion(normalized.type), signal: state.abortController.signal, scope: state.scope, routing, replying: false, unanswerable: true,
       });
       void this.stopSession(req.sessionId).catch(() => {
         logger.error("Failed to stop OpenCode session for an unroutable approval", { providerId: this.id, sessionId: req.sessionId, threadId });
@@ -1288,14 +1356,19 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
     const entry: OpenCodePendingAsk = {
       request, sessionId: req.sessionId, upstreamSessionId: source.upstreamSessionId, endpoint,
       kind: "permission", version: askVersion(normalized.type),
-      signal: state.abortController.signal, routing, replying: false,
+      signal: state.abortController.signal, scope: state.scope, routing, replying: false,
     };
     this.pendingPermissions.set(request.requestId, entry);
     if (req.permissionMode === "full") {
       entry.replying = true;
-      void this.relayDecision(entry, { choiceId: "always" }).then(() => {
+      void this.runOwned(Effect.tryPromise({ try: () => this.relayDecision(entry, { choiceId: "always" }), catch: (error) => error }), entry.scope, () => {}).then(() => {
+        if (!this.ownsPendingAsk(entry)) return;
         this.resolvePendingAsk(entry, { status: "allowed", intent: "allow_scoped", choiceLabel: "Full access" });
-      }, () => { entry.replying = false; this.emit("approval_request", request); });
+      }, () => {
+        if (!this.ownsPendingAsk(entry)) return;
+        entry.replying = false;
+        this.emit("approval_request", request);
+      });
       return;
     }
     this.emit("approval_request", request);
@@ -1354,6 +1427,24 @@ export class OpenCodeProvider extends NodeEvents.EventEmitter implements IAgentP
       if (event.type === AgentEventType.TextDelta) settler.appendText(event.delta);
       this.publishTurnEvent(routing, req.sessionId, { ...event, threadId } as AgentEvent);
     }
+  }
+
+  private runOwned<T, E>(operation: Effect.Effect<T, E>, scope: Scope.Scope, onInterrupt?: () => T): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, scope);
+        return operation;
+      }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }),
+        Effect.onExit((exit) => Effect.sync(() => {
+          if (Exit.isSuccess(exit)) return;
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            if (onInterrupt) resolve(onInterrupt());
+            else reject(new Error("OpenCode turn stopped"));
+          } else reject(Cause.squash(exit.cause));
+        })),
+      ));
+    });
   }
 }
 

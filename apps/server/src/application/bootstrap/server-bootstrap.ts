@@ -189,7 +189,7 @@ import { TurnRuntimeController } from "../../features/agents/orchestration/turn-
 import { TurnFileEvidenceLedger } from "../../features/agents/execution/turn-file-evidence-ledger.js";
 import { bindTurnFileEvidenceLedger } from "../../features/agents/execution/turn-persisted-publication.js";
 import { SettingsService } from "../../features/settings/settings-service.js";
-import { AcpLifecycle, ClaudeLifecycle, CodexLifecycle, CopilotLifecycle, warmCodexProviderVersion } from "@mcode/providers";
+import { AcpLifecycle, ClaudeLifecycle, CodexLifecycle, CopilotLifecycle, OpenCodeLifecycle, warmCodexProviderVersion } from "@mcode/providers";
 import { sharedProcessStartWorkerClient } from "../../runtime/process/process-start-worker-client.js";
 import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
 import { MemoryPressureEffects, MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
@@ -418,7 +418,7 @@ const effectRuntime = ManagedRuntime.make(Layer.mergeAll(
 disposeRuntime = () => effectRuntime.dispose();
 const effectRunner = makeBoundaryRunner(effectRuntime);
 // Acquire the composed layer inside runStartupOrExit so layer defects are recorded like container failures.
-const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle } = await runStartupOrExit(
+const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle } = await runStartupOrExit(
   async () => {
     const container = await setupContainer(getMcodeDir(), {
       authToken: AUTH_TOKEN,
@@ -434,6 +434,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
         claudeLifecycle: ClaudeLifecycle,
         acpLifecycle: AcpLifecycle,
         copilotLifecycle: CopilotLifecycle,
+        opencodeLifecycle: OpenCodeLifecycle,
         settingsService: SettingsEffects,
         memoryPressureService: MemoryPressureEffects,
         envService: EnvironmentEffects,
@@ -450,8 +451,9 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
     const claudeLifecycle = await effectRunner.run(ClaudeLifecycle);
     const acpLifecycle = await effectRunner.run(AcpLifecycle);
     const copilotLifecycle = await effectRunner.run(CopilotLifecycle);
+    const opencodeLifecycle = await effectRunner.run(OpenCodeLifecycle);
     container.registerInstance(BrowserAutomationBroker, await effectRunner.run(BrowserAutomationEffects));
-    return { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle };
+    return { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle, opencodeLifecycle };
   },
   { ...startupFailureTarget(getMcodeDir()), onFailure: cleanupStartup },
 );
@@ -1533,6 +1535,7 @@ async function shutdown(): Promise<void> {
         claudeLifecycle,
         acpLifecycle,
         copilotLifecycle,
+        opencodeLifecycle,
         ingress: providerEventIngress,
         setPhase: (phase) => shutdownCoordinator.setPhase(phase),
         captureCleanupFailure,
