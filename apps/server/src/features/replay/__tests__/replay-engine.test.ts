@@ -1,0 +1,266 @@
+import "reflect-metadata";
+import * as NodeURL from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import { ReplayFixtureV1Schema, type ReplayStatus } from "@mcode/contracts/models/replay";
+import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../agents/__tests__/agent-storage-fixture.js";
+import { CanonicalAgentBoundary } from "../../agents/canonical/canonical-agent-boundary.js";
+import { CanonicalAgentStore } from "../../agents/canonical/canonical-agent-store.js";
+import { CanonicalAgentWriterClient } from "../../agents/canonical/canonical-agent-writer-client.js";
+import { NarrativeStore } from "../../agents/conversation/narrative/narrative-store.js";
+import { MessageRepo } from "../../agents/conversation/persistence/message-repo.js";
+import { ToolCallRecordRepo } from "../../agents/tools/persistence/tool-call-record-repo.js";
+import { ThoughtSegmentRepo } from "../../agents/conversation/narrative/persistence/thought-segment-repo.js";
+import { HookExecutionRepo } from "../../agents/events/persistence/hook-execution-repo.js";
+import { SubagentRosterService } from "../../agents/collaboration/subagent-roster-service.js";
+import { ProviderRegistry } from "../../providers/composition/provider-registry.js";
+import { ReplayEngine, type ReplayClock } from "../replay-engine.js";
+import { ReplayScratchWriter } from "../scratch-writer.js";
+import { loadReplayFixtures } from "../fixture-loader.js";
+import { notifyCommittedCanonicalEvents, subscribeCommittedCanonicalEvents } from "../../agents/canonical/committed-canonical-events.js";
+import { createReplayRuntime } from "../replay-runtime.js";
+import { routeReplayMessage } from "../replay-rpc.js";
+
+const NOW = "2000-01-01T00:00:00.000Z";
+
+function contents(canonical: CanonicalAgentStore, threadId: string): unknown[] {
+  const recovery = canonical.recoverThread(threadId, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 });
+  if (recovery.mode !== "snapshot") throw new Error("Expected authoritative snapshot");
+  return Object.values(recovery.snapshot.state.items).filter((item) => item.threadId === threadId).map((item) => item.payload.content);
+}
+
+class Clock implements ReplayClock {
+  time = 0;
+  callbacks: (() => void)[] = [];
+  now = () => this.time;
+  schedule = (callback: () => void, _delayMs: number) => {
+    this.callbacks.push(callback);
+    return () => { this.callbacks = this.callbacks.filter((entry) => entry !== callback); };
+  };
+  advance(ms: number): void {
+    this.time += ms;
+    const callbacks = this.callbacks.splice(0);
+    for (const callback of callbacks) callback();
+  }
+}
+
+function fixture() {
+  const events: { atMs: number; order: number; envelope: CanonicalAgentEventEnvelope }[] = [];
+  const sequences = new Map<string, number>();
+  function add(threadId: string, atMs: number, payload: CanonicalAgentEvent, turnId?: string) {
+    const sequence = (sequences.get(threadId) ?? 0) + 1;
+    sequences.set(threadId, sequence);
+    const executionId = `00000000-0000-4000-8000-00000000000${["parent", "left", "right"].indexOf(threadId)}`;
+    events.push({ atMs, order: events.length, envelope: {
+      eventId: `event-${events.length}`, routing: { threadId, executionId, turnId,
+        ...(payload.type === "item.recorded" ? { itemId: payload.item.id } : {}) },
+      sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: sequence, durableRevision: sequence,
+      serverTimestamps: { acceptedAt: NOW }, payload,
+    } });
+  }
+  function start(id: string, atMs: number) {
+    const thread = { id, workspaceId: "workspace", rootThreadId: "parent", providerId: "codex",
+      providerIdentities: [], activityState: "Idle", conversationRevision: 0, rosterRevision: 0,
+      createdAt: NOW, updatedAt: NOW, ...(id === "parent" ? {} : { parentThreadId: "parent", owningParentThreadId: "parent" }),
+    } satisfies Extract<CanonicalAgentEvent, { type: "thread.recorded" }>["thread"];
+    if (id === "parent") add(id, atMs, { type: "thread.recorded", thread });
+    else add("parent", atMs, { type: "child-thread.recorded", parentThreadId: "parent", childThread: thread });
+    add(id, atMs, { type: "turn.created", turn: {
+      id: `turn-${id}`, threadId: id, status: "Pending", trigger: { kind: "user" }, attemptOf: null,
+      permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "fixture",
+      providerIdentities: [], startedAt: null, providerStartedAt: null, endedAt: null, ending: null,
+      createdAt: NOW, updatedAt: NOW,
+    } }, `turn-${id}`);
+    add(id, atMs, { type: "turn.started", startedAt: NOW }, `turn-${id}`);
+    add(id, atMs, { type: "item.recorded", item: {
+      id: `item-${id}`, threadId: id, turnId: `turn-${id}`, kind: "message", providerIdentities: [],
+      payload: { role: "assistant", content: id, projection: "message", message: {
+        id: `message-${id}`, thread_id: id, role: "assistant", content: id, tool_calls: null, files_changed: null,
+        cost_usd: null, tokens_used: null, timestamp: NOW, sequence: 1, attachments: null,
+      } }, createdAt: NOW, updatedAt: NOW,
+    } }, `turn-${id}`);
+  }
+  start("parent", 0);
+  start("left", 100);
+  start("right", 200);
+  add("left", 300, { type: "turn.completed", endedAt: NOW }, "turn-left");
+  add("right", 400, { type: "turn.interrupted", endedAt: NOW, reason: "fixture" }, "turn-right");
+  return ReplayFixtureV1Schema().parse({ version: 1, id: "synthetic", title: "Synthetic replay",
+    rootThreadId: "parent", durationMs: 500,
+    threads: ["parent", "left", "right"].map((id) => ({ id, parentThreadId: id === "parent" ? null : "parent",
+      delegationCoordinatorThreadId: null, savedStatus: "interrupted" })), events,
+  });
+}
+
+const engines: ReplayEngine[] = [];
+const unsubscribe: (() => void)[] = [];
+afterEach(async () => {
+  for (const stop of unsubscribe.splice(0)) stop();
+  for (const engine of engines.splice(0)) engine.dispose();
+  await closeAgentStorageTestDatabases();
+});
+
+async function harness() {
+  const db = openAgentStorageTestDatabase();
+  const clock = new Clock();
+  const statuses: ReplayStatus[] = [];
+  const publications: { generation: number; events: readonly CanonicalAgentEventEnvelope[] }[] = [];
+  const scratch = new ReplayScratchWriter(db, (generation, events) => publications.push({ generation, events }));
+  const engine = new ReplayEngine([fixture()], scratch, clock, (status) => statuses.push(status));
+  engines.push(engine);
+  await engine.initialize();
+  const writer = agentStorageTestWriter(db);
+  const canonical = new CanonicalAgentBoundary(db, writer, new CanonicalAgentWriterClient(writer), () => {});
+  const narrative = new NarrativeStore(new MessageRepo(db, writer), new ToolCallRecordRepo(db, writer),
+    new ThoughtSegmentRepo(db, writer), new HookExecutionRepo(db, writer), db);
+  const roster = new SubagentRosterService(canonical, new ProviderRegistry([]), narrative, db);
+  return { db, engine, clock, statuses, publications, scratch, canonical: new CanonicalAgentStore(db, () => {}), roster };
+}
+
+describe("server replay engine", () => {
+  it("excludes normal turn observers from replay publication", () => {
+    const ordinaryEvents: string[] = [];
+    unsubscribe.push(subscribeCommittedCanonicalEvents((events) => ordinaryEvents.push(...events.map((event) => event.payload.type))));
+    notifyCommittedCanonicalEvents(fixture().events.map((event) => event.envelope), { replay: true });
+    expect(ordinaryEvents).toEqual([]);
+  });
+
+  it("rebuilds beyond 256 events with writer-allocated contiguous sequences and fresh generation identities", async () => {
+    const db = openAgentStorageTestDatabase();
+    const original = fixture();
+    const first = original.events[0];
+    if (!first) throw new Error("Missing fixture event");
+    const large = ReplayFixtureV1Schema().parse({ ...original, threads: original.threads.slice(0, 1), durationMs: 100,
+      events: [...original.events.slice(0, 4), ...Array.from({ length: 600 }, (_, index) => ({
+        atMs: 50, order: index + 4, envelope: { ...first.envelope, eventId: `append-${index}`, acceptedSequence: index + 5,
+          routing: { ...first.envelope.routing, turnId: "turn-parent", itemId: "item-parent" },
+          payload: { type: "item.content-appended", offset: index + 6, text: "x", updatedAt: NOW },
+        },
+      }))],
+    });
+    const engine = new ReplayEngine([large], new ReplayScratchWriter(db, () => {}), new Clock());
+    engines.push(engine);
+    await engine.initialize();
+    expect(await engine.command(large.id, { type: "seek", offsetMs: 100 })).toMatchObject({ cursor: 604, error: null });
+    const rows = db.query<{ event_id: string; execution_id: string; accepted_sequence: number }, []>(
+      "SELECT event_id, execution_id, accepted_sequence FROM canonical_agent_events ORDER BY accepted_sequence").all();
+    expect(rows.map((row) => row.accepted_sequence)).toEqual(Array.from({ length: 604 }, (_, index) => index + 1));
+    const canonical = new CanonicalAgentStore(db, () => {});
+    expect(contents(canonical, engine.threadId(large.id, "parent"))).toEqual([`parent${"x".repeat(600)}`]);
+    await engine.command(large.id, { type: "seek", offsetMs: 100 });
+    const fresh = db.query<{ event_id: string; execution_id: string }, []>("SELECT event_id, execution_id FROM canonical_agent_events").all();
+    expect(fresh.some((row) => rows.some((old) => old.event_id === row.event_id || old.execution_id === row.execution_id))).toBe(false);
+  });
+
+  it("loads the committed recording and rebuilds its complete family without provider sessions", async () => {
+    const db = openAgentStorageTestDatabase();
+    const recordings = await loadReplayFixtures(NodeURL.fileURLToPath(new URL("../../../../../../fixtures/replays", import.meta.url)));
+    expect(recordings.map((recording) => [recording.threads.length, recording.events.length])).toEqual([[4, 1327]]);
+    const recording = recordings[0];
+    if (!recording) throw new Error("Missing committed recording");
+    const scratch = new ReplayScratchWriter(db, () => {});
+    const engine = new ReplayEngine(recordings, scratch, new Clock());
+    engines.push(engine);
+    await engine.initialize();
+    expect(await engine.command(recording.id, { type: "seek", offsetMs: recording.durationMs }))
+      .toMatchObject({ cursor: 1327, playing: false, error: null });
+    expect(db.query("SELECT count(*) FROM canonical_agent_events").values()).toEqual([[1327]]);
+  });
+
+  it("rebuilds the complete family across child creation with stable visible ids and the real roster", async () => {
+    const { engine, clock, roster, canonical, publications, statuses } = await harness();
+    const initial = await engine.status("synthetic");
+    const [parent, left, right] = initial.threadIds;
+    if (!parent || !left || !right) throw new Error("Missing fixture family");
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(250);
+    await engine.idle();
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries.map((row) => row.childThreadId).sort()).toEqual([left, right].sort());
+    expect(canonical.loadTurn(engine.turnId("synthetic", "turn-left"))?.status).toBe("Running");
+    expect(contents(canonical, left)).toEqual(["left"]);
+    const previousGeneration = (await engine.status("synthetic")).generation;
+    const before = publications.length;
+    await engine.command("synthetic", { type: "seek", offsetMs: 50 });
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries).toEqual([]);
+    expect(contents(canonical, left)).toEqual([]);
+    expect(publications).toHaveLength(before);
+    expect(statuses.filter((status) => status.generation > previousGeneration)).toHaveLength(1);
+    const back = await engine.status("synthetic");
+    expect(back.threadIds).toEqual(initial.threadIds);
+    await engine.command("synthetic", { type: "seek", offsetMs: 250 });
+    expect(roster.loadRoster({ owningParentThreadId: parent }).entries.map((row) => row.status)).toEqual(["running", "running"]);
+    expect(contents(canonical, parent)).toEqual(["parent"]);
+    expect(contents(canonical, right)).toEqual(["right"]);
+    clock.advance(150);
+    await engine.idle();
+    expect(await engine.status("synthetic")).toMatchObject({ cursor: 14, offsetMs: 400, playing: false });
+    await engine.command("synthetic", { type: "seek", offsetMs: 500 });
+    expect(canonical.loadTurn(engine.turnId("synthetic", "turn-right"))?.status).toBe("Interrupted");
+    expect((await engine.status("synthetic")).playing).toBe(false);
+  });
+
+  it("steps one ordinal across ties, changes paused speed, and serializes two clients", async () => {
+    const { engine, clock } = await harness();
+    const clientA = engine;
+    const clientB = engine;
+    const [first, second] = await Promise.all([
+      routeReplayMessage({ id: "client-a", method: "replay.command", params: { fixtureId: "synthetic", command: { type: "step", direction: 1 } } }, clientA),
+      routeReplayMessage({ id: "client-b", method: "replay.command", params: { fixtureId: "synthetic", command: { type: "step", direction: 1 } } }, clientB),
+    ]);
+    expect(first.result).toMatchObject({ cursor: 1, offsetMs: 0 });
+    expect(second.result).toMatchObject({ cursor: 2, offsetMs: 0 });
+    await engine.command("synthetic", { type: "setSpeed", speed: 8 });
+    clock.advance(1000);
+    expect(await engine.status("synthetic")).toMatchObject({ cursor: 2, offsetMs: 0, playing: false, speed: 8 });
+    expect(await engine.command("synthetic", { type: "step", direction: -1 })).toMatchObject({ cursor: 1, offsetMs: 0 });
+    await expect(engine.command("synthetic", { type: "setSpeed", speed: 9 })).rejects.toThrow();
+  });
+
+  it("loops at an exclusive tied cursor and ignores a timer captured before restart", async () => {
+    const { engine, clock, publications } = await harness();
+    await engine.command("synthetic", { type: "seek", offsetMs: 100 });
+    await engine.command("synthetic", { type: "setLoop", a: { cursor: 4, offsetMs: 0 }, b: { cursor: 9, offsetMs: 200 } });
+    await engine.command("synthetic", { type: "play" });
+    clock.advance(100);
+    await engine.idle();
+    expect(await engine.status("synthetic")).toMatchObject({ cursor: 4, offsetMs: 0, playing: true });
+    expect(publications.flatMap((batch) => batch.events).filter((event) => event.payload.type === "child-thread.recorded"
+      && event.payload.childThread.id === engine.threadId("synthetic", "right"))).toEqual([]);
+    const stale = [...clock.callbacks];
+    await engine.command("synthetic", { type: "restart" });
+    const generation = (await engine.status("synthetic")).generation;
+    for (const callback of stale) callback();
+    await engine.idle();
+    expect(await engine.status("synthetic")).toMatchObject({ generation, cursor: 0, offsetMs: 0, playing: false });
+    await engine.command("synthetic", { type: "clearLoop" });
+    expect((await engine.status("synthetic")).loop).toBeNull();
+  });
+
+  it("rolls back every projection and leaves the previous generation readable after a mid-rebuild failure", async () => {
+    const { engine, db, canonical } = await harness();
+    await engine.command("synthetic", { type: "seek", offsetMs: 250 });
+    const previous = await engine.status("synthetic");
+    const parent = engine.threadId("synthetic", "parent");
+    const before = canonical.recoverThread(parent, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 });
+    db.exec("CREATE TRIGGER fail_replay BEFORE INSERT ON canonical_agent_events WHEN (SELECT count(*) FROM canonical_agent_events) = 5 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
+    const failed = await engine.command("synthetic", { type: "seek", offsetMs: 400 });
+    expect(failed).toMatchObject({ generation: previous.generation, cursor: previous.cursor, playing: false, error: "Replay write failed" });
+    expect(canonical.recoverThread(parent, { conversationRevision: Number.MAX_SAFE_INTEGER, rosterRevision: 0 })).toEqual(before);
+    expect(contents(canonical, engine.threadId("synthetic", "right"))).toEqual(["right"]);
+  });
+
+  it("rejects guessed replay RPCs in production without opening a database or discovering fixtures", async () => {
+    const runtime = await createReplayRuntime({ nodeEnv: "production", databasePath: "missing.sqlite", fixturesDirectory: "missing" });
+    expect(runtime).toBeUndefined();
+    expect(await routeReplayMessage({ id: "guess", method: "replay.list", params: {} }, runtime?.engine))
+      .toEqual({ id: "guess", error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } });
+  });
+
+  it("protects replay-owned threads while allowing normal threads with the same title", async () => {
+    const { engine, db } = await harness();
+    const id = engine.threadId("synthetic", "parent");
+    expect(() => engine.assertMutable(id)).toThrow(/read-only/);
+    db.query("INSERT INTO threads (id, workspace_id, title, branch, provider) VALUES ('ordinary', 'dev:recorded-replays', 'Synthetic replay', 'main', 'codex')").run();
+    expect(() => engine.assertMutable("ordinary")).not.toThrow();
+  });
+});
