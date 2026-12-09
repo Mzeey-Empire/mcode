@@ -5,10 +5,44 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import { buildPortsContract } from "../runtime-contract.mjs";
-import { openSession } from "./session.mjs";
+import { openSession, openWebSession } from "./session.mjs";
 import { agentReset, parseAgentResetArgs } from "../agent-reset.mjs";
 
 const tempRoots = [];
+
+test("web session waits for the first project and thread snapshot before returning", async () => {
+  let applySnapshot;
+  const hydration = new Promise((resolve) => { applySnapshot = resolve; });
+  const page = {
+    goto: async () => {},
+    getByTestId: () => ({ waitFor: async () => {} }),
+    locator: (selector) => ({
+      waitFor: async () => {
+        if (selector === '[data-testid="sidebar"][data-hydrated="true"]') await hydration;
+      },
+    }),
+  };
+  const browser = {
+    newContext: async () => ({ addCookies: async () => {}, newPage: async () => page }),
+    close: async () => {},
+  };
+  const opening = openWebSession({
+    playwright: { chromium: { launch: async () => browser } },
+    ports: { appUrl: "http://localhost", seedLogin: { cookieName: "test", token: "test" } },
+    executablePath: "unused",
+  });
+  try {
+    const beforeSnapshot = await Promise.race([
+      opening.then(() => "opened"),
+      new Promise((resolve) => setImmediate(() => resolve("waiting"))),
+    ]);
+    expect(beforeSnapshot).toBe("waiting");
+  } finally {
+    applySnapshot();
+    await opening;
+  }
+  expect((await opening).page).toBe(page);
+});
 
 for (const foreground of [false, true]) {
   test(`desktop handoff reports foreground=${foreground} after restoring the window`, async () => {
