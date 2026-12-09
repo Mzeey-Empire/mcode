@@ -450,7 +450,6 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
       await terminalIo.dataChannelReady();
       workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker failure" }));
       expect(lost).toEqual([]);
-      terminalIo.open("terminal");
       const { port } = await terminalIo.dataChannelReady();
       expect(workers).toHaveLength(2);
       const socket = new WebSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`);

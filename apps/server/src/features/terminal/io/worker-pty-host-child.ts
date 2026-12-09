@@ -187,6 +187,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private port: number | null = null;
   private resolveListening: (port: number) => void = () => undefined;
   private listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
+  private readonly retainedTerminals = new Set<string>();
   private readonly routedTerminals = new Set<string>();
   private settings: TerminalDataSettings | null = null;
   private nextHostId = 1;
@@ -239,6 +240,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Starts a terminal's output state in the worker, paused for its client. */
   open(ptyId: string): void {
+    this.retainedTerminals.add(ptyId);
     this.postData({ kind: "open", ptyId });
   }
 
@@ -254,6 +256,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Drops a closed terminal's output state. */
   remove(ptyId: string): void {
+    this.retainedTerminals.delete(ptyId);
     this.routedTerminals.delete(ptyId);
     this.postData({ kind: "remove", ptyId });
   }
@@ -304,6 +307,9 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     worker.addEventListener("close", () => this.fail(worker, new Error("Terminal I/O worker exited")));
     this.worker = worker;
     if (this.settings) worker.postMessage({ kind: "settings", ...this.settings } satisfies MainToIoMessage);
+    // A replacement must know reservations before a reconnecting view subscribes,
+    // including those that have never routed a process.
+    for (const ptyId of this.retainedTerminals) worker.postMessage({ kind: "open", ptyId } satisfies MainToIoMessage);
     return worker;
   }
 
@@ -371,6 +377,7 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     // Never-started approval reservations still belong to main.
     const lostTerminals = [...this.routedTerminals];
     this.routedTerminals.clear();
+    for (const ptyId of lostTerminals) this.retainedTerminals.delete(ptyId);
     const hosts = [...this.hosts.values()];
     this.hosts.clear();
     const requests = [...this.pendingRequests.values()];

@@ -57,7 +57,7 @@ async function createRealHost(root: string) {
 }
 
 describe.runIf(process.platform === "win32")("action terminal with a real Windows PTY", () => {
-  it("keeps approval pending through worker loss and starts its shell on the replacement worker", async () => {
+  it("reattaches an approval-pending view after worker loss and delivers its command echo and output", async () => {
     const fixtureRoot = NodePath.resolve("../..", ".dev/fixture-repo");
     await NodeFSPromises.mkdir(fixtureRoot, { recursive: true });
     const root = await NodeFSPromises.mkdtemp(NodePath.join(fixtureRoot, "action-worker-loss-"));
@@ -92,10 +92,14 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
     try {
       await NodeFSPromises.mkdir(NodePath.join(root, ".mcode"), { recursive: true });
       await NodeFSPromises.writeFile(NodePath.join(root, ".mcode/environment.json"), JSON.stringify({
-        version: "0.0.1", actions: [{ id: "build", name: "Build", command: { default: "exit /b 0" } }],
+        version: "0.0.1", actions: [{ id: "build", name: "Build", command: { default: "set /a 731+19 & exit /b 0" } }],
       }));
       const pending = await actions.start(slot);
       expect(pending.status).toBe("awaiting-approval");
+      const output: Uint8Array[] = [];
+      const originalChannel = await terminalIo.dataChannelReady();
+      reader = await connectDataSocket(`ws://127.0.0.1:${originalChannel.port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
+      reader.resume(pending.terminalSessionId!);
       const running = await fixture.backend.create(ACTION_TEST_THREAD);
       workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "test worker loss" }));
 
@@ -104,6 +108,10 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
       })]);
       expect(fixture.backend.listActiveSessions().map(({ ptyId }) => ptyId)).not.toContain(running.ptyId);
       expect(actions.get(slot)).toMatchObject({ runId: pending.runId, status: "awaiting-approval" });
+      reader.close();
+      const { port } = await terminalIo.dataChannelReady();
+      reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
+      reader.resume(pending.terminalSessionId!);
       if (!pending.snapshot.approval) throw new Error("Missing shared approval");
       await environment.approveCommand({ threadId: ACTION_TEST_THREAD, ...pending.snapshot.approval });
       const approved = await actions.start(slot);
@@ -112,12 +120,11 @@ describe.runIf(process.platform === "win32")("action terminal with a real Window
         ptyId: pending.terminalSessionId, state: "running", runSeq: 2,
       })]), { timeout: 10000 });
       expect(workers).toHaveLength(2);
-      const output: Uint8Array[] = [];
-      const { port } = await terminalIo.dataChannelReady();
-      reader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (_ptyId, _seq, bytes) => output.push(bytes));
-      reader.resume(approved.terminalSessionId!);
-      reader.write(approved.terminalSessionId!, "set /a 731+19\r");
-      await vi.waitFor(() => expect(Buffer.concat(output).toString()).toContain("750"), { timeout: 10000 });
+      await vi.waitFor(() => {
+        const text = Buffer.concat(output).toString();
+        expect(text).toContain("set /a 731+19 & exit /b 0");
+        expect(text).toContain("750");
+      }, { timeout: 10000 });
     } finally {
       reader?.close();
       await fixture.terminals.shutdown();
