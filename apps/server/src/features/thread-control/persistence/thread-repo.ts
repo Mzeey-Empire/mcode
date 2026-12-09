@@ -43,11 +43,6 @@ export class ThreadRepo {
     return thread;
   }
 
-  /** Drain membership writes admitted before the workspace deletion barrier. */
-  async drainWorkspaceMembershipWrites(): Promise<void> {
-    await this.writer.barrier();
-  }
-
   /** Read the complete sidebar index across workspaces without a row cap. */
   listAll(): ReturnType<ThreadStore["listAll"]> {
     return this.reader.listAll();

@@ -70,7 +70,7 @@ export interface WorkspaceThreadRouterDeps {
   threadMovePreflightService: Pick<ThreadMovePreflightService, "read">;
   workspaceMoveService: Pick<WorkspaceMoveService, "createProject" | "cancel" | "status" | "withDeletion">;
   threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread">;
-  threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll" | "drainWorkspaceMembershipWrites">;
+  threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll">;
   workspaceRepo: Pick<WorkspaceRepo, "findById" | "removeRecent" | "setPinned" | "touchLastOpened">;
   gitWatcherService: Pick<GitWatcherService, "retryWatch" | "unwatchThreadWorktree" | "unwatchWorkspace" | "watchThreadWorktree" | "watchWorkspace">;
   githubService: Pick<GithubService, "cancelForRepoPath" | "getPullRequestWatchSnapshots">;
@@ -237,7 +237,6 @@ async function deleteWorkspaceWithTeardown(
   let fence: ThreadDeletionFence | undefined;
   let releaseActionAdmission: (() => void) | undefined;
   try {
-    await deps.threadRepo.drainWorkspaceMembershipWrites();
     const threadIds = deps.threadRepo.listAllByWorkspace(workspaceId).map((thread) => thread.id);
     fence = deps.threadDeletionTeardownService.beginDeletion(threadIds);
     await fence.ready;

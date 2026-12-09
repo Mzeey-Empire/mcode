@@ -7,6 +7,9 @@ import { openReadOnlyDatabase } from "../../../runtime/persistence/sqlite/read-o
 import { createOwnedTestDatabase } from "../../projects/testing/owned-test-database.js";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
+import { ThreadStore } from "../../thread-control/persistence/thread-store.js";
+import { beginWorkspaceDeletionBarrier } from "../../projects/lifecycle/workspace-move-gate.js";
+import { workspaceWriteOperations } from "../../projects/persistence/workspace-write-operations.js";
 import { ThreadStartupRepo } from "../../thread-startup/persistence/thread-startup-repo.js";
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 import { ThreadStartupFetchDecisions } from "../../thread-startup/thread-startup-fetch-decisions.js";
@@ -46,14 +49,20 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function harness() {
+async function harness(createdAfterDeletionSnapshot = false) {
   const owned = createOwnedTestDatabase();
   const reader = openReadOnlyDatabase(owned.db.filename);
   cleanups.push(async () => { await owned.writer.barrier(); reader.close(true); await owned.close(); });
   const threads = new ThreadRepo(reader, owned.writer);
   const workspaces = new WorkspaceRepo(reader, owned.writer);
   const workspace = await workspaces.create("Fixture", "/fixture");
-  const parent = await threads.create(workspace.id, "Original task", "worktree", "feature/original", true, "codex", undefined, "named", "main");
+  const releaseDeletion = createdAfterDeletionSnapshot ? beginWorkspaceDeletionBarrier(workspace.id) : undefined;
+  if (releaseDeletion) cleanups.unshift(async () => { releaseDeletion(); });
+  const deletionSnapshot = threads.listAllByWorkspace(workspace.id);
+  // Bypass admission to model a thread committed after deletion captured its parents.
+  const parent = createdAfterDeletionSnapshot
+    ? new ThreadStore(owned.db).create(workspace.id, "Original task", "worktree", "feature/original", true, "codex", undefined, "named", "main")
+    : await threads.create(workspace.id, "Original task", "worktree", "feature/original", true, "codex", undefined, "named", "main");
   await threads.updateWorktreePath(parent.id, "/fixture/worktree");
   await threads.updateModel(parent.id, "gpt-5");
   await threads.updateSettings(parent.id, { permission_mode: "supervised", reasoning_level: "high", interaction_mode: "plan" });
@@ -119,7 +128,7 @@ async function harness() {
       agentService: { stopSession: async () => {} },
     },
   };
-  return { ...owned, threads, workspaces, startups, store, deps, admitted, parent, parentStartup, runs, messages, service: new StartupFixService(deps),
+  return { ...owned, threads, workspaces, startups, store, deps, admitted, parent, parentStartup, runs, messages, releaseDeletion, deletionSnapshot, service: new StartupFixService(deps),
     input: { threadId: parent.id, clientRequestId: crypto.randomUUID(), target: { kind: "setup" } } as const };
 }
 
@@ -162,39 +171,39 @@ function threadDeletion(h: Awaited<ReturnType<typeof harness>>, deletion: Thread
 }
 
 describe("startup fix service", () => {
-  it("rejects new workspace threads while draining fixes and fences an already queued creation", async () => {
+  it("rejects new workspace threads while draining fixes", async () => {
     const h = await harness();
     const deletion = workspaceDeletion(h);
     const draining = deferred();
     const finishDrain = deferred();
-    const fenced: string[] = [];
     const begin = h.service.beginParentDeletion.bind(h.service);
     vi.spyOn(h.service, "beginParentDeletion").mockImplementation(async (id) => {
-      fenced.push(id);
       if (id === h.parent.id) {
         draining.resolve();
         await finishDrain.promise;
       }
       return begin(id);
     });
-    const queued = h.threads.create(h.parent.workspace_id, "Already queued", "direct", "main");
     const deleting = routeMessage(JSON.stringify({ id: "delete", method: "workspace.forceDelete", params: { id: h.parent.workspace_id } }), deletion.deps);
     try {
       await draining.promise;
       await expect(h.threads.create(h.parent.workspace_id, "Too late", "direct", "main")).rejects.toThrow("being deleted");
-      expect(fenced).toContain((await queued).id);
-      expect(h.threads.listAllByWorkspace(h.parent.workspace_id).map((thread) => thread.title).sort()).toEqual(["Already queued", "Original task"]);
+      expect(h.threads.listAllByWorkspace(h.parent.workspace_id).map((thread) => thread.title)).toEqual(["Original task"]);
     } finally {
       finishDrain.resolve();
       expect(await deleting).toMatchObject({ result: true });
     }
   });
 
-  it.each(["setup", "action"] as const)("rejects %s fix claims while the workspace deletion barrier is held", async (target) => {
-    const h = target === "setup" ? await harness() : await actionHarness();
+  it.each([
+    { target: "setup", late: false }, { target: "action", late: false },
+    { target: "setup", late: true }, { target: "action", late: true },
+  ] as const)("rejects $target fix claims during workspace deletion (created after snapshot: $late)", async ({ target, late }) => {
+    const h = target === "setup" ? await harness(late) : await actionHarness(late);
     const environment = new WorkspaceEnvironmentService({ threads: h.threads, workspaces: h.workspaces });
-    const release = environment.beginWorkspaceDeletion(h.parent.workspace_id);
+    const release = h.releaseDeletion ?? environment.beginWorkspaceDeletion(h.parent.workspace_id);
     try {
+      if (late) expect(h.deletionSnapshot.map((thread) => thread.id)).not.toContain(h.parent.id);
       await expect(h.service.start(h.input)).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
       expect(h.store.listAsParent(h.parent.id)).toEqual([]);
       expect(h.admitted).toEqual([]);
@@ -202,6 +211,32 @@ describe("startup fix service", () => {
       release();
     }
     await expect(h.service.start(h.input)).resolves.toMatchObject({ state: "running" });
+  });
+
+  it("completes workspace deletion while an unrelated writer operation is held pending", async () => {
+    const h = await harness();
+    const other = await h.workspaces.create("Other", "/other");
+    const deletion = workspaceDeletion(h);
+    const finishWrite = deferred();
+    const execute = h.writer.execute.bind(h.writer);
+    // Hold one operation at the writer boundary without blocking deletion's own commits.
+    vi.spyOn(h.writer, "execute").mockImplementation(async (operation, args) => {
+      if (operation.name === workspaceWriteOperations.rename.name) await finishWrite.promise;
+      return execute(operation, args);
+    });
+    const barrier = vi.spyOn(h.writer, "barrier").mockImplementation(() => finishWrite.promise);
+    const unrelated = h.workspaces.rename(other.id, "Renamed");
+    const deleting = routeMessage(JSON.stringify({ id: "delete", method: "workspace.forceDelete", params: { id: h.parent.workspace_id } }), deletion.deps);
+    try {
+      await expect.poll(() => h.workspaces.findById(h.parent.workspace_id), { timeout: 5_000 }).toBeNull();
+      expect(await deleting).toMatchObject({ result: true });
+      expect(h.workspaces.findById(other.id)?.name).toBe("Other");
+    } finally {
+      finishWrite.resolve();
+      await Promise.all([unrelated, deleting]);
+      barrier.mockRestore();
+    }
+    expect(h.workspaces.findById(other.id)?.name).toBe("Renamed");
   });
 
   it("keeps the second force-delete fenced after the first persistent removal fails", async () => {
@@ -795,8 +830,8 @@ describe("startup fix service", () => {
   });
 });
 
-async function actionHarness() {
-  const h = await harness();
+async function actionHarness(createdAfterDeletionSnapshot = false) {
+  const h = await harness(createdAfterDeletionSnapshot);
   const root = NodePath.resolve("../../.dev/fixture-repo", `startup-fix-${crypto.randomUUID()}`);
   await NodeFSPromises.mkdir(root, { recursive: true });
   const terminal = actionTerminalTestFixture(new InMemoryPtyHostAdapter("1"), root, {
