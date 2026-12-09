@@ -62,8 +62,9 @@ function gitLines(root, args) {
 
 /** Changed repository-relative paths, including deleted ones, which can still break a dependent's types. */
 export function gitChangedFiles(root, since) {
-  const committed = since ? gitLines(root, ["diff", "--name-only", `${since}...HEAD`]) : [];
-  const staged = gitLines(root, ["diff", "--cached", "--name-only"]);
+  // Both sides of a move can require different surface checks.
+  const committed = since ? gitLines(root, ["diff", "--no-renames", "--name-only", `${since}...HEAD`]) : [];
+  const staged = gitLines(root, ["diff", "--cached", "--no-renames", "--name-only"]);
   const unstaged = gitLines(root, ["ls-files", "--other", "--modified", "--exclude-standard"]);
   return [...new Set([...committed, ...staged, ...unstaged])].sort();
 }
@@ -298,8 +299,8 @@ export function selectVerificationSkills(changedFiles, readFile, readRemovedLine
     || webFiles.some((file) => (
       file.startsWith("apps/web/src/features/preview/")
       || /desktopBridge|isElectron/.test(readFile(file) ?? "")
-      || /desktopBridge|isElectron/.test(readRemovedLines(file))
-    ));
+    ))
+    || productFiles.some((file) => /desktopBridge|isElectron/.test(readRemovedLines(file)));
   const integrated = productFiles.some((file) => /^packages\/(?:contracts|providers)\//.test(file));
   const skills = [];
   if (api) skills.push("verify-mcode-api");
