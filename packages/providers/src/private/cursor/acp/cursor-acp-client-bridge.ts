@@ -11,6 +11,8 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { logger } from "@mcode/shared";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect, Fiber, type Scope } from "effect";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { PLAN_MAX_CONTENT_CHARS } from "@mcode/contracts/models/plan";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -51,6 +53,7 @@ interface PendingAcpPermission {
 
 /** Supplies host-facing effects for the ACP client bridge. */
 export interface CursorAcpClientBridgeDeps {
+  effect?: { runner: BoundaryRunner<never>; sessionScope: (sessionId: string) => Scope.Scope };
   settings: CursorProviderPorts["settings"];
   publishEvent: (entry: CursorAcpSessionEntry, event: AgentEvent) => void;
   publishNativeTurnDiff: (entry: CursorAcpSessionEntry, update: SessionNotification["update"]) => void;
@@ -83,8 +86,8 @@ export class CursorAcpClientBridge {
     const choice = approvalChoice(pending.request.body, response);
     if (!choice && !("autoDeny" in response)) return { status: "failed", message: "The approval choice is unavailable" };
     const outcome = mapResponseToAcpOutcome(response, pending.options);
-    pending.resolve({ outcome });
     this.pendingPermissions.delete(requestId);
+    pending.resolve({ outcome });
     await Promise.resolve();
     this.publishApprovalDecision(pending, approvalOutcome(choice, response));
     return { status: "resolved" };
@@ -269,18 +272,30 @@ export class CursorAcpClientBridge {
     });
     const request = { requestId, threadId: entry.threadId, body };
     return await new Promise((resolve) => {
-      this.pendingPermissions.set(requestId, {
-        entry,
-        publish,
-        mcodeSessionId: entry.mcodeSessionId,
-        threadId: entry.threadId,
-        options: params.options,
-        request,
-        resolve,
-      });
-      queueMicrotask(() => {
-        this.deps.emitApprovalRequest(request);
-      });
+      const runner = this.deps.effect?.runner ?? { run: runBoundary, start: startBoundary };
+      runner.start(Effect.withFiber((fiber) => {
+        if (this.deps.effect) Fiber.runIn(fiber, this.deps.effect.sessionScope(entry.mcodeSessionId));
+        return Effect.callback<void>((resume) => {
+          const pending: PendingAcpPermission = {
+            entry,
+            publish,
+            mcodeSessionId: entry.mcodeSessionId,
+            threadId: entry.threadId,
+            options: params.options,
+            request,
+            resolve: (value) => { resolve(value); resume(Effect.void); },
+          };
+          this.pendingPermissions.set(requestId, pending);
+          queueMicrotask(() => {
+            if (this.pendingPermissions.has(requestId)) this.deps.emitApprovalRequest(request);
+          });
+          return Effect.sync(() => {
+            if (!this.pendingPermissions.delete(requestId)) return;
+            resolve({ outcome: { outcome: "cancelled" } });
+            this.publishApprovalDecision(pending, { status: "cancelled", reason: pending.unanswerable ? "unanswerable" : "session_stopped" });
+          });
+        });
+      }).pipe(Effect.onInterrupt(() => Effect.sync(() => resolve({ outcome: { outcome: "cancelled" } })))));
     });
   }
 

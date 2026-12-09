@@ -18,6 +18,8 @@ import { type ProviderModelInfo } from "@mcode/contracts/providers/models";
 import { type Settings } from "@mcode/contracts/models/settings";
 import { type TurnFailure } from "@mcode/contracts/models/turn-failure";
 import { logger } from "@mcode/shared";
+import type { BoundaryRunner } from "@mcode/shared/effect";
+import { Cause, Effect, Exit, Fiber, Option, Scope } from "effect";
 import { acpApprovalChoices, approvalChoice, approvalOutcome } from "../../approval-scope.js";
 import type { ProviderHostPorts } from "../../host-ports.js";
 import { SessionRuntime, type SpawnArgs, type SpawnResult } from "../session-runtime.js";
@@ -206,6 +208,11 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
   readonly maxInputCharactersPerTurn = 16_000;
 
   private readonly sessions: SessionRuntime<DevinAcpSessionEntry>;
+  private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
+  private readonly probeScope: Scope.Closeable;
+  private readonly turnScope: Scope.Closeable;
+  private shutdownTask: Promise<void> | undefined;
   private readonly canonicalEvents: DevinCanonicalEventPublisher;
   private readonly pendingTurns = new Map<string, { routing: DevinCanonicalEventRouting; controller: AbortController }>();
   private readonly pendingPermissions = new Map<string, DevinPendingPermission>();
@@ -224,7 +231,19 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     private readonly stopDrainReuseTimeoutMs: number = STOP_DRAIN_REUSE_TIMEOUT_MS,
   ) {
     super();
-    this.canonicalEvents = new DevinCanonicalEventPublisher("unbounded", "devin", host.events, undefined, "execution");
+    this.effectRunner = host.effect.acpLifecycle?.runner ?? host.effect.runner;
+    this.effectScope = host.effect.acpLifecycle
+      ? Scope.forkUnsafe(host.effect.acpLifecycle.scope)
+      : Scope.makeUnsafe();
+    // Probes must stop before session retirement; turns retain the native final response during retirement.
+    this.probeScope = Scope.forkUnsafe(this.effectScope);
+    this.turnScope = Scope.forkUnsafe(this.effectScope);
+    this.canonicalEvents = new DevinCanonicalEventPublisher("unbounded", "devin", host.events, undefined, "execution", (delivery) => new Promise<void>((resolve, reject) => {
+      // Admission already succeeded; cancellation must not abandon its durable receipt.
+      this.effectRunner.start(Effect.tryPromise({ try: delivery, catch: (error) => error }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }), Effect.uninterruptible,
+      ));
+    }));
     this.sessions = new SessionRuntime<DevinAcpSessionEntry>(
       {
         spawn: (args) => this.spawnSession(args),
@@ -235,6 +254,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
         },
         close: async (state) => {
           this.cancelPendingPermissionsForSession(state.mcodeSessionId);
+          await this.effectRunner.run(Scope.close(state.scope, Exit.void));
           await state.acpRuntime.close().catch(() => undefined);
         },
         isStale: (state, args) => state.child.exitCode !== null ||
@@ -242,7 +262,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
       },
       {
         providerId: this.id, occupancy: host.occupancy,
-        effect: host.effect,
+        effect: { runner: host.effect.acpLifecycle?.runner ?? host.effect.runner },
         jobObject: { isWindowsJob: host.runtime.platform === "win32", assign: () => false, setDescription: () => {} },
         processes: host.processes,
         envService: { getEnv: () => ({ ...host.environment.snapshot() }) },
@@ -250,6 +270,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
         logger,
       },
     );
+    host.effect.acpLifecycle?.own(() => this.shutdown());
   }
 
   // ---------------------------------------------------------------------
@@ -306,37 +327,54 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     return this.modelsCache;
   }
 
-  private async probeDevinModels(): Promise<ProviderModelInfo[]> {
-    const env = this.host.environment.snapshot();
-    const cliPath = await this.resolveCliPath();
-    if (!cliPath) return [];
-    const runtime = await AcpSessionRuntime.start({
-      waitForOutputCapacity: async () => {},
-      spawnSpec: {
-        command: cliPath,
-        args: ["acp"],
-        cwd: NodeOS.tmpdir(),
-        env: { ...env },
-        shell: this.host.runtime.platform === "win32",
-      },
-      callbacks: {
-        onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }),
-        onSessionUpdate: async () => {},
-      },
-      selectAuthMethod: () => undefined,
-      processes: this.host.processes,
+  private runOwned<A, E>(scope: Scope.Scope, work: Effect.Effect<A, E>, onInterrupt?: () => A): Promise<A> {
+    return new Promise((resolve, reject) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, scope);
+        return work.pipe(Effect.match({ onSuccess: resolve, onFailure: reject }));
+      }).pipe(Effect.onExit((exit) => Effect.sync(() => {
+        if (Exit.isSuccess(exit)) return;
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          if (onInterrupt) resolve(onInterrupt());
+          else reject(new Error("ACP connection closed"));
+        } else reject(Cause.squash(exit.cause));
+      }))));
     });
-    try {
-      await runtime.initialize();
-      await this.authenticate(runtime, env);
-      const created = await runtime.state.connection.newSession({
+  }
+
+  private probeDevinModels(): Promise<ProviderModelInfo[]> {
+    const env = this.host.environment.snapshot();
+    const self = this;
+    return this.runOwned(this.probeScope, Effect.gen(function* () {
+      const cliPath = yield* Effect.tryPromise({ try: () => self.resolveCliPath(), catch: (error) => error });
+      if (!cliPath) return [];
+      const runtime = yield* Effect.acquireRelease(Effect.tryPromise({ try: () => AcpSessionRuntime.start({
+        effect: { runner: self.effectRunner },
+        waitForOutputCapacity: async () => {},
+        spawnSpec: {
+          command: cliPath,
+          args: ["acp"],
+          cwd: NodeOS.tmpdir(),
+          env: { ...env },
+          shell: self.host.runtime.platform === "win32",
+        },
+        callbacks: {
+          onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }),
+          onSessionUpdate: async () => {},
+        },
+        selectAuthMethod: () => undefined,
+        processes: self.host.processes,
+      }), catch: (error) => error }), (runtime) => Effect.promise(() => runtime.close().catch(() => undefined)));
+      yield* Effect.tryPromise({ try: () => runtime.initialize(), catch: (error) => error });
+      yield* Effect.tryPromise({ try: () => self.authenticate(runtime, env), catch: (error) => error });
+      const created = yield* Effect.tryPromise({ try: () => runtime.state.connection.newSession({
         cwd: NodeOS.tmpdir(),
         mcpServers: [],
-      });
+      }), catch: (error) => error });
       const modelOption = created.configOptions?.find(
         (option: { id: string }) => option.id === "model",
       ) as { type: string; options?: unknown[] } | undefined;
-      this.observeProbedModes(created.configOptions);
+      self.observeProbedModes(created.configOptions);
       if (!modelOption || modelOption.type !== "select" || !modelOption.options) return [];
       return flattenSelectOptions(modelOption.options)
         .map((option: Record<string, unknown>) => ({
@@ -345,9 +383,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
           group: inferDevinModelGroup(String(option.value ?? "")),
         }))
         .filter((model: ProviderModelInfo) => model.id.length > 0);
-    } finally {
-      await runtime.close().catch(() => undefined);
-    }
+    }).pipe(Effect.scoped));
   }
 
   // ---------------------------------------------------------------------
@@ -357,11 +393,14 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
   private readonly turnTasks = new Set<Promise<void>>();
 
   /** Queues an ACP `session/prompt` on the thread's Devin session. */
-  sendTurn(req: TurnRequest<"devin">): Promise<void> {
+  async sendTurn(req: TurnRequest<"devin">): Promise<void> {
     const task = this.dispatchTurnRequest(req);
     this.turnTasks.add(task);
-    void task.then(() => { this.turnTasks.delete(task); }, () => { this.turnTasks.delete(task); });
-    return task;
+    try {
+      await task;
+    } finally {
+      this.turnTasks.delete(task);
+    }
   }
 
   private async dispatchTurnRequest(req: TurnRequest<"devin">): Promise<void> {
@@ -410,13 +449,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     signal: AbortSignal,
   ): Promise<DevinAcpSessionEntry> {
     if (entry.pendingUserStopAbort) {
-      const settled = await Promise.race([
-        entry.turnChain.then(() => true, () => true),
-        new Promise<false>((resolve) => {
-          const timer = setTimeout(() => resolve(false), this.stopDrainReuseTimeoutMs);
-          timer.unref?.();
-        }),
-      ]);
+      const settled = await this.waitForTurn(entry, this.stopDrainReuseTimeoutMs);
       signal.throwIfAborted();
       if (settled && this.sessions.get(req.sessionId) === entry) return entry;
       // Stop only when the pool still holds this entry — a concurrent send may
@@ -444,45 +477,56 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     routing: DevinCanonicalEventRouting,
     signal: AbortSignal,
   ): Promise<void> {
-    signal.throwIfAborted();
-    const resume = req.resumeFrom !== undefined;
-    const storedAcpId = resume ? req.resumeFrom : undefined;
-    if (resume && storedAcpId && !entry.acpSessionId) {
-      entry.acpSessionId = storedAcpId;
-      entry.replayTurnState = createDevinAcpTurnState();
-    }
-    await this.ensureSession(entry, req, routing);
-    signal.throwIfAborted();
-    entry.replayTurnState = null;
-    await this.applyModel(entry, req);
-    signal.throwIfAborted();
-    entry.devinMode = resolveDevinMode(req);
-    await this.applyMode(entry, entry.devinMode);
-    signal.throwIfAborted();
-
-    const turnState = createDevinAcpTurnState();
-    entry.activeTurnState = turnState;
-    this.emit("turn_started", { sessionId: entry.mcodeSessionId });
+    const self = this;
     try {
-      const response = await this.promptWithAutoContinue(entry, req, routing);
-      this.emitPromptResponse(entry, response, req, routing);
-      this.emit("turn_complete", { sessionId: entry.mcodeSessionId });
-    } catch (error) {
-      this.emitFailedTurn(entry, error, req, routing);
+      await this.runOwned(this.turnScope, Effect.gen(function* () {
+        signal.throwIfAborted();
+        const resume = req.resumeFrom !== undefined;
+        const storedAcpId = resume ? req.resumeFrom : undefined;
+        if (resume && storedAcpId && !entry.acpSessionId) {
+          entry.acpSessionId = storedAcpId;
+          entry.replayTurnState = createDevinAcpTurnState();
+        }
+        yield* Effect.tryPromise({ try: (signal) => self.ensureSession(entry, req, routing, signal), catch: (error) => error });
+        signal.throwIfAborted();
+        entry.replayTurnState = null;
+        yield* Effect.tryPromise({ try: () => self.applyModel(entry, req), catch: (error) => error });
+        signal.throwIfAborted();
+        entry.devinMode = resolveDevinMode(req);
+        yield* Effect.tryPromise({ try: () => self.applyMode(entry, entry.devinMode), catch: (error) => error });
+        signal.throwIfAborted();
+
+        entry.activeTurnState = createDevinAcpTurnState();
+        self.emit("turn_started", { sessionId: entry.mcodeSessionId });
+        yield* Effect.tryPromise({
+          try: (signal) => self.promptWithAutoContinue(entry, req, routing, signal), catch: (error) => error,
+        }).pipe(
+          Effect.flatMap((response) => Effect.try({ try: () => {
+            self.emitPromptResponse(entry, response, req, routing);
+            self.emit("turn_complete", { sessionId: entry.mcodeSessionId });
+          }, catch: (error) => error })),
+          Effect.catch((error) => Effect.sync(() => self.emitFailedTurn(entry, error, req, routing))),
+          Effect.onInterrupt(() => Effect.sync(() => self.emitFailedTurn(entry, new Error("ACP connection closed"), req, routing))),
+          Effect.ensuring(Effect.sync(() => {
+            entry.activeTurnState = null;
+            entry.pendingUserStopAbort = false;
+          })),
+        );
+      // Closing a turn owner settles the Promise facade normally, as a closed ACP prompt did.
+      }), () => undefined);
     } finally {
-      entry.activeTurnState = null;
-      entry.pendingUserStopAbort = false;
       await this.canonicalEvents.waitForExecution(routing);
     }
   }
 
-  private async ensureSession(entry: DevinAcpSessionEntry, req: TurnRequest<"devin">, routing: DevinCanonicalEventRouting): Promise<void> {
+  private async ensureSession(entry: DevinAcpSessionEntry, req: TurnRequest<"devin">, routing: DevinCanonicalEventRouting, signal: AbortSignal): Promise<void> {
     if (entry.acpSessionId && entry.acpRuntime.state.sessionId === entry.acpSessionId) return;
     const opened = await entry.acpRuntime.openSession({
       resumeFrom: entry.acpSessionId || req.resumeFrom,
       cwd: entry.cwd,
       mcpServers: [],
     });
+    signal.throwIfAborted();
     entry.acpSessionId = opened.sessionId;
     // Persists the resume cursor (`threads.sdk_session_id`) so session/load
     // works across app restarts.
@@ -602,11 +646,14 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     entry: DevinAcpSessionEntry,
     req: TurnRequest<"devin">,
     routing: DevinCanonicalEventRouting,
+    signal: AbortSignal,
   ): Promise<{ stopReason?: string; usage?: Record<string, number> }> {
     let prompt = buildPromptBlocks(req);
     for (let continues = 0;; continues += 1) {
+      signal.throwIfAborted();
       if (entry.activeTurnState) entry.activeTurnState.stopCause = null;
       const response = await entry.acpRuntime.prompt<{ stopReason?: string; usage?: Record<string, number> }>({ prompt });
+      signal.throwIfAborted();
       const reason = effectiveStopReason(response.stopReason, entry.activeTurnState?.stopCause ?? null);
       if (entry.pendingUserStopAbort || !AUTO_CONTINUABLE_REASONS.has(reason) || continues >= MAX_AUTO_CONTINUES) {
         return response;
@@ -754,11 +801,25 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
       return { outcome: allow ? { outcome: "selected", optionId: allow } : { outcome: "cancelled" } };
     }
     const request = this.buildApprovalRequest(entry, params, options);
-    const outcome = new Promise<AcpPermissionOutcome>((resolve) => {
-      this.pendingPermissions.set(request.requestId, { entry, request, acpOptions: options, resolve, routing: this.pendingTurns.get(entry.mcodeSessionId)?.routing });
+    return new Promise<AcpPermissionOutcome>((resolve) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, entry.scope);
+        return Effect.callback<void>((resume) => {
+          const pending: DevinPendingPermission = {
+            entry, request, acpOptions: options,
+            resolve: (value) => { resolve(value); resume(Effect.void); },
+            routing: this.pendingTurns.get(entry.mcodeSessionId)?.routing,
+          };
+          this.pendingPermissions.set(request.requestId, pending);
+          this.emit("approval_request", request);
+          return Effect.sync(() => {
+            if (!this.pendingPermissions.delete(request.requestId)) return;
+            resolve({ outcome: { outcome: "cancelled" } });
+            this.publishApprovalDecision(pending, { status: "cancelled", reason: pending.unanswerable ? "unanswerable" : "session_stopped" });
+          });
+        });
+      }).pipe(Effect.onInterrupt(() => Effect.sync(() => resolve({ outcome: { outcome: "cancelled" } })))));
     });
-    this.emit("approval_request", request);
-    return outcome;
   }
 
   private buildApprovalRequest(
@@ -797,6 +858,20 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
   // Session lifecycle
   // ---------------------------------------------------------------------
 
+  private waitForTurn(entry: DevinAcpSessionEntry, timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.effectRunner.start(Effect.withFiber((fiber) => {
+        Fiber.runIn(fiber, entry.scope);
+        // A rejected chain still counts as settled; Effect.promise would turn it into a defect and never resolve.
+        return Effect.promise(() => entry.turnChain.then(() => undefined, () => undefined)).pipe(
+          Effect.timeoutOption(timeoutMs),
+          Effect.map(Option.isSome),
+          Effect.tap((settled) => Effect.sync(() => resolve(settled))),
+        );
+      }).pipe(Effect.onInterrupt(() => Effect.sync(() => resolve(true)))));
+    });
+  }
+
   /**
    * Cancels the in-flight prompt and lets the session stay warm. Devin ignores
    * `session/cancel` while a turn is blocked inside a tool call, so when the
@@ -812,13 +887,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     entry.pendingUserStopAbort = true;
     this.cancelPendingPermissionsForSession(sessionId);
     await entry.acpRuntime.cancel().catch(() => undefined);
-    const settled = await Promise.race([
-      entry.turnChain.then(() => true, () => true),
-      new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), this.cancelSettleTimeoutMs);
-        timer.unref?.();
-      }),
-    ]);
+    const settled = await this.waitForTurn(entry, this.cancelSettleTimeoutMs);
     // Identity check: a follow-up send may have already replaced the entry.
     if (settled || this.sessions.get(sessionId) !== entry) return;
     logger.warn("Devin turn ignored session/cancel; killing ACP child and warming a replacement", {
@@ -832,17 +901,24 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    void this.sessions.acquire({
-      sessionId,
-      threadId: entry.threadId,
-      cwd: entry.cwd,
-      permissionMode: entry.permissionMode,
-    }).catch((error: unknown) => {
-      logger.warn("Devin ACP warm respawn failed", {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+    this.effectRunner.start(Effect.withFiber((fiber) => {
+      Fiber.runIn(fiber, this.effectScope);
+      return Effect.tryPromise({
+        try: (signal) => this.sessions.acquire({
+          sessionId, threadId: entry.threadId, cwd: entry.cwd,
+          permissionMode: entry.permissionMode, signal,
+        }),
+        catch: (error) => error,
+      }).pipe(Effect.match({
+        onSuccess: () => undefined,
+        onFailure: (error) => {
+          logger.warn("Devin ACP warm respawn failed", {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      }));
+    }));
   }
 
   /** Force-discards the pooled session so the next turn spawns fresh. */
@@ -856,10 +932,17 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Tears down every Devin session. */
-  async shutdown(): Promise<void> {
-    const results = await Promise.allSettled([this.sessions.shutdown()]);
+  shutdown(): Promise<void> {
+    return this.shutdownTask ??= this.shutdownResources();
+  }
+
+  private async shutdownResources(): Promise<void> {
+    const results = await Promise.allSettled([this.effectRunner.run(Scope.close(this.probeScope, Exit.void))]);
+    results.push(...await Promise.allSettled([this.sessions.shutdown()]));
+    results.push(...await Promise.allSettled([this.effectRunner.run(Scope.close(this.turnScope, Exit.void))]));
     results.push(...await Promise.allSettled(this.turnTasks));
     results.push(...await Promise.allSettled([this.canonicalEvents.stopAdmissionAndDrain()]));
+    results.push(...await Promise.allSettled([this.effectRunner.run(Scope.close(this.effectScope, Exit.void))]));
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length > 0) throw new AggregateError(failures, "Devin provider shutdown failed");
   }
@@ -889,6 +972,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     if (!cliPath) throw new DevinCliMissingError(this.cliPath());
     let entry: DevinAcpSessionEntry | undefined;
     const runtime = await AcpSessionRuntime.start({
+      effect: { runner: this.host.effect.acpLifecycle?.runner ?? this.host.effect.runner },
       waitForOutputCapacity: (signal) => this.canonicalEvents.waitForCapacity(args.threadId, signal),
       spawnSpec: {
         command: cliPath,
@@ -928,6 +1012,7 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
     });
     const child = runtime.state.child;
     entry = {
+      scope: Scope.forkUnsafe(this.effectScope),
       mcodeSessionId: args.sessionId,
       threadId: args.threadId,
       child,
@@ -949,21 +1034,29 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
       lastCostUsd: null,
       stderrTailLines: [],
     };
-    child.stderr?.on("data", (chunk: Buffer) => {
+    const onStderr = (chunk: Buffer) => {
       for (const line of chunk.toString().split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         entry!.stderrTailLines.push(trimmed.slice(0, 2_000));
         while (entry!.stderrTailLines.length > STDERR_TAIL_MAX) entry!.stderrTailLines.shift();
       }
-    });
-    child.on("exit", () => {
+    };
+    const onExit = () => {
       this.cancelPendingPermissionsForSession(args.sessionId);
-    });
+      this.effectRunner.start(Scope.close(entry!.scope, Exit.void));
+    };
+    child.stderr?.on("data", onStderr);
+    child.on("exit", onExit);
+    await this.effectRunner.run(Scope.addFinalizer(entry.scope, Effect.sync(() => {
+      child.stderr?.off("data", onStderr);
+      child.off("exit", onExit);
+    })));
     try {
-      await runtime.initialize();
+      await this.runOwned(this.probeScope, Effect.tryPromise({ try: () => runtime.initialize(), catch: (error) => error }));
       await this.authenticate(runtime, env);
     } catch (error) {
+      await this.effectRunner.run(Scope.close(entry.scope, Exit.void));
       await runtime.close().catch(() => undefined);
       throw error;
     }
@@ -981,14 +1074,14 @@ export class DevinProvider extends NodeEvents.EventEmitter implements IAgentProv
   ): Promise<void> {
     const credentials = resolveDevinAcpCredentials(env, this.host.runtime.platform);
     try {
-      await runtime.state.connection.authenticate({
+      await this.runOwned(this.probeScope, Effect.tryPromise({ try: () => runtime.state.connection.authenticate({
         methodId: "windsurf-api-key",
         _meta: {
           headless: true,
           api_key: credentials.apiKey,
           ...(credentials.apiServerUrl ? { api_server_url: credentials.apiServerUrl } : {}),
         },
-      });
+      }), catch: (error) => error }));
     } catch (error) {
       // Devin rejects a bad key with a generic -32603 ("Authentication failed:
       // ... invalid api key"), so the ACP code alone would read as fatal.

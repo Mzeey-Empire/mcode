@@ -1,4 +1,6 @@
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
+import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Cause, Effect, Exit, Fiber, Result, Scope } from "effect";
 import { logger } from "@mcode/shared";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -17,9 +19,10 @@ import {
 import { resolveCursorStickyInstructionBlob } from "../instructions/cursor-acp-sticky-instructions.js";
 import {
   buildCursorAcpContinueAfterDisconnectPrompt,
+  ACP_CONNECTION_CLOSED_MESSAGE,
   computeCursorRateLimitBackoffMs,
   cursorHttpStatus,
-  interruptibleDelay,
+  interruptibleDelayEffect,
   isLikelyTransientCursorPromptFailure,
   looksLikeAcpConnectionClosed,
   looksLikeCursorRateLimit,
@@ -38,6 +41,7 @@ import type { CanonicalLiveEventRouting as CursorCanonicalEventRouting } from ".
 
 /** Supplies provider-owned session operations to the turn executor. */
 export interface CursorTurnExecutorDeps {
+  effect?: { runner: BoundaryRunner<never>; scope: Scope.Scope };
   settings: CursorProviderPorts["settings"];
   skills: CursorProviderPorts["skills"];
   publishEvent: (entry: CursorSessionState, event: AgentEvent) => void;
@@ -118,9 +122,9 @@ export class CursorTurnExecutor {
     const emitTurnEvent = (event: AgentEvent): void => {
       this.deps.publishEvent(execution.currentEntry, { ...event, turnExecutionId });
     };
-    try {
+    const turn = Effect.suspend(() => {
       this.incrementCursorPromptOrdinal(execution.currentEntry, cursorCfg);
-      const promptResponse = await this.promptWithTransientRetry(
+      return this.promptWithTransientRetry(
         execution,
         cursorCfg,
         model,
@@ -128,13 +132,31 @@ export class CursorTurnExecutor {
         turnId,
         turnExecutionId,
         deliveryAttempt,
+      ).pipe(
+        // A throw while emitting success still reports a failed turn, as the try/catch did.
+        Effect.flatMap((response) => Effect.try({
+          try: () => this.emitSuccessfulTurn(execution.currentEntry, response, turnExecutionId, emitTurnEvent),
+          catch: (error) => error,
+        })),
+        Effect.catch((error) => Effect.sync(() => this.emitFailedTurn(error, execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent))),
       );
-      this.emitSuccessfulTurn(execution.currentEntry, promptResponse, turnExecutionId, emitTurnEvent);
-    } catch (error) {
-      this.emitFailedTurn(error, execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent);
-    } finally {
-      this.resetTurnState(execution.currentEntry);
-    }
+    }).pipe(
+      Effect.onInterrupt(() => Effect.sync(() => this.emitFailedTurn(
+        new Error(ACP_CONNECTION_CLOSED_MESSAGE), execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent,
+      ))),
+      Effect.ensuring(Effect.sync(() => this.resetTurnState(execution.currentEntry))),
+      Effect.scoped,
+    );
+    // The facade settled closed ACP turns normally before cancellation became scoped.
+    await new Promise<void>((resolve, reject) => {
+      (this.deps.effect?.runner.start ?? startBoundary)(Effect.withFiber((fiber) => {
+        if (this.deps.effect) Fiber.runIn(fiber, this.deps.effect.scope);
+        return turn;
+      }).pipe(Effect.onExit((exit) => Effect.sync(() => {
+        if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) resolve();
+        else reject(Cause.squash(exit.cause));
+      }))));
+    });
   }
 
   private incrementCursorPromptOrdinal(
@@ -159,7 +181,7 @@ export class CursorTurnExecutor {
     );
   }
 
-  private async promptWithTransientRetry(
+  private promptWithTransientRetry(
     execution: CursorTurnExecutionState,
     cursorCfg: CursorProviderConfig,
     model: string,
@@ -167,55 +189,75 @@ export class CursorTurnExecutor {
     turnId: string,
     turnExecutionId: string,
     deliveryAttempt: number,
-  ): Promise<CursorPromptResponse> {
-    const maxAttempts = cursorCfg.retryTransientFailuresOnce ? 2 : 1;
-    let attempt = 0;
-    for (;;) {
-      this.bindActiveTurnState(execution.currentEntry, {
-        threadId: execution.currentEntry.threadId,
-        turnId,
-        executionId: turnExecutionId,
-        deliveryAttempt,
-      }, attempt === 0);
-      await this.announcePendingRetry(execution, turnExecutionId);
-      await this.preparePromptAttempt(execution.currentEntry, resume, model);
-      const promptAttempt = await this.buildPromptAttempt(execution, cursorCfg);
-      try {
-        attempt += 1;
-        const promptResponse = await execution.currentEntry.acpRuntime.prompt<CursorPromptResponse>({
-          sessionId: execution.currentEntry.acpSessionId,
-          prompt: promptAttempt.blocks,
+  ): Effect.Effect<CursorPromptResponse, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const maxAttempts = cursorCfg.retryTransientFailuresOnce ? 2 : 1;
+      let attempt = 0;
+      for (;;) {
+        this.bindActiveTurnState(execution.currentEntry, {
+          threadId: execution.currentEntry.threadId,
+          turnId,
+          executionId: turnExecutionId,
+          deliveryAttempt,
+        }, attempt === 0);
+        yield* this.announcePendingRetry(execution, turnExecutionId);
+        yield* Effect.tryPromise({
+          try: () => this.deps.openLogicalSession(execution.currentEntry, resume),
+          catch: (error) => error,
         });
-        this.markMcodeRuntimeInstructionsSent(execution.currentEntry, promptAttempt);
-        return promptResponse;
-      } catch (error) {
-        await this.retryPromptAfterFailure(error, execution, cursorCfg, attempt, maxAttempts);
+        yield* Effect.tryPromise({
+          try: () => this.deps.applyModel(execution.currentEntry, model),
+          catch: (error) => error,
+        });
+        execution.currentEntry.stderrTailLines.length = 0;
+        const promptAttempt = yield* Effect.tryPromise({
+          try: () => this.buildPromptAttempt(execution, cursorCfg),
+          catch: (error) => error,
+        });
+        attempt += 1;
+        const response = yield* Effect.result(Effect.tryPromise({
+          try: () => execution.currentEntry.acpRuntime.prompt<CursorPromptResponse>({
+            sessionId: execution.currentEntry.acpSessionId,
+            prompt: promptAttempt.blocks,
+          }),
+          catch: (error) => error,
+        }));
+        if (Result.isSuccess(response)) {
+          this.markMcodeRuntimeInstructionsSent(execution.currentEntry, promptAttempt);
+          return response.success;
+        }
+        yield* Effect.tryPromise({
+          try: () => this.retryPromptAfterFailure(response.failure, execution, cursorCfg, attempt, maxAttempts),
+          catch: (error) => error,
+        });
       }
-    }
+    });
   }
 
-  private async announcePendingRetry(
+  private announcePendingRetry(
     execution: CursorTurnExecutionState,
     turnExecutionId: string,
-  ): Promise<void> {
-    const retry = execution.pendingRetry;
-    if (!retry) return;
-    execution.pendingRetry = undefined;
-    const entry = execution.currentEntry;
-    this.deps.publishEvent(entry, {
-      type: AgentEventType.ApiRetry,
-      threadId: entry.threadId,
-      reason: retry.reason,
-      attempt: retry.attempt,
-      maxRetries: retry.maxRetries,
-      ...(retry.delayMs === undefined ? {} : { delayMs: retry.delayMs }),
-      ...(retry.errorStatus === undefined ? {} : { errorStatus: retry.errorStatus }),
-      turnExecutionId,
-    } satisfies AgentEvent);
-    if (retry.delayMs !== undefined) {
-      await interruptibleDelay(retry.delayMs, () => entry.pendingUserStopAbort);
-    }
-    this.throwIfUserStopRequested(entry, retry.error);
+  ): Effect.Effect<void, unknown> {
+    return Effect.gen({ self: this }, function* () {
+      const retry = execution.pendingRetry;
+      if (!retry) return;
+      execution.pendingRetry = undefined;
+      const entry = execution.currentEntry;
+      this.deps.publishEvent(entry, {
+        type: AgentEventType.ApiRetry,
+        threadId: entry.threadId,
+        reason: retry.reason,
+        attempt: retry.attempt,
+        maxRetries: retry.maxRetries,
+        ...(retry.delayMs === undefined ? {} : { delayMs: retry.delayMs }),
+        ...(retry.errorStatus === undefined ? {} : { errorStatus: retry.errorStatus }),
+        turnExecutionId,
+      } satisfies AgentEvent);
+      if (retry.delayMs !== undefined) {
+        yield* interruptibleDelayEffect(retry.delayMs, () => entry.pendingUserStopAbort);
+      }
+      if (entry.pendingUserStopAbort) return yield* Effect.fail(retry.error);
+    });
   }
 
   private bindActiveTurnState(
@@ -227,16 +269,6 @@ export class CursorTurnExecutor {
       entry.activeTurnState = createCursorAcpTurnState();
     }
     this.deps.bindTurnRouting(entry, routing);
-  }
-
-  private async preparePromptAttempt(
-    entry: CursorSessionState,
-    resume: boolean,
-    model: string,
-  ): Promise<void> {
-    await this.deps.openLogicalSession(entry, resume);
-    await this.deps.applyModel(entry, model);
-    entry.stderrTailLines.length = 0;
   }
 
   private async buildPromptAttempt(

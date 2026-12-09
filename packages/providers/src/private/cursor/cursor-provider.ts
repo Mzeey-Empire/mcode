@@ -9,6 +9,8 @@ import { SUBAGENT_REPORTING } from "@mcode/contracts/providers/interfaces";
  */
 
 import * as NodeEvents from "node:events";
+import { Effect, Exit, Fiber, Option, Scope } from "effect";
+import type { BoundaryRunner } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
 import type { McpServer } from "@agentclientprotocol/sdk";
 import type { ProviderIdentity } from "@mcode/agent-model";
@@ -130,6 +132,10 @@ export class CursorProvider
 
   /** Owns the session pool, idle eviction, and server-managed process cleanup. */
   private readonly runtime: SessionRuntime<CursorSessionState>;
+  private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
+  private readonly turnScope: Scope.Closeable;
+  private readonly sessionScopes = new Map<string, Scope.Closeable>();
   private sdkSessionIds = new Map<string, string>();
   /** Binds each ACP prompt state to its immutable Mcode routing. */
   private readonly turnRoutingByState = new WeakMap<object, CursorCanonicalEventRouting>();
@@ -144,6 +150,7 @@ export class CursorProvider
    * Checked after session creation; if found the session is torn down immediately.
    */
   private pendingStops = new Set<string>();
+  private readonly pendingStopExpiries = new Map<string, () => void>();
   /** ACP runtimes still opening before SessionRuntime can own their state. */
   private pendingAcpRuntimes = new Map<string, AcpSessionRuntime>();
   /**
@@ -176,13 +183,24 @@ export class CursorProvider
     private readonly stopDrainReuseTimeoutMs: number = STOP_DRAIN_REUSE_TIMEOUT_MS,
   ) {
     super();
-    this.canonicalEventPublisher = new CursorCanonicalEventPublisher("unbounded", "cursor", host.events, undefined, "execution");
+    this.effectRunner = host.effect.acpLifecycle?.runner ?? host.effect.runner;
+    this.effectScope = host.effect.acpLifecycle
+      ? Scope.forkUnsafe(host.effect.acpLifecycle.scope)
+      : Scope.makeUnsafe();
+    // Retries can replace a session, so their turn owner must outlive that session.
+    this.turnScope = Scope.forkUnsafe(this.effectScope);
+    this.canonicalEventPublisher = new CursorCanonicalEventPublisher("unbounded", "cursor", host.events, undefined, "execution", (delivery) => new Promise<void>((resolve, reject) => {
+      // Admission already succeeded; cancellation must not abandon its durable receipt.
+      this.effectRunner.start(Effect.tryPromise({ try: delivery, catch: (error) => error }).pipe(
+        Effect.match({ onSuccess: resolve, onFailure: reject }), Effect.uninterruptible,
+      ));
+    }));
     this.settingsService = cursorPorts.settings;
     this.skillService = cursorPorts.skills;
     this.envService = { getEnv: () => ({ ...host.environment.snapshot() }) };
     this.browserAutomationLease = host.browser;
     this.runtime = new SessionRuntime<CursorSessionState>(this, {
-      effect: host.effect,
+      effect: { runner: host.effect.acpLifecycle?.runner ?? host.effect.runner },
       providerId: this.id, occupancy: host.occupancy,
       jobObject: { isWindowsJob: false, assign: () => false, setDescription: () => undefined },
       processes: host.processes,
@@ -192,11 +210,13 @@ export class CursorProvider
     this.getAcpClientBridge();
     this.getProcessSpawner();
     this.getTurnExecutor();
+    host.effect.acpLifecycle?.own(() => this.shutdown());
   }
 
   private getAcpClientBridge(): CursorAcpClientBridge {
     if (!this.acpClientBridge) {
       this.acpClientBridge = new CursorAcpClientBridge({
+        effect: { runner: this.effectRunner, sessionScope: (sessionId) => this.sessionScope(sessionId) },
         settings: this.settingsService,
         publishEvent: (entry, event) => this.publishCursorEvent(
           this.turnRoutingForEntry(entry),
@@ -236,10 +256,13 @@ export class CursorProvider
         getEnvironment: () => this.envService.getEnv(),
         getSettings: () => this.settingsService.get(),
         getBrowserContext: (sessionId) => this.pendingBrowserContext.get(sessionId),
+        sessionScope: (sessionId) => this.sessionScope(sessionId),
         registerOpening: (sessionId, runtime) => {
           (this.pendingAcpRuntimes ??= new Map()).set(sessionId, runtime);
         },
-        clearOpening: (sessionId) => this.pendingAcpRuntimes?.delete(sessionId),
+        clearOpening: (sessionId, runtime) => {
+          if (this.pendingAcpRuntimes.get(sessionId) === runtime) this.pendingAcpRuntimes.delete(sessionId);
+        },
         onChildExit: (sessionId, child) => {
           const pooled = this.runtime.get(sessionId);
           if (pooled?.child !== child) return;
@@ -255,6 +278,7 @@ export class CursorProvider
   private getTurnExecutor(): CursorTurnExecutor {
     if (!this.turnExecutor) {
       this.turnExecutor = new CursorTurnExecutor({
+        effect: { runner: this.effectRunner, scope: this.turnScope },
         settings: this.settingsService,
         skills: this.skillService,
         publishEvent: (entry, event) => this.publishCursorEvent(
@@ -647,6 +671,7 @@ export class CursorProvider
 
   private async consumePendingStop(context: CursorTurnContext): Promise<boolean> {
     if (!this.pendingStops.delete(context.sessionId)) return false;
+    this.clearPendingStop(context.sessionId);
 
     logger.info("Pending stop consumed, tearing down new Cursor session", {
       sessionId: context.sessionId,
@@ -665,6 +690,29 @@ export class CursorProvider
     return true;
   }
 
+  private sessionScope(sessionId: string): Scope.Closeable {
+    let scope = this.sessionScopes.get(sessionId);
+    if (!scope) {
+      scope = Scope.forkUnsafe(this.effectScope);
+      this.sessionScopes.set(sessionId, scope);
+    }
+    return scope;
+  }
+
+  private async closeSessionScope(sessionId: string): Promise<void> {
+    this.clearPendingStop(sessionId);
+    const scope = this.sessionScopes.get(sessionId);
+    if (!scope) return;
+    this.sessionScopes.delete(sessionId);
+    await this.effectRunner.run(Scope.close(scope, Exit.void));
+  }
+
+  private clearPendingStop(sessionId: string): void {
+    this.pendingStops.delete(sessionId);
+    this.pendingStopExpiries.get(sessionId)?.();
+    this.pendingStopExpiries.delete(sessionId);
+  }
+
   /**
    * Wait briefly for an in-flight user-stop cancel to drain before reusing the
    * warm entry. Queueing the prompt behind a turn that is still settling would
@@ -675,13 +723,15 @@ export class CursorProvider
     entry: CursorSessionState,
   ): Promise<CursorSessionState | undefined> {
     if (entry.pendingUserStopAbort) {
-      const settled = await Promise.race([
-        entry.turnChain.then(() => true, () => true),
-        new Promise<false>((resolve) => {
-          const timer = setTimeout(() => resolve(false), this.stopDrainReuseTimeoutMs);
-          timer.unref?.();
-        }),
-      ]);
+      // Not tied to the session scope: the wait is already bounded, and an
+      // interrupt from a concurrent close would reject the send where the
+      // timeout path falls through to a fresh spawn.
+      const settled = await this.effectRunner.run(
+        Effect.promise(() => entry.turnChain.then(() => undefined, () => undefined)).pipe(
+          Effect.timeoutOption(this.stopDrainReuseTimeoutMs),
+          Effect.map(Option.isSome),
+        ),
+      );
       if (settled && this.runtime.get(context.sessionId) === entry && !entry.activeTurnState) return entry;
       // The pool entry is already removed even if teardown fails partway, so
       // the send still proceeds to a fresh spawn. Identity check: a concurrent
@@ -777,7 +827,20 @@ export class CursorProvider
       await openingRuntime.close();
       return;
     }
-    setTimeout(() => this.pendingStops.delete(sessionId), 10_000);
+    if (this.pendingStopExpiries.has(sessionId)) return;
+    // No session exists yet, so the provider owns this wait until admission or close.
+    let cancel: (() => void) | undefined;
+    cancel = this.effectRunner.start(Effect.withFiber((fiber) => {
+      Fiber.runIn(fiber, this.effectScope);
+      return Effect.sleep(10_000).pipe(
+        Effect.ensuring(Effect.sync(() => {
+          if (!cancel || this.pendingStopExpiries.get(sessionId) !== cancel) return;
+          this.pendingStops.delete(sessionId);
+          this.pendingStopExpiries.delete(sessionId);
+        })),
+      );
+    }));
+    this.pendingStopExpiries.set(sessionId, cancel);
   }
 
   /**
@@ -795,6 +858,7 @@ export class CursorProvider
   /** Tear down all sessions, cancel pending permissions, and stop the eviction timer. */
   async shutdown(): Promise<void> {
     this.getAcpClientBridge().cancelAllPending();
+    await this.effectRunner.run(Scope.close(this.turnScope, Exit.void));
     const closingRuntimes: Promise<void>[] = [];
     for (const [sessionId, runtime] of this.pendingAcpRuntimes ?? []) {
       this.pendingStops.add(sessionId);
@@ -818,6 +882,10 @@ export class CursorProvider
     this.pendingBrowserContext.clear();
     this.pendingBrowserGrants.clear();
     this.pendingBrowserGrantContext.clear();
+    await this.effectRunner.run(Scope.close(this.effectScope, Exit.void));
+    this.sessionScopes.clear();
+    this.pendingStops.clear();
+    this.pendingStopExpiries.clear();
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length > 0) throw new AggregateError(failures, "Cursor provider shutdown failed");
     logger.info("CursorProvider shutdown complete");
@@ -1010,7 +1078,7 @@ export class CursorProvider
   }
 
   private async clearFailedSpawn(sessionId: string): Promise<void> {
-    this.pendingStops.delete(sessionId);
+    await this.closeSessionScope(sessionId);
     this.pendingAcpRuntimes.delete(sessionId);
     await this.host.mcode.close(sessionId);
   }
@@ -1047,6 +1115,7 @@ export class CursorProvider
    * live-id mirror. The child process is killed by the runtime's hard kill.
    */
   async close(state: CursorSessionState): Promise<void> {
+    await this.closeSessionScope(state.mcodeSessionId);
     this.getAcpClientBridge().cancelPendingForSession(state.mcodeSessionId);
     this.liveSessionIds.delete(state.mcodeSessionId);
     if (!this.pendingBrowserGrants.has(state.mcodeSessionId) && !this.pendingBrowserLeases.has(state.mcodeSessionId)) {
