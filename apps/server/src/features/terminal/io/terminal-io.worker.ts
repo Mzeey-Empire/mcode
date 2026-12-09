@@ -341,6 +341,9 @@ function receiveClientFrame(socket: Bun.ServerWebSocket<unknown>, raw: string | 
 }
 
 function receiveFlowFrame(socket: Bun.ServerWebSocket<unknown>, frame: Extract<TerminalDataClientFrame, { t: "pause" | "resume" }>): void {
+  const terminals = subscriptions.get(socket) ?? new Set<string>();
+  terminals.add(frame.ptyId);
+  subscriptions.set(socket, terminals);
   const paused = pausedReaders.get(socket) ?? new Set<string>();
   if (frame.t === "pause") paused.add(frame.ptyId);
   else paused.delete(frame.ptyId);

@@ -13,6 +13,14 @@ import { TerminalIoWorker, createTerminalIoWorker } from "../worker-pty-host-chi
 import { connectDataSocket, type DataSocketReader } from "./data-socket-reader.js";
 import { TerminalDataSocket } from "../../../../../../web/src/features/terminal/adapters/terminal-data-socket.js";
 import { decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
+import { onPtyData, onPtyExit } from "../../../../../../web/src/features/terminal/adapters/pty-data-registry.js";
+import { useTerminalStore } from "../../../../../../web/src/features/terminal/state/terminalStore.js";
+
+vi.mock("@/transport", () => ({
+  getTransport: () => {
+    throw new Error("Unexpected main transport access");
+  },
+}));
 
 const DATA_TOKEN = "data-socket-token";
 
@@ -92,6 +100,55 @@ function socketOpens(url: string): Promise<boolean> {
 }
 
 describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY host run through the terminal I/O worker", () => {
+  it("restores a hidden terminal's lifecycle after reconnect without resuming output", async () => {
+    const terminalIo = createTestTerminalIo();
+    const { port } = await terminalIo.dataChannelReady();
+    terminalIo.open("hidden");
+    useTerminalStore.setState({ terminals: {}, ptyToThread: {}, activeTerminalByScope: {}, pendingExitsByPty: {} });
+    const snapshot = [{ ptyId: "hidden", threadId: "thread", runSeq: 1, state: "running" as const }];
+    const viewEvents: string[] = [];
+    const stopData = onPtyData("hidden", ({ payload }) => viewEvents.push(new TextDecoder().decode(payload)));
+    const stopExit = onPtyExit("hidden", ({ code }) => viewEvents.push(`exit:${code}`));
+    const sockets: WebSocket[] = [];
+    let snapshots = 0;
+    const adapter = new TerminalDataSocket({
+      resolveUrl: async () => `ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`,
+      connect: (url) => {
+        const socket = new WebSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      onLifecycle: ({ ptyId, runSeq, exitCode }) => {
+        useTerminalStore.getState().recordTerminalExit(ptyId, { code: exitCode, signal: null, reason: "natural" }, runSeq);
+      },
+      onReconnect: () => {
+        useTerminalStore.getState().reconcileActiveSessions(snapshot);
+        snapshots += 1;
+      },
+    });
+    try {
+      await adapter.reattach("hidden", -1);
+      adapter.pause("hidden");
+      await adapter.checkpoint("hidden", 0, "");
+      sockets[0]?.close();
+      await vi.waitFor(() => expect(snapshots).toBe(2));
+      // A reply on the replacement socket fences the restored pause and snapshot.
+      await adapter.checkpoint("hidden", 0, "");
+      terminalIo.inject("hidden", new TextEncoder().encode("final output"));
+      terminalIo.exited("hidden", 7, 1);
+      await vi.waitFor(() => expect(useTerminalStore.getState().terminals.thread).toMatchObject([
+        { id: "hidden", state: "exited", runSeq: 1, exitCode: 7 },
+      ]));
+      expect(viewEvents).toEqual([]);
+      adapter.resume("hidden");
+      await vi.waitFor(() => expect(viewEvents).toEqual(["final output", "exit:7"]));
+    } finally {
+      adapter.dispose();
+      stopData();
+      stopExit();
+      terminalIo.remove("hidden");
+    }
+  });
   it("replays final output before exit when a paused reader reattaches on the same socket", async () => {
     const terminalIo = createTestTerminalIo();
     const { port } = await terminalIo.dataChannelReady();
