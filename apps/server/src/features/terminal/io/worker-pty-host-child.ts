@@ -182,10 +182,14 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   /** Closes input admission synchronously, including on the worker thread. */
   stopInputAdmission(): void {
     Atomics.store(this.inputAdmission, 0, 1);
+    this.rejectListening(new Error("Terminal I/O worker is stopping"));
+    this.listening = null;
   }
   private worker: Worker | null = null;
   private resolveListening: (port: number) => void = () => undefined;
-  private listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
+  private rejectListening: (error: Error) => void = () => undefined;
+  private listening: Promise<number> | null = null;
+  private listeningPort: number | null = null;
   private readonly retainedTerminals = new Set<string>();
   private readonly routedTerminals = new Set<string>();
   private settings: TerminalDataSettings | null = null;
@@ -202,7 +206,15 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
 
   /** Resolves with the data socket's port once it listens. */
   async dataChannelReady(): Promise<{ readonly port: number }> {
+    if (Atomics.load(this.inputAdmission, 0) !== 0) {
+      throw new Error("Terminal I/O worker is stopping");
+    }
     if (!this.worker) this.start();
+    if (this.listeningPort !== null) return { port: this.listeningPort };
+    this.listening ??= new Promise<number>((resolve, reject) => {
+      this.resolveListening = resolve;
+      this.rejectListening = reject;
+    });
     return { port: await this.listening };
   }
 
@@ -345,7 +357,9 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
         else this.settle(message.id, undefined, new Error(message.error));
         return;
       case "listening":
+        this.listeningPort = message.port;
         this.resolveListening(message.port);
+        this.listening = null;
         return;
       case "actionOutput":
       case "resized":
@@ -368,7 +382,8 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
     this.worker = null;
-    this.listening = new Promise<number>((resolve) => { this.resolveListening = resolve; });
+    // Pending discovery belongs to the adapter, not the failed generation.
+    this.listeningPort = null;
     worker.terminate();
     // Only terminals that routed a process lost their replay and checkpoints.
     // Never-started approval reservations still belong to main.

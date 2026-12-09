@@ -431,6 +431,55 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))("PTY hos
     }
   }, 20_000);
 
+  it("settles discovery across a replacement that fails before listening", async () => {
+    const workers: Worker[] = [];
+    const terminalIo = new TerminalIoWorker({
+      authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }, (data) => {
+      const worker = createTerminalIoWorker(data);
+      workers.push(worker);
+      return worker;
+    });
+    try {
+      await terminalIo.dataChannelReady();
+      workers[0]!.dispatchEvent(new ErrorEvent("error", { message: "replace initial worker" }));
+      const discoveredPorts: number[] = [];
+      const discoveries = [terminalIo.dataChannel(), terminalIo.dataChannel()];
+      for (const discovery of discoveries) {
+        void discovery.then(({ port }) => discoveredPorts.push(port));
+      }
+      workers[1]!.dispatchEvent(new ErrorEvent("error", { message: "replacement failed before listening" }));
+      const { port } = await terminalIo.dataChannelReady();
+      await vi.waitFor(() => expect(discoveredPorts).toEqual([port, port]), { timeout: 1_000 });
+      expect(await socketOpens(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`)).toBe(true);
+    } finally {
+      terminalIo.stopInputAdmission();
+      for (const worker of workers) worker.terminate();
+    }
+  }, 5_000);
+
+  it("rejects pending discovery when input admission stops", async () => {
+    const workers: Worker[] = [];
+    const terminalIo = new TerminalIoWorker({
+      authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }, (data) => {
+      const worker = createTerminalIoWorker(data);
+      workers.push(worker);
+      return worker;
+    });
+    try {
+      const discovery = terminalIo.dataChannel();
+      const rejected = expect(discovery).rejects.toBeInstanceOf(Error);
+      terminalIo.stopInputAdmission();
+      await rejected;
+    } finally {
+      terminalIo.stopInputAdmission();
+      for (const worker of workers) worker.terminate();
+    }
+  }, 2_000);
+
   it("preserves never-routed terminals when the worker is replaced", async () => {
     const workers: Worker[] = [];
     const terminalIo = new TerminalIoWorker({
