@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { createElement, type ComponentType } from "react";
 import { create } from "zustand";
 
 /** Presentation supplied by an optional development feature without importing it into the renderer. */
@@ -24,4 +24,10 @@ export function useReadOnlyThread(threadId: string | null | undefined): boolean 
 /** Whether a development extension owns this project's mutations. */
 export function useReadOnlyProject(projectId: string): boolean {
   return useDevThreadTools((state) => state.projects.has(projectId));
+}
+
+/** Renders optional thread controls without importing a development feature into the conversation. */
+export function DevThreadToolbar({ threadId }: { threadId: string }) {
+  const tools = useDevThreadTools((state) => state.threads.get(threadId));
+  return tools ? createElement(tools.Toolbar, { threadId }) : null;
 }
