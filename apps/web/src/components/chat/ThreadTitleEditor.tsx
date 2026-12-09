@@ -24,10 +24,10 @@ export function ThreadTitleEditor({
   onCancel,
 }: ThreadTitleEditorProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const didSaveRef = useRef(false);
+  const didFinishRef = useRef(false);
   useEffect(() => {
     if (isEditing) {
-      didSaveRef.current = false;
+      didFinishRef.current = false;
       // Focus and select all text when entering edit mode
       if (inputRef.current) {
         inputRef.current.focus();
@@ -37,9 +37,13 @@ export function ThreadTitleEditor({
   }, [isEditing]);
 
   const handleSave = (newTitle: string) => {
+    if (didFinishRef.current) return;
+    didFinishRef.current = true;
     const trimmed = newTitle.trim();
     if (trimmed && trimmed !== title) {
       onSave(trimmed);
+    } else {
+      onCancel();
     }
   };
 
@@ -47,20 +51,19 @@ export function ThreadTitleEditor({
     if (e.key === "Enter") {
       e.preventDefault();
       handleSave(inputRef.current?.value || "");
-      // Set after handleSave so blur (which fires after Enter) is gated, not the save itself
-      didSaveRef.current = true;
     } else if (e.key === "Escape") {
       e.preventDefault();
       // Stop propagation so the app-level Escape shortcut does not also handle
       // overlay state while the title edit is being cancelled.
       e.stopPropagation();
-      didSaveRef.current = true;
+      if (didFinishRef.current) return;
+      didFinishRef.current = true;
       onCancel();
     }
   };
 
   const handleBlur = () => {
-    if (!didSaveRef.current && inputRef.current) {
+    if (inputRef.current) {
       handleSave(inputRef.current.value);
     }
   };
@@ -78,6 +81,7 @@ export function ThreadTitleEditor({
       onKeyDown={handleKeyDown}
       onBlur={handleBlur}
       size="compact"
+      className="-mx-1 h-6 field-sizing-content min-w-24 max-w-full rounded-sm px-1 text-label text-ink border-focus hover:border-focus focus-visible:outline-0"
     />
   );
 }

@@ -123,6 +123,19 @@ describe("ThreadTitleEditor", () => {
     await user.clear(input);
     await user.keyboard("{Enter}");
     expect(mockOnSave).not.toHaveBeenCalled();
+    expect(mockOnCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["blur", "Enter"])("ends editing on %s with the title unchanged", async (action) => {
+    const user = userEvent.setup();
+    render(<ThreadTitleEditor title="Test Thread" isEditing onSave={mockOnSave} onCancel={mockOnCancel} />);
+    if (action === "blur") {
+      await user.tab();
+    } else {
+      await user.keyboard("{Enter}");
+    }
+    expect(mockOnCancel).toHaveBeenCalledTimes(1);
+    expect(mockOnSave).not.toHaveBeenCalled();
   });
 
   it("does not call onSave twice when Enter is pressed", async () => {
@@ -140,6 +153,7 @@ describe("ThreadTitleEditor", () => {
     await user.type(input, "New Title");
     await user.keyboard("{Enter}");
     // Verify onSave was called exactly once, not twice
+    await user.tab();
     expect(mockOnSave).toHaveBeenCalledTimes(1);
     expect(mockOnSave).toHaveBeenCalledWith("New Title");
   });
