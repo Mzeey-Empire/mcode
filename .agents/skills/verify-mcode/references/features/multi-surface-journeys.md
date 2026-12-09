@@ -45,6 +45,8 @@ successful follow-ups or renderer state while switching during streaming.
 
 ## Provider completeness
 
+This journey launches Electron on a separate runtime. It proves provider completeness, not shared-runtime behaviour. Shared-runtime provider coverage is a known gap tracked in [App verification followups](../../../../../docs/plans/2026-12-08-app-verification-followups.md).
+
 Use this journey when a change affects turn diffs, Review, provider events, automatic review, or workspace invalidation. Resolve the upstream Codex source with the OpenSrc command in the repository instructions before a Codex run. Record the resolved upstream commit in the receipt. The cache is read-only.
 
 1. Run `provider-completeness health`, then `provider-completeness proof --confirm-provider-call --confirm-cleanup`. The proof creates a unique fixture workspace for each client and deletes only registrations it owns. Record the workspace ID, exact thread IDs, baseline fixture contents, provider and model, and current commit without credentials.
