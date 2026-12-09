@@ -42,8 +42,7 @@ export function createFramePacer(fps) {
  * frames through ffmpeg. Clips play at real speed because frames are timed by
  * their capture timestamps, and the last frame holds until `stop()`. Returns
  * `{ outPath, stop }`; await `stop()` so the file is finalized before publishing
- * it. The approach and its evaluated alternatives live in
- * docs/research/electron-video-capture.md.
+ * it.
  */
 export async function startVideoRecording(session, { outPath, ffmpegPath } = {}) {
   const { context, root } = recordingTarget(session);
