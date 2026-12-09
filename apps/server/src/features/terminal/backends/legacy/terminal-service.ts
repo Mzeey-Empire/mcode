@@ -213,15 +213,15 @@ export class TerminalService {
     };
     session.phase = { kind, process };
     this.hostSessions.set(hostId, session);
-    const creation = this.createHostProcess(session, process, launch);
+    const creation = this.createHostProcess(session, process, launch).then(async () => {
+      // An exit can end this phase before creation or route installation completes.
+      if (currentProcess(session) !== process) return;
+      await this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind, runSeq: session.runSeq });
+      if (currentProcess(session) === process) process.status = "running";
+    });
     process.creation = creation.then(() => true, () => false);
     try {
       await creation;
-      process.status = "running";
-      // An exit that raced ahead of this continuation already ended the phase; routing it would resurrect it.
-      if (currentProcess(session) === process) {
-        this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind, runSeq: session.runSeq });
-      }
     } catch (error) {
       this.host.unroute(session.id, hostId);
       this.hostSessions.delete(hostId);

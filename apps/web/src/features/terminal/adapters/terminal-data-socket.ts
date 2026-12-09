@@ -386,6 +386,10 @@ export class TerminalDataSocket implements TerminalDataClient {
       this.handleExit(frame);
       return;
     }
+    this.handleRequestResult(frame);
+  }
+
+  private handleRequestResult(frame: Extract<TerminalDataServerFrame, { t: "reattached" | "checkpointed" | "failed" }>): void {
     const request = this.pending.get(frame.id);
     if (!request) return;
     this.pending.delete(frame.id);

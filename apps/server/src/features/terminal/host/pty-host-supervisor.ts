@@ -67,7 +67,7 @@ export interface PtyHostChild {
  * production channel; lifecycle (pending closes, health) stays with the supervisor.
  */
 export interface PtyHostCommandChannel extends TerminalDataChannel {
-  route(route: PtyHostRoute): void;
+  route(route: PtyHostRoute): Promise<void>;
   unroute(ptyId: string, hostSessionId: string): void;
   input(ptyId: string, data: string): Promise<void>;
   resize(ptyId: string, cols: number, rows: number): Promise<void>;
@@ -253,8 +253,8 @@ export class PtyHostSupervisor implements PtyHostAdapter {
   }
 
   /** Routes a running session's commands through the command channel. */
-  route(route: PtyHostRoute): void {
-    this.options.commands.route(route);
+  route(route: PtyHostRoute): Promise<void> {
+    return this.options.commands.route(route);
   }
 
   /** Stops routing commands to one host session. */

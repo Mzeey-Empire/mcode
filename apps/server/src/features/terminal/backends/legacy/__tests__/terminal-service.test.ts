@@ -21,6 +21,8 @@ import { InMemoryPtyHostAdapter } from "../../../testing/in-memory-pty-host-adap
 import { InMemoryTerminalDataChannel } from "../../../testing/in-memory-terminal-data-channel.js";
 import type { TerminalExitFrame } from "../../../io/terminal-data-plane.js";
 import { TerminalService } from "../terminal-service.js";
+import { TerminalIoWorker, createTerminalIoWorker } from "../../../io/worker-pty-host-child.js";
+import { TerminalDataSocket } from "../../../../../../../web/src/features/terminal/adapters/terminal-data-socket.js";
 
 class FakeHost implements PtyHostAdapter {
   readonly creates: PtyHostCreate[] = [];
@@ -33,6 +35,7 @@ class FakeHost implements PtyHostAdapter {
   startError: Error | undefined;
   closeGate: Promise<void> | undefined;
   sendGate: Promise<void> | undefined;
+  routeGate: Promise<void> | undefined;
   onCreate: ((input: PtyHostCreate) => void) | undefined;
   onClose: ((input: PtyHostClose) => void) | undefined;
   readonly shutdown = vi.fn(async () => {
@@ -57,7 +60,8 @@ class FakeHost implements PtyHostAdapter {
     };
   }
 
-  route(route: PtyHostRoute): void {
+  async route(route: PtyHostRoute): Promise<void> {
+    await this.routeGate;
     this.routes.set(route.ptyId, route);
     this.terminalData.route(route);
   }
@@ -555,6 +559,59 @@ describe("TerminalService host ownership", () => {
     expect(host.routes.get(created.ptyId)).toEqual({ ptyId: created.ptyId, runSeq: 1, hostSessionId, hostGeneration: "1", phase: "shell" });
     expect(host.sent).toEqual([`input:${hostSessionId}:input`, `resize:${hostSessionId}:120x30`]);
   });
+
+  it("keeps creation pending until its route is installed", async () => {
+    const { service, host, launch } = createService();
+    let releaseRoute = (): void => {};
+    host.routeGate = new Promise<void>((resolve) => { releaseRoute = resolve; });
+    let created = false;
+    const creation = service.create("thread", launch).then((result) => {
+      created = true;
+      return result;
+    });
+    try {
+      await vi.waitFor(() => expect(host.creates).toHaveLength(1));
+      expect(service.listActiveSessions()).toMatchObject([{ state: "pending" }]);
+      expect(created).toBe(false);
+    } finally {
+      releaseRoute();
+      await creation;
+      await service.shutdown();
+    }
+  });
+
+  it("checkpoints immediately after creation over a real socket for 1000 terminals", async () => {
+    const workers: Worker[] = [];
+    const terminalIo = new TerminalIoWorker({
+      authToken: "terminal-create-test", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }, (data) => {
+      const worker = createTerminalIoWorker(data);
+      workers.push(worker);
+      return worker;
+    });
+    class WorkerRoutedHost extends FakeHost {
+      override async route(route: PtyHostRoute): Promise<void> {
+        await terminalIo.route(route);
+        await super.route(route);
+      }
+    }
+    const host = new WorkerRoutedHost();
+    const { service, launch } = createService({ host });
+    const { port } = await terminalIo.dataChannelReady();
+    const client = new TerminalDataSocket({ resolveUrl: async () => `ws://127.0.0.1:${port}/?token=terminal-create-test` });
+    try {
+      for (let attempt = 0; attempt < 1000; attempt += 1) {
+        const created = await service.create(`thread-${attempt}`, launch);
+        await expect(client.checkpoint(created.ptyId, -1, "")).resolves.toEqual({ accepted: true });
+        terminalIo.remove(created.ptyId);
+      }
+    } finally {
+      client.dispose();
+      await service.shutdown();
+      for (const worker of workers) worker.terminate();
+    }
+  }, 20_000);
 
   it("sends close behind in-flight input, rejects commands admitted after close, and unroutes", async () => {
     const { service, host, launch } = createService();

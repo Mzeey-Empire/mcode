@@ -571,6 +571,7 @@ function receiveRoute(message: Extract<MainToIoMessage, { kind: "route" }>): voi
     hostSessionId: message.hostSessionId, hostGeneration: message.hostGeneration,
     phase: message.phase, commandSeq: 0n, closing: !running,
   });
+  replyToMain(message.id)();
 }
 
 function receiveUnroute(message: Extract<MainToIoMessage, { kind: "unroute" }>): void {

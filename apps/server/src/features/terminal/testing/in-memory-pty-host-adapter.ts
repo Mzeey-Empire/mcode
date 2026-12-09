@@ -110,7 +110,7 @@ export class InMemoryPtyHostAdapter implements PtyHostAdapter {
   }
 
   /** Routes a terminal's commands and output to one deterministic session. */
-  route(route: PtyHostRoute): void {
+  async route(route: PtyHostRoute): Promise<void> {
     this.routes.set(route.ptyId, route);
     this.terminalData.route(route);
   }

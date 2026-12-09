@@ -211,10 +211,10 @@ export class TerminalIoWorker implements PtyHostCommandChannel {
     return this.port === null ? null : { port: this.port };
   }
 
-  /** Routes a running host session's commands and output; postMessage order keeps it ahead of them. */
-  route(route: PtyHostRoute): void {
+  /** Resolves once the worker has installed the running session's commands and output route. */
+  route(route: PtyHostRoute): Promise<void> {
     this.terminals.add(route.ptyId);
-    this.worker?.postMessage({ kind: "route", ...route } satisfies MainToIoMessage);
+    return this.request<void>((id) => ({ kind: "route", id, ...route }));
   }
 
   /** Stops routing to one host session. */

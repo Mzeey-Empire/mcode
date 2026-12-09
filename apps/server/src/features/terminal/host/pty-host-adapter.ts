@@ -91,8 +91,8 @@ export interface PtyHostAdapter {
   /** Returns the latest host measurements without session content. */
   diagnostics?(): PtyHostDiagnostics;
   create(input: PtyHostCreate): Promise<PtyHostRunning>;
-  /** Routes a terminal's commands to a host session that is running. */
-  route(route: PtyHostRoute): void;
+  /** Resolves once the running host session's commands and output route is installed. */
+  route(route: PtyHostRoute): Promise<void>;
   /** Stops routing to a host session; a later phase's route is left alone. */
   unroute(ptyId: string, hostSessionId: string): void;
   /** Sends input after every command already sent to the routed session. */

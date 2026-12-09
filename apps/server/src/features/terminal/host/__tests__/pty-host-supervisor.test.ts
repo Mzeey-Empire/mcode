@@ -15,7 +15,7 @@ const reapNoHostProcess = async () => undefined;
 
 /** These tests cover host lifecycle; command sequencing is the terminal I/O worker's, tested through the real worker. */
 const unusedCommands: PtyHostCommandChannel = {
-  route: () => undefined,
+  route: async () => undefined,
   unroute: () => undefined,
   input: async () => undefined,
   resize: async () => undefined,

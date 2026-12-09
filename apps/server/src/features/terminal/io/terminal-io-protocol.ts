@@ -39,6 +39,7 @@ export const MainToIoMessageSchema = lazySchema(() => z.discriminatedUnion("kind
   }).strict(),
   z.object({
     kind: z.literal("route"),
+    id: requestId,
     runSeq: nonnegative,
     ptyId,
     hostSessionId,
