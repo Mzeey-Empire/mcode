@@ -4,9 +4,12 @@ import * as NodePath from "node:path";
 import { z } from "zod";
 import { ReplayFixtureV1Schema, type ReplayFixtureV1 } from "@mcode/contracts/models/replay";
 import { scanReplay } from "./scan.js";
+import { readableFiller } from "./readable-filler.js";
 
 type Policy = Record<string, string>;
 const policies: Record<string, Policy> = {
+  delegatedTask: { taskId: "id", coordinatorThreadId: "id", childThreadId: "id", clientRequestId: "id", title: "text", prompt: "text", providerId: "taskProvider", modelId: "taskModel", reasoningLevel: "reasoning", creatorTurnId: "id", sourceToolCallId: "id", sourceMessageId: "id", createdAtMs: "number", endedAtMs: "number", stateChanges: "array:taskChange" },
+  taskChange: { atMs: "number", state: "literal" },
   envelope: { eventId: "id", routing: "routing", sourceProviderId: "provider", sourceIdentities: "drop", sourceSequence: "number", acceptedSequence: "number", durableRevision: "number", rosterRevision: "number", progressPosition: "progress", providerTimestamp: "time", serverTimestamps: "timestamps", payload: "canonical" },
   routing: { threadId: "id", turnId: "id", executionId: "id", itemId: "id", collaborationActionId: "id" },
   progress: { epoch: "id", sequence: "number" },
@@ -67,7 +70,6 @@ for (const kind of ["providerRuntimeEvent", "narrativeRecovery", "assistantText"
 for (const tool of ["mcp:mcode/thread_target_list", "mcp:mcode/delegate_task", "command_execution", "mcp:mcode/task_status", "mcp:mcode/background_wait", "mcp:mcode/thread_wait", "mcp:mcode/task_cancel"]) safeTools.add(tool);
 policies.record!.is_final_response = "flag";
 policies.record!.output_truncated = "flag";
-const safeExecutables = new Set(["rg", "git", "bun", "node", "npm", "npx", "pwsh", "powershell", "cmd", "cat", "ls", "pwd", "echo", "python", "python3", "sed", "find", "head", "tail"]);
 const recordSchema = z.record(z.unknown());
 const projectionFields: Record<string, Policy> = {
   message: { projection: "literal", message: "message" },
@@ -106,6 +108,20 @@ function validateNarrative(record: Record<string, unknown>, policy: string, path
   if (policy === "narrative" && record.kind !== "narrationSegment" && record.kind !== "toolCall") fail(`${path}.kind`);
 }
 
+function textSources(fixture: ReplayFixtureV1): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const { envelope } of fixture.events) {
+    const payload = envelope.payload;
+    if (payload.type === "item.recorded" && typeof payload.item.payload.content === "string") {
+      sources.set(payload.item.id, payload.item.payload.content);
+    } else if (payload.type === "item.content-appended" && envelope.routing.itemId) {
+      const before = sources.get(envelope.routing.itemId) ?? " ".repeat(payload.offset);
+      sources.set(envelope.routing.itemId, before.slice(0, payload.offset) + payload.text);
+    }
+  }
+  return sources;
+}
+
 /** Sanitizes allowlisted record shapes, retaining timeline structure and UTF-16 append positions. */
 export function obfuscateReplay(input: unknown, name: string, key: string): ReplayFixtureV1 {
   const parsed = ReplayFixtureV1Schema().safeParse(input);
@@ -118,6 +134,30 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
   const earliest = fixture.events[0] ? Date.parse(fixture.events[0].envelope.serverTimestamps.acceptedAt) : 0;
   const privateStrings: string[] = [];
   const digest = (domain: string, value: string) => NodeCrypto.createHmac("sha256", key).update(`${domain}\0${value}`).digest("hex");
+  const filler = readableFiller(digest);
+  const sources = textSources(fixture);
+  function transformEnvelope(envelope: ReplayFixtureV1["events"][number]["envelope"]): unknown {
+    const payload = envelope.payload;
+    const id = payload.type === "item.recorded" ? payload.item.id : envelope.routing.itemId;
+    const source = id ? sources.get(id) : undefined;
+    if (source === undefined) return transform(envelope, "envelope", "envelope");
+    const offsets: number[] = [];
+    const rendered = filler.text(source, offsets);
+    const transformed = recordSchema.parse(transform(envelope, "envelope", "envelope"));
+    const outputPayload = recordSchema.parse(transformed.payload);
+    if (payload.type === "item.content-appended") {
+      outputPayload.offset = offsets[payload.offset] ?? payload.offset;
+      outputPayload.text = rendered.slice(offsets[payload.offset], offsets[payload.offset + payload.text.length]);
+    } else if (payload.type === "item.recorded" && typeof payload.item.payload.content === "string") {
+      const item = recordSchema.parse(outputPayload.item);
+      const itemPayload = recordSchema.parse(item.payload);
+      itemPayload.content = rendered.slice(0, offsets[payload.item.payload.content.length]);
+      item.payload = itemPayload;
+      outputPayload.item = item;
+    }
+    transformed.payload = outputPayload;
+    return transformed;
+  }
   const identity = (value: string) => {
     const hash = digest("identity", value);
     if (/^assistant-text:[a-f0-9]{64}$/.test(value)) return `assistant-text:${hash}`;
@@ -153,6 +193,15 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
       return new Date(Date.UTC(2000, 0, 1) + time - earliest).toISOString();
     },
     provider: () => "replay",
+    taskProvider: (value, path) => {
+      if (!["codex", "claude", "gemini", "copilot", "cursor", "opencode", "devin"].includes(value)) fail(path);
+      return value;
+    },
+    taskModel: (value) => ["gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "claude-opus-4-6", "claude-sonnet-4-6"].includes(value) ? value : "gpt-5",
+    reasoning: (value, path) => {
+      if (!["none", "minimal", "low", "medium", "high", "max", "xhigh"].includes(value)) fail(path);
+      return value;
+    },
     literal: (value, path) => {
       if (!literals.has(value)) fail(path);
       return value;
@@ -163,18 +212,15 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
     },
     path: (value) => {
       privateStrings.push(value);
-      return `replay/${digest("path", value).slice(0, 16)}`;
+      return filler.path(value);
     },
     command: (value) => {
       privateStrings.push(value);
-      const basename = value.trim().split(/\s+/)[0]?.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, "");
-      const executable = basename && safeExecutables.has(basename) ? basename : "command";
-      return `${executable} args-${digest("command-arguments", value).slice(0, 24)}`;
+      return filler.command(value);
     },
     text: (value) => {
       privateStrings.push(value);
-      // Work in UTF-16 code units so even split surrogate appends retain their original offsets.
-      return value.split("").map((character) => /\s|[#*`_~[\](){}|>+!-]/.test(character) ? character : "x").join("");
+      return filler.text(value);
     },
   };
   function transform(value: unknown, policy: string, path: string): unknown {
@@ -209,7 +255,8 @@ export function obfuscateReplay(input: unknown, name: string, key: string): Repl
   const result = ReplayFixtureV1Schema().safeParse({
     version: 1, id: name, title: "Parallel repository inspection", rootThreadId: identity(fixture.rootThreadId), durationMs: fixture.durationMs,
     threads: fixture.threads.map((thread) => ({ id: identity(thread.id), savedStatus: thread.savedStatus, parentThreadId: thread.parentThreadId === null ? null : identity(thread.parentThreadId), delegationCoordinatorThreadId: thread.delegationCoordinatorThreadId === null ? null : identity(thread.delegationCoordinatorThreadId) })),
-    events: fixture.events.map((event) => ({ atMs: event.atMs, order: event.order, envelope: transform(event.envelope, "envelope", "envelope") })),
+    events: fixture.events.map((event) => ({ atMs: event.atMs, order: event.order, envelope: transformEnvelope(event.envelope) })),
+    delegatedTasks: fixture.delegatedTasks.map((task) => transform(task, "delegatedTask", "delegatedTask")),
   });
   if (!result.success) throw new Error("Invalid sanitized replay structure");
   scanReplay(result.data, privateStrings);
@@ -230,7 +277,7 @@ if (import.meta.main) {
     NodeFS.writeFileSync(NodePath.resolve(directory, `${name}.json`), `${JSON.stringify(fixture, null, 2)}\n`);
     console.log(`Obfuscated ${fixture.threads.length} threads, ${fixture.events.length} events`);
   } catch (error) {
-    console.error(error instanceof Error && error.message.startsWith("Unclassified replay field:") ? error.message : "Replay obfuscation failed");
+    console.error(error instanceof Error && (error.message.startsWith("Unclassified replay field:") || error.message.startsWith("Unsafe replay output")) ? error.message : "Replay obfuscation failed");
     process.exitCode = 1;
   }
 }
