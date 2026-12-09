@@ -123,12 +123,14 @@ describe("SlidingHighlight", () => {
     screen.getByTestId("group").append(sentinel);
     rerender(<RuledMenu active={2} />);
     await nextFrame();
+    expect(fill.style.transform).toBe("translate(4px,68px)");
     expect(showing(fill)).toBe(true);
     expect(slides(fill)).toBe(true);
 
     sentinel.remove();
     rerender(<RuledMenu active={0} />);
     await nextFrame();
+    expect(fill.style.transform).toBe("translate(4px,4px)");
     expect(showing(fill)).toBe(true);
     expect(slides(fill)).toBe(true);
   });
