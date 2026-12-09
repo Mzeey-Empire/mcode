@@ -19,10 +19,9 @@ import { dropRemountAnchor } from "../terminalRemountScroll";
 import type { Terminal as XTerminal } from "@xterm/xterm";
 import type { SerializeAddon as XSerializeAddon } from "@xterm/addon-serialize";
 import { TerminalDataSocket } from "../../adapters/terminal-data-socket";
-import { TerminalDataClientFrameSchema } from "@mcode/contracts/ws/terminal-data-channel";
+import { TerminalDataClientFrameSchema, type TerminalDataClientFrame } from "@mcode/contracts/ws/terminal-data-channel";
 import type { TerminalCheckpoint } from "../../adapters/terminal-client";
-import { TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
-import { TerminalDataPlane } from "../../../../../../server/src/features/terminal/io/terminal-data-plane";
+import { TerminalDataPeer } from "@/__tests__/helpers/terminal-data-peer";
 
 // jsdom doesn't implement ResizeObserver; TerminalView instantiates one in
 // its mount effect. A no-op stub is enough — fit is exercised via the
@@ -583,13 +582,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       (_, line) => terminal.buffer.active.getLine(line)!.translateToString(true),
     ).join("\n").trimEnd();
     const parsed = (terminal: XTerminal) => new Promise<void>((resolve) => terminal.write("", resolve));
-    const deliver = (bytes: Uint8Array) => socket.onmessage?.({
-      data: bytes[0] === TERMINAL_DATA_TAG ? Uint8Array.from(bytes).buffer : new TextDecoder().decode(bytes),
-    });
-    const plane = new TerminalDataPlane({
-      frame: (_ptyId, bytes) => deliver(bytes),
-      actionOutput: () => {}, releaseExit: () => {}, overflow: () => {},
-    }, { scrollback: 1_000, highBytes: 1_048_576, lowBytes: 524_288 });
+    let checkpoint: Extract<TerminalDataClientFrame, { t: "checkpoint" }> | undefined;
     class ReplaySocket {
       binaryType: BinaryType = "arraybuffer";
       readonly readyState = 1;
@@ -600,31 +593,35 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       send(raw: string | ArrayBufferLike | Blob | ArrayBufferView) {
         const frame = TerminalDataClientFrameSchema().parse(JSON.parse(String(raw)));
         if (frame.t === "checkpoint") {
-          const result = plane.checkpoint(frame.ptyId, frame.seq, frame.data, frame.size);
-          socket.onmessage?.({ data: JSON.stringify({ t: "checkpointed", id: frame.id, ...result }) });
+          checkpoint = frame;
+          peer.send({ t: "checkpointed", id: frame.id, accepted: true });
         } else if (frame.t === "reattach") {
-          const replay = plane.reattach(frame.ptyId, frame.lastSeq, frame.cold);
-          for (const chunk of replay.chunks) deliver(chunk.bytes);
-          socket.onmessage?.({ data: JSON.stringify({ t: "reattached", id: frame.id, result: replay.result }) });
-          plane.resume(frame.ptyId);
+          if (checkpoint) {
+            peer.send({ t: "reattached", id: frame.id, result: {
+              mode: "checkpoint", checkpoint: checkpoint.data, checkpointThrough: checkpoint.seq,
+              size: checkpoint.size, replayThrough: 2,
+            } });
+          } else {
+            peer.send({ t: "reattached", id: frame.id, result: { mode: "delta", replayThrough: 0 } });
+          }
         }
       }
     }
     const socket = new ReplaySocket();
+    const peer = new TerminalDataPeer((data) => socket.onmessage?.({ data }));
     const client = new TerminalDataSocket({ resolveUrl: async () => "ws://fixture.invalid", connect: () => socket });
     client.connect();
     await settle();
     socket.onopen?.();
     transport.dataReattach.mockImplementation((...args) => client.reattach(...args));
     transport.dataCheckpoint.mockImplementation((...args) => client.checkpoint(...args));
-    plane.open("pty-1");
     useTerminalStore.getState().addTerminal("thread-1", "pty-1", "shell", { runSeq: 1, state: "running" });
     const live = createTerminal(43, 12);
     const first = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
     await settle();
     await act(async () => {
-      plane.inject("pty-1", new TextEncoder().encode("PS C:\\dev-wt\\mcode-terminal-io\\.dev\\fixture-repo> \r\nFINAL_OUTPUT\r\n"));
-      plane.exited("pty-1", 0, 1);
+      peer.output("pty-1", 1, "PS C:\\dev-wt\\mcode-terminal-io\\.dev\\fixture-repo> \r\nFINAL_OUTPUT\r\n");
+      peer.send({ t: "exit", ptyId: "pty-1", seq: 2, runSeq: 1, code: 0, exitCode: 0 });
       await parsed(live);
     });
     const expected = bufferText(live);

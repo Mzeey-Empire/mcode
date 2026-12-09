@@ -5,7 +5,7 @@ import { useTerminalStore } from "@/features/terminal/state/terminalStore";
 import { createWsTransport } from "../ws-transport";
 import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
 import { closeNeedsConfirm } from "@/features/terminal/surfaces/terminalTabs";
-import { TerminalDataPlane } from "../../../../server/src/features/terminal/io/terminal-data-plane";
+import { TerminalDataPeer } from "@/__tests__/helpers/terminal-data-peer";
 
 const CAPABILITIES = {
   contractVersion: 0,
@@ -119,14 +119,11 @@ describe("terminal data socket", () => {
     useTerminalStore.getState().addTerminal("thread", "pending", "web", {
       kind: "action", actionId: "web", runSeq: 0, state: "pending",
     });
-    const plane = new TerminalDataPlane({
-      frame: () => undefined, actionOutput: () => undefined,
-      releaseExit: () => undefined, overflow: () => undefined,
-    }, { scrollback: 1_000, highBytes: 1_048_576, lowBytes: 524_288 });
-    plane.open("pending");
     const data = dataSockets()[0]!;
+    const peer = new TerminalDataPeer((frame) => data.deliver(frame));
     data.open();
-    data.deliver(JSON.stringify(plane.lifecycleSnapshot()));
+    // A reservation awaiting approval has no worker lifecycle yet.
+    peer.send({ t: "lifecycleSnapshot", terminals: [] });
     const terminal = useTerminalStore.getState().terminals.thread[0]!;
     expect(terminal.state).toBe("pending");
     await expect(closeNeedsConfirm(terminal, "always")).resolves.toBe(false);
