@@ -24,14 +24,15 @@ export interface LaunchControllerOptions {
   showCard(): void;
   closeCard(): void;
   publish(state: LaunchState): void;
+  schedule?(callback: () => void, milliseconds: number): () => void;
 }
 
 /** Coordinate one launch without delaying launches whose version has not changed. */
 export class LaunchController {
   private machine: LaunchMachine = { startupId: null, state: { kind: "starting" } };
   private cardState: LaunchState = this.machine.state;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private unansweredTimer: ReturnType<typeof setTimeout> | undefined;
+  private timer: (() => void) | undefined;
+  private unansweredTimer: (() => void) | undefined;
   /**
    * The repair summary hold. "awaiting-card" waits for the card to paint, but only for SUMMARY_MIN_VISIBLE_MS after the
    * card was created. "bound-expired" is a card still unpainted past that bound while the launch runs: it holds nothing,
@@ -40,7 +41,7 @@ export class LaunchController {
    */
   private summaryHold: "none" | "awaiting-card" | "bound-expired" | "timed" = "none";
   /** Runs the bound on waiting for the card to paint while "awaiting-card", then the visible hold while "timed". */
-  private summaryTimer: ReturnType<typeof setTimeout> | undefined;
+  private summaryTimer: (() => void) | undefined;
   private completed = false;
   private cardShown = false;
   private cardCreatedAt = 0;
@@ -51,7 +52,7 @@ export class LaunchController {
     this.mainHidden = options.classification === "updated";
     options.createMain(!this.mainHidden);
     if (options.classification === "updated") {
-      this.unansweredTimer = setTimeout(() => this.showCardOnce(), SHOW_UNANSWERED_CARD_MS);
+      this.unansweredTimer = this.schedule(() => this.showCardOnce(), SHOW_UNANSWERED_CARD_MS);
     }
   }
   /** The launch's true state, which is already "ready" while the card still holds a repair summary. */
@@ -63,6 +64,26 @@ export class LaunchController {
   getCardState(): LaunchState { return this.cardState; }
   /** Whether the launch is done, so closing the card is not a quit even while it still holds the summary. */
   isReady(): boolean { return this.machine.state.kind === "ready"; }
+  /** Release the previous attempt's scheduled card work before retrying. */
+  cancelTimers(): void {
+    this.cancelPendingCard();
+    this.cancelUnansweredCard();
+    this.endSummaryHold();
+  }
+  /** Stop accepting observations before the owning runtime closes the card. */
+  dispose(): void {
+    this.completed = true;
+    this.cancelTimers();
+  }
+  private schedule(callback: () => void, milliseconds: number): () => void {
+    if (this.options.schedule) return this.options.schedule(callback, milliseconds);
+    const timer = setTimeout(callback, milliseconds);
+    return () => clearTimeout(timer);
+  }
+  private cancelUnansweredCard(): void {
+    this.unansweredTimer?.();
+    this.unansweredTimer = undefined;
+  }
   /** The card window has painted for the user; a held summary is timed from now. */
   cardVisible(): void {
     if (this.cardIsVisible) return;
@@ -74,7 +95,7 @@ export class LaunchController {
     if (this.completed) return;
     if (event.type === "work" && event.startupId === this.machine.startupId && event.work.kind !== "working") {
       this.cancelPendingCard();
-      clearTimeout(this.unansweredTimer);
+      this.cancelUnansweredCard();
     }
     const next = reduceLaunch(this.machine, event);
     if (next === this.machine) return;
@@ -94,7 +115,7 @@ export class LaunchController {
       this.complete();
     } else if (kind === "failed") {
       this.cancelPendingCard();
-      clearTimeout(this.unansweredTimer);
+      this.cancelUnansweredCard();
       this.endSummaryHold();
       this.options.hideMain();
       this.mainHidden = true;
@@ -105,7 +126,7 @@ export class LaunchController {
   private complete(): void {
     this.completed = true;
     this.cancelPendingCard();
-    clearTimeout(this.unansweredTimer);
+    this.cancelUnansweredCard();
     this.options.writeVersion();
     // Revealing a hidden main window raises it over the card, so it waits for the hold with the card's close.
     if (this.summaryHold === "none") this.revealMainAndCloseCard();
@@ -131,12 +152,12 @@ export class LaunchController {
     if (this.cardIsVisible) return this.startVisibleHold();
     this.summaryHold = "awaiting-card";
     const waited = Date.now() - this.cardCreatedAt;
-    this.summaryTimer = setTimeout(() => this.endSummaryHoldOnSchedule(), Math.max(0, SUMMARY_MIN_VISIBLE_MS - waited));
+    this.summaryTimer = this.schedule(() => this.endSummaryHoldOnSchedule(), Math.max(0, SUMMARY_MIN_VISIBLE_MS - waited));
   }
   private startVisibleHold(): void {
-    clearTimeout(this.summaryTimer);
+    this.summaryTimer?.();
     this.summaryHold = "timed";
-    this.summaryTimer = setTimeout(() => this.endSummaryHoldOnSchedule(), SUMMARY_MIN_VISIBLE_MS);
+    this.summaryTimer = this.schedule(() => this.endSummaryHoldOnSchedule(), SUMMARY_MIN_VISIBLE_MS);
   }
   /**
    * Before the launch completes, a visible hold ends quietly and an unpainted card keeps waiting for a paint: closing
@@ -154,17 +175,17 @@ export class LaunchController {
     this.revealMainAndCloseCard();
   }
   private endSummaryHold(): void {
-    clearTimeout(this.summaryTimer);
+    this.summaryTimer?.();
     this.summaryTimer = undefined;
     this.summaryHold = "none";
   }
   private cancelPendingCard(): void {
-    clearTimeout(this.timer);
+    this.timer?.();
     this.timer = undefined;
   }
   private scheduleCard(): void {
     if (this.timer !== undefined || this.options.classification !== "updated") return;
-    this.timer = setTimeout(() => {
+    this.timer = this.schedule(() => {
       if (this.machine.state.kind === "updating") this.showCardOnce();
     }, SHOW_CARD_DELAY_MS);
   }

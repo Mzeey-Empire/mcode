@@ -244,11 +244,11 @@ export class ServerRuntime {
    * 300-second headers timeout would drop the observations of a server stall that crosses the window's end. The read
    * ends when the server answers or its connection closes.
    */
-  fetchLaunchTelemetry(usableAt?: number): Promise<Response> {
+  fetchLaunchTelemetry(usableAt?: number, signal?: AbortSignal): Promise<Response> {
     const query = usableAt === undefined ? "" : `?usableAt=${usableAt}`;
     const url = `http://127.0.0.1:${this.serverManager.port}/__mcode/launch-telemetry${query}`;
     return new Promise((resolve, reject) => {
-      NodeHTTP.get(url, { headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
+      NodeHTTP.get(url, { signal, headers: { Authorization: `Bearer ${this.serverManager.authToken}` } }, (response) => {
         let body = "";
         response.setEncoding("utf8");
         response.on("data", (chunk: string) => { body += chunk; });

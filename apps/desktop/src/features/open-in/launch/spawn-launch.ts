@@ -10,6 +10,21 @@ import * as NodeFS from "node:fs";
 
 const WINDOWS_EXECUTABLE_SUFFIX = /\.(?:exe|cmd|bat|com)$/i;
 
+function pathCommandFromOutput(cmd: string, platform: NodeJS.Platform, output: string): string | null {
+  if (platform !== "win32") return cmd;
+  return output.split(/\r?\n/).map((path) => path.trim())
+    .find((path) => WINDOWS_EXECUTABLE_SUFFIX.test(path)) ?? null;
+}
+
+/** Interruptible PATH process boundary used by the scoped open-in service. */
+export function resolvePathCommandAsync(cmd: string, platform: NodeJS.Platform, signal: AbortSignal): Promise<string | null> {
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(platform === "win32" ? "where.exe" : "which", [cmd], {
+      encoding: "utf-8", signal, ...(platform === "win32" ? { windowsHide: true } : {}),
+    }, (error, output) => resolve(error ? null : pathCommandFromOutput(cmd, platform, output)));
+  });
+}
+
 function resolvePathCommand(cmd: string, platform: NodeJS.Platform): string | null {
   const checkCmd = platform === "win32" ? "where.exe" : "which";
   try {
@@ -18,12 +33,7 @@ function resolvePathCommand(cmd: string, platform: NodeJS.Platform): string | nu
       encoding: "utf-8",
       ...(platform === "win32" ? { windowsHide: true } : {}),
     });
-    if (platform !== "win32") return cmd;
-
-    return String(output)
-      .split(/\r?\n/)
-      .map((path) => path.trim())
-      .find((path) => WINDOWS_EXECUTABLE_SUFFIX.test(path)) ?? null;
+    return pathCommandFromOutput(cmd, platform, String(output));
   } catch {
     return null;
   }
@@ -117,6 +127,7 @@ export function spawnDetached(
   args: string[],
   platform: NodeJS.Platform,
   spawnProcess: typeof NodeChildProcess.spawn = NodeChildProcess.spawn,
+  signal?: AbortSignal,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let child: NodeChildProcess.ChildProcess;
@@ -128,11 +139,35 @@ export function spawnDetached(
       child = spawnProcess(cmd, args, { detached: true, stdio: "ignore" });
     }
 
-    child.on("error", (err: Error) => reject(new Error(err.message)));
-    // The "spawn" event fires once the child process has been created.
-    child.on("spawn", () => {
+    let detached = false;
+    function detach(): void {
+      if (detached) return;
+      detached = true;
       child.unref();
+    }
+    function cleanup(): void {
+      child.removeListener?.("error", onError);
+      child.removeListener?.("spawn", onSpawn);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    function onError(err: Error): void {
+      cleanup();
+      reject(new Error(err.message));
+    }
+    function onAbort(): void {
+      cleanup();
+      detach();
+      reject(new Error("Open-in launch interrupted"));
+    }
+    function onSpawn(): void {
+      cleanup();
+      detach();
       resolve();
-    });
+    }
+    child.on("error", onError);
+    // The "spawn" event fires once the child process has been created.
+    child.on("spawn", onSpawn);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }

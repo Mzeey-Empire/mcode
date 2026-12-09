@@ -1,4 +1,6 @@
 import { Notification } from "electron";
+import { Data, Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import {
   applyChannelConfig,
   type ReleaseLine,
@@ -26,6 +28,7 @@ export interface UpdaterClient {
   forceDevUpdateConfig: boolean;
   setFeedURL?(options: { provider: "generic"; url: string }): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): void;
   removeAllListeners(): void;
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
@@ -74,6 +77,12 @@ export interface UpdaterLifecycle {
   ): Promise<UpdateStatus>;
 }
 
+/** An expected updater failure, mapped to the existing status at the boundary. */
+export class UpdateOperationFailed extends Data.TaggedError("UpdateOperationFailed")<{
+  readonly operation: "check" | "download" | "install";
+  readonly cause: unknown;
+}> {}
+
 /** Normalize electron-updater release notes into a renderer-safe string. */
 function stringifyReleaseNotes(
   notes:
@@ -93,6 +102,8 @@ function stringifyReleaseNotes(
 /** Build the update lifecycle from explicit process and feature dependencies. */
 export function createUpdaterLifecycle(
   dependencies: UpdaterDependencies,
+  lifetime?: Scope.Closeable,
+  runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
 ): UpdaterLifecycle {
   const {
     updater,
@@ -104,8 +115,7 @@ export function createUpdaterLifecycle(
     installation,
   } = dependencies;
   let initialized = false;
-  let checkIntervalId: unknown = null;
-  let initialCheckTimeoutId: unknown = null;
+  let scope: Scope.Closeable | undefined;
   let inFlightCheck: Promise<UpdateStatus> | null = null;
   let inFlightReleaseLineSwitch: Promise<UpdateStatus> | null = null;
   let generation = 0;
@@ -139,7 +149,7 @@ export function createUpdaterLifecycle(
 
   // A check that fails on a network blip is retried by the next scheduled check, so it stays quiet.
   // A download that fails mid-way is surfaced either way, or the half-done download would vanish.
-  const publishFailure = (error: unknown, failedOperation: "check" | "download"): void => {
+  const publishFailure = ({ cause: error, operation: failedOperation }: UpdateOperationFailed): void => {
     const message = error instanceof Error ? error.message : String(error);
     if (failedOperation === "check" && isTransientNetworkError(error)) {
       console.warn("[auto-updater] Transient network failure, will retry:", message);
@@ -154,7 +164,7 @@ export function createUpdaterLifecycle(
   const runScheduledCheck = (): void => {
     const current = status.get().state;
     if (current === "downloading" || current === "downloaded") return;
-    void checkForUpdatesNow();
+    runner.start(Effect.promise(() => checkForUpdatesNow()));
   };
 
   const checkForUpdatesNow = (): Promise<UpdateStatus> => {
@@ -166,8 +176,8 @@ export function createUpdaterLifecycle(
     }
     if (inFlightCheck) return inFlightCheck;
     const operationGeneration = generation;
-    inFlightCheck = (async () => {
-      try {
+    inFlightCheck = runner.run(Effect.tryPromise({
+      try: async () => {
         const updaterSettings = settings();
         applyUpdaterChannelFromSettings(updaterSettings);
         updater.autoDownload = updaterSettings.autoDownload;
@@ -175,16 +185,17 @@ export function createUpdaterLifecycle(
 
         status.publish({ state: "checking" });
         await updater.checkForUpdates();
-      } catch (err) {
-        if (operationGeneration !== generation || !initialized) {
-          return status.get();
-        }
-        publishFailure(err, "check");
-      } finally {
-        if (operationGeneration === generation) inFlightCheck = null;
-      }
-      return status.get();
-    })();
+      },
+      catch: (cause) => new UpdateOperationFailed({ operation: "check", cause }),
+    }).pipe(Effect.match({
+      onSuccess: () => status.get(),
+      onFailure: (failure) => {
+        if (operationGeneration === generation && initialized) publishFailure(failure);
+        return status.get();
+      },
+    }))).finally(() => {
+      if (operationGeneration === generation) inFlightCheck = null;
+    });
     return inFlightCheck;
   };
 
@@ -230,17 +241,31 @@ export function createUpdaterLifecycle(
     if (current.state !== "available" && !(current.state === "error" && current.failedOperation === "download")) return;
     const operationGeneration = generation;
     status.publish({ state: "downloading", percent: 0 });
-    try {
-      await updater.downloadUpdate();
-    } catch (err) {
-      if (operationGeneration !== generation || !initialized) return;
-      publishFailure(err, "download");
-    }
+    await runner.run(Effect.tryPromise({
+      try: () => updater.downloadUpdate(),
+      catch: (cause) => new UpdateOperationFailed({ operation: "download", cause }),
+    }).pipe(Effect.match({
+      onSuccess: () => undefined,
+      onFailure: (failure) => {
+        if (operationGeneration === generation && initialized) publishFailure(failure);
+      },
+    })));
   };
 
   const initialize = (): void => {
     if (initialized) return;
     initialized = true;
+    scope = lifetime ? Scope.forkUnsafe(lifetime) : Scope.makeUnsafe();
+    const owner = scope;
+    const operationGeneration = generation;
+    const acquire = <A>(get: () => A, release: (resource: A) => void): A =>
+      Effect.runSync(Effect.acquireRelease(Effect.sync(get), (resource) => Effect.sync(() => release(resource))).pipe(Scope.provide(owner)));
+    const listen = (event: string, listener: (...args: unknown[]) => void): void => {
+      const guarded = (...args: unknown[]) => {
+        if (initialized && operationGeneration === generation) listener(...args);
+      };
+      acquire(() => updater.on(event, guarded), () => updater.removeListener?.(event, guarded));
+    };
     status.initialize();
     installation.register();
 
@@ -256,10 +281,10 @@ export function createUpdaterLifecycle(
     updater.autoDownload = updaterSettings.autoDownload;
     updater.autoInstallOnAppQuit = installsOnQuit(updaterSettings);
 
-    updater.on("checking-for-update", () => {
+    listen("checking-for-update", () => {
       status.publish({ state: "checking" });
     });
-    updater.on("update-available", (info) => {
+    listen("update-available", (info) => {
       const update = info as {
         version: string;
         releaseNotes?:
@@ -273,14 +298,14 @@ export function createUpdaterLifecycle(
         releaseNotes: stringifyReleaseNotes(update.releaseNotes),
       });
     });
-    updater.on("update-not-available", (info) => {
+    listen("update-not-available", (info) => {
       const update = info as { version?: string } | undefined;
       status.publish({
         state: "not-available",
         version: update?.version ?? application.getVersion(),
       });
     });
-    updater.on("download-progress", (progress) => {
+    listen("download-progress", (progress) => {
       const download = progress as {
         percent?: number;
         bytesPerSecond?: number;
@@ -291,7 +316,7 @@ export function createUpdaterLifecycle(
         bytesPerSecond: download.bytesPerSecond,
       });
     });
-    updater.on("update-downloaded", (info) => {
+    listen("update-downloaded", (info) => {
       const update = info as {
         version: string;
         releaseNotes?:
@@ -312,27 +337,35 @@ export function createUpdaterLifecycle(
           title: "Mcode update ready",
           body: `Version ${update.version} has been downloaded. Restart to install.`,
         });
-        notification.on("click", () => focusMainWindow());
+        const focus = () => {
+          if (initialized && operationGeneration === generation) focusMainWindow();
+        };
+        notification.on("click", focus);
+        if (lifetime) acquire(() => notification, (owned) => {
+          owned.removeListener("click", focus);
+          owned.close();
+        });
         notification.show();
       }
     });
     // With auto-download on, a download can fail before its first progress event, while still "available".
-    updater.on("error", (error) => {
+    listen("error", (error) => {
       const { state } = status.get();
-      publishFailure(error, state === "downloading" || state === "available" ? "download" : "check");
+      publishFailure(new UpdateOperationFailed({ cause: error, operation: state === "downloading" || state === "available" ? "download" : "check" }));
     });
 
-    initialCheckTimeoutId = timer.setTimeout(runScheduledCheck, 10_000);
+    // Existing updater tests drive Node's fake timers; the scope owns each native handle.
+    acquire(() => timer.setTimeout(runScheduledCheck, 10_000), (handle) => timer.clearTimeout(handle));
 
     const intervalMs = intervalToMs(updaterSettings.checkInterval);
     if (isFinite(intervalMs)) {
-      checkIntervalId = timer.setInterval(runScheduledCheck, intervalMs);
+      acquire(() => timer.setInterval(runScheduledCheck, intervalMs), (handle) => timer.clearInterval(handle));
     }
   };
 
   const cleanup = (): void => {
     if (!initialized) {
-      installation.cleanup();
+      if (!lifetime) installation.cleanup();
       status.cleanup();
       return;
     }
@@ -340,16 +373,11 @@ export function createUpdaterLifecycle(
     generation += 1;
     inFlightCheck = null;
     inFlightReleaseLineSwitch = null;
-    if (initialCheckTimeoutId !== null) {
-      timer.clearTimeout(initialCheckTimeoutId);
-      initialCheckTimeoutId = null;
-    }
-    if (checkIntervalId !== null) {
-      timer.clearInterval(checkIntervalId);
-      checkIntervalId = null;
-    }
-    updater.removeAllListeners();
-    installation.cleanup();
+    if (scope) Effect.runSync(Scope.close(scope, Exit.void));
+    scope = undefined;
+    // The legacy injected facade predates individual listener removal.
+    if (!lifetime) updater.removeAllListeners();
+    if (!lifetime) installation.cleanup();
     status.cleanup();
   };
 
