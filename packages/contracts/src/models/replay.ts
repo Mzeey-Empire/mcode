@@ -4,7 +4,7 @@ import { lazySchema } from "../utils/lazySchema.js";
 import { ThreadStatusSchema } from "./enums.js";
 import { ProviderIdSchema, ReasoningLevelSchema } from "./settings.js";
 
-const ReplayDelegatedTaskSchema = lazySchema(() => z.object({
+const ReplayDelegatedTaskSchema = /* @__PURE__ */ lazySchema(() => z.object({
   taskId: z.string(), coordinatorThreadId: AgentThreadIdSchema, childThreadId: AgentThreadIdSchema.nullable(),
   clientRequestId: z.string(), title: z.string(), prompt: z.string(), providerId: ProviderIdSchema,
   modelId: z.string(), reasoningLevel: ReasoningLevelSchema.nullable(), creatorTurnId: z.string(),
