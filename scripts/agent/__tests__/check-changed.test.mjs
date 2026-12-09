@@ -315,13 +315,21 @@ NodeTest.test("change detection reads staged, unstaged, untracked, and with --si
     write("committed.ts", "1");
     git("add", ".");
     git("commit", "--quiet", "-m", "feature");
+    write("apps/desktop/src/main.ts", "export const desktop = true;");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "desktop change");
+    NodeAssertStrict.deepEqual(gitChangedFiles(repo, null), []);
+    const committedFiles = gitChangedFiles(repo, "main");
+    NodeAssertStrict.deepEqual(selectVerificationSkills(committedFiles, (file) => (
+      NodeFS.readFileSync(NodePath.join(repo, file), "utf8")
+    )), ["verify-mcode-desktop"]);
     write("edited.ts", "2");
     write("staged.ts", "1");
     git("add", "staged.ts");
     write("untracked.ts", "1");
 
     NodeAssertStrict.deepEqual(gitChangedFiles(repo, null), ["edited.ts", "staged.ts", "untracked.ts"]);
-    NodeAssertStrict.deepEqual(gitChangedFiles(repo, "main"), ["committed.ts", "edited.ts", "staged.ts", "untracked.ts"]);
+    NodeAssertStrict.deepEqual(gitChangedFiles(repo, "main"), ["apps/desktop/src/main.ts", "committed.ts", "edited.ts", "staged.ts", "untracked.ts"]);
   } finally {
     NodeFS.rmSync(repo, { recursive: true, force: true });
   }

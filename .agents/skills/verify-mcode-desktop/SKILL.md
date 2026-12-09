@@ -5,6 +5,8 @@ description: Drive the Mcode Electron desktop app with Playwright and capture wh
 
 # Verify Mcode desktop
 
+Route the branch with `bun run check:changed --since main`. It includes committed changes from the merge base with main plus local edits; use its `Verify with:` line even on a clean checkout.
+
 Electron adds the main process, preload, the desktop bridge, native windows and menus, and Preview to the shared web client. Behavior that only exists there is proved only there. Drive it in the background: the window stays minimized unless the change is about the window itself or the user is taking over.
 
 ## Launch

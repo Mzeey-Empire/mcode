@@ -5,6 +5,8 @@ description: Prove Mcode server behavior through its public WebSocket RPC and th
 
 # Verify Mcode API
 
+Route the branch with `bun run check:changed --since main`. It includes committed changes from the merge base with main plus local edits; use its `Verify with:` line even on a clean checkout.
+
 The server owns threads, provider sessions, turns, and persistence. Clients reach it only through the public RPC socket, so an API proof drives that socket the way the web and desktop apps do. It proves server behavior only: a rendered result needs [verify-mcode-web](../verify-mcode-web/SKILL.md) or [verify-mcode-desktop](../verify-mcode-desktop/SKILL.md).
 
 ## Launch

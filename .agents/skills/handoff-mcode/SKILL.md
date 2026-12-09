@@ -9,7 +9,7 @@ Hand-off leaves the app ready for the user to drive. It runs after proof and nev
 
 ## Launch
 
-1. **Proof first.** Run `bun run check:changed`. Each skill named on its `Verify with:` line has passed at this commit. A skill still red stops the hand-off: report the failure instead.
+1. **Proof first.** Run `bun run check:changed --since main`. `--since main` includes committed changes from the merge base with main plus local edits, so a clean checkout still selects the branch's skills. Each skill named on its `Verify with:` line has passed at this commit. A skill still red stops the hand-off: report the failure instead.
 2. **Pick the host.** Use `electron` when `Verify with:` names `verify-mcode-desktop`. Use `web` otherwise. An API-only change still hands off in web mode, so the user sees the result in the app.
 3. **Converge the runtime** to that host's mode with an empty database. Run these four commands in order, whatever state the runtime is in:
 

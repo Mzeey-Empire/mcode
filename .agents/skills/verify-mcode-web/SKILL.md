@@ -5,6 +5,8 @@ description: Drive the Mcode web app in headless Chromium against this worktree'
 
 # Verify Mcode web
 
+Route the branch with `bun run check:changed --since main`. It includes committed changes from the merge base with main plus local edits; use its `Verify with:` line even on a clean checkout.
+
 The web app is the React client in `apps/web`, served by Vite and talking to the worktree server. Drive it headless. A web proof covers behavior that does not depend on Electron. A change that check:changed also routes to verify-mcode-desktop needs that proof as well.
 
 ## Launch

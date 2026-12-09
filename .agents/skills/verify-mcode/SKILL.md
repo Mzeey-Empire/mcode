@@ -5,6 +5,8 @@ description: Prove an integrated Mcode journey that crosses processes, such as p
 
 # Verify Mcode (integrated)
 
+Route the branch with `bun run check:changed --since main`. It includes committed changes from the merge base with main plus local edits; use its `Verify with:` line even on a clean checkout.
+
 Each app has its own skill: [verify-mcode-api](../verify-mcode-api/SKILL.md), [verify-mcode-web](../verify-mcode-web/SKILL.md), and [verify-mcode-desktop](../verify-mcode-desktop/SKILL.md). Run those first for app-level proof. This skill owns only journeys whose proof asserts across more than one process. A green app proof does not stand in for a journey, and a journey does not stand in for the app proofs.
 
 1. Read the [feature index](references/features/README.md). Take the rows whose Layer is `integrated` and that the change affects, then read each feature file. Read [multi-surface journeys](references/features/multi-surface-journeys.md) for a workflow that crosses product surfaces.
