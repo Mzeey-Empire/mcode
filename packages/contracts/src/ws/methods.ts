@@ -1929,5 +1929,5 @@ export const WS_METHODS = lazySchema(() => ({
   },
 }) satisfies Record<string, WsMethodDefinition>);
 
-/** Union of all RPC method names. */
+/** Union of production RPC method names; development replay methods have their own registry. */
 export type WsMethodName = keyof ReturnType<typeof WS_METHODS>;
