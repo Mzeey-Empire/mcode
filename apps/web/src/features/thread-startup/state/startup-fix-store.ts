@@ -40,11 +40,7 @@ export function runningSetupFix(fixesById: Readonly<Record<string, StartupFix>>,
 /** A fix with a recorded outcome, so its duration is known. */
 export type EndedStartupFix = StartupFix & { readonly state: "completed" | "failed" | "stopped"; readonly endedAt: string };
 
-/**
- * The Setup fix whose outcome the parent's trail reports: the newest one, unless it is still running.
- * A fix record does not carry which Setup failure it answered (a rerun that fails again has a new attempt),
- * so the trail cannot match them and instead reports the newest outcome for as long as the trail shows.
- */
+/** Shows the newest Setup fix outcome unless it is still running, since a rerun creates a new attempt rather than the attempt the fix repaired. */
 export function endedSetupFix(fixesById: Readonly<Record<string, StartupFix>>, parentThreadId: string | undefined): EndedStartupFix | undefined {
   if (!parentThreadId) return undefined;
   let latest: StartupFix | undefined;

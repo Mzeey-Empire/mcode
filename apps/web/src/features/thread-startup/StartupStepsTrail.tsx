@@ -299,7 +299,6 @@ function FixOutcomeRow({ fix }: { readonly fix: EndedStartupFix }) {
 
 function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision, fixing, outcome }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
   readonly fixing: StartupFix | undefined;
-  /** The ended fix reported above the Setup row. */
   readonly outcome: EndedStartupFix | undefined;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
