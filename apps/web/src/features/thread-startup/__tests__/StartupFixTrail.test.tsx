@@ -2,7 +2,7 @@ import { mockTransport } from "@/__tests__/mocks/transport";
 import { createMockMessage, createMockThread } from "@mcode/contracts/testing";
 import type { StartupFix } from "@mcode/contracts/startup-fix";
 import type { ThreadStartup, ThreadStartupAction, ThreadStartupStep } from "@mcode/contracts/thread-startup";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -19,8 +19,11 @@ import { StartupFixParentLink } from "../StartupFixLinks";
 import { MessageBubble } from "@/features/conversation/messages/MessageBubble";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
+import { useThreadStore } from "@/stores/threadStore";
+import { readThreadRowState, useThreadRowState } from "@/features/thread-attention/thread-row-presentation";
 import { StartupStepsTrail } from "../StartupStepsTrail";
 import { useStartupFixStore } from "../state/startup-fix-store";
+import { useThreadStartupStore } from "../state/thread-startup-store";
 
 const T0 = "2026-09-02T12:00:00.000Z";
 const at = (seconds: number) => new Date(Date.parse(T0) + seconds * 1_000).toISOString();
@@ -95,6 +98,7 @@ describe("fix thread links in the startup trail", () => {
     vi.mocked(mockTransport.startStartupFix).mockReset();
     vi.mocked(mockTransport.stopStartupFix).mockReset();
     useStartupFixStore.setState({ fixesById: {} });
+    useThreadStartupStore.setState({ recordsByStartupId: {}, startupIdByThreadId: {} });
     useWorkspaceStore.setState({ threads: [] });
     useToastStore.setState({ toasts: [] });
     useConnectionStore.setState({ status: "connecting" });
@@ -145,14 +149,38 @@ describe("fix thread links in the startup trail", () => {
     expect(await screen.findByRole("button", { name: "Fix with agent" })).toBeInTheDocument();
   });
 
-  it("continues without setup while a fix runs, leaving the stop to the server", async () => {
-    act(() => useStartupFixStore.getState().apply(fix()));
-    renderTrail(failedSetup());
+  it("shows the parent's own Running state after Continue completes startup before the fix stop arrives", async () => {
+    const startup = failedSetup();
+    useThreadStartupStore.getState().apply(startup);
+    useStartupFixStore.getState().apply(fix());
+    const { result } = renderHook(() => useThreadRowState("thread-1"));
+    renderTrail(startup);
+    expect(result.current).toEqual({ kind: "setting-up", phase: "setup" });
 
     await userEvent.click(screen.getByRole("button", { name: "Continue without setup" }));
 
     expect(mockTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
     expect(mockTransport.stopStartupFix).not.toHaveBeenCalled();
+
+    const skipped: ThreadStartup = {
+      ...startup, state: "running", phase: "agent", block: undefined, revision: 2,
+      steps: [{ phase: "thread", state: "completed" },
+        { phase: "setup", state: "skipped", detail: { phase: "setup", skipReason: "user-skipped" } },
+        { phase: "agent", state: "running" }],
+    };
+    act(() => {
+      useThreadStartupStore.getState().apply(skipped);
+      useThreadStore.setState({ runningThreadIds: new Set(["thread-1"]) });
+    });
+    expect(result.current).toEqual({ kind: "setting-up", phase: "agent" });
+    act(() => useThreadStartupStore.getState().apply({
+      ...skipped, state: "completed", revision: 3,
+      steps: skipped.steps.map((step) => step.phase === "agent" ? { ...step, state: "completed" } : step),
+    }));
+    expect(result.current).toEqual({ kind: "running" });
+    expect(readThreadRowState("thread-1")).toEqual({ kind: "running" });
+    act(() => useStartupFixStore.getState().apply(fix({ state: "stopped", endedAt: at(30), stopCause: "user", revision: 2 })));
+    expect(result.current).toEqual({ kind: "running" });
   });
 
   it.each(["stopped", "failed", "completed"] as const)("shows the failed Setup step and its actions again after a %s fix", (state) => {
