@@ -18,6 +18,21 @@ beforeEach(() => {
 import { useTerminalStore } from "../terminalStore";
 
 describe("terminalStore pause/resume wiring", () => {
+  it.each(["snapshot", "creation"])("retains an early restart over an older exited record from %s", (source) => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalRestart("early", 2);
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    const record = { runSeq: 1, state: "exited" as const, exitCode: 7 };
+    if (source === "snapshot") {
+      store.reconcileActiveSessions([{ ptyId: "early", threadId: "thread", ...record }]);
+    } else {
+      store.addTerminal("thread", "early", "pwsh", record);
+    }
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({
+      runSeq: 2, state: "running", exit: undefined, exitCode: undefined,
+    });
+  });
+
   it.each([1, 2])("applies an early exit only to its own run when snapshot run %i arrives", (runSeq) => {
     const store = useTerminalStore.getState();
     store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
@@ -61,7 +76,7 @@ describe("terminalStore pause/resume wiring", () => {
       { id: "early-0", state: "running", exitCode: undefined },
       { id: "early-1", state: "exited", exitCode: 7 },
     ]);
-    expect(Object.keys(useTerminalStore.getState().pendingExitsByPty)).toHaveLength(255);
+    expect(Object.keys(useTerminalStore.getState().pendingLifecycleByPty)).toHaveLength(255);
   });
 
   it("keeps an exit when an equal running snapshot arrives later", () => {
@@ -97,7 +112,7 @@ describe("terminalStore pause/resume wiring", () => {
       activeTerminalByScope: {},
       ptyToThread: {},
       terminalSearchByPty: {},
-      pendingExitsByPty: {},
+      pendingLifecycleByPty: {},
       splitMode: false,
     });
   });
