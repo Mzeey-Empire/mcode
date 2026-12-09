@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,6 +9,39 @@ import { openSession } from "./session.mjs";
 import { agentReset, parseAgentResetArgs } from "../agent-reset.mjs";
 
 const tempRoots = [];
+
+for (const foreground of [false, true]) {
+  test(`desktop handoff reports foreground=${foreground} after restoring the window`, async () => {
+    const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const repoRoot = runtime("desktop", server.port);
+    const playwrightDir = NodePath.join(repoRoot, ".dev", "playwright-scratch", "node_modules", "playwright");
+    NodeFS.mkdirSync(playwrightDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(playwrightDir, "index.js"), `
+      const page = {
+        isClosed: () => false, url: () => "file:///index.html",
+        getByTestId: () => ({ waitFor: async () => {} }),
+        bringToFront: async () => {}, evaluate: async () => {},
+      };
+      const context = { pages: () => [page], on: () => {} };
+      exports.chromium = { connectOverCDP: async () => ({ contexts: () => [context], close: async () => {} }) };
+    `);
+    NodeFS.writeFileSync(NodePath.join(repoRoot, ".dev", "electron-agent-runtime.json"), JSON.stringify({
+      status: "running", pid: 4242, debugPort: 9222, repoRoot, appUrlPrefix: "file://",
+    }));
+    const native = spyOn(NodeChildProcess, "spawnSync")
+      .mockReturnValueOnce({ status: 0, stdout: "normal\r\n" })
+      .mockReturnValueOnce({ status: 0, stdout: foreground ? "foreground\r\n" : "normal\r\n" });
+    let session;
+    try {
+      session = await openSession({ repoRoot, host: "electron", visible: true });
+      expect(await session.showForUser()).toEqual({ foreground });
+    } finally {
+      native.mockRestore();
+      await session?.close();
+      await server.stop(true);
+    }
+  });
+}
 
 for (const [flag, mode, previousMode] of [["--desktop", "desktop", "web"], ["--web", "web", "desktop"]]) {
   test(`reset ${flag} launches the selected mode once after clearing the database`, async () => {

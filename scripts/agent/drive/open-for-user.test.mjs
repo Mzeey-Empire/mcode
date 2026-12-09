@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { openElectronForUser, parseOpenForUserArgs } from "./open-for-user.mjs";
 
 test("desktop handoff uses the session without a record and preserves its server query", async () => {
@@ -8,12 +8,33 @@ test("desktop handoff uses the session without a record and preserves its server
       url: () => "http://localhost:4100/?server=fixture",
       goto: async (url) => { events.push(url); },
     },
-    showForUser: async () => { events.push("shown"); },
+    showForUser: async () => { events.push("shown"); return { foreground: true }; },
     close: async () => { events.push("disconnected"); },
   };
   await openElectronForUser("no-runtime-record", "/settings", async () => session);
   expect(events).toEqual(["http://localhost:4100/settings?server=fixture", "shown", "disconnected"]);
 });
+
+for (const foreground of [false, true]) {
+  test(`desktop handoff succeeds with foreground=${foreground} and explains the resulting focus`, async () => {
+    const lines = [];
+    const log = spyOn(console, "log").mockImplementation((line) => lines.push(line));
+    try {
+      await openElectronForUser("no-runtime-record", null, async () => ({
+        showForUser: async () => ({ foreground }),
+        close: async () => {},
+      }));
+      expect(lines).toEqual(foreground
+        ? ["Restored the Mcode desktop window for you."]
+        : [
+          "Restored the Mcode desktop window for you.",
+          "Windows kept focus on another app. The Mcode window is restored behind it.",
+        ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+}
 
 test("desktop handoff disconnects when showing the window fails", async () => {
   let disconnected = false;
