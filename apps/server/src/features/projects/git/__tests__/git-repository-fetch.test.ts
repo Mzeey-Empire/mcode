@@ -4,7 +4,6 @@
  * state another fetch in the same checkout can overwrite. Exercises the production GitRepositoryService through
  * RealGitExecutor against disposable local repositories; no test reaches a real remote.
  */
-import "reflect-metadata";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

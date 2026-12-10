@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as NodePath from "node:path";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";

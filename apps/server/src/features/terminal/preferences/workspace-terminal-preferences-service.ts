@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { WorkspaceTerminalPreferencesStore } from "./workspace-terminal-preferences-store.js";
@@ -6,11 +5,10 @@ import { workspaceTerminalPreferencesWriteOperations } from "./workspace-termina
 export { TerminalWorkspaceNotFoundError } from "./workspace-terminal-preferences-store.js";
 
 /** Read-only queries and committed mutations for WorkspaceTerminalPreferencesService. */
-@injectable()
 export class WorkspaceTerminalPreferencesService {
   private readonly reader: WorkspaceTerminalPreferencesStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new WorkspaceTerminalPreferencesStore(db);
   }
 

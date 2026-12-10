@@ -2,7 +2,6 @@
  * Writes a commit message for the selected Review paths with the utility model. A failure is
  * reported as a reason; there is never fallback message text.
  */
-import { inject, injectable } from "tsyringe";
 import type { GitGenerateCommitMessageResult } from "@mcode/contracts/git-commit";
 import { ModelCacheService } from "../../../providers/models/model-cache-service.js";
 import { isProviderAvailabilityError } from "../../../providers/availability/provider-availability-errors.js";
@@ -24,13 +23,12 @@ const STYLE_SAMPLE_SIZE = 10;
 type Failed = Extract<GitGenerateCommitMessageResult, { status: "failed" }>;
 
 /** Generates commit messages from the selected paths' diff. */
-@injectable()
 export class CommitMessageGenerator {
   constructor(
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitComparisonService) private readonly comparison: Pick<GitComparisonService, "readSelectedPathsDiff">,
-    @inject(UtilityCompletionService) private readonly completion: Pick<UtilityCompletionService, "complete">,
-    @inject(ModelCacheService) private readonly models: Pick<ModelCacheService, "getCached">,
+    private readonly gitExecutor: GitExecutor,
+    private readonly comparison: Pick<GitComparisonService, "readSelectedPathsDiff">,
+    private readonly completion: Pick<UtilityCompletionService, "complete">,
+    private readonly models: Pick<ModelCacheService, "getCached">,
   ) {}
 
   /** Generate a subject and body for `paths` in the checkout at `repoPath`. */

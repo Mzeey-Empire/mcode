@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { runNativeCommand } from "../../../providers/composition/__tests__/native-command.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";

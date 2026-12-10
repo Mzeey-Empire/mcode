@@ -1,11 +1,9 @@
-import "reflect-metadata";
-import { container } from "tsyringe";
 import { describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
-import { SessionOccupancyEffects, SessionOccupancyLive, SessionOccupancyRegistry } from "../../../features/session-occupancy/session-occupancy-registry.js";
-import { registerProviderAdapters } from "../../../features/providers/composition/register-providers.js";
+import { SessionOccupancyEffects, SessionOccupancyLive } from "../../../features/session-occupancy/session-occupancy-registry.js";
+import { createProviderComposition } from "../../../features/providers/composition/register-providers.js";
 import { createProviderHostPorts } from "../../../features/providers/composition/provider-host-ports.js";
 
 describe("runtime-owned session occupancy", () => {
@@ -14,12 +12,11 @@ describe("runtime-owned session occupancy", () => {
     try {
       await runBoundary(Effect.gen(function* () {
         const server = yield* SessionOccupancyEffects;
-        const dependencies = container.createChildContainer();
         const runner = { run: runBoundary, start: startBoundary };
-        yield* Effect.promise(() => registerProviderAdapters(dependencies, runner, { sessionOccupancy: server }));
+        const dependencies = yield* Effect.promise(() => createProviderComposition(runner, { sessionOccupancy: server }));
         const ports = createProviderHostPorts({
           effect: { runner },
-          occupancy: dependencies.resolve(SessionOccupancyRegistry),
+          occupancy: dependencies.occupancy,
           runtime: hostRuntime,
           mcode: { attach: async () => null, close: async () => {} },
           get envService(): never { throw new Error("Environment is unused by occupancy"); },

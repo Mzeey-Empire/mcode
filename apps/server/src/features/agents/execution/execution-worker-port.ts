@@ -43,7 +43,7 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   onerror: ((event: ErrorEvent) => void) | null = null;
   onclose: (() => void) | null = null;
 
-  private readonly worker: Worker;
+  private worker!: Worker;
   private readonly readyPromise: Promise<boolean>;
   private resolveReady: (ready: boolean) => void = () => {};
   private closePromise: Promise<boolean> | undefined;
@@ -58,12 +58,22 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
 
   constructor(
     private readonly writer: ExecutionSemanticWriter,
-    workerUrl: URL = defaultWorkerUrl(),
+    private readonly workerUrl: URL = defaultWorkerUrl(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
+    // Composition allocates scheduler slots before boot readiness or any turn needs a worker.
     this.readyPromise = new Promise((resolve) => { this.resolveReady = resolve; });
+  }
+
+  private start(): void {
+    if (this.worker) return;
     const workerOptions = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-    this.worker = new Worker(workerUrl, workerOptions);
+    try {
+      this.worker = new Worker(this.workerUrl, workerOptions);
+    } catch (cause) {
+      this.terminate();
+      throw cause;
+    }
     const onClose = () => this.closed();
     this.runner.start(Effect.provideService(Effect.gen({ self: this }, function* () {
       yield* Effect.acquireRelease(Effect.sync(() => this.worker), (worker) => Effect.sync(() => {
@@ -80,12 +90,14 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
 
   /** Startup resolves false if the Worker exits before it can accept commands. */
   whenReady(): Promise<boolean> {
+    if (this.state === "starting") this.start();
     return this.readyPromise;
   }
 
   postMessage(request: Request): void {
     if (this.state === "closed" || this.state === "closing") throw new Error("Execution worker is closed");
     if (this.inFlight) throw new Error("Execution worker already has an in-flight command");
+    this.start();
     this.inFlight = request;
     this.writerCalled = false;
     this.rejectedObservationCheckpointAllowed = false;
@@ -97,6 +109,11 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   close(): Promise<boolean> {
     if (this.state === "closed") return Promise.resolve(true);
     if (this.closePromise) return this.closePromise;
+    if (!this.worker) {
+      this.state = "closed";
+      this.finishClose(true);
+      return Promise.resolve(true);
+    }
     this.state = "closing";
     this.closePromise = new Promise((resolve) => { this.resolveClose = resolve; });
     // Keep the Node timer: existing worker-close tests advance fake Node timers.

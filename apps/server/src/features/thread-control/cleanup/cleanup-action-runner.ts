@@ -2,11 +2,10 @@
  * Runs a Project's cleanup actions headless in a worktree checkout before Mcode removes it.
  */
 
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Exit } from "effect";
 import { logger } from "@mcode/shared";
 import { runBoundary } from "@mcode/shared/effect";
-import { WorkspaceEnvironmentService } from "../../projects/index.js";
+import type { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
 import type { WorkspaceEnvironmentActionCommandResolution } from "../../projects/environment/workspace-environment-service.js";
 import type { TerminalCommandCompletion } from "../../terminal/commands/terminal-command-service.js";
 
@@ -31,10 +30,8 @@ function cleanupPromise<A>(operation: () => Promise<A>) {
  * Runs `runOnCleanup` actions in document order, one at a time, and never rejects.
  * Removal must not depend on these actions: a stuck or failing action would otherwise leak the worktree.
  */
-@injectable()
 export class CleanupActionRunner {
   constructor(
-    @inject(WorkspaceEnvironmentService)
     private readonly environment: Pick<WorkspaceEnvironmentService, "resolveCleanupCommands">,
   ) {}
 

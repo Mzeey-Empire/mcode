@@ -1,11 +1,9 @@
 import * as NodeCrypto from "node:crypto";
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { actionSchedule, terminalCapMessage } from "@mcode/contracts/models/workspace-environment";
 import type { WorkspaceEnvironmentActionRun, WorkspaceEnvironmentActionPort, WorkspaceEnvironmentActionLaunchSnapshot, WorkspaceEnvironmentActionSlotInput, WorkspaceEnvironmentActionStartInput } from "@mcode/contracts/models/workspace-environment";
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import {
-  TERMINAL_BACKEND_TOKEN,
   PreparedTerminalCommandApprovalMismatchError,
   PreparedTerminalCommandStartError,
   ActionTerminalClosedError,
@@ -120,7 +118,6 @@ interface TrackedActionTerminal {
 }
 
 /** Owns Project Action slot exclusion, latest-run retention, and backend process lifecycle. */
-@injectable()
 export class ProjectActionService {
   private readonly terminals = new Map<string, TrackedActionTerminal>();
   private readonly outputListeners = new Set<(run: WorkspaceEnvironmentActionRun, bytes: Uint8Array) => void>();
@@ -134,16 +131,13 @@ export class ProjectActionService {
   private disposePromise: Promise<void> | null = null;
 
   constructor(
-    @inject(ProjectActionRunRepo) private readonly runs: ProjectActionRunRepo,
-    @inject(WorkspaceEnvironmentService) private readonly environment: WorkspaceEnvironmentService,
-    @inject("ThreadRepo") private readonly threads: ThreadRepo,
-    @inject(TERMINAL_BACKEND_TOKEN) private readonly terminal: TerminalBackend,
-    @inject(PROJECT_ACTION_CLOCK_TOKEN)
+    private readonly runs: ProjectActionRunRepo,
+    private readonly environment: WorkspaceEnvironmentService,
+    private readonly threads: ThreadRepo,
+    private readonly terminal: TerminalBackend,
     now: ProjectActionClock = () => new Date(),
-    @inject(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN)
     createRunId: ProjectActionRunIdFactory = NodeCrypto.randomUUID,
-    @inject("ActionPortMonitors", { isOptional: true }) private readonly monitorScope?: Scope.Scope,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly monitorScope?: Scope.Scope,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     this.publisher = new ProjectActionRunPublisher(this.runs);

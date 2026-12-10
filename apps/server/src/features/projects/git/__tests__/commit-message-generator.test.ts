@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderDisabledError } from "../../../providers/availability/provider-availability-errors.js";
 import { NoCompletionProviderError, type UtilityCompletion } from "../../../../shared/completion/utility-completion-service.js";

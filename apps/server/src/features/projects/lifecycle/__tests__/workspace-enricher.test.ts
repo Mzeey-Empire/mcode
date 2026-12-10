@@ -3,7 +3,6 @@
  * correctly assembled for the project selector.
  */
 
-import "reflect-metadata";
 import { describe, it, expect, vi } from "vitest";
 import { WorkspaceEnricher } from "../../index.js";
 

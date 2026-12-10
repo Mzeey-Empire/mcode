@@ -6,7 +6,6 @@
 import * as NodeCrypto from "node:crypto";
 import { Data, Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { inject, injectable } from "tsyringe";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { AgentResources } from "../composition/agent-resources.js";
@@ -14,11 +13,9 @@ import { SessionOccupancyRegistry, type UserMessageStamp } from "../../session-o
 import { logger } from "@mcode/shared";
 import { MAX_HELD_STEERS, type ListHeldSteersResult, type SettleUnknownSteerParams, type SettleUnknownSteerResult, type TurnSteerParams, type TurnSteerResult } from "@mcode/contracts/models/turn-steer";
 import { type SystemNoticeMetadata } from "@mcode/contracts/models/message";
-import { FileService } from "../../projects/files/file-service.js";
 import { injectMentionFileContents, validateMessageMentions, type MentionFiles } from "../turns/message-mentions.js";
 import { TurnSteerRepo } from "./persistence/turn-steer-repo.js";
 import {
-  TurnSteerRuntimePort,
   type SteerableTurn,
   type TurnSteerMessage,
   type TurnSteerRuntime,
@@ -82,19 +79,18 @@ interface NewSteer {
 }
 
 /** Runs `agent.steer`, `agent.listHeldSteers` and `agent.settleUnknownSteer`. */
-@injectable()
 export class TurnSteerService {
   /** Adapter calls this process has not answered yet. A replay joins one instead of calling again. */
   private readonly inFlight = new Map<string, InFlightSteer>();
 
   constructor(
-    @inject(TurnSteerRepo) private readonly repo: TurnSteerRepo,
-    @inject(TurnSteerRuntimePort) private readonly runtime: TurnSteerRuntime,
-    @inject(FileService) private readonly files: MentionFiles,
-    @inject(SessionOccupancyRegistry) private readonly occupancy: SessionOccupancyRegistry,
-    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly repo: TurnSteerRepo,
+    private readonly runtime: TurnSteerRuntime,
+    private readonly files: MentionFiles,
+    private readonly occupancy: SessionOccupancyRegistry,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Add a message to the running turn. Every thrown `TurnSteerError` means the provider never took it. */

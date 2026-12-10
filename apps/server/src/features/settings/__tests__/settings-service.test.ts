@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock fs before importing SettingsService so the constructor's existsSync / watch

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { TurnRevertStore } from "../persistence/turn-revert-store.js";
 import * as NodeFS from "node:fs";

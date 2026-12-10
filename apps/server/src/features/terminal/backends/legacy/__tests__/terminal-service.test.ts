@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeOS from "node:os";
 import { decodeTerminalDataFrame, TERMINAL_DATA_TAG } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { TerminalDataServerFrameSchema } from "@mcode/contracts/ws/terminal-data-channel";

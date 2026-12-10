@@ -1,7 +1,6 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { injectable } from "tsyringe";
 import { parseDocument } from "yaml";
 import { HandoffAuditMetadataSchema, type HandoffAuditMetadata } from "@mcode/contracts/handoff";
 import {
@@ -20,7 +19,6 @@ export type HandoffAudit = Omit<HandoffAuditMetadata, "schemaVersion" | "covered
 };
 
 /** Persists inline handoff audits and removes thread-owned files on deletion. */
-@injectable()
 export class HandoffStorage {
   private mcodeDirFn: () => string = getMcodeDir;
 

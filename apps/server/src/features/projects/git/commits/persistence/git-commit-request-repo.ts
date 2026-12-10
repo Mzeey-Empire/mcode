@@ -2,7 +2,6 @@ import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
 import { ApplicationDatabaseWriter } from "../../../../../runtime/persistence/sqlite/application-database-writer.js";
 import type {
   CommitRequestRecord,
@@ -14,13 +13,12 @@ import { GitCommitRequestStore } from "./git-commit-request-store.js";
 import { gitCommitRequestWriteOperations as operations } from "./git-commit-request-write-operations.js";
 
 /** Reads commit requests directly and commits every write through the database writer before returning. */
-@injectable()
 export class GitCommitRequestRepo {
   private readonly reader: GitCommitRequestStore;
 
   constructor(
-    @inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
   ) {
     this.reader = new GitCommitRequestStore(db);
   }

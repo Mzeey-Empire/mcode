@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderCapabilityEntry, ProviderCatalogChange, ProviderCatalogContext, ProviderCatalogRequest, ProviderCatalogSnapshot, ProviderCapabilityKind, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
@@ -213,7 +212,6 @@ function catalogChange(
 }
 
 /** Coordinates persisted snapshots, background refresh, and incremental catalog changes. */
-@injectable()
 export class ProviderCatalogService {
   private readonly inflight = new Map<string, CatalogRefreshJob>();
   private readonly trackedContexts = new Map<string, ProviderCatalogLoadInput>();
@@ -223,10 +221,9 @@ export class ProviderCatalogService {
   private closeTask: Promise<void> | undefined;
 
   constructor(
-    @inject(ProviderCatalogSnapshotRepo)
     private readonly snapshotRepo: ProviderCatalogSnapshotRepo,
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {
     resources.onDispose(runner, () => {
       this.closing = true;

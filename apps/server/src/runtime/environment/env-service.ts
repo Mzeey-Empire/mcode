@@ -4,7 +4,6 @@
  * with server-owned keys forced to the values captured at startup.
  */
 
-import { injectable, inject } from "tsyringe";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 import { ProtectedEnvStore } from "./protected-env-store.js";
@@ -20,7 +19,6 @@ class EnvRefreshFailed extends Data.TaggedError("EnvRefreshFailed")<{ readonly c
 /**
  * Public facade used by terminals and providers when spawning subprocesses.
  */
-@injectable()
 export class EnvService {
   private cached: Record<string, string> | null = null;
   private cacheExpiresAt = 0;
@@ -30,8 +28,8 @@ export class EnvService {
   private effects: { context: Context.Context<never>; scope: Scope.Closeable } | undefined;
 
   constructor(
-    @inject(ShellEnvResolver) private readonly shellEnvResolver: ShellEnvResolver,
-    @inject(ProtectedEnvStore) private readonly protectedEnvStore: ProtectedEnvStore,
+    private readonly shellEnvResolver: ShellEnvResolver,
+    private readonly protectedEnvStore: ProtectedEnvStore,
   ) {}
 
   /** Owns background refreshes in the server runtime without changing synchronous snapshots. */

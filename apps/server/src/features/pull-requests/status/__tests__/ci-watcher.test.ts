@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { PullRequestWatchSnapshot } from "../../github/github-service.js";
 import type { ChecksStatus } from "@mcode/contracts/github";

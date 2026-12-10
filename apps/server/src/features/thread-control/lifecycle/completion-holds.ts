@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect, Exit, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ThreadCompletionResult } from "@mcode/contracts/ws/methods";
@@ -10,14 +9,12 @@ interface CompletionHold {
 }
 
 /** Owns cancellable completion delays without changing durable thread state. */
-@injectable()
 export class CompletionHolds {
   private readonly holds = new Map<string, CompletionHold>();
   private readonly scope = Scope.makeUnsafe();
   private stopped = false;
 
   constructor(
-    @inject("EffectRunner", { isOptional: true })
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

@@ -195,6 +195,20 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/projects/composition/project-root-test-support.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Vitest-only projectRootTestFixture creates .dev before allocating its isolated database directory; it is not a serving request path."
+        },
+        "mkdtempSync": {
+          "count": 1,
+          "reason": "Vitest-only projectRootTestFixture allocates one isolated project-root directory under .dev for each fixture."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "The Vitest afterEach hook removes only directories recorded by projectRootTestFixture, after closing their composition roots."
+        }
+      },
       "apps/server/src/features/projects/diffs/snapshots/snapshot-store-identity.ts": {
         "realpathSync.native": {
           "count": 1,
@@ -959,16 +973,10 @@
       }
     },
     "sqliteImport": {
-      "apps/server/src/application/bootstrap/server-bootstrap.ts": {
+      "apps/server/src/application/bootstrap/server-services.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/application/composition/container.ts": {
-        "bun:sqlite:type-only": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+          "reason": "Database is a type-only annotation for the read handle in acquireServerDatabase, moved from server-bootstrap.ts; opening remains delegated to openReadOnlyDatabase in the persistence boundary."
         }
       },
       "apps/server/src/features/agents/agent-storage-write-handlers.ts": {
@@ -1141,6 +1149,18 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/composition/agent-projections.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createAgentProjections annotates its injected read database with Database; this import is erased and the factory does not open a connection."
+        }
+      },
+      "apps/server/src/features/agents/composition/register-agent-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createAgentRepositories, createAgentPlanningRepositories and createAgentTurnStores annotate their injected read database; repository construction does not acquire a database connection."
         }
       },
       "apps/server/src/features/agents/conversation/migrations/conversation-conversion-write-handlers.ts": {
@@ -1441,6 +1461,24 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/projects/composition/create-worktree-repository.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createWorktreeRepository uses Database only to type its injected read handle; it constructs a repository without opening a connection."
+        }
+      },
+      "apps/server/src/features/projects/composition/project-persistence.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProjectRepositories types its injected read database; actual acquisition remains with the server database owner."
+        }
+      },
+      "apps/server/src/features/projects/composition/project-snapshots.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProjectSnapshots types the injected database used to construct snapshot readers; this erased import does not acquire a connection."
+        }
+      },
       "apps/server/src/features/projects/diffs/revert/turn-revert-context.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1647,6 +1685,12 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
+      "apps/server/src/features/providers/composition/register-provider-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createProviderRepositories types its injected read database while constructing provider repositories; the factory does not open a connection."
+        }
+      },
       "apps/server/src/features/providers/catalog/persistence/provider-catalog-snapshot-repo.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1711,6 +1755,12 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/composition/register-pull-request-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createPullRequestRepositories types its injected read database; repository construction reuses the server-owned connection."
         }
       },
       "apps/server/src/features/pull-requests/links/pull-request-link-funnel.ts": {
@@ -1799,6 +1849,12 @@
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/terminal/composition/create-terminal-preferences.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createTerminalPreferences types the injected database used by terminal preference readers; no connection is opened by this factory."
+        }
+      },
       "apps/server/src/features/terminal/cleanup/terminal-cleanup-ledger-write-operations.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1831,6 +1887,18 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/composition/register-thread-control.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadControlValues types its injected database for the thread-control graph; the import is erased and connection acquisition stays with the server owner."
+        }
+      },
+      "apps/server/src/features/thread-control/composition/register-thread-repositories.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadRepositories types its injected read database and constructs repositories without opening a connection."
         }
       },
       "apps/server/src/features/thread-control/attention/plan-waiting-source.ts": {
@@ -2003,6 +2071,12 @@
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/features/thread-startup/composition/create-thread-startup-services.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "createThreadStartupServices types its injected read database; it builds startup services over the existing server-owned connection."
         }
       },
       "apps/server/src/features/thread-startup/persistence/thread-startup-repo.ts": {

@@ -1,7 +1,6 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { getMcodeDir, logger, validateBranchName, validateWorktreeName } from "@mcode/shared";
 import { runBoundary } from "@mcode/shared/effect";
@@ -69,20 +68,16 @@ function worktreePromise<A>(operation: () => Promise<A>) {
 }
 
 /** Creates, discovers, and removes Mcode-managed Git worktrees. */
-@injectable()
 export class GitWorktreeService {
   private readonly worktreeDirectoryRemover: WorktreeDirectoryRemover;
   private readonly worktreeSafety: WorktreeSafetyService;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(WorktreeDirectoryRemover, { isOptional: true })
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitExecutor: GitExecutor,
+    private readonly hostRuntime: HostRuntime,
     worktreeDirectoryRemover?: WorktreeDirectoryRemover,
-    @inject(WorktreeSafetyService, { isOptional: true })
     worktreeSafety?: WorktreeSafetyService,
-    @inject(GitRepositoryService, { isOptional: true })
     _gitRepository?: GitRepositoryService,
   ) {
     this.worktreeDirectoryRemover = worktreeDirectoryRemover

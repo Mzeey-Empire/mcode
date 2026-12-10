@@ -1,15 +1,10 @@
 import { createClaudeProvider, type NativeClaudeProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
 import type { ProviderResources } from "./provider-resources.js";
 
-/** Register the single native Claude adapter under its server tokens. */
+/** Construct the single native Claude adapter in the provider lifetime. */
 export function registerClaudeProvider(
-  registry: { registerInstance(token: "NativeAgentProvider" | "ClaudeProvider", provider: NativeClaudeProviderBoundary): unknown },
-  input: ProviderFactoryInput,
-  resources?: Pick<typeof ProviderResources.Service, "registerNative">,
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
 ): NativeClaudeProviderBoundary {
-  const provider = createClaudeProvider(input);
-  resources?.registerNative(provider);
-  registry.registerInstance("NativeAgentProvider", provider);
-  registry.registerInstance("ClaudeProvider", provider);
-  return provider;
+  return resources.register(() => createClaudeProvider(input()));
 }

@@ -1,5 +1,3 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -7,38 +5,21 @@ import * as NodePath from "node:path";
 import * as NodeEvents from "node:events";
 import type { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { container } from "tsyringe";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
-import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { AttachmentService } from "../../../attachments/storage/attachment-service.js";
-import { HandoffStorage } from "../../../handoff/persistence/handoff-storage.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { TurnAdmissionDispatchCoordinator, TURN_ADMISSION_DISPATCH_COORDINATOR } from "../../turns/turn-admission-dispatch-coordinator.js";
+import { closeAgentTestComposition, createAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { AgentResources } from "../agent-resources.js";
 
 let directory: string | undefined;
 let database: Database | undefined;
+let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
 
 afterEach(async () => {
   if (database) {
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(MemoryPressureService).dispose();
-    await container.resolve(PersistenceScope).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    database.close(true);
+    await closeAgentTestComposition(composition);
     database = undefined;
-    container.reset();
   }
   if (directory) NodeFS.rmSync(directory, { recursive: true, force: true });
   directory = undefined;
@@ -47,35 +28,30 @@ afterEach(async () => {
 });
 
 async function fixture(resources: typeof AgentResources.Service) {
-  container.reset();
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-admission-preparation-"));
   directory = root;
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(root, "app.sqlite"));
-  await setupContainer(root, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
-  database = container.resolve<Database>("Database");
-  await container.resolve(WorkerOwnedTurnRuntime).whenReady();
-  container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => root }));
+  composition = await createAgentTestComposition(root, { agentResources: resources, effectRunner: { run: runBoundary, start: startBoundary } });
+  database = composition.db;
+  await composition.agents.workers.whenReady();
   const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
     sendTurn: async () => {}, stopSession: async () => {},
     shutdown: () => {}, listModels: async () => [],
   });
-  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+  Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
   }));
-  const workspace = await container.resolve(WorkspaceRepo).create("Setup", root);
-  const threads = container.resolve(ThreadRepo);
+  const workspace = await composition.repositories.projects.workspaces.create("Setup", root);
+  const threads = composition.repositories.threads.threads;
   const thread = await threads.create(workspace.id, "Setup", "worktree", "main", true, "codex");
   await threads.updateWorktreePath(thread.id, root);
   return {
     thread,
-    admission: container.resolve<TurnAdmissionDispatchCoordinator>(TURN_ADMISSION_DISPATCH_COORDINATOR),
-    attachments: container.resolve(AttachmentService),
-    messages: container.resolve(MessageRepo),
+    admission: composition.admission,
+    attachments: composition.attachments,
+    messages: composition.repositories.agents.messages,
   };
 }
 

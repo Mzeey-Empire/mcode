@@ -3,7 +3,6 @@ import { Effect, Fiber, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentResources } from "../composition/agent-resources.js";
 import { diag } from "@mcode/shared/diagnostics";
-import { inject, injectable } from "tsyringe";
 import { logger, newHandoffUlid } from "@mcode/shared";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { toPreviewAnnotationBundleV2 } from "@mcode/contracts/models/browser-preview";
@@ -81,22 +80,20 @@ function requireTaskInHandoff(handoff: FencedHandoff, rows: readonly HandoffMess
 }
 
 /** Reconciles interrupted executions and admits explicit retries and resumes of ended attempts. */
-@injectable()
 export class TurnRecoveryService {
   constructor(
-    @inject(CanonicalAgentBoundary) private readonly canonicalSink: CanonicalAgentBoundary,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(AttachmentService) private readonly attachmentService: AttachmentService,
-    @inject(ParentAssistantTextCheckpointService)
+    private readonly canonicalSink: CanonicalAgentBoundary,
+    private readonly threadRepo: ThreadRepo,
+    private readonly attachmentService: AttachmentService,
     private readonly parentAssistantTextCheckpoints: ParentAssistantTextCheckpointService,
-    @inject(ThreadStartupRepo) private readonly startupRepo: ThreadStartupRepo,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
-    @inject(HandoffStorage) private readonly handoffStorage: HandoffStorage,
-    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly startupRepo: ThreadStartupRepo,
+    private readonly messages: MessageRepo,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly toolCalls: ToolCallRecordRepo,
+    private readonly handoffStorage: HandoffStorage,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   private async commitCheckpoint<A>(program: Effect.Effect<A, PersistenceFailure>): Promise<A> {

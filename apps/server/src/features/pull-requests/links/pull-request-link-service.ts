@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import type { ThreadPullRequestLinkResult } from "@mcode/contracts/thread-pull-request-links";
 import type { PullRequestTarget } from "@mcode/contracts/github";
 import type { ThreadPullRequest } from "@mcode/contracts/models/thread-pull-request";
@@ -11,15 +10,14 @@ import { parsePullRequestUrl } from "./pull-request-link-identity.js";
 import { PullRequestWatchService } from "../status/pull-request-watch-service.js";
 
 /** Validates intentional links for both RPC and session-scoped tools. */
-@injectable()
 export class PullRequestLinkService {
   constructor(
-    @inject(ThreadRepo) private readonly threads: Pick<ThreadRepo, "findById">,
-    @inject(WorkspaceRepo) private readonly workspaces: Pick<WorkspaceRepo, "findById">,
-    @inject(GitRepositoryService) private readonly git: Pick<GitRepositoryService, "getRemoteUrl">,
-    @inject(GithubPullRequestClient) private readonly github: Pick<GithubPullRequestClient, "getExactPullRequestTarget">,
-    @inject(PullRequestLinkFunnel) private readonly funnel: PullRequestLinkFunnel,
-    @inject(PullRequestWatchService, { isOptional: true }) private readonly watches?: PullRequestWatchService,
+    private readonly threads: Pick<ThreadRepo, "findById">,
+    private readonly workspaces: Pick<WorkspaceRepo, "findById">,
+    private readonly git: Pick<GitRepositoryService, "getRemoteUrl">,
+    private readonly github: Pick<GithubPullRequestClient, "getExactPullRequestTarget">,
+    private readonly funnel: Pick<PullRequestLinkFunnel, "link" | "unlink">,
+    private readonly watches?: Pick<PullRequestWatchService, "watch" | "unwatch">,
   ) {}
 
   /** Watch calls refuse delegated children even when a tool name is called directly. */

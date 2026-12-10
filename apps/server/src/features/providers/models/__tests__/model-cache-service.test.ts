@@ -4,7 +4,6 @@
  * model lists.
  */
 
-import "reflect-metadata";
 import { Effect } from "effect";
 import { ProviderOperationFailed } from "@mcode/providers";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";

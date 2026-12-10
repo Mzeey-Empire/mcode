@@ -4,7 +4,6 @@
  * Extracted from apps/desktop/src/main/pty-manager.ts.
  */
 
-import { injectable, inject } from "tsyringe";
 import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -103,7 +102,6 @@ function terminalDataSettings(terminal: Settings["terminal"]): TerminalDataSetti
  * stable web id. Output, replay and flow control live in the terminal I/O
  * worker (TerminalDataPlane); this service tells it what only main knows.
  */
-@injectable()
 export class TerminalService {
   private readonly sessions = new Map<string, PtySession>();
   private readonly hostSessions = new Map<string, PtySession>();
@@ -116,12 +114,12 @@ export class TerminalService {
   private useGracefulKill = false;
 
   constructor(
-    @inject("ThreadRepo") private readonly threadRepo: ThreadRepo,
-    @inject("WorkspaceRepo") private readonly workspaceRepo: WorkspaceRepo,
-    @inject(GitWorktreeService) private readonly gitWorktrees: GitWorktreeService,
-    @inject("SettingsService") private readonly settingsService: SettingsService,
-    @inject(EnvService) private readonly envService: EnvService,
-    @inject("PtyHost") private readonly host: PtyHostAdapter,
+    private readonly threadRepo: ThreadRepo,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly gitWorktrees: GitWorktreeService,
+    private readonly settingsService: SettingsService,
+    private readonly envService: EnvService,
+    private readonly host: PtyHostAdapter,
   ) {
     // The worker resizes live replay buffers when terminal.scrollback changes,
     // so running sessions honour the new retention window.

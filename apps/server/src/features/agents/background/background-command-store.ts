@@ -4,7 +4,6 @@ import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/dat
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import * as NodeCrypto from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
 import { z } from "zod";
 import { BackgroundCommandSchema, type BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
 import { BACKGROUND_RESTART_NOTICE_KEY_PREFIX as RESTART_NOTICE_PREFIX } from "@mcode/shared/planned-restart";
@@ -63,14 +62,13 @@ export function backgroundCommandWriteHandlers(db: Database): ReadonlyMap<string
 }
 
 /** Read the canonical command history and change only its independent wait marks. */
-@injectable()
 export class BackgroundCommandStore {
   private readonly listeners = new Set<(threadId: string) => void>();
 
   constructor(
-    @inject("Database") private readonly db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly db: Database,
+    private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Return visible commands newest first, optionally limited to running ones. */

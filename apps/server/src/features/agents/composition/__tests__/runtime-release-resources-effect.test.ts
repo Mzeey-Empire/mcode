@@ -1,47 +1,28 @@
-import "reflect-metadata";
-import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Database } from "bun:sqlite";
-import { container } from "tsyringe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { CanonicalAgentEventEnvelopeSchema } from "@mcode/contracts/compat/agent-model";
 import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
-import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { HandoffStorage } from "../../../handoff/persistence/handoff-storage.js";
-import { SnapshotRefPins } from "../../../projects/diffs/snapshots/snapshot-ref-pins.js";
-import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
+import { closeAgentTestComposition, createAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { notifyCommittedCanonicalEvents } from "../../canonical/committed-canonical-events.js";
-import { MessageRepo } from "../../conversation/persistence/message-repo.js";
-import { WorkerOwnedTurnRuntime } from "../../execution/worker-owned-turn-runtime.js";
-import { TurnRuntimeController } from "../../orchestration/turn-runtime-controller.js";
-import { ProviderSwitchService } from "../../turns/provider-switch-service.js";
 import { AgentResources } from "../agent-resources.js";
 
 const runner = { run: runBoundary, start: startBoundary };
 let directory: string | undefined;
 let database: Database | undefined;
+let composition: Awaited<ReturnType<typeof createAgentTestComposition>>;
 
 afterEach(async () => {
   if (database) {
-    await container.resolve(SnapshotRefPins).drain();
-    await container.resolve(WorkerOwnedTurnRuntime).close();
-    await container.resolve(MemoryPressureService).dispose();
-    await container.resolve(PersistenceScope).close();
-    await container.resolve(ApplicationDatabaseWriter).close();
-    database.close(true);
+    await closeAgentTestComposition(composition);
     database = undefined;
-    container.reset();
   }
   if (directory) NodeFS.rmSync(directory, { recursive: true, force: true });
   directory = undefined;
@@ -50,30 +31,25 @@ afterEach(async () => {
 });
 
 async function fixture(resources: typeof AgentResources.Service) {
-  container.reset();
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-runtime-release-"));
   directory = root;
   vi.stubEnv("MCODE_DB_PATH", NodePath.join(root, "app.sqlite"));
-  await setupContainer(root, {
-    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-    hostname: "127.0.0.1", port: 0,
-  }, { agentResources: resources, effectRunner: runner });
-  database = container.resolve<Database>("Database");
-  await container.resolve(WorkerOwnedTurnRuntime).whenReady();
-  container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => root }));
+  composition = await createAgentTestComposition(root, { agentResources: resources, effectRunner: runner });
+  database = composition.db;
+  await composition.agents.workers.whenReady();
   const stopSession = vi.fn(async (_sessionId: string): Promise<void> => {});
   const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
     sendTurn: async () => {}, stopSession, shutdown: () => {}, listModels: async () => [],
   });
-  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
+  Object.assign(composition.providerResources.nativeRegistry, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
   }));
-  const workspace = await container.resolve(WorkspaceRepo).create("Release", root);
-  const threads = container.resolve(ThreadRepo);
+  const workspace = await composition.repositories.projects.workspaces.create("Release", root);
+  const threads = composition.repositories.threads.threads;
   const thread = await threads.create(workspace.id, "Release", "direct", "main", true, "codex");
-  return { thread, threads, provider, stopSession, controller: container.resolve(TurnRuntimeController) };
+  return { thread, threads, provider, stopSession, controller: composition.runtime };
 }
 
 function withResources(test: (resources: typeof AgentResources.Service, scope: Scope.Closeable) => Effect.Effect<void>) {
@@ -110,7 +86,7 @@ describe("runtime release owned by the agent layer", () => {
     const stopAllowed = Promise.withResolvers<void>();
     await withResources((resources, scope) => Effect.gen(function* () {
       const { controller, thread, threads, stopSession } = yield* Effect.promise(() => fixture(resources));
-      const switches = container.resolve(ProviderSwitchService);
+      const switches = composition.turnServices.switches;
       const dispatched: string[] = [];
       switches.bindDispatch(async (command) => { dispatched.push(command.threadId); });
       const ticket = switches.open({ threadId: thread.id, content: "Switch", provider: "codex" }, "claude");
@@ -120,7 +96,7 @@ describe("runtime release owned by the agent layer", () => {
         resumeSessionId: null, staleSessionId: null, dropped: [], refusal: null };
       switches.arm(ticket, { threadId: thread.id, turnId: "switch-turn", settings: { provider: "codex", model: "gpt-5.5" } });
       const saveStarted = Promise.withResolvers<void>();
-      const writer = container.resolve(ApplicationDatabaseWriter);
+      const writer = composition.databaseWriter;
       const execute = writer.execute.bind(writer);
       vi.spyOn(writer, "execute").mockImplementation(async (operation, input, options) => {
         if (operation.name === "thread.commitProviderSwitch") { saveStarted.resolve(); await saveAllowed.promise; }
@@ -155,7 +131,7 @@ describe("runtime release owned by the agent layer", () => {
       yield* TestClock.adjust(30_000);
       expect(dispatched).toEqual([]);
       expect(threads.findById(thread.id)).toMatchObject({ provider: "codex", model: "gpt-5.5" });
-      expect(container.resolve(MessageRepo).listIncludingInternal(thread.id).filter((message) => message.providerSwitch != null))
+      expect(composition.repositories.agents.messages.listIncludingInternal(thread.id).filter((message) => message.providerSwitch != null))
         .toMatchObject([{ role: "system", providerSwitch: { fromProvider: "claude", toProvider: "codex" } }]);
     }).pipe(Effect.ensuring(Effect.sync(() => { saveAllowed.resolve(); stopAllowed.resolve(); }))));
   });

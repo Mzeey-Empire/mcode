@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect, Result } from "effect";
 import { ProviderOperationFailed } from "@mcode/providers";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -61,16 +60,15 @@ export const defaultResolver: CliResolver = {
  * it checks the enabled flag and `comingSoon` without requiring a CLI binary.
  * Use `assertUsable` before send/execution calls that require the CLI binary.
  */
-@injectable()
 export class ProviderAvailabilityService {
   private cliCache = new Map<ProviderId, CliRuntime>();
 
   constructor(
-    @inject(SettingsService) private readonly settings: SettingsService,
-    @inject(NativeProviderRegistry.key) private readonly registry: Pick<typeof NativeProviderRegistry.Service, "resolveAll">,
-    @inject("CliResolver") private readonly resolver: CliResolver = defaultResolver,
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly settings: SettingsService,
+    private readonly registry: Pick<typeof NativeProviderRegistry.Service, "resolveAll">,
+    private readonly resolver: CliResolver = defaultResolver,
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Build the full availability list from catalog + settings + cached CLI state. */

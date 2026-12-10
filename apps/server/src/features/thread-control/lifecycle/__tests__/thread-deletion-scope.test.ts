@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect, Fiber, Layer } from "effect";
 import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
 import { describe, expect, it, vi } from "vitest";

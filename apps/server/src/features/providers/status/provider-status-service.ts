@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
@@ -37,7 +36,6 @@ export interface StatusSourceRegistry {
  * Sign-in, rate-limit, CLI update and new-model state for each enabled provider, pushed to clients on
  * `providers.statusChanged` whenever a provider's state actually changes.
  */
-@injectable()
 export class ProviderStatusService {
   private readonly statuses = new Map<ProviderId, ProviderStatus>();
   private lastRefreshAtMs: number | null = null;
@@ -48,16 +46,16 @@ export class ProviderStatusService {
   private readonly checks = new Map<ProviderId, Promise<void>>();
 
   constructor(
-    @inject(SettingsService) private readonly settings: Pick<SettingsService, "get" | "on">,
-    @inject(NativeProviderRegistry.key) private readonly registry: StatusSourceRegistry,
-    @inject(ProviderRateLimitStore) private readonly rateLimits: ProviderRateLimitStore,
-    @inject(ModelSightingsRepo) private readonly sightings: Pick<ModelSightingsRepo, "onChange" | "acknowledge" | "listOpen">,
-    @inject(ModelCacheService) private readonly modelCache: Pick<ModelCacheService, "onChange" | "getCached">,
-    @inject(NpmReleaseFeed) private readonly releases: Pick<NpmReleaseFeed, "latest"> = new NpmReleaseFeed(),
-    @inject(CliUpdateRunner) private readonly runner: Pick<CliUpdateRunner, "canUpdate" | "update"> = new CliUpdateRunner(),
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence?: PersistenceScope,
+    private readonly settings: Pick<SettingsService, "get" | "on">,
+    private readonly registry: StatusSourceRegistry,
+    private readonly rateLimits: ProviderRateLimitStore,
+    private readonly sightings: Pick<ModelSightingsRepo, "onChange" | "acknowledge" | "listOpen">,
+    private readonly modelCache: Pick<ModelCacheService, "onChange" | "getCached">,
+    private readonly releases: Pick<NpmReleaseFeed, "latest"> = new NpmReleaseFeed(),
+    private readonly runner: Pick<CliUpdateRunner, "canUpdate" | "update"> = new CliUpdateRunner(),
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence?: PersistenceScope,
   ) {
     resources.subscribe(effectRunner, () => this.rateLimits.onChange((providerId) => this.applyState(providerId)));
     resources.subscribe(effectRunner, () => this.sightings.onChange((providerId) => this.applyState(providerId)));

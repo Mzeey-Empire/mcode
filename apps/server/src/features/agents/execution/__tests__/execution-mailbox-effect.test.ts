@@ -1,15 +1,10 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Database } from "bun:sqlite";
 import { Effect } from "effect";
-import { container } from "tsyringe";
 import { expect, it } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
-// Match bootstrap's module loading order before resolving feature services.
-import { setupContainer } from "../../../../application/composition/container.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import { createAgentTestComposition, closeAgentTestComposition } from "../../__tests__/agent-composition-fixture.js";
 import { ExecutionMailbox } from "../execution-mailbox.js";
 import type { ExecutionWorkerPort, ExecutionWorkerReply, ExecutionWorkerRequest } from "../execution-mailbox-protocol.js";
 import type { ExecutionMailboxCommand } from "../execution-mailbox-scheduler.js";
@@ -102,18 +97,14 @@ it("registers the same mailbox instance that the Effect service resolves", async
   const mailbox = await service();
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-mailbox-effect-"));
   const previousPath = process.env.MCODE_DB_PATH;
-  container.reset();
   process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
+  let composition: Awaited<ReturnType<typeof createAgentTestComposition>> | undefined;
   try {
-    await setupContainer(directory, {
-      authToken: "", singleInstance: false, instanceToken: null, worktreeIdentity: null, hostname: "127.0.0.1", port: 0,
-    }, { executionMailbox: mailbox, effectRunner: runner });
-    expect(container.resolve(ExecutionMailbox.key)).toBe(mailbox);
+    composition = await createAgentTestComposition(directory, { executionMailbox: mailbox, effectRunner: runner });
+    expect(composition.executionMailbox).toBe(mailbox);
   } finally {
     await mailbox.close();
-    if (container.isRegistered(ApplicationDatabaseWriter)) await container.resolve(ApplicationDatabaseWriter).close();
-    if (container.isRegistered("Database")) container.resolve<Database>("Database").close(true);
-    container.reset();
+    if (composition) await closeAgentTestComposition(composition);
     if (previousPath === undefined) delete process.env.MCODE_DB_PATH;
     else process.env.MCODE_DB_PATH = previousPath;
     NodeFS.rmSync(directory, { recursive: true, force: true });

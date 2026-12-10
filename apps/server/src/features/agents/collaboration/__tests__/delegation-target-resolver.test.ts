@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";

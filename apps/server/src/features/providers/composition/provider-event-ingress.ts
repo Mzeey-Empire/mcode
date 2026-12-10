@@ -4,7 +4,6 @@ import { AgentEventType, type AgentEvent } from "@mcode/contracts/events/agent-e
 import { isChildRoutedRuntimeEvent, type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { type ProviderFileMutationStart, type ProviderTurnDiffUpdate, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { ProviderResources } from "./provider-resources.js";
@@ -134,7 +133,6 @@ function serializedEventByteLength(event: AgentEvent): number {
 }
 
 /** Owns provider subscriptions, validates inbound delivery, and queues accepted downstream events. */
-@injectable()
 export class ProviderEventIngress {
   private readonly seenCanonicalEventIds = new Map<string, true>();
   private readonly pendingByThread = new Map<string, QueuedProviderEvent[]>();
@@ -156,11 +154,8 @@ export class ProviderEventIngress {
   private rejectedQueueEvents = 0;
 
   constructor(
-    @inject(PROVIDER_EVENT_INGRESS_DIAGNOSTIC_SINK)
     private readonly diagnostics: ProviderEventIngressDiagnosticSink = logProviderEventIngressDiagnostic,
-    @inject(ProviderResources.key, { isOptional: true })
     private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true })
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

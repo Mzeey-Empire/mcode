@@ -1,24 +1,19 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { container } from "tsyringe";
-import type { Database } from "bun:sqlite";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
-import { createClaudeProvider, type ProviderHostPorts } from "@mcode/providers";
-import type { NativeAgentProvider } from "@mcode/providers";
+import { type ProviderHostPorts } from "@mcode/providers";
 import type { ProviderFileMutationStart, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { setupContainer } from "../../../../application/composition/container.js";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
-import { WorkerOwnedTurnRuntime } from "../../../agents/execution/worker-owned-turn-runtime.js";
-import { SettingsService } from "../../../settings/settings-service.js";
 import type { ProjectedCommittedProviderEvent } from "../../../agents/execution/execution-worker-handler.js";
-import { ConfigService } from "../../configuration/config-service.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent } from "../provider-event-ingress.js";
 import { NativeProviderRegistry, ProviderResources } from "../provider-resources.js";
 import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
+
+import { createAgentTestComposition, closeAgentTestComposition } from "../../../agents/__tests__/agent-composition-fixture.js";
+
+const { createClaudeProvider } = await vi.importActual<typeof import("@mcode/providers")>("@mcode/providers");
 
 const withProviders = (test: (resources: typeof ProviderResources.Service, runner: BoundaryRunner<never>, scope: Scope.Closeable) => Effect.Effect<void>) =>
   runBoundary(Effect.scoped(Effect.gen(function* () {
@@ -239,42 +234,37 @@ describe("provider ingress lifetime", () => {
     }));
   });
 
-  it("resolves configuration, registry and all adapter aliases to the layer's instances", async () => {
+  it("resolves configuration, registry and externally consumed adapter aliases to the layer's instances", async () => {
     await withProviders((resources, runner) => Effect.promise(async () => {
       const scratch = NodePath.resolve(".dev");
       NodeFS.mkdirSync(scratch, { recursive: true });
       const directory = NodeFS.mkdtempSync(NodePath.join(scratch, "provider-layer-"));
       const previousPath = process.env.MCODE_DB_PATH;
       process.env.MCODE_DB_PATH = NodePath.join(directory, "mcode.db");
-      container.reset();
+      const root = await createAgentTestComposition(directory, { providerResources: resources, effectRunner: runner });
       try {
-        await setupContainer(directory, {
-          authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
-          hostname: "127.0.0.1", port: 0,
-        }, { providerResources: resources, effectRunner: runner });
-        const registry = container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key);
+        const registry = root.providerResources.nativeRegistry;
         expect(registry).toBe(resources.nativeRegistry);
-        expect(container.resolve(NativeProviderRegistry.key)).toBe(registry);
-        expect(container.resolve(ConfigService)).toBe(resources.configuration);
-        const providers = container.resolveAll<NativeAgentProvider>("NativeAgentProvider");
+        expect(root.providerResources.nativeRegistry).toBe(registry);
+        expect(root.providerResources.configuration).toBe(resources.configuration);
+        const providers = registry.resolveAll();
         const nativeRegistry = await runner.run(NativeProviderRegistry.pipe(Effect.provide(NativeProviderRegistry.layer()), Effect.provideService(ProviderResources, resources)));
-        expect(container.resolve(NativeProviderRegistry.key)).toBe(nativeRegistry);
-        const nativeProviders = container.resolveAll<ReturnType<typeof nativeRegistry.resolve>>("NativeAgentProvider");
+        expect(root.providerResources.nativeRegistry).toBe(nativeRegistry);
+        const nativeProviders = nativeRegistry.resolveAll();
         expect(nativeProviders.map((provider) => provider.id)).toEqual(["claude", "codex", "copilot", "cursor", "devin", "opencode"]);
         for (const provider of nativeProviders) expect(nativeRegistry.resolve(provider.id)).toBe(provider);
         expect(providers.map((provider) => provider.id)).toEqual(["claude", "codex", "copilot", "cursor", "devin", "opencode"]);
         for (const provider of providers) expect(registry.resolve(provider.id)).toBe(provider);
-        for (const [token, id] of [["ClaudeProvider", "claude"], ["CodexProvider", "codex"], ["CursorProvider", "cursor"], ["DevinProvider", "devin"]]) {
-          expect(container.resolve(token)).toBe(providers.find((provider) => provider.id === id));
+        for (const [provider, id] of [[root.adapters.claude, "claude"], [root.adapters.cursor, "cursor"]]) {
+          expect(provider).toBe(providers.find((provider) => provider.id === id));
         }
       } finally {
         await runner.run(resources.nativeRegistry.shutdown());
-        await container.resolve(ProviderEventIngress).stopAdmissionAndDrain();
-        await container.resolve(WorkerOwnedTurnRuntime).close();
-        container.resolve(SettingsService).dispose();
-        await container.resolve(ApplicationDatabaseWriter).close();
-        container.resolve<Database>("Database").close(true);
-        container.reset();
+        await root.providerComposition.ingress.stopAdmissionAndDrain();
+        await root.threadCompletion.shutdown();
+        await root.threadControl.delegatedTasks.dispose();
+        await closeAgentTestComposition(root);
+        root.jobObject.close();
         if (previousPath === undefined) delete process.env.MCODE_DB_PATH;
         else process.env.MCODE_DB_PATH = previousPath;
         NodeFS.rmSync(directory, { recursive: true, force: true });

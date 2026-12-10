@@ -8,7 +8,6 @@
  * unchanged so we avoid pointless SQLite churn.
  */
 
-import { inject, injectable } from "tsyringe";
 import { Effect, Result } from "effect";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -50,7 +49,6 @@ function parseSqliteUtc(value: string): number {
  * Stale-while-revalidate model list cache backed by SQLite for persistence
  * and an in-memory map for instant reads.
  */
-@injectable()
 export class ModelCacheService {
   /** In-memory cache: provider ID -> model list. */
   private memoryCache = new Map<string, ProviderModelInfo[]>();
@@ -72,11 +70,11 @@ export class ModelCacheService {
   private readonly listeners = new Set<(providerId: ProviderId) => void>();
 
   constructor(
-    @inject(ModelCacheRepo) private repo: ModelCacheRepo,
-    @inject(NativeProviderRegistry.key) private registry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(ModelSightingsRepo) private readonly sightings: ModelSightingsRepo,
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence?: PersistenceScope,
+    private repo: ModelCacheRepo,
+    private registry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly sightings: ModelSightingsRepo,
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence?: PersistenceScope,
   ) {
     // Wrap in try/catch: a single corrupt JSON row in `provider_model_cache`
     // would otherwise crash the DI container at boot. We prefer an empty

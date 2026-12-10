@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Cause, Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
@@ -50,7 +49,6 @@ interface GoalEffect {
 }
 
 /** Owns goal commands, native lifecycle reconciliation, and goal lookups. */
-@injectable()
 export class GoalLifecycleService {
   private readonly nativeRefreshes = new Set<string>();
   private readonly command: GoalCommand;
@@ -58,11 +56,11 @@ export class GoalLifecycleService {
   private readonly effects = new Map<string, GoalEffect>();
 
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(ApplicationDatabaseWriter) writer: ApplicationDatabaseWriter,
-    @inject(AgentRuntimeCommandPort) private readonly runtime: AgentRuntimeCommandPort,
-    @inject(CanonicalAgentBoundary) private readonly canonical: Pick<CanonicalAgentBoundary, "recordSynthesizedPublications">,
+    private readonly threads: ThreadRepo,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    writer: ApplicationDatabaseWriter,
+    private readonly runtime: AgentRuntimeCommandPort,
+    private readonly canonical: Pick<CanonicalAgentBoundary, "recordSynthesizedPublications">,
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
     persistence: PersistenceScope = new PersistenceScope(),

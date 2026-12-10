@@ -1,26 +1,23 @@
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { logger } from "@mcode/shared";
-import { AttachmentService } from "../../attachments/storage/attachment-service.js";
+import type { AttachmentService } from "../../attachments/storage/attachment-service.js";
 import { broadcast } from "../../../application/transport/push.js";
 import { noProjectIdFromFolderName } from "../../projects/lifecycle/no-project-folder-name.js";
 import type { WorkspaceMoveService } from "../../projects/lifecycle/workspace-move-service.js";
 import { isWithinWorkspaceRoot, resolveNoProjectRoot } from "../../projects/lifecycle/workspace-path.js";
-import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
+import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 
 const FIRST_THREAD_GRACE_MS = 10 * 60 * 1000;
 // Bound retention because the client may never report that the user gave up.
 const STARTUP_RETRY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Removes abandoned workspaces after thread cleanup has finished. */
-@injectable()
 export class NoProjectWorkspaceSweep {
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaces: WorkspaceRepo,
-    @inject(AttachmentService) private readonly attachments: Pick<AttachmentService, "removeForThread">,
-    @inject("McodeDir") private readonly mcodeDir: string,
-    @inject("WorkspaceMoveRetention")
+    private readonly workspaces: WorkspaceRepo,
+    private readonly attachments: Pick<AttachmentService, "removeForThread">,
+    private readonly mcodeDir: string,
     private readonly moves: Pick<WorkspaceMoveService, "cleanExpiredSources" | "protectsFolder">,
   ) {}
 

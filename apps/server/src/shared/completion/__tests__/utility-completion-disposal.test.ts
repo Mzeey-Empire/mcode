@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { ManagedRuntime } from "effect";
 import { makeBoundaryRunner } from "@mcode/shared/effect";

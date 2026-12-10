@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { expect, it, vi } from "vitest";

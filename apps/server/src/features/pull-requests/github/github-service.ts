@@ -4,17 +4,16 @@
  * Extracted from apps/desktop/src/main/github.ts.
  */
 
-import { injectable, inject } from "tsyringe";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import { GithubRemote, makeGithubRemote, runGithubRemote } from "./github-direct-runner.js";
 import type { PrInfo, ChecksStatus, CheckRun, PullRequestTargetsListParams, PullRequestTargetsListResult } from "@mcode/contracts/github";
 import { newestGithubCheckRuns } from "./github-check-runs.js";
 import { normalizeGithubCheckConclusion, parseGithubBranchPullRequests, parseGithubThreadPullRequest } from "./github-pull-request-normalizers.js";
-import { GitRepositoryService } from "../../projects/git/git-repository-service.js";
-import { GithubPullRequestClient, GithubPullRequestClientError } from "./github-pull-request-client.js";
+import type { GitRepositoryService } from "../../projects/git/git-repository-service.js";
+import { GithubPullRequestClientError, type GithubPullRequestClient } from "./github-pull-request-client.js";
 import { logger } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
-import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
+import type { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";
 
 const MAX_PULL_REQUESTS_PER_WATCH_BATCH = 25;
 const MAX_CHECK_CONTEXTS_PER_PULL_REQUEST = 100;
@@ -52,7 +51,6 @@ export interface PullRequestWatchSnapshot {
  * - `resolveRepoSlug` results are cached per path with a 30-minute TTL.
  * - A semaphore (`maxConcurrent = 3`) caps the number of live `gh` subprocesses at any time.
  */
-@injectable()
 export class GithubService {
   /** Slug cache TTL in milliseconds (30 minutes). Evicted on expiry to handle repo renames. */
   private static readonly SLUG_TTL_MS = 30 * 60 * 1000;
@@ -67,10 +65,10 @@ export class GithubService {
   private effectRunner?: BoundaryRunner<never>;
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject(GithubPullRequestClient) private readonly pullRequestClient: GithubPullRequestClient,
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly hostRuntime: HostRuntime,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly pullRequestClient: GithubPullRequestClient,
   ) {}
 
   /** Bind the existing facade to the server's scoped GitHub owner and runner. */

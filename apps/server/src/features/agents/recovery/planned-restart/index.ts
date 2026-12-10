@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentResources } from "../../composition/agent-resources.js";
@@ -45,7 +44,6 @@ function startedNotice(action: ContinuationAction): string {
 }
 
 /** Continues work interrupted by an intentional application stop. */
-@injectable()
 export class PlannedRestart {
   private readonly store = new PlannedRestartStore();
   private loaded = false;
@@ -58,13 +56,13 @@ export class PlannedRestart {
   private readonly noticeListeners = new Set<(threadId: string) => void>();
 
   constructor(
-    @inject(CanonicalAgentBoundary) private readonly canonical: CanonicalAgentBoundary,
-    @inject(TurnRecoveryService) private readonly recovery: Pick<TurnRecoveryService, "resumeTurn" | "wakeParent">,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(BackgroundCommandStore) private readonly commands?: Pick<BackgroundCommandStore, "noteRestartOrphans">,
-    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly canonical: CanonicalAgentBoundary,
+    private readonly recovery: Pick<TurnRecoveryService, "resumeTurn" | "wakeParent">,
+    private readonly messages: MessageRepo,
+    private readonly commands?: Pick<BackgroundCommandStore, "noteRestartOrphans">,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Prevent further continuation admissions; turns this stop interrupts end after this moment. */

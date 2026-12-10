@@ -2,7 +2,6 @@ import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ParentAssistantTextCheckpointStore, type ParentAssistantTextCheckpointInput,
   type ParentAssistantTextRecoveryJournalChunk, type ParentAssistantTextRecoveryJournalOptions } from "./parent-assistant-text-checkpoint-store.js";
@@ -11,12 +10,11 @@ import { parentAssistantTextWriteOperations } from "./parent-assistant-text-writ
 export * from "./parent-assistant-text-checkpoint-store.js";
 
 /** Read provisional text on main and commit its mutations through the application writer. */
-@injectable()
 export class ParentAssistantTextCheckpointService {
   private readonly reader: ParentAssistantTextCheckpointStore;
-  constructor(@inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
-    @inject("ParentAssistantTextRecoveryJournalOptions", { isOptional: true }) options: ParentAssistantTextRecoveryJournalOptions = {}) {
+  constructor(db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
+    options: ParentAssistantTextRecoveryJournalOptions = {}) {
     this.reader = new ParentAssistantTextCheckpointStore(db, undefined, options);
   }
 

@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Exit, Result, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
@@ -45,7 +44,6 @@ function deletionPromise<A>(operation: () => Promise<A>) {
 }
 
 /** Stops every runtime resource that belongs to one thread before deletion. */
-@injectable()
 export class ThreadDeletionTeardownService {
   private beginStartupFixDeletion: ((threadId: string) => Promise<() => void>) | undefined;
 
@@ -140,19 +138,16 @@ export class ThreadDeletionTeardownService {
   }
 
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: Pick<ThreadRepo, "findById">,
-    @inject(WorkspaceEnvironmentService)
+    private readonly threadRepo: Pick<ThreadRepo, "findById">,
     private readonly workspaceEnvironmentService: Pick<WorkspaceEnvironmentService, "beginThreadDeletion" | "cancelSetupForThread">,
-    @inject(ProjectActionService) private readonly projectActionService: Pick<ProjectActionService, "beginThreadTeardown" | "stopForThread">,
-    @inject(GithubService) private readonly githubService: Pick<GithubService, "cancelForRepoPath">,
-    @inject(CiWatcherService) private readonly ciWatcherService: Pick<CiWatcherService, "teardownThread">,
-    @inject(ThreadTeardownService) private readonly threadTeardownService: Pick<ThreadTeardownService, "teardownThread">,
-    @inject(GitWatcherService) private readonly gitWatcherService: Pick<GitWatcherService, "unwatchThreadWorktree">,
-    @inject(TurnResumeScheduler, { isOptional: true }) private readonly resumeScheduler?: Pick<TurnResumeScheduler, "unschedule">,
-    @inject(ThreadStartupService, { isOptional: true })
+    private readonly projectActionService: Pick<ProjectActionService, "beginThreadTeardown" | "stopForThread">,
+    private readonly githubService: Pick<GithubService, "cancelForRepoPath">,
+    private readonly ciWatcherService: Pick<CiWatcherService, "teardownThread">,
+    private readonly threadTeardownService: Pick<ThreadTeardownService, "teardownThread">,
+    private readonly gitWatcherService: Pick<GitWatcherService, "unwatchThreadWorktree">,
+    private readonly resumeScheduler?: Pick<TurnResumeScheduler, "unschedule">,
     private readonly startups?: Pick<ThreadStartupService, "findByThreadId" | "fail" | "retireForDeletedThread">,
-    @inject(WorkspaceRepo) private readonly workspaces?: Pick<WorkspaceRepo, "findThreadlessNoProjectFailureIds">,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly workspaces?: Pick<WorkspaceRepo, "findThreadlessNoProjectFailureIds">,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeEvents from "node:events";
 import { afterEach, expect, it } from "vitest";
 import { WebSocket } from "ws";

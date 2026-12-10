@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { Effect, Exit, Scope } from "effect";

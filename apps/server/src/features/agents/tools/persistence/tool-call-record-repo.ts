@@ -4,19 +4,17 @@ import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/re
 import type { CreateToolCallRecordInput } from "./tool-call-record-store.js";
 import { commitNarrativeBatches } from "../../conversation/narrative/persistence/narrative-write-batches.js";
 import { ACTIVE_TURN_WRITE_BATCH_LIMITS, type WriteBatchLimits, type WriteBatchResult } from "../../../../runtime/persistence/sqlite/bounded-write-batches.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ToolCallRecordStore } from "./tool-call-record-store.js";
 import { toolCallRecordWriteOperations } from "./tool-call-record-write-operations.js";
 export type { CreateToolCallRecordInput } from "./tool-call-record-store.js";
 
 /** Read-only queries and committed mutations for ToolCallRecordRepo. */
-@injectable()
 export class ToolCallRecordRepo {
   private readonly reader: ToolCallRecordStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ToolCallRecordStore(db);
   }
 

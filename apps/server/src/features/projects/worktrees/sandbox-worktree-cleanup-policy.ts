@@ -1,6 +1,5 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { inject, injectable } from "tsyringe";
 import { getMcodeDir } from "@mcode/shared";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { normalizePathForComparison } from "../../../shared/filesystem/path-identity.js";
@@ -23,12 +22,11 @@ export type SandboxWorktreeCleanupDecision =
   };
 
 /** Decides whether Mcode may remove a checkout during thread cleanup. */
-@injectable()
 export class SandboxWorktreeCleanupPolicy {
   constructor(
-    @inject(WorktreeSafetyService) private readonly worktreeSafety: WorktreeSafetyService,
-    @inject(GitRepositoryService) private readonly gitRepository: GitRepositoryService,
-    @inject("HostRuntime") private readonly hostRuntime: HostRuntime,
+    private readonly worktreeSafety: WorktreeSafetyService,
+    private readonly gitRepository: GitRepositoryService,
+    private readonly hostRuntime: HostRuntime,
   ) {}
 
   /** Resolve a worktree path only when its canonical target is in Mcode storage. */

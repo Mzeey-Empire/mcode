@@ -1,5 +1,4 @@
 import * as NodeCrypto from "node:crypto";
-import { injectable } from "tsyringe";
 
 /** Lifecycle states for one per-thread mutation reservation. */
 export type ThreadMutationReservationState =
@@ -18,7 +17,6 @@ interface Reservation {
 }
 
 /** Shared atomic per-thread gate used by composer and thread-control mutations. */
-@injectable()
 export class ThreadControlMutationReservationService {
   private readonly reservations = new Map<string, Reservation>();
 

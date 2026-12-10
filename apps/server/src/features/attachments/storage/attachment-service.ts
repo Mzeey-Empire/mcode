@@ -4,7 +4,6 @@
  * Extracted from the attachment handling in apps/desktop/src/main/app-state.ts.
  */
 
-import { injectable } from "tsyringe";
 import { Effect, Exit } from "effect";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -88,7 +87,6 @@ function removeCreatedFiles(paths: readonly string[]) {
 }
 
 /** Persists and reads file attachments for agent threads. */
-@injectable()
 export class AttachmentService {
   private readonly draftLeases = new Map<string, number>();
 

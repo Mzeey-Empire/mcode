@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { beginTurnFileEvidence } from "../../../../agents/turns/persistence/turn-file-evidence-store.js";
 import { TurnFileEvidenceLedger } from "../../../../agents/execution/turn-file-evidence-ledger.js";
 import * as NodeChildProcess from "node:child_process";

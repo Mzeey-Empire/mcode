@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach } from "vitest";
 import * as NodePath from "node:path";
 import { ScopedPreGrantService } from "../scoped-pre-grant.js";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { newHandoffUlid } from "@mcode/shared";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -1,20 +1,18 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { CleanupJobStore, CLEANUP_BATCH_LIMIT } from "./cleanup-job-store.js";
 import { cleanupJobWriteOperations } from "./cleanup-job-write-operations.js";
 export type { CleanupJob, CleanupJobDueCounts, RequeuedRetentionBatch } from "./cleanup-job-store.js";
 export { MAX_CLEANUP_ATTEMPTS, CLEANUP_BATCH_LIMIT } from "./cleanup-job-store.js";
 
 /** Read-only queries and committed mutations for CleanupJobRepo. */
-@injectable()
 export class CleanupJobRepo {
   private readonly reader: CleanupJobStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new CleanupJobStore(db);
   }
 

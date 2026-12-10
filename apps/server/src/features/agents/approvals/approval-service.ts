@@ -6,9 +6,7 @@ import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { Data, Effect } from "effect";
-import { inject, injectable } from "tsyringe";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
-import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 
 class ApprovalDeliveryFailure extends Data.TaggedError("ApprovalDeliveryFailure")<{ readonly cause: unknown }> {}
 
@@ -28,7 +26,6 @@ export interface ApprovalPublication {
 }
 
 /** Validates all approval ingress, routes answers, and stops unanswerable turns. */
-@injectable()
 export class ApprovalService {
   private publication?: ApprovalPublication;
   private threadControl?: ThreadApprovalSource;
@@ -36,7 +33,7 @@ export class ApprovalService {
   private readonly automatic = new Set<string>();
 
   constructor(
-    @inject(NativeProviderRegistry.key) private readonly providers: { resolveAll(): ApprovalProvider[] },
+    private readonly providers: { resolveAll(): ApprovalProvider[] },
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {

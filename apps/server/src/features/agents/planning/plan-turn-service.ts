@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
@@ -11,7 +10,6 @@ import type { NativePlanQuestionBatch, PlanQuestionSettlement } from "@mcode/con
 import { broadcast } from "../../../application/transport/push.js";
 import { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import {
-  AGENT_TURN_COMMAND_PORT,
   type AgentTurnCommandPort,
 } from "../orchestration/agent-turn-command-port.js";
 import { PlanExecutionState } from "./plan-execution-state.js";
@@ -30,7 +28,6 @@ type NativePlanProvider = Pick<ReturnType<typeof NativeProviderRegistry.Service[
   "bindPlanQuestions" | "supportsNativePlanQuestions" | "respondToPlanQuestions">;
 
 /** Owns plan-question turns and durable plan capture materialization. */
-@injectable()
 export class PlanTurnService {
   private readonly executionByThread = new Map<string, PlanExecutionState>();
   private readonly nativeQuestionThreads = new Set<string>();
@@ -38,11 +35,11 @@ export class PlanTurnService {
   private projection: { progress: Pick<CanonicalAcceptedProgress, "waitForTerminalSaves"> | undefined; files: PlanFileWriter } | undefined;
 
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(NativeProviderRegistry.key) private readonly providerRegistry: { resolve(id: ProviderId): NativePlanProvider; resolveAll(): NativePlanProvider[] },
-    @inject(PlanQuestionService) private readonly questions: PlanQuestionService,
-    @inject(PlanRepo) private readonly planRepo: PlanRepo,
-    @inject(AGENT_TURN_COMMAND_PORT) private readonly commands: AgentTurnCommandPort,
+    private readonly threadRepo: ThreadRepo,
+    private readonly providerRegistry: { resolve(id: ProviderId): NativePlanProvider; resolveAll(): NativePlanProvider[] },
+    private readonly questions: PlanQuestionService,
+    private readonly planRepo: PlanRepo,
+    private readonly commands: AgentTurnCommandPort,
     private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
     private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}

@@ -1,12 +1,11 @@
 /**
  * Central teardown boundary for resources owned by a single thread.
  */
-import { injectable, inject } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { AgentService } from "../../agents/index.js";
-import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../../terminal/backends/terminal-backend.js";
-import { ThreadRepo } from "../persistence/thread-repo.js";
+import type { AgentService } from "../../agents/index.js";
+import type { TerminalBackend } from "../../terminal/backends/terminal-backend.js";
+import type { ThreadRepo } from "../persistence/thread-repo.js";
 
 function failureMessage(result: PromiseRejectedResult): string {
   return result.reason instanceof Error ? result.reason.message : String(result.reason);
@@ -18,13 +17,11 @@ export class ThreadTeardownError extends Data.TaggedError("ThreadTeardownError")
 }> {}
 
 /** Tears down active and pooled runtime resources when a thread leaves active use. */
-@injectable()
 export class ThreadTeardownService {
   constructor(
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(AgentService) private readonly agentService: AgentService,
-    @inject(TERMINAL_BACKEND_TOKEN) private readonly terminalService: TerminalBackend,
-    @inject("EffectRunner", { isOptional: true })
+    private readonly threadRepo: ThreadRepo,
+    private readonly agentService: Pick<AgentService, "teardownSession">,
+    private readonly terminalService: Pick<TerminalBackend, "killByThread">,
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

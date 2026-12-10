@@ -1,5 +1,4 @@
 import { createMockApproval, createMockThreadAttention } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest } from "@mcode/contracts/models/approval";

@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as NodeFS from "fs";
 import { GitComparisonService } from "../git-comparison-service.js";

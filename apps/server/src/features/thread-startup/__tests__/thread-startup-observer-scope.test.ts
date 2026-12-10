@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect, Layer, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";

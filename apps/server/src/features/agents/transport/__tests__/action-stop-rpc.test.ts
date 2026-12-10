@@ -16,12 +16,11 @@ import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writ
 import { CanonicalExecutionWriterPort } from "../../canonical/canonical-execution-writer-port.js";
 import { ExecutionWorkerHandler } from "../../execution/execution-worker-handler.js";
 import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
-import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../../../projects/environment/project-action-service.js";
+import { ProjectActionService } from "../../../projects/environment/project-action-service.js";
 import { ProjectActionRunRepo } from "../../../projects/environment/persistence/project-action-run-repo.js";
 import { routeWorkspaceEnvironment } from "../../../projects/environment/transport/workspace-environment-rpc.js";
 import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-host-adapter.js";
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
-import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
 
 it("returns the live terminal sequence for concurrent and stale guarded restarts", async () => {
   const root = NodePath.resolve("../../.dev/fixture-repo", `note-restart-${crypto.randomUUID()}`);
@@ -35,13 +34,11 @@ it("returns the live terminal sequence for concurrent and stale guarded restarts
   });
   const environment = new WorkspaceEnvironmentService({ threads: fixture.threads, workspaces: fixture.workspaces,
     terminalCommands: fixture.commands, mcodeDir: NodePath.join(root, "data"), platform: "windows" });
-  fixture.scope.registerInstance(ProjectActionRunRepo, new ProjectActionRunRepo(runtime.reader, runtime.writer));
-  fixture.scope.registerInstance(WorkspaceEnvironmentService, environment);
-  fixture.scope.registerInstance(TERMINAL_BACKEND_TOKEN, fixture.backend);
-  fixture.scope.registerInstance(PROJECT_ACTION_CLOCK_TOKEN, () => new Date());
   let runSequence = 0;
-  fixture.scope.registerInstance(PROJECT_ACTION_RUN_ID_FACTORY_TOKEN, () => `note-run-${++runSequence}`);
-  const actions = fixture.scope.resolve(ProjectActionService);
+  const actions = new ProjectActionService(
+    new ProjectActionRunRepo(runtime.reader, runtime.writer), environment, fixture.threads, fixture.backend,
+    () => new Date(), () => `note-run-${++runSequence}`,
+  );
   const creates = vi.spyOn(host, "create");
   try {
     await environment.save({ workspaceId: ACTION_TEST_WORKSPACE, sourceRevision: null,

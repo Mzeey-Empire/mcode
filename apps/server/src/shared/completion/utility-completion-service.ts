@@ -1,4 +1,3 @@
-import { injectable, inject } from "tsyringe";
 import { Cause, Context, Effect, Layer } from "effect";
 import { logger } from "@mcode/shared";
 import { isNativeCompletionCapable } from "@mcode/providers";
@@ -42,19 +41,14 @@ export interface UtilityCompletion {
  * Middleware that resolves the configured utility provider+model
  * and exposes a single `complete()` method for all lightweight AI tasks.
  */
-@injectable()
 export class UtilityCompletionService {
   private readonly pending = new Set<Promise<UtilityCompletion>>();
   private disposed = false;
 
   constructor(
-    @inject(SettingsService)
     private readonly settingsService: Pick<SettingsService, "get">,
-    @inject(NativeProviderRegistry.key)
     private readonly providerRegistry: Pick<typeof NativeProviderRegistry.Service, "resolve">,
-    @inject(ProviderAvailabilityService)
     private readonly availability: Pick<ProviderAvailabilityService, "assertUsable">,
-    @inject("EffectRunner")
     private readonly runner: Pick<BoundaryRunner<never>, "run"> = { run: runBoundary },
   ) {}
 

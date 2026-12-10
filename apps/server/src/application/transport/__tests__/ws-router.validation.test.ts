@@ -1,5 +1,4 @@
 import { createMockThreadPullRequest, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";

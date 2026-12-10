@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Effect, Result } from "effect";
 import { runBoundary } from "@mcode/shared/effect";
 import { expect, it, vi } from "vitest";

@@ -4,7 +4,6 @@
  * a capped list of directory entries for display in the UI.
  */
 
-import { inject, injectable } from "tsyringe";
 import { Data, Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { FilesystemBrowseResult } from "@mcode/contracts/ws/methods";
@@ -63,10 +62,8 @@ function listWindowsDrives(): { name: string; isDir: boolean }[] {
 }
 
 /** Browses the host filesystem for the project-selector palette's folder picker. */
-@injectable()
 export class FilesystemBrowser {
   constructor(
-    @inject("EffectRunner", { isOptional: true })
     private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 

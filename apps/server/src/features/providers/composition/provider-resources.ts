@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import type { createClaudeProvider, createCodexProvider, createCopilotProvider, createCursorProvider, createDevinProvider, createOpenCodeProvider, NativeProviderEvents } from "@mcode/providers";
 import type { BoundaryRunner } from "@mcode/shared/effect";

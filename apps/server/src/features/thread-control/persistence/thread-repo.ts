@@ -1,10 +1,9 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Thread } from "@mcode/contracts/models/thread";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadStore, MAX_ACTIVE_WORKTREE_OWNERSHIP_PATHS } from "./thread-store.js";
 import { threadWriteOperations } from "./thread-write-operations.js";
 import type { ThreadAttentionService } from "../attention/thread-attention-service.js";
@@ -18,7 +17,6 @@ export { MAX_ACTIVE_WORKTREE_OWNERSHIP_PATHS } from "./thread-store.js";
 export type ThreadCompletedBy = "auto";
 
 /** Read-only queries and committed mutations for ThreadRepo. */
-@injectable()
 export class ThreadRepo {
   private readonly overrideListeners = new Set<(threadId: string) => void>();
 
@@ -34,7 +32,7 @@ export class ThreadRepo {
   pullRequests?: Pick<PullRequestLinkFunnel, "publishCommitted">;
   private readonly reader: ThreadStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThreadStore(db);
   }
 

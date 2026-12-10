@@ -1,14 +1,10 @@
 import { createDevinProvider, type DevinProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
 import type { ProviderResources } from "./provider-resources.js";
 
-/** Register the single native Devin adapter under its server tokens. */
+/** Construct the single native Devin adapter in the provider lifetime. */
 export function registerDevinProvider(
-  registry: { registerInstance(token: "NativeAgentProvider", provider: DevinProviderBoundary): unknown },
-  input: ProviderFactoryInput,
-  resources?: Pick<typeof ProviderResources.Service, "registerNative">,
+  input: () => ProviderFactoryInput,
+  resources: Pick<typeof ProviderResources.Service, "register">,
 ): DevinProviderBoundary {
-  const provider = createDevinProvider(input);
-  resources?.registerNative(provider);
-  registry.registerInstance("NativeAgentProvider", provider);
-  return provider;
+  return resources.register(() => createDevinProvider(input()));
 }

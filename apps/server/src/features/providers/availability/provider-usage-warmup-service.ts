@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
@@ -15,13 +14,12 @@ type WarmableUsageProvider = Pick<UsageProvider, "id" | "getUsage"> & {
  * Primes provider-owned usage caches for enabled providers before users open
  * usage UI on threads that have not sent a message yet.
  */
-@injectable()
 export class ProviderUsageWarmupService {
   constructor(
-    @inject(SettingsService) private readonly settings: Pick<SettingsService, "get">,
-    @inject(NativeProviderRegistry.key) private readonly registry: { resolveAll(): readonly WarmableUsageProvider[] },
-    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly settings: Pick<SettingsService, "get">,
+    private readonly registry: { resolveAll(): readonly WarmableUsageProvider[] },
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Refreshes usage for each enabled provider that exposes it, concurrently. Resolves once every refresh settles. */

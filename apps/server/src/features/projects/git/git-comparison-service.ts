@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import { logger, truncateUnifiedDiff } from "@mcode/shared";
@@ -18,16 +17,14 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_REVIEW_COMPARISON_FILES = 10_000;
 
 /** Computes Git history, diffs, file lists, and branch comparisons. */
-@injectable()
 export class GitComparisonService {
   private readonly gitRepository: GitRepositoryService;
   private readonly defaultComparisonRefCache = new Map<string, string | null>();
   private readonly originDefaultRefCache = new Map<string, string | null>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
-    @inject("GitExecutor") private readonly gitExecutor: GitExecutor,
-    @inject(GitRepositoryService, { isOptional: true })
+    private readonly workspaceRepo: Pick<WorkspaceRepo, "findById">,
+    private readonly gitExecutor: GitExecutor,
     gitRepository?: GitRepositoryService,
   ) {
     this.gitRepository = gitRepository ?? new GitRepositoryService(workspaceRepo, gitExecutor);

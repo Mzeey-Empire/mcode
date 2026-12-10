@@ -4,19 +4,17 @@ import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/re
 import { THREAD_GET_TRANSCRIPT_MAX_BYTES } from "@mcode/contracts/thread-control";
 import { type ParentNarrativeRecoveryItem } from "@mcode/contracts/models/narrative-recovery";
 import { recoveredNarrativeWriteOperation } from "../narrative/persistence/recovered-narrative-write-operation.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { MessageStore } from "./message-store.js";
 import { messageWriteOperations } from "./message-write-operations.js";
 export type { ThreadControlMessageRecord } from "./message-store.js";
 
 /** Read-only queries and committed mutations for MessageRepo. */
-@injectable()
 export class MessageRepo {
   private readonly reader: MessageStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new MessageStore(db);
   }
 

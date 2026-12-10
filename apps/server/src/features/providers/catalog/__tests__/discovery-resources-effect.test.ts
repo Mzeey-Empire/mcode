@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import * as NodeChildProcess from "node:child_process";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";

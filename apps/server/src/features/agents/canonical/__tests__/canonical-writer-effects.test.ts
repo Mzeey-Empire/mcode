@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { Clock, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary } from "@mcode/shared/effect";

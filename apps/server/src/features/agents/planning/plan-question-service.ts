@@ -9,7 +9,6 @@
  * dismiss broadcast, keeping the send path single-owned.
  */
 
-import { injectable, inject } from "tsyringe";
 import { z } from "zod";
 import { Effect } from "effect";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
@@ -54,15 +53,13 @@ export interface PlanAnswerPayload {
 }
 
 /** Plan-question wizard logic with accepted progress read-through and saved history fallback. */
-@injectable()
 export class PlanQuestionService {
   private acceptedProgress: AcceptedPlanQuestionProgress | undefined;
 
   constructor(
-    @inject(MessageRepo) private readonly messageRepo: MessageRepo,
-    @inject(PlanQuestionAnswersRepo)
+    private readonly messageRepo: MessageRepo,
     private readonly planQuestionAnswersRepo: PlanQuestionAnswersRepo,
-    @inject(PersistenceScope) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Compose accepted read-through without making the wizard own execution progress or saving. */

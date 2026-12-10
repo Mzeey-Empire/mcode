@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Database } from "bun:sqlite";

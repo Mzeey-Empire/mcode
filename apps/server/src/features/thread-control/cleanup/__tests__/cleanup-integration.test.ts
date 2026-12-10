@@ -3,7 +3,6 @@
  * Uses real database and repos (not mocks) to verify the end-to-end path:
  * ThreadService.delete -> CleanupJobRepo.insert -> CleanupWorker.poll -> hardDelete
  */
-import "reflect-metadata";
 import { Effect } from "effect";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeFS from "node:fs";

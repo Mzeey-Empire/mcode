@@ -1,4 +1,3 @@
-import { inject, injectable } from "tsyringe";
 import { Effect, Result } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
@@ -86,25 +85,24 @@ const FALLBACK_SELECTION_KEYS = [
 ] as const satisfies readonly (keyof SendMessageCommand)[];
 
 /** Runs the provider-neutral part of a cross-provider switch: handoff, target session, and commit on acceptance. */
-@injectable()
 export class ProviderSwitchService {
   private dispatch: ((command: SendMessageCommand) => Promise<void>) | undefined;
   /** The armed switch per thread; a thread runs one turn at a time, so an older arm is stale. */
   private readonly armedByThread = new Map<string, ProviderSwitchTicket>();
 
   constructor(
-    @inject(ThreadRepo) private readonly threads: ThreadRepo,
-    @inject(ThreadProviderSessionRepo) private readonly sessions: ThreadProviderSessionRepo,
-    @inject(MessageRepo) private readonly messages: MessageRepo,
-    @inject(ToolCallRecordRepo) private readonly toolCalls: ToolCallRecordRepo,
-    @inject(HandoffStorage) private readonly storage: HandoffStorage,
-    @inject(NativeProviderRegistry.key) private readonly providers: typeof NativeProviderRegistry.Service,
-    @inject(TurnRecoveryService) private readonly recovery: Pick<TurnRecoveryService, "retryErroredTurn">,
-    @inject(ApplicationDatabaseWriter) private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
-    @inject(CanonicalAcceptedProgress, { isOptional: true }) private readonly progress?: CanonicalAcceptedProgress,
-    @inject(AgentResources.key, { isOptional: true }) private readonly resources: typeof AgentResources.Service = AgentResources.make(),
-    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly threads: ThreadRepo,
+    private readonly sessions: ThreadProviderSessionRepo,
+    private readonly messages: MessageRepo,
+    private readonly toolCalls: ToolCallRecordRepo,
+    private readonly storage: Pick<HandoffStorage, "writeHandoffAudit">,
+    private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
+    private readonly recovery: Pick<TurnRecoveryService, "retryErroredTurn">,
+    private readonly writer: Pick<ApplicationDatabaseWriter, "execute">,
+    private readonly progress?: Pick<CanonicalAcceptedProgress, "reserveProviderSwitchMarker">,
+    private readonly resources: typeof AgentResources.Service = AgentResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   /** Bind the runtime's send, used to start the fresh attempt after a resume fails. */

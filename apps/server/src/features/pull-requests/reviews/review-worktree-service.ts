@@ -1,6 +1,5 @@
 import { DatabaseWriteOutcomeUnknown } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { reviewLinkProjection } from "./review-link-projection.js";
-import { inject, injectable } from "tsyringe";
 import { THREAD_STARTUP_TRANSCRIPT_ENTRY_MAX_CHARS } from "@mcode/contracts/thread-startup";
 import type { InteractionMode } from "@mcode/contracts/models/enums";
 import type { ProviderId } from "@mcode/contracts/providers/interfaces";
@@ -88,28 +87,23 @@ function safeStartupOutput(value: string): string {
 }
 
 /** Creates idempotent pull request Review tasks and their isolated local worktrees. */
-@injectable()
 export class ReviewWorktreeService {
   private readonly identityLocks = new Map<string, Promise<void>>();
   private readonly startupOutputWrites = new Map<string, Promise<void>>();
 
   constructor(
-    @inject(WorkspaceRepo) private readonly workspaceRepo: WorkspaceRepo,
-    @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject(PullRequestReviewLinkRepo)
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly threadRepo: ThreadRepo,
     private readonly reviewLinkRepo: PullRequestReviewLinkRepo,
-    @inject(PullRequestReviewGitService)
     private readonly pullRequestReviews: Pick<PullRequestReviewGitService,
       "findCompatiblePullRequestReviewWorktrees" | "getReviewWorktreeDestination" | "provisionPullRequestReviewWorktreeAndCommit">,
-    @inject(GitRepositoryService) private readonly gitRepository: Pick<GitRepositoryService, "listNormalizedRemotes">,
-    @inject(PullRequestService) private readonly pullRequestService: Pick<PullRequestService, "loadReviewTaskSource">,
-    @inject(AgentService) private readonly agentService: Pick<AgentService, "sendMessage">,
-    @inject(SettingsService) private readonly settingsService: Pick<SettingsService, "get">,
-    @inject(ProviderAvailabilityService)
+    private readonly gitRepository: Pick<GitRepositoryService, "listNormalizedRemotes">,
+    private readonly pullRequestService: Pick<PullRequestService, "loadReviewTaskSource">,
+    private readonly agentService: Pick<AgentService, "sendMessage">,
+    private readonly settingsService: Pick<SettingsService, "get">,
     private readonly providerAvailability: Pick<ProviderAvailabilityService, "assertUsable">,
-    @inject(ThreadStartupService)
     private readonly threadStartups: ThreadStartupService,
-    @inject("EffectRunner", { isOptional: true }) private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
+    private readonly effectRunner?: BoundaryRunner<PullRequestWorkflowScope>,
   ) {}
 
   /** Prepare or complete the confirmed local Review task flow. */

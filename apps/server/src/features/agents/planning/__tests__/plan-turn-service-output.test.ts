@@ -1,9 +1,6 @@
-import "reflect-metadata";
 import * as NodeFS from "node:fs";
-import { container } from "tsyringe";
 import { afterEach, describe, expect, it } from "vitest";
 import { openWorkerTurnFixture } from "../../orchestration/__tests__/worker-turn-fixture.js";
-import { PlanRepo } from "../persistence/plan-repo.js";
 import { PlanService } from "../plan-service.js";
 
 describe("worker-owned plan output", () => {
@@ -17,7 +14,7 @@ describe("worker-owned plan output", () => {
     await fixture.emit({ type: "message", threadId: fixture.thread.id, content: "Plan summary", tokens: null },
       undefined, { markdown: "# Kept plan", source: "native" });
     await fixture.finish();
-    expect(container.resolve(PlanRepo).getLatestForThread(fixture.thread.id)).toMatchObject({
+    expect(fixture.composition.repositories.planning.plans.getLatestForThread(fixture.thread.id)).toMatchObject({
       contentMd: "# Kept plan", providerId: "codex", status: "ready", revision: 0,
     });
     expect(NodeFS.statSync(path).isDirectory()).toBe(true);
@@ -29,7 +26,7 @@ describe("worker-owned plan output", () => {
     await fixture.emit({ type: "textDelta", threadId: fixture.thread.id, delta: "````mcode-plan\n" + output + "\n````", isFinalResponse: true });
     await fixture.emit({ type: "message", threadId: fixture.thread.id, content: "Plan response", tokens: null });
     await fixture.finish();
-    expect(container.resolve(PlanRepo).getLatestForThread(fixture.thread.id)).toMatchObject({
+    expect(fixture.composition.repositories.planning.plans.getLatestForThread(fixture.thread.id)).toMatchObject({
       messageId: fixture.assistant()!.id, title: "Login plan", contentMd: output,
       status: "ready", author: "agent", providerId: "codex", captureSource: "fence", revision: 0,
     });
@@ -55,6 +52,6 @@ describe("worker-owned plan output", () => {
     fixture = await openWorkerTurnFixture({ planning: true });
     await fixture.emit({ type: "message", threadId: fixture.thread.id, content: "# Findings\nStill investigating.", tokens: null });
     await fixture.finish();
-    expect(container.resolve(PlanRepo).getLatestForThread(fixture.thread.id)).toBeNull();
+    expect(fixture.composition.repositories.planning.plans.getLatestForThread(fixture.thread.id)).toBeNull();
   });
 });

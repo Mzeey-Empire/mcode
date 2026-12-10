@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsSchema, type Settings } from "@mcode/contracts/models/settings";
 import type { ScriptedProvider } from "../../../agents/orchestration/__tests__/scripted-provider.js";

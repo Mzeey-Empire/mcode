@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { WorkspaceRepo } from "../../projects/persistence/workspace-repo.js";

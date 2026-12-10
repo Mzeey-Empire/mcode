@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { inject, injectable } from "tsyringe";
 import { repositoryWriteEffect } from "../../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import type { PendingTurnSteerInput, TurnSteerRecord, TurnSteerSettlement } from "../turn-steer.js";
@@ -7,13 +6,12 @@ import { TurnSteerStore } from "./turn-steer-store.js";
 import { turnSteerWriteOperations as operations } from "./turn-steer-write-operations.js";
 
 /** Reads steers directly and commits every write through the database writer before returning. */
-@injectable()
 export class TurnSteerRepo {
   private readonly reader: TurnSteerStore;
 
   constructor(
-    @inject("Database") db: Database,
-    @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
+    db: Database,
+    private readonly writer: ApplicationDatabaseWriter,
   ) {
     this.reader = new TurnSteerStore(db);
   }

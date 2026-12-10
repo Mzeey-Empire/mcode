@@ -1,4 +1,3 @@
-import "reflect-metadata";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCompletionResult } from "@mcode/contracts/ws/methods";
 import { CompletionHolds } from "../completion-holds.js";

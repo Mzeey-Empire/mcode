@@ -1,9 +1,8 @@
 import type { Effect } from "effect";
 import type { PersistenceFailure } from "../../../runtime/persistence/sqlite/database-writer.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
-import { inject, injectable } from "tsyringe";
 import type { Database } from "bun:sqlite";
-import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadProviderSessionStore } from "./thread-provider-session-store.js";
 import type { ResolvedProviderSession, ThreadProviderSession, UpsertThreadProviderSessionInput } from "./thread-provider-session-store.js";
 import { threadProviderSessionWriteOperations } from "./thread-provider-session-write-operations.js";
@@ -13,11 +12,10 @@ export type { ResolvedProviderSession, ThreadProviderSession, UpsertThreadProvid
  * Which native session each provider holds on a thread, and how far into the thread it has seen.
  * Reads use the shared connection; writes commit through the application writer.
  */
-@injectable()
 export class ThreadProviderSessionRepo {
   private readonly reader: ThreadProviderSessionStore;
 
-  constructor(@inject("Database") db: Database, @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter) {
+  constructor(db: Database, private readonly writer: ApplicationDatabaseWriter) {
     this.reader = new ThreadProviderSessionStore(db);
   }
 

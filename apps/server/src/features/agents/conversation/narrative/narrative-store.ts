@@ -44,7 +44,6 @@ import { ApprovalReceiptStore, approvalReceiptRecord } from "../../approvals/app
  * - Trap 6: counting semantics are owned by the client; this store preserves
  *   the persisted rows verbatim and changes no counts.
  */
-import { injectable, inject } from "tsyringe";
 import { rosterToolCall, type RosterToolCall } from "../../collaboration/subagent-roster-projection.js";
 import type { Database } from "bun:sqlite";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -139,7 +138,6 @@ interface PersistedNarrativeRows {
 
 
 
-@injectable()
 export class NarrativeStore {
   /** Read persisted calls with their original message provider, overlaid by the active turn. */
   loadSubagentCalls(threadId: string): RosterToolCall[] {
@@ -195,12 +193,12 @@ export class NarrativeStore {
   }
 
   constructor(
-    @inject(MessageRepo) private readonly messageRepo: MessageRepo,
-    @inject(ToolCallRecordRepo) private readonly toolCallRecordRepo: ToolCallRecordRepo,
-    @inject(ThoughtSegmentRepo) private readonly thoughtSegmentRepo: ThoughtSegmentRepo,
-    @inject(HookExecutionRepo) private readonly hookExecutionRepo: HookExecutionRepo,
-    @inject("Database") private readonly db?: Database,
-    @inject(PersistenceScope, { isOptional: true }) private readonly persistence: PersistenceScope = new PersistenceScope(),
+    private readonly messageRepo: MessageRepo,
+    private readonly toolCallRecordRepo: ToolCallRecordRepo,
+    private readonly thoughtSegmentRepo: ThoughtSegmentRepo,
+    private readonly hookExecutionRepo: HookExecutionRepo,
+    private readonly db?: Database,
+    private readonly persistence: PersistenceScope = new PersistenceScope(),
   ) {}
 
   private applyStateEffect(effect: NarrativeTurnStateEffect): void {

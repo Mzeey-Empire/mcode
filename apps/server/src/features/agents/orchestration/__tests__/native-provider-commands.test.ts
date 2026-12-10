@@ -1,15 +1,10 @@
-import "reflect-metadata";
 import { openWorkerServiceFixture } from "./worker-turn-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Layer, Scope, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { container } from "tsyringe";
 import { ProviderOperationFailed } from "@mcode/providers";
 import { runBoundary } from "@mcode/shared/effect";
 import { AgentResources } from "../../composition/agent-resources.js";
-import { TurnRuntimeController } from "../turn-runtime-controller.js";
-import { TurnSteerRuntimePort } from "../../steering/turn-steer-runtime-port.js";
-import { TurnSteerService } from "../../steering/turn-steer-service.js";
 
 vi.mock("../../../../application/transport/push.js", () => ({ broadcast: vi.fn(), subscribedThreadIds: () => new Set<string>() }));
 
@@ -46,7 +41,7 @@ describe("native orchestration commands", () => {
       provider: "codex", operation: "steerTurn", cause: serverError,
     })));
     await send(current);
-    const turn = container.resolve(TurnSteerRuntimePort).runningTurn(current.thread.id);
+    const turn = current.composition.agents.steeringRuntime.runningTurn(current.thread.id);
     if (!turn?.steer) throw new Error("Fixture turn cannot steer");
     const result = await runBoundary(Effect.result(turn.steer({ steerId: "failed-steer", message: "continue" })));
     if (Result.isSuccess(result)) throw new Error("Native steer unexpectedly succeeded");
@@ -65,12 +60,12 @@ describe("native orchestration commands", () => {
       yield* Effect.promise(() => release.promise);
     }));
     await send(current);
-    const turn = container.resolve(TurnSteerRuntimePort).runningTurn(current.thread.id);
+    const turn = current.composition.agents.steeringRuntime.runningTurn(current.thread.id);
     if (!turn) throw new Error("Fixture has no running turn");
     const stopping = current.requestStop();
     try {
       await entered.promise;
-      await expect(container.resolve(TurnSteerService).steer({ threadId: current.thread.id,
+      await expect(current.composition.agents.steering.steer({ threadId: current.thread.id,
         turnExecutionId: turn.turnExecutionId, messageId: "9d6da1d2-4f58-4523-b053-bb1782592317", content: "continue" },
       { sentBy: "user" })).rejects.toMatchObject({ code: "turn_not_running" });
       expect(nativeSteer).not.toHaveBeenCalled();
@@ -102,7 +97,7 @@ describe("native orchestration commands", () => {
           order.push("acknowledged");
           return { outcome: "accepted" as const };
         }));
-        const runtime = container.resolve(TurnSteerRuntimePort);
+        const runtime = current.composition.agents.steeringRuntime;
         const recordDelivered = runtime.recordDelivered.bind(runtime);
         vi.spyOn(runtime, "recordDelivered").mockImplementation(async (message) => {
           await recordDelivered(message);
@@ -111,7 +106,7 @@ describe("native orchestration commands", () => {
         await send(current);
         const turn = runtime.runningTurn(current.thread.id);
         if (!turn) throw new Error("Fixture has no running turn");
-        const delivery = container.resolve(TurnSteerService).steer({ threadId: current.thread.id,
+        const delivery = current.composition.agents.steering.steer({ threadId: current.thread.id,
           turnExecutionId: turn.turnExecutionId, messageId: "8b6a3508-411d-44b5-bdf0-7bbdff858d69", content: "steered during disposal" },
         { sentBy: "user" }).then(() => "delivered", () => "interrupted");
         await entered.promise;
@@ -196,7 +191,7 @@ describe("native orchestration commands", () => {
       fenceAllowed.resolve();
     }
     expect((await stopping).status).toBe("cancelled");
-    await container.resolve(TurnRuntimeController).workerTurnForTest(current.thread.id)?.terminalRelease;
+    await current.composition.runtime.workerTurnForTest(current.thread.id)?.terminalRelease;
     expect(order).toEqual(["dispatch", "fence", "fenced", "fence", "fenced", "retire"]);
   });
 
