@@ -130,9 +130,9 @@ describe("LiveWorkFold", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false, true])("keeps the failure count visible with expanded=%s", (expanded) => {
-    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={expanded} onToggle={vi.fn()} attention={{ failed: 1, needsYou: 0 }} />);
-    expect(getByRole("button", { name: "25 steps · 1 failed Running tests" })).toBeInTheDocument();
+  it("names only the step count and the live activity", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={vi.fn()} />);
+    expect(getByRole("button", { name: "25 steps Running tests" })).toBeInTheDocument();
   });
 
   it("shows only live activity with no count or chevron when no steps have finished", () => {

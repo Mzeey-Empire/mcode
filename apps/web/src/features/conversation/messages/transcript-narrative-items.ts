@@ -3,7 +3,6 @@ import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import type { NarrativeItem } from "../narrative/types";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
-import { attentionCallsOf, liveCallAttention } from "../turn/turn-attention";
 import type { ToolCallTransition } from "./useToolCallTransitions";
 import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
@@ -282,7 +281,7 @@ function expandItem(
       if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
       return count;
     }, 0);
-    const fold = { ...item, stepCount, attentionCalls: attentionCallsOf(completedCalls, liveCallAttention) };
+    const fold = { ...item, stepCount };
     if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
     return [fold, ...rows.map((row) => ({ ...row, inLiveWork: true }))];
   }

@@ -145,14 +145,12 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
 /** Renders the running turn's work fold, whose clock is the turn's only one. */
 function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: TranscriptItemRendererProps) {
   const fold = item as Extract<ChatVirtualItem, { type: "live-work-fold" }>;
-  const attention = turnAttention(fold.attentionCalls ?? NO_CALLS);
   return (
     <LiveWorkFold
       status={fold.status ?? { label: "Thinking", icon: "layers" }}
       stepCount={fold.stepCount ?? 0}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(fold.key)}
-      attention={attention}
     />
   );
 }

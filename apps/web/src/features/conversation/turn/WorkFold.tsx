@@ -76,7 +76,8 @@ export function WorkFold({ label, expanded, onToggle, attention, alwaysShowAtten
 }
 
 /** Props for {@link LiveWorkFold}. */
-export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label"> {
+// No failure count here: the live row says what runs now, and failures show on the chunk once it settles.
+export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label" | "attention" | "alwaysShowAttention"> {
   /** One sentence describing the current work. */
   status: RunStatus;
   /** Finished steps in the current chunk. */
@@ -89,14 +90,11 @@ function LiveActivityIcon({ status }: { status: RunStatus }) {
   return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
 }
 
-function LiveWorkContent({ status, stepCount, expanded, attention }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded" | "attention">) {
+function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded">) {
   return <>
     {stepCount > 0 && <>
       <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
       <span className="shrink-0 text-muted">{stepCount} {stepCount === 1 ? "step" : "steps"}</span>{" "}
-      {attention && attention.failed > 0 && <>
-        <span className="shrink-0 text-error">· {attention.failed} failed</span>{" "}
-      </>}
     </>}
     <LiveActivityIcon status={status} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
@@ -112,7 +110,7 @@ function LiveWorkContent({ status, stepCount, expanded, attention }: Pick<LiveWo
 }
 
 /** Current work and its chunk's disclosure share one row. */
-export function LiveWorkFold({ status, stepCount, expanded, onToggle, attention }: LiveWorkFoldProps) {
+export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWorkFoldProps) {
   const [pending, setPending] = useState<boolean>();
   const feedback = pending ?? expanded;
   const frame = useRef(0);
@@ -129,7 +127,7 @@ export function LiveWorkFold({ status, stepCount, expanded, onToggle, attention 
       });
     });
   };
-  const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} attention={attention} />;
+  const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} />;
   const className = "flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary";
   return stepCount > 0 ? (
     <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>

@@ -412,8 +412,6 @@ export type ChatVirtualItem =
       stepCount?: number;
       /** Epoch ms when the turn started; the header's one clock counts from it. */
       startTime: number | undefined;
-      /** Calls that failed or wait on the user, counted by the closed header. Omitted when there are none. */
-      attentionCalls?: readonly AttentionCall[];
     }
   | {
       key: string;
@@ -690,7 +688,7 @@ export function buildVolatileItems(
   });
 
   return [
-    liveWorkFoldItem(toolCalls, isAgentRunning, agentStartTime, currentTurn),
+    liveWorkFoldItem(isAgentRunning, agentStartTime, currentTurn),
     narrativeFlowItem(toolCalls, resolvedHooks, approvals ?? EMPTY_APPROVALS, notices ?? EMPTY_NOTICES, resolvedThoughtSegments, resolvedStreamingText, liveText, isAgentRunning && !holdingSignals?.stopPending, agentStartTime, committedAssistantBody),
     ...liveVisualItems(visuals, liveText),
     liveResponseItem(liveText, currentTurn, agentDisplayState, responseTextIsStreaming),
@@ -704,10 +702,9 @@ export function liveTurnPrefix(currentTurn: CurrentTurnResponseIdentity | undefi
 }
 
 /** The header above a running turn's rows, present from the moment the turn starts. */
-function liveWorkFoldItem(toolCalls: readonly ToolCall[], isAgentRunning: boolean, startTime: number | undefined, currentTurn: CurrentTurnResponseIdentity | undefined): ChatVirtualItem | undefined {
+function liveWorkFoldItem(isAgentRunning: boolean, startTime: number | undefined, currentTurn: CurrentTurnResponseIdentity | undefined): ChatVirtualItem | undefined {
   if (!isAgentRunning) return undefined;
-  const attentionCalls = liveAttentionCalls(toolCalls);
-  return { key: `live-work-fold:${liveTurnPrefix(currentTurn)}`, type: "live-work-fold", startTime, ...(attentionCalls.length > 0 ? { attentionCalls } : {}) };
+  return { key: `live-work-fold:${liveTurnPrefix(currentTurn)}`, type: "live-work-fold", startTime };
 }
 
 function narrativeFlowItem(toolCalls: readonly ToolCall[], hooks: readonly HookExecution[], approvals: readonly ApprovalReceipt[], notices: readonly TurnNotice[], thoughts: readonly ThoughtSegment[], streamingText: string, liveText: string, isAgentRunning: boolean, startTime: number | undefined, committedAssistantBody: string | undefined): ChatVirtualItem | undefined {
@@ -827,7 +824,7 @@ function sameAttentionCalls(left: readonly AttentionCall[] = NO_ATTENTION_CALLS,
 }
 
 function sameLiveWorkFoldItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {
-  return left.type === "live-work-fold" && right.type === "live-work-fold" && left.startTime === right.startTime && sameAttentionCalls(left.attentionCalls, right.attentionCalls);
+  return left.type === "live-work-fold" && right.type === "live-work-fold" && left.startTime === right.startTime;
 }
 
 function sameTurnMetaLineItem(left: ChatVirtualItem, right: ChatVirtualItem): boolean {

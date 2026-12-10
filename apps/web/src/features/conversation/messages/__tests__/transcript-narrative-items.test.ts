@@ -602,7 +602,7 @@ describe("live work fold expansion", () => {
     const closed = expandTranscriptNarrative(items, {}, new Set());
     expect(closed.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold"]);
     const currentFold = closed[2]!;
-    expect(currentFold).toMatchObject({ stepCount: 1, attentionCalls: [{ id: "after", failed: true, needsYou: false }] });
+    expect(currentFold).toMatchObject({ stepCount: 1 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     expect(opened.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold", "tool-group"]);
     expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
@@ -640,7 +640,7 @@ describe("live work fold expansion", () => {
     };
     const rows = expandTranscriptNarrative([fold, running], {}, new Set([fold.key]));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ type: "live-work-fold", stepCount: 0, attentionCalls: [] });
+    expect(rows[0]).toMatchObject({ type: "live-work-fold", stepCount: 0 });
   });
 
   it("shows a just-started turn as a header with no rows", () => {

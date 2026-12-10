@@ -1321,17 +1321,6 @@ describe("live work fold", () => {
     expect(fold([makeToolCall({ id: "a", isComplete: true, output: "ok" })])).toBe(first);
   });
 
-  it("carries calls that failed or wait on the user, and a failed call stays after a retry succeeds", () => {
-    const items = buildVolatileItems([
-      makeToolCall({ id: "bad", isComplete: true, isError: true }),
-      makeToolCall({ id: "retry", isComplete: true }),
-      makeToolCall({ id: "ask", status: "waiting" }),
-    ], STREAMING_AGENT, 1000, undefined);
-    expect(items[0]).toMatchObject({
-      attentionCalls: [{ id: "bad", failed: true, needsYou: false }, { id: "ask", failed: false, needsYou: true }],
-    });
-  });
-
   it("does not attach the clock to the status line", () => {
     const items = buildVolatileItems([], STREAMING_AGENT, 1000, undefined);
     expect(items.find((item) => item.type === "narrative-indicator")).not.toHaveProperty("startTime");
