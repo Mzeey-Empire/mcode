@@ -4,11 +4,13 @@ import { FAMILIES } from "./families.mjs";
 export const AUDIT_LIMITATION = "Audit limitation: primitive bindings follow supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Audited helpers follow declarations across first-party imports and re-exports. Helper methods on receivers typed only as an interface are not counted. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed. Zero SQLite imports outside the boundary is not evidence that no serving SQL runs; injected database handles and Drizzle stores need the reader-pool audit, not this check.";
 
 /** Build stable per-file rows, including files with zero invocations. */
-export function buildReport(files, findings, violations, diagnostics, databaseBoundary) {
+export function buildReport(files, findings, violations, diagnostics, databaseBoundary, exemptFiles = []) {
   const familyTotals = Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, 0]));
   const rows = files.map((file) => ({ file, counts: Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, {}])) }));
   const byFile = new Map(rows.map((row) => [row.file, row]));
-  for (const entry of databaseBoundary) byFile.get(entry.path).databaseBoundary = { reason: entry.reason };
+  for (const entry of databaseBoundary) {
+    if (byFile.has(entry.path)) byFile.get(entry.path).databaseBoundary = { reason: entry.reason };
+  }
   for (const finding of findings) {
     const counts = byFile.get(finding.file).counts[finding.family];
     counts[finding.operation] = (counts[finding.operation] ?? 0) + 1;
@@ -19,7 +21,7 @@ export function buildReport(files, findings, violations, diagnostics, databaseBo
       row.counts[family] = Object.fromEntries(Object.entries(row.counts[family]).sort(([left], [right]) => left.localeCompare(right, "en")));
     }
   }
-  return { scannedFileTotal: files.length, exemptFileTotal: 0, auditLimitation: AUDIT_LIMITATION, files: rows, familyInvocationTotals: familyTotals, findings, violations, diagnostics };
+  return { scannedFileTotal: files.length, exemptFileTotal: exemptFiles.length, exemptFiles, auditLimitation: AUDIT_LIMITATION, files: rows, familyInvocationTotals: familyTotals, findings, violations, diagnostics };
 }
 
 /** Render text or a single JSON object with diagnostics separate from budget violations. */

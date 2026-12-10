@@ -5,9 +5,9 @@ import { FAMILIES } from "./families.mjs";
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function hasValidTopLevel(policy) {
-  return isRecord(policy) && Object.keys(policy).every((key) => ["allowances", "helpers", "databaseBoundary"].includes(key))
+  return isRecord(policy) && Object.keys(policy).every((key) => ["allowances", "helpers", "databaseBoundary", "servingEntries", "workerEntries", "exemptions"].includes(key))
     && isRecord(policy.allowances) && (policy.helpers === undefined || Array.isArray(policy.helpers))
-    && (policy.databaseBoundary === undefined || Array.isArray(policy.databaseBoundary));
+    && ["databaseBoundary", "servingEntries", "workerEntries", "exemptions"].every((key) => policy[key] === undefined || Array.isArray(policy[key]));
 }
 
 function hasValidFileEntry(sourceFile, operations) {
@@ -103,6 +103,7 @@ export function loadPolicy(root, files) {
   const entries = [];
   let helpers = [];
   let databaseBoundary = [];
+  const execution = { servingEntries: [], workerEntries: [], exemptions: [] };
   const diagnostics = [];
   const invalid = (message) => diagnostics.push({ category: "policy", file, message });
   let policy;
@@ -110,12 +111,13 @@ export function loadPolicy(root, files) {
     policy = JSON.parse(NodeFS.readFileSync(NodePath.join(root, file), "utf8"));
   } catch (error) {
     invalid(`Cannot read policy: ${error.message}`);
-    return { entries, helpers, databaseBoundary, diagnostics };
+    return { entries, helpers, databaseBoundary, ...execution, diagnostics };
   }
   if (!hasValidTopLevel(policy)) {
-    invalid("Expected allowances and optional helpers and databaseBoundary lists");
-    return { entries, helpers, databaseBoundary, diagnostics };
+    invalid("Expected allowances and optional helpers, databaseBoundary, servingEntries, workerEntries and exemptions lists");
+    return { entries, helpers, databaseBoundary, ...execution, diagnostics };
   }
+  Object.assign(execution, collectExecutionPolicy(files, policy, invalid));
   databaseBoundary = collectDatabaseBoundary(root, files, policy.databaseBoundary ?? [], invalid);
   helpers = collectHelpers(policy.helpers ?? [], invalid);
   const helperOperations = new Set(helpers.map((entry) => `${entry.file}#${entry.symbol}`));
@@ -128,7 +130,94 @@ export function loadPolicy(root, files) {
       collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations, databaseBoundary);
     }
   }
-  return { entries, helpers, databaseBoundary, diagnostics };
+  return { entries, helpers, databaseBoundary, ...execution, diagnostics };
+}
+
+function collectExecutionPolicy(files, policy, invalid) {
+  const servingEntries = collectExecutionEntries(files, policy.servingEntries ?? [], "servingEntries", invalid);
+  const workerEntries = collectExecutionEntries(files, policy.workerEntries ?? [], "workerEntries", invalid);
+  let exemptions = collectExecutionEntries(files, policy.exemptions ?? [], "exemptions", invalid);
+  const needsWorkerGraph = (entry) => entry.class === "worker" || entry.class === "child";
+  if (exemptions.some(needsWorkerGraph) && (servingEntries.length === 0 || workerEntries.length === 0)) {
+    invalid("Worker and child exemptions require servingEntries and workerEntries");
+    exemptions = exemptions.filter((entry) => !needsWorkerGraph(entry));
+  }
+  return { servingEntries, workerEntries, exemptions };
+}
+
+function hasValidExecutionEntry(entry, fields, list) {
+  if (!isRecord(entry) || Object.keys(entry).some((key) => !fields.includes(key))) return false;
+  if (!fields.every((key) => typeof entry[key] === "string" && entry[key].trim() !== "")) return false;
+  if (!hasValidFileEntry(entry.path, {})) return false;
+  if (list === "workerEntries") return ["worker", "child"].includes(entry.kind);
+  if (list === "exemptions") return ["startup", "shutdown", "worker", "child"].includes(entry.class);
+  return true;
+}
+
+function collectExecutionEntries(files, registrations, list, invalid) {
+  let fields = ["path", "reason"];
+  if (list === "workerEntries") fields = ["path", "kind", "reason"];
+  if (list === "exemptions") fields = ["path", "class", "reason", "evidence"];
+  const entries = [];
+  const seen = new Set();
+  for (const entry of registrations) {
+    if (!hasValidExecutionEntry(entry, fields, list)) {
+      invalid(`Invalid ${list} entry`);
+      continue;
+    }
+    if (!files.includes(entry.path)) {
+      invalid(`${list} must name a scanned file: ${entry.path}`);
+      continue;
+    }
+    if (seen.has(entry.path)) {
+      invalid(`Duplicate ${list} entry: ${entry.path}`);
+      continue;
+    }
+    seen.add(entry.path);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function reachableFiles(graph, entries) {
+  const reached = new Set();
+  const pending = entries.map((entry) => entry.path);
+  for (let index = 0; index < pending.length; index += 1) {
+    const file = pending[index];
+    if (reached.has(file)) continue;
+    reached.add(file);
+    for (const edge of graph.get(file) ?? []) pending.push(edge.target);
+  }
+  return reached;
+}
+
+/** Apply reviewed execution evidence, rejecting worker exemptions shared with serving code. */
+export function applyExecutionExemptions(graph, policy) {
+  const serving = reachableFiles(graph, policy.servingEntries);
+  const workers = reachableFiles(graph, policy.workerEntries);
+  const exemptFiles = [];
+  const diagnostics = [];
+  for (const entry of policy.exemptions) {
+    if (entry.class === "startup" || entry.class === "shutdown") {
+      exemptFiles.push(entry.path);
+      continue;
+    }
+    if (serving.has(entry.path)) {
+      const importers = [...serving].filter((file) => graph.get(file)?.some((edge) => edge.target === entry.path));
+      if (importers.length === 0) importers.push(entry.path);
+      for (const file of importers.sort()) {
+        const edge = graph.get(file)?.find((candidate) => candidate.target === entry.path);
+        diagnostics.push({ category: "inspection", file, ...(edge && { line: edge.line, column: edge.column }),
+          message: `Serving dependency imports exempt ${entry.class} file: ${entry.path}` });
+      }
+    } else if (!workers.has(entry.path)) {
+      diagnostics.push({ category: "inspection", file: entry.path,
+        message: `Execution exemption evidence does not hold: no worker or child entry reaches ${entry.path}` });
+    } else {
+      exemptFiles.push(entry.path);
+    }
+  }
+  return { exemptFiles: exemptFiles.sort(), diagnostics };
 }
 
 function violationCategory(group, files) {
