@@ -611,7 +611,7 @@ describe("live work fold expansion", () => {
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
-    expect(rows[1]).toMatchObject({ stepCount: count, status: { label } });
+    expect(rows[1]).toMatchObject({ stepCount: 1, status: { label } });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -652,7 +652,7 @@ describe("live work fold expansion", () => {
     const closed = expandTranscriptNarrative(items, {}, new Set());
     expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold"]);
     const currentFold = closed[3]!;
-    expect(currentFold).toMatchObject({ stepCount: 2 });
+    expect(currentFold).toMatchObject({ stepCount: 1 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
     expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
     expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
@@ -679,6 +679,50 @@ describe("live work fold expansion", () => {
     expect(advanced.some((row) => row.type === "narrative-row" && row.inLiveWork)).toBe(false);
     expect(advanced.at(-1)).toMatchObject({ stepCount: 0 });
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
+  });
+
+  it("counts only the one disclosed running step after prose, leaving earlier agents and their children in place", () => {
+    const call = (id: string, startedAt: number, parentToolCallId?: string): ToolCall => ({
+      id, startedAt, parentToolCallId, toolName: id === "agent" ? "Agent" : "Bash",
+      toolInput: {}, output: "", isError: false, isComplete: id === "earlier",
+    });
+    const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 5, status: { label: "Running checks", icon: "layers" } };
+    const chunked: ChatVirtualItem = {
+      ...flow,
+      thoughtSegments: [{ text: "Checking the result", startedAt: 1500, endedAt: 1550, isExplicitNonFinal: true }],
+      toolCalls: [
+        call("earlier", 1100),
+        call("agent", 1200),
+        call("agent-child", 1700, "agent"),
+        call("earlier-child", 1700, "earlier"),
+        call("running", 1600),
+      ],
+    };
+    const items = [fold, chunked, indicator];
+    const closed = expandTranscriptNarrative(items, {}, new Set());
+    const currentFold = closed.at(-1)!;
+    expect(currentFold).toMatchObject({ type: "live-work-fold", stepCount: 1 });
+    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "subagent", "thought", "live-work-fold"]);
+    const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
+    const disclosed = opened.filter((row) => row.type === "narrative-row" && row.inLiveWork);
+    expect(disclosed).toHaveLength(1);
+    expect(disclosed[0]).toMatchObject({ item: { type: "tool-group", group: { calls: [{ id: "running" }] } } });
+    expect(opened.at(-1)).toMatchObject({ stepCount: 1 });
+  });
+
+  it("counts several calls in one disclosed row as one step", () => {
+    const grouped: ChatVirtualItem = {
+      ...flow,
+      toolCalls: [
+        ...flow.toolCalls,
+        { id: "running", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false, startedAt: 1300 },
+      ],
+    };
+    const closed = expandTranscriptNarrative([fold, grouped], {}, new Set());
+    expect(closed).toMatchObject([{ type: "live-work-fold", stepCount: 1 }]);
+    const opened = expandTranscriptNarrative([fold, grouped], {}, new Set([fold.key]));
+    expect(opened.map(rowLabel)).toEqual(["tool-group", "live-work-fold"]);
+    expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "read-1" }, { id: "running" }] } } });
   });
 
   it("opens the finished step before the live row", () => {

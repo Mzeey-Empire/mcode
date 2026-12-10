@@ -330,13 +330,7 @@ function expandItem(
       thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
     };
     const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
-    const stepCount = rows.reduce((count, row) => {
-      if (row.item.type === "tool-group") return count + row.item.group.calls.length;
-      if (row.item.type === "reasoning") return count + 1;
-      if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
-      return count;
-    }, 0);
-    const fold = { ...item, stepCount };
+    const fold = { ...item, stepCount: rows.length };
     if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
     return [...rows.map((row) => ({ ...row, inLiveWork: true })), fold];
   }
