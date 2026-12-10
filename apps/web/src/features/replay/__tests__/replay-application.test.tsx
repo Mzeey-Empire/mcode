@@ -12,7 +12,7 @@ import { installReplayClient } from "../replay-application";
 import { createReplayClient } from "../replay-client";
 import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { createAgentModelState, type AgentTurn } from "@mcode/contracts/compat/agent-model";
+import { createAgentModelState, reduceAgentEventBatch, type AgentTurn, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { CanonicalAgentProgressRecoverySchema } from "@mcode/contracts/models/canonical-agent-progress";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
@@ -31,6 +31,69 @@ const status: ReplayStatus = {
 };
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("renders saved playback narration without a seek, including after replacing the generation", async () => {
+  resetThreadStoreForTests({ currentThreadId: "root" });
+  useWorkspaceStore.setState({ activeThreadId: "root", threads: [createMockThread({ id: "root" })] });
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  function Transcript() {
+    const data = useMessageListData("root");
+    return <ol aria-label="Replay rows">{data.thoughtSegments.map((segment) => <li key={segment.id}>{segment.text}</li>)}</ol>;
+  }
+  render(<Transcript />);
+  try {
+    for (const generation of [1, 2]) {
+      act(() => { client.handlePush("replay.status", { ...status, generation, playing: true }); });
+      const epoch = `replay:fixture:${generation}`;
+      const executionId = `00000000-0000-4000-8000-00000000000${generation}`;
+      let revision = 0;
+      const event = (payload: CanonicalAgentEventEnvelope["payload"]): CanonicalAgentEventEnvelope => ({
+        eventId: `${generation}:${++revision}`, routing: { threadId: "root", executionId,
+          ...(payload.type === "thread.recorded" ? {} : { turnId: "turn" }),
+          ...(payload.type === "item.recorded" ? { itemId: payload.item.id } : {}),
+        },
+        sourceProviderId: "codex", sourceIdentities: [], acceptedSequence: revision, durableRevision: revision,
+        serverTimestamps: { acceptedAt: status.replayTime, persistedAt: status.replayTime }, payload,
+      });
+      const narration = (text: string): CanonicalAgentEventEnvelope["payload"] => ({ type: "item.recorded", item: {
+        id: "narration", threadId: "root", turnId: "turn", kind: "reasoning", providerIdentities: [],
+        createdAt: status.replayTime, updatedAt: status.replayTime,
+        payload: { projection: "narrativeRecovery", narrative: { kind: "narrationSegment", record: {
+          id: "narration", message_id: "answer", text, sort_order: 0, started_at: status.replayTime,
+          ended_at: null, is_final_response: 0,
+        } } },
+      } });
+      const deliver = (events: CanonicalAgentEventEnvelope[]) => act(() => {
+        useThreadStore.getState().handleCanonicalProgress({ phase: "saved", threadId: "root", epoch, through: 0,
+          replay: { fixtureId: "fixture", generation }, revision: { conversationRevision: revision, rosterRevision: 0 }, events });
+      });
+      const initial = [
+        event({ type: "thread.recorded", thread: { id: "root", workspaceId: "project", rootThreadId: "root",
+          providerId: "codex", providerIdentities: [], activityState: "Active", conversationRevision: 1, rosterRevision: 0,
+          createdAt: status.replayTime, updatedAt: status.replayTime } }),
+        event({ type: "turn.created", turn: { id: "turn", threadId: "root", executionId, status: "Pending",
+          trigger: { kind: "user" }, permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "manual-requested",
+          attemptOf: null, providerIdentities: [], startedAt: null, providerStartedAt: null, ending: null, endedAt: null,
+          createdAt: status.replayTime, updatedAt: status.replayTime } }),
+        event({ type: "turn.started", startedAt: status.replayTime }), event(narration("Inspecting files")),
+      ];
+      const reduced = reduceAgentEventBatch(createAgentModelState(), initial);
+      if (reduced.outcome !== "applied") throw new Error("Invalid running replay fixture");
+      act(() => useThreadStore.getState().handleCanonicalProgress({ phase: "recovery", threadId: "root", epoch,
+        acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none", durable: { mode: "snapshot", threadId: "root",
+          snapshot: { revision: { conversationRevision: revision, rosterRevision: 0 }, state: reduced.state } } }));
+      await waitFor(() => expect(screen.getByRole("list", { name: "Replay rows" })).toHaveTextContent("Inspecting files"));
+      deliver([event(narration("Inspecting files and dependencies"))]);
+      await waitFor(() => expect(screen.getByRole("listitem")).toHaveTextContent(/^Inspecting files and dependencies$/));
+    }
+  } finally {
+    cleanup();
+    dispose();
+    resetThreadStoreForTests();
+  }
+});
 
 it("restores the running turn after successive seeks without reconnecting", async () => {
   const actualTransport = await vi.importActual<typeof import("@/transport")>("@/transport");
