@@ -218,6 +218,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-runtime-${{ hashFiles('package.json') }}-lock-
       - run: bun install --frozen-lockfile
+      - name: Server blocking-call budget
+        run: bun run check:server-blocking
+      - name: Server blocking-call tests
+        run: >-
+          bun run test:scripts
+          scripts/agent/__tests__/server-blocking-bindings.test.mjs
+          scripts/agent/__tests__/server-blocking-cross-family.test.mjs
+          scripts/agent/__tests__/server-blocking-exemptions.test.mjs
+          scripts/agent/__tests__/server-blocking-filesystem.test.mjs
+          scripts/agent/__tests__/server-blocking-helpers.test.mjs
+          scripts/agent/__tests__/server-blocking-policy.test.mjs
+          scripts/agent/__tests__/server-blocking-process.test.mjs
+          scripts/agent/__tests__/server-blocking-sqlite.test.mjs
+          scripts/agent/__tests__/server-blocking-universe.test.mjs
       - run: bun run lint
       - run: bun run lint:architecture
       # Non-blocking until the knip baseline in #2198 shrinks. A red step flags unreachable new code without failing the job.

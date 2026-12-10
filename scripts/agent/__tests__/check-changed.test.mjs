@@ -178,6 +178,7 @@ NodeTest.test("a shared package change runs tests in its workspace and typecheck
     "typecheck packages/contracts",
     "typecheck apps/web",
     "lint 1 file",
+    "server blocking-call budget",
   ]);
   NodeAssertStrict.deepEqual(selectedTests(plan), ["src/id.test.ts"]);
   NodeAssertStrict.deepEqual(plan.notes, []);
@@ -279,16 +280,41 @@ NodeTest.test("a deleted file still selects its workspace but never reaches the 
     listFiles: () => [],
   });
 
-  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/server"]);
+  NodeAssertStrict.deepEqual(labels(plan), ["typecheck apps/server", "server blocking-call budget"]);
   NodeAssertStrict.deepEqual(plan.notes, ["no direct tests for apps/server/src/gone.ts"]);
 });
 
 NodeTest.test("a shared config change says the scoped run cannot vouch for it", () => {
   const plan = planChecks({ files: ["tsconfig.base.json"], workspaces: WORKSPACES, since: null, exists: everyFileExists });
 
-  NodeAssertStrict.deepEqual(plan.jobs, []);
+  NodeAssertStrict.deepEqual(plan.jobs, [{ label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] }]);
   NodeAssertStrict.match(plan.notes[0], /tsconfig\.base\.json/);
   NodeAssertStrict.match(plan.notes[0], /bun run check:changed --full/);
+});
+
+NodeTest.test("server source, checker policy, and tsconfig changes select one root blocking-call check", () => {
+  const triggeringFiles = [
+    "apps/server/src/route.ts",
+    "apps/server/package.json",
+    "packages/shared/src/id.ts",
+    "packages/shared/package.json",
+    "scripts/agent/server-blocking/policy.json",
+    "scripts/agent/server-blocking/inspect.mjs",
+    "scripts/agent/check-server-blocking.mjs",
+    "tsconfig.json",
+    "tsconfig.base.json",
+    "apps/web/tsconfig.app.json",
+  ];
+  const blockingJob = { label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] };
+  for (const { files, expected } of [
+    ...triggeringFiles.map((file) => ({ files: [file], expected: [blockingJob] })),
+    { files: triggeringFiles, expected: [blockingJob] },
+    { files: ["docs/guide.md", "README.md", "apps/web/src/view.tsx", "scripts/agent/agent-up.mjs"], expected: [] },
+    { files: [], expected: [] },
+  ]) {
+    const plan = planChecks({ files, workspaces: [], exists: () => false, listFiles: () => [] });
+    NodeAssertStrict.deepEqual(plan.jobs, expected, files.join(", "));
+  }
 });
 
 NodeTest.test("--full restores Vitest changed jobs for touched and dependent workspaces in either flag order", () => {
