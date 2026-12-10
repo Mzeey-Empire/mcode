@@ -109,7 +109,11 @@ describe("subagent tile preview card", () => {
 
   describe("with two tiles", () => {
     beforeEach(() => seed(seedEntries()));
-    const mount = () => render(<Harness calls={[agent("one"), agent("two")]} />);
+    const mount = (calls = [agent("one"), agent("two")]) => {
+      const view = render(<Harness calls={calls} />);
+      fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
+      return view;
+    };
     // The first stop is the group's header, so the second lands on the first tile.
     const focusFirstTile = async () => { await act(() => u.tab()); await act(() => u.tab()); };
 
@@ -198,7 +202,7 @@ describe("subagent tile preview card", () => {
 
     it("closes when its tile is removed", async () => {
       seed([...seedEntries(), entry("three", { title: "Third agent", startedAt: "2026-10-10T10:00:20.000Z" })]);
-      const view = render(<Harness calls={[agent("one"), agent("two"), agent("three")]} />);
+      const view = mount([agent("one"), agent("two"), agent("three")]);
       await focusFirstTile();
       expect(await screen.findByRole("tooltip")).toHaveTextContent("First agent");
       view.rerender(<Harness calls={[agent("two"), agent("three")]} />);
