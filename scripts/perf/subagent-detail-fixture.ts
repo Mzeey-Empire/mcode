@@ -1,11 +1,11 @@
 import "../../apps/server/node_modules/reflect-metadata/Reflect.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { CanonicalAgentBoundary } from "../../apps/server/src/features/agents/canonical/canonical-agent-boundary.js";
-import { MessageRepo } from "../../apps/server/src/features/agents/conversation/persistence/message-repo.js";
-import { ToolCallRecordRepo } from "../../apps/server/src/features/agents/tools/persistence/tool-call-record-repo.js";
-import { WorkspaceRepo } from "../../apps/server/src/features/projects/persistence/workspace-repo.js";
-import { ThreadRepo } from "../../apps/server/src/features/thread-control/persistence/thread-repo.js";
+import { CanonicalAgentStore } from "../../apps/server/src/features/agents/canonical/canonical-agent-store.js";
+import { MessageStore } from "../../apps/server/src/features/agents/conversation/persistence/message-store.js";
+import { ToolCallRecordStore } from "../../apps/server/src/features/agents/tools/persistence/tool-call-record-store.js";
+import { WorkspaceStore } from "../../apps/server/src/features/projects/persistence/workspace-store.js";
+import { ThreadStore } from "../../apps/server/src/features/thread-control/persistence/thread-store.js";
 import { openDatabase } from "../../apps/server/src/runtime/persistence/sqlite/database.js";
 
 const MARKER = "__mcode_perf_subagent_detail__";
@@ -58,7 +58,7 @@ function databasePath(repoRoot: string): string {
   return requested;
 }
 
-function recordCompletedBashCalls(sink: CanonicalAgentBoundary, childThreadId: string, nativeTurnId: string): void {
+function recordCompletedBashCalls(sink: CanonicalAgentStore, childThreadId: string, nativeTurnId: string): void {
   for (let index = 0; index < COMPLETED_TOOL_COUNT; index += 1) {
     const nativeItemId = `fixture-completed-${index}`;
     const isError = index === 124;
@@ -68,13 +68,13 @@ function recordCompletedBashCalls(sink: CanonicalAgentBoundary, childThreadId: s
   }
 }
 
-function recordActiveBashCalls(sink: CanonicalAgentBoundary, childThreadId: string, nativeTurnId: string): void {
+function recordActiveBashCalls(sink: CanonicalAgentStore, childThreadId: string, nativeTurnId: string): void {
   for (let index = 0; index < ACTIVE_TOOL_COUNT; index += 1) {
     sink.recordCodexChildItem({ childThreadId, nativeTurnId, nativeItemId: `fixture-active-${index}`, eventKey: "started", kind: "tool-call", payload: { projection: "codexChildToolCall", toolName: "Bash", toolInput: { command: `printf fixture-active-${index}` } } });
   }
 }
 
-function verifyFixtureRecovery(sink: CanonicalAgentBoundary, parentThreadId: string, childThreadId: string): void {
+function verifyFixtureRecovery(sink: CanonicalAgentStore, parentThreadId: string, childThreadId: string): void {
   const recovery = sink.recoverThread(childThreadId, { conversationRevision: 0, rosterRevision: 0 });
   const canonicalItems = recovery.mode === "snapshot" ? Object.values(recovery.snapshot.state.items) : [];
   const narrativeItemCount = canonicalItems.filter((item) => item.kind !== "message").length;
@@ -91,10 +91,10 @@ function createDescriptor(workspace: { id: string; name: string }, parentThreadI
 }
 
 function cleanupOwnedFixtureRows(repoRoot: string, db: ReturnType<typeof openDatabase>): void {
-  const workspaces = new WorkspaceRepo(db);
+  const workspaces = new WorkspaceStore(db);
   const workspace = workspaces.findByPath(NodePath.join(repoRoot, ".dev", "fixture-repo"));
   if (!workspace) return;
-  const threads = new ThreadRepo(db);
+  const threads = new ThreadStore(db);
   const ownedParents = threads.listAllByWorkspace(workspace.id)
     .filter((thread) => thread.title === MARKER);
   for (const parent of ownedParents) {
@@ -119,14 +119,14 @@ function seed(repoRoot: string, path: string, dbPath: string): Descriptor {
   cleanup(repoRoot, path, dbPath);
   const db = openDatabase({ dbPath });
   try {
-    const workspaces = new WorkspaceRepo(db);
-    const threads = new ThreadRepo(db);
-    const messages = new MessageRepo(db);
-    const toolCalls = new ToolCallRecordRepo(db);
+    const workspaces = new WorkspaceStore(db);
+    const threads = new ThreadStore(db);
+    const messages = new MessageStore(db);
+    const toolCalls = new ToolCallRecordStore(db);
     const fixturePath = NodePath.join(repoRoot, ".dev", "fixture-repo");
     const workspace = workspaces.findByPath(fixturePath) ?? workspaces.create("fixture-repo", fixturePath);
     const parent = threads.create(workspace.id, MARKER, "local", "main", false, "codex");
-    const sink = new CanonicalAgentBoundary(db, () => {});
+    const sink = new CanonicalAgentStore(db, () => {});
     const parentTurnId = crypto.randomUUID();
     const parentExecutionId = crypto.randomUUID();
     const parentItemId = "toolCall:fixture-subagent";
