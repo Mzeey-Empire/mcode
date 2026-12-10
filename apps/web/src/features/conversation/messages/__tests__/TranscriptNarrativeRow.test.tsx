@@ -150,21 +150,27 @@ describe("TranscriptNarrativeRow subagent disclosure", () => {
   it("keeps the plus tile expanded when the row unmounts out of the virtual window and returns", () => {
     seedRoster(false, 1);
     const { rerender } = render(mount([row]));
+    fireEvent.click(header());
     fireEvent.click(screen.getByRole("button", { name: "+2 working" }));
     rerender(mount([]));
     rerender(mount([row]));
     expect(screen.getByRole("button", { name: "Show fewer" })).toBeInTheDocument();
   });
 
-  it("keeps the user's group choice across a remount and over the group's later default", () => {
+  it("keeps the user's group choice across remounts and when the agents settle", () => {
     seedRoster(false, 1);
     const { rerender } = render(mount([row]));
+    expect(header()).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(header());
+    rerender(mount([]));
+    rerender(mount([row]));
+    expect(header()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(header());
+    act(() => seedRoster(true, 2));
     rerender(mount([]));
     rerender(mount([row]));
     expect(header()).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(header());
-    act(() => seedRoster(true, 2));
     expect(header()).toHaveAttribute("aria-expanded", "true");
   });
 });
