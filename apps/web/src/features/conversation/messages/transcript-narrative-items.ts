@@ -198,6 +198,7 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
   const itemsAfterFlow = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator));
   const hasReply = itemsAfterFlow.some((item) => {
     return item.type === "message" && item.message.role === "assistant"
+      && item.message.content.trim().length > 0
       && !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim());
   });
   const beforeBoundary = (startedAt: number | undefined): boolean => {

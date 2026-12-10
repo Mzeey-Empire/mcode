@@ -41,13 +41,13 @@ function makeToolCall(overrides: Partial<ToolCall> = {}): ToolCall {
 }
 
 describe("virtual item render isolation", () => {
-  it("folds the running chunk after saved prose under one turn header", () => {
+  it.each(["saved prose", "empty saved response"])("folds the running chunk after %s under one turn header", (saved) => {
     const project = createTranscriptItemProjector();
-    const earlier = createMockMessage({ id: "fact", role: "assistant", thread_id: "thread-1", content: "First paragraph", sequence: 1 });
+    const earlier = createMockMessage({ id: "fact", role: "assistant", thread_id: "thread-1", content: saved === "saved prose" ? "First paragraph" : "", sequence: 1 });
     const answer = createMockMessage({ id: "answer", role: "assistant", thread_id: "thread-1", content: "Second paragraph", sequence: 2 });
-    const currentTurn = { threadId: "thread-1", executionId: "run", messageId: "answer", messageIds: ["fact", "answer"] };
+    const currentTurn = { threadId: "thread-1", executionId: "run", messageId: saved === "saved prose" ? "answer" : "fact", messageIds: ["fact", "answer"] };
     const items = project({
-      messages: [earlier, answer], currentTurn, agentDisplayState: { phase: "streaming" },
+      messages: saved === "saved prose" ? [earlier, answer] : [earlier], currentTurn, agentDisplayState: { phase: "streaming" },
       agentStartTime: 1000, streamingText: "",
       thoughtSegments: [{ text: "Second paragraph", startedAt: 1500, endedAt: 1550, isExplicitNonFinal: true }],
       toolCalls: [makeToolCall({ id: "running", toolName: "Bash", toolInput: { command: "pwd" }, isComplete: false, startedAt: 1600 })],
