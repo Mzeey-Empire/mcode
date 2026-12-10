@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockBackgroundCommand, createMockMessage } from "@mcode/contracts/testing";
 import type { ToolCallRecord } from "@mcode/contracts/models/tool-call-record";
@@ -19,6 +19,7 @@ const member = (id: string, extra: Partial<Pick<StillRunningMember, "finishedAt"
 const tileButton = (title: string) => screen.queryByRole("button", { name: new RegExp(`^${title}(,|$)`) });
 const tileOf = (title: string) => tileButton(title)?.closest<HTMLElement>("[data-tile]");
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+const expandAgents = () => fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
 
 function mountStill(members: readonly StillRunningMember[], extra: { header?: boolean } = {}) {
   const ui = (list: readonly StillRunningMember[]) => (
@@ -44,20 +45,75 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 describe("StillRunning", () => {
   const three = () => seed([entry("a", { title: "Alpha" }), entry("b", { title: "Beta" }), entry("c", { title: "Gamma" })]);
 
-  it("labels the group and draws a tile per member in the order given", () => {
+  it("keeps one agent as a single tile", () => {
+    three();
+    mountStill([member("a")]);
+    expect(tileButton("Alpha")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Subagents,/ })).toBeNull();
+  });
+
+  it("collapses multiple agents under the stream's avatar-row header until expanded", () => {
     three();
     mountStill([member("a"), member("b"), member("c")]);
     const section = screen.getByRole("region", { name: "Still running" });
-    expect(within(section).getAllByRole("button").map((button) => button.getAttribute("aria-label")?.split(",")[0])).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect(within(section).getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /^Subagents, 3:/ })).toHaveAttribute("aria-expanded", "false");
+    expect(tileButton("Alpha")).toBeNull();
+    expandAgents();
+    expect(within(section).getAllByRole("button").map((button) => button.getAttribute("aria-label")?.split(",")[0])).toEqual(["Subagents", "Alpha", "Beta", "Gamma"]);
     expect(within(section).getByText("Still running")).toBeInTheDocument();
   });
 
   it("shows three tiles and a \"+N working\" tile past four members", () => {
     seed(["a", "b", "c", "d", "e"].map((id) => entry(id, { title: id.toUpperCase() })));
     mountStill(["a", "b", "c", "d", "e"].map((id) => member(id)));
+    expandAgents();
     expect(["A", "B", "C"].every((title) => tileButton(title))).toBe(true);
     expect(tileButton("D")).toBeNull();
     expect(screen.getByText("+2 working")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+2 working" }));
+    expect(tileButton("D")).toBeInTheDocument();
+    expect(tileButton("E")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(tileButton("D")).toBeNull();
+  });
+
+  it("keeps background commands visible beside a collapsed agent group", () => {
+    three();
+    mountStill([member("a"), { kind: "command", id: "build", startedAt: START, label: "bun run build" }, member("b")]);
+    expect(screen.getByRole("button", { name: /^Subagents, 2:/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("group", { name: /^bun run build, Running,/ })).toBeInTheDocument();
+    expect(tileButton("Alpha")).toBeNull();
+  });
+
+  it("preserves command overflow independently of the collapsed agents", () => {
+    three();
+    const commands: StillRunningMember[] = ["one", "two", "three", "four", "five"].map((id) => ({
+      kind: "command", id, startedAt: START, label: id,
+    }));
+    mountStill([member("a"), member("b"), ...commands]);
+    expect(screen.getAllByRole("group").map((tile) => tile.getAttribute("aria-label")?.split(",")[0])).toEqual(["one", "two", "three"]);
+    fireEvent.click(screen.getByRole("button", { name: "+2 working" }));
+    expect(screen.getAllByRole("group").map((tile) => tile.getAttribute("aria-label")?.split(",")[0])).toEqual(["one", "two", "three", "four", "five"]);
+    expect(screen.getByRole("button", { name: /^Subagents,/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps focus when a single tile becomes a group and returns to one tile", () => {
+    three();
+    const { rerender } = mountStill([member("a")]);
+    act(() => { tileButton("Alpha")?.focus(); });
+    rerender([member("a"), member("b")]);
+    expect(screen.getByRole("button", { name: /^Subagents,/ })).toHaveFocus();
+    rerender([member("a")]);
+    expect(tileButton("Alpha")).toHaveFocus();
+  });
+
+  it("returns focus from the collapsed header when all its agents leave", () => {
+    three();
+    const { rerender } = mountStill([member("a"), member("b")], { header: true });
+    act(() => { screen.getByRole("button", { name: /^Subagents,/ }).focus(); });
+    rerender([member("a", { exit: "fade" }), member("b", { exit: "fade" })]);
+    expect(screen.getByRole("button", { name: "Worked" })).toHaveFocus();
   });
 
   it("draws a command as a tile that is not a button, and reads it Finished once it ended", () => {
@@ -99,6 +155,7 @@ describe("StillRunning", () => {
     it("moves to the next tile", () => {
       three();
       const { rerender } = mountStill([member("a"), member("b"), member("c")], { header: true });
+      expandAgents();
       focusButton("Beta");
       rerender([member("a"), member("b", { exit: "fade" }), member("c")]);
       expect(tileButton("Gamma")).toHaveFocus();
@@ -108,6 +165,7 @@ describe("StillRunning", () => {
     it("moves to the previous tile when none follows", () => {
       three();
       const { rerender } = mountStill([member("a"), member("b")], { header: true });
+      expandAgents();
       focusButton("Beta");
       rerender([member("a"), member("b", { exit: "fade" })]);
       expect(tileButton("Alpha")).toHaveFocus();
@@ -116,6 +174,7 @@ describe("StillRunning", () => {
     it("skips a neighbour that is leaving too", () => {
       three();
       const { rerender } = mountStill([member("a"), member("b"), member("c")], { header: true });
+      expandAgents();
       focusButton("Beta");
       rerender([member("a"), member("b", { exit: "fade" }), member("c", { exit: "fade" })]);
       expect(tileButton("Alpha")).toHaveFocus();
@@ -156,6 +215,7 @@ describe("StillRunning", () => {
     it("removes the tile at the start of its exit, with no fade or transition", () => {
       three();
       const { rerender } = mountStill([member("a"), member("b")]);
+      expandAgents();
       rerender([member("a", { exit: "fade" }), member("b")]);
       const row = tileOf("Alpha");
       expect(row).toHaveClass("grid-rows-[0fr]");

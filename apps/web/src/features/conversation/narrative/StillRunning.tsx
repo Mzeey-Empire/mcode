@@ -1,14 +1,16 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
 import { useNow } from "@/features/subagents/live-duration";
 import { useSubagentRoster } from "@/features/subagents/state/subagentRosterStore";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { cn } from "@/lib/utils";
+import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import { BackgroundCommandTile } from "./BackgroundCommandTile";
 import { memberKey, type StillRunningMember } from "./outlived-work";
 import { useSubagentThreadId } from "./subagent-provider";
 import { SubagentMoreTile } from "./SubagentMoreTile";
 import { SubagentTile } from "./SubagentTile";
+import { SubagentGroupHeader } from "./SubagentGroupHeader";
 import { hiddenWorkSummary, layoutStillRunning } from "./still-running-layout";
 import type { SubagentRosterTarget } from "./types";
 
@@ -40,6 +42,11 @@ const needsYou = (tile: Tile): boolean => tile.entry?.status === "needs-you";
 
 function isRunning(tile: Tile): boolean {
   return tile.member.finishedAt === undefined && (tile.entry === undefined || isLiveSubagentStatus(tile.entry.status));
+}
+
+function exitOf(tiles: readonly Tile[]): StillRunningMember["exit"] {
+  if (tiles.some((tile) => tile.member.exit === undefined)) return undefined;
+  return tiles.some((tile) => tile.member.exit === "fade") ? "fade" : "close";
 }
 
 function firstButton(tile: HTMLElement): HTMLElement | undefined {
@@ -107,17 +114,62 @@ function TileBody({ tile, now, onSelect }: { readonly tile: Tile; readonly now: 
   return entry ? <SubagentTile view={{ kind: "resolved", title: entry.title, entry }} now={now} onSelect={onSelect} /> : null;
 }
 
+function WorkTiles({ tiles, now, instant, onSelect, grouped = false }: {
+  readonly tiles: readonly Tile[];
+  readonly now: number;
+  readonly instant: boolean;
+  readonly onSelect: StillRunningProps["onSubagentSelect"];
+  readonly grouped?: boolean;
+}) {
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const [keyboard, setKeyboard] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  const wasGrouped = useRef(grouped);
+  useLayoutEffect(() => {
+    // Changing between a tile and a group removes the focused control; keep its place in the transcript.
+    if (wasGrouped.current !== grouped && focused.current && root.current) firstButton(root.current)?.focus();
+    wasGrouped.current = grouped;
+  }, [grouped]);
+  const { visible, hidden } = layoutStillRunning(tiles, needsYou);
+  const expanded = moreOpen && hidden.length > 0;
+  const entries = tiles.flatMap((tile) => tile.entry ? [tile.entry] : []);
+  const exit = exitOf(tiles);
+  return (
+    <div ref={root} onFocusCapture={() => { focused.current = true; }}
+      onBlurCapture={(event) => { focused.current = event.currentTarget.contains(event.relatedTarget); }}>
+      {grouped && <TileRow exit={exit} instant={instant}>
+        <SubagentGroupHeader entries={entries} open={open} now={now} instant={keyboard || instant} panelId={panelId}
+          onToggle={(next, fromKeyboard) => { setOpen(next); setKeyboard(fromKeyboard); }} />
+      </TileRow>}
+      <AnimatedCollapsible open={!grouped || open} instant={!grouped || keyboard || instant}>
+        <div id={panelId}>
+          {(expanded ? tiles : visible).map((tile) => (
+            <TileRow key={memberKey(tile.member)} exit={tile.member.exit} instant={instant}>
+              <TileBody tile={tile} now={now} onSelect={onSelect} />
+            </TileRow>
+          ))}
+          {hidden.length > 0 && <div data-tile className={GAP}>
+            <SubagentMoreTile summary={hiddenWorkSummary(hidden.map((tile) => tile.member))} open={expanded}
+              onToggle={() => setMoreOpen((previous) => !previous)} />
+          </div>}
+        </div>
+      </AnimatedCollapsible>
+    </div>
+  );
+}
+
 /**
- * The group after a settled answer for work that outlived it: a label, then a tile per running agent or command in
- * start order, up to 4, else 3 and a "+N" tile. An ended tile keeps its end status until the owner marks it leaving; the
- * label and its lead close up with the last tile.
+ * Work that outlived a settled answer: one agent stays a tile; multiple agents share the stream's collapsed header.
+ * Commands keep their tiles. Ended members retain their status until their rows leave and the section closes.
  */
 export function StillRunning({ members, turnId, onSubagentSelect }: StillRunningProps) {
   const entries = useSubagentRoster(useSubagentThreadId())?.entries ?? [];
   const instant = usePrefersReducedMotion();
   const tiles = tilesOf(members, entries);
   const now = useNow(tiles.some(isRunning));
-  const [moreOpen, setMoreOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const leaving = tiles.filter((tile) => tile.member.exit !== undefined).map((tile) => memberKey(tile.member)).join(",");
   useLayoutEffect(() => {
@@ -125,9 +177,10 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
   }, [leaving, turnId]);
   if (tiles.length === 0) return null;
 
-  const { visible, hidden } = layoutStillRunning(tiles, needsYou);
-  const expanded = moreOpen && hidden.length > 0;
-  const closing = tiles.every((tile) => tile.member.exit === "close" || (instant && tile.member.exit !== undefined));
+  const agents = tiles.filter((tile) => tile.member.kind === "agent");
+  const commands = tiles.filter((tile) => tile.member.kind === "command");
+  const exit = exitOf(tiles);
+  const closing = exit === "close" || (instant && exit !== undefined);
   return (
     <section aria-label="Still running"
       className={cn(
@@ -138,16 +191,8 @@ export function StillRunning({ members, turnId, onSubagentSelect }: StillRunning
       <div className="min-h-0 overflow-hidden pb-2">
         <div className="h-6 text-sm leading-6 font-medium text-muted">Still running</div>
         <div ref={list} className="-mb-1.5 flex flex-col items-stretch">
-          {(expanded ? tiles : visible).map((tile) => (
-            <TileRow key={memberKey(tile.member)} exit={tile.member.exit} instant={instant}>
-              <TileBody tile={tile} now={now} onSelect={onSubagentSelect} />
-            </TileRow>
-          ))}
-          {hidden.length > 0 && (
-            <div data-tile className={GAP}>
-              <SubagentMoreTile summary={hiddenWorkSummary(hidden.map((tile) => tile.member))} open={expanded} onToggle={() => setMoreOpen((open) => !open)} />
-            </div>
-          )}
+          <WorkTiles tiles={agents} grouped={agents.length > 1} now={now} instant={instant} onSelect={onSubagentSelect} />
+          <WorkTiles tiles={commands} now={now} instant={instant} onSelect={onSubagentSelect} />
         </div>
       </div>
     </section>
