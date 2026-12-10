@@ -666,17 +666,16 @@ describe("live work fold expansion", () => {
       ],
     };
     const advanced = expandTranscriptNarrative([fold, withText, indicator], {}, new Set([currentFold.key]));
-    const callIds = advanced.flatMap((row) => {
-      if (row.type !== "narrative-row") return [];
-      if (row.item.type === "tool-group") return row.item.group.calls.map((call) => call.id);
-      if ("toolCall" in row.item) return [row.item.toolCall.id];
-      return [];
+    const sequence = advanced.map((row) => {
+      if (row.type !== "narrative-row") return row.type;
+      if (row.item.type === "tool-group") return `step:${row.item.group.calls.map((call) => call.id).join(",")}`;
+      if (row.item.type === "thought") return `prose:${row.item.segment.text}`;
+      return row.item.type;
     });
-    expect(callIds).toEqual(["before", "after", "running"]);
-    const narration = advanced.flatMap((row) => {
-      return row.type === "narrative-row" && row.item.type === "thought" ? [row.item.segment.text] : [];
-    });
-    expect(narration).toEqual(["I found the files", "Now checking the result"]);
+    expect(sequence).toEqual([
+      "step:before", "prose:I found the files", "step:after,running",
+      "prose:Now checking the result", "live-work-fold",
+    ]);
     expect(advanced.filter((row) => row.type === "live-work-fold")).toHaveLength(1);
     expect(advanced.some((row) => row.type === "narrative-row" && row.inLiveWork)).toBe(false);
     expect(advanced.at(-1)).toMatchObject({ stepCount: 0 });
