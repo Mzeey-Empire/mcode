@@ -116,7 +116,7 @@ describe("LiveWorkFold", () => {
 
   it("puts the count and live sentence in one toggle and paints feedback before mounting steps", () => {
     const onToggle = vi.fn();
-    const { getByRole, getAllByTestId, getByTestId } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
+    const { getByRole, getAllByTestId, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
     expect(getAllByTestId("live-work-block")).toHaveLength(1);
     const button = getByRole("button", { name: "25 steps Checking the tests" });
     expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
@@ -128,6 +128,13 @@ describe("LiveWorkFold", () => {
     expect(onToggle).toHaveBeenCalledTimes(0);
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(onToggle).toHaveBeenCalledTimes(1);
+    rerender(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded onToggle={onToggle} />);
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(2);
   });
 
   it("names only the step count and the live activity", () => {

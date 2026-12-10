@@ -283,7 +283,7 @@ function expandItem(
     }, 0);
     const fold = { ...item, stepCount };
     if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
-    return [fold, ...rows.map((row) => ({ ...row, inLiveWork: true }))];
+    return [...rows.map((row) => ({ ...row, inLiveWork: true })), fold];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];

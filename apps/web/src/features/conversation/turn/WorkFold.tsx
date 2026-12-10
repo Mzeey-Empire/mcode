@@ -31,7 +31,7 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
 export interface WorkFoldProps {
   /** Text from {@link workFoldLabel}, or a live step count. */
   label: string;
-  /** Whether the turn's narrative rows are showing below the fold. */
+  /** Whether the turn's narrative rows are showing. */
   expanded: boolean;
   /** Opens or closes the turn's narrative rows. */
   onToggle: () => void;
@@ -104,7 +104,7 @@ function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps
     {stepCount > 0 && <ChevronRight
       size={14}
       aria-hidden="true"
-      className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
+      className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "-rotate-90")}
     />}
   </>;
 }

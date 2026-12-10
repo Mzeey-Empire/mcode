@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
-import { TREE_LINE_CLASS } from "@/components/ui/tree-line";
+import { TREE_LINE_ABOVE_CLASS } from "@/components/ui/tree-line";
 import { useThreadStore } from "@/stores/threadStore";
 import { useThreadRecord } from "@/stores/thread-selectors";
 import { BrowserActivityCall, isBrowserNarrativeCall } from "../narrative/BrowserActivityRow";
@@ -98,7 +98,7 @@ export function TranscriptNarrativeRow(props: TranscriptNarrativeRowProps) {
   const content = <TranscriptNarrativeRowContent {...props} />;
   return props.row.inLiveWork ? (
     <div className="pl-6">
-      <div className={`relative ${TREE_LINE_CLASS} after:h-3`}>{content}</div>
+      <div className={`relative ${TREE_LINE_ABOVE_CLASS} after:h-3`}>{content}</div>
     </div>
   ) : content;
 }
