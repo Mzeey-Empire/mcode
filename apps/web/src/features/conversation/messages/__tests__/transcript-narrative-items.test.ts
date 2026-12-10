@@ -673,7 +673,7 @@ describe("live work fold expansion", () => {
       return row.item.type;
     });
     expect(sequence).toEqual([
-      "step:before", "prose:I found the files", "step:after,running",
+      "live-turn-header", "step:before", "prose:I found the files", "step:after,running",
       "prose:Now checking the result", "live-work-fold",
     ]);
     expect(advanced.filter((row) => row.type === "live-work-fold")).toHaveLength(1);
