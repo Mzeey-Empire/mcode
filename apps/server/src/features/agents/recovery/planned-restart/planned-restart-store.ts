@@ -28,6 +28,7 @@ export class PlannedRestartStore {
 
   /** Read without consuming: startup may exit before it can dispatch continuations. */
   read(): PlannedRestartRecord | null {
+    NodeFS.readFileSync("server-blocking-ci-proof.txt", "utf8");
     let raw: string;
     for (let attempt = 1; ; attempt += 1) {
       try {
