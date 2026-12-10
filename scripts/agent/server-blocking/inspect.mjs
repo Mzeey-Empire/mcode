@@ -24,6 +24,45 @@ function isSupportedReference(ts, node, binding) {
   return ts.isPropertyAccessExpression(parent) && parent.name === node;
 }
 
+function onlyTypeSpecifiers(ts, clause) {
+  return Boolean(clause && (ts.isNamedImports(clause) || ts.isNamedExports(clause))
+    && clause.elements.length > 0 && clause.elements.every((element) => element.isTypeOnly));
+}
+
+function isTypeOnlyImport(ts, clause) {
+  if (!clause) return false;
+  return clause.isTypeOnly || (!clause.name && onlyTypeSpecifiers(ts, clause.namedBindings));
+}
+
+function sqliteModuleCall(ts, node, checker) {
+  const dynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const requireCall = ts.isIdentifier(node.expression) && node.expression.text === "require"
+    && !checker.getSymbolAtLocation(node.expression);
+  if (dynamicImport || requireCall) return { specifier: node.arguments[0], typeOnly: false };
+  return undefined;
+}
+
+function sqliteReference(ts, node, checker) {
+  if (ts.isImportDeclaration(node)) {
+    return { specifier: node.moduleSpecifier, typeOnly: isTypeOnlyImport(ts, node.importClause) };
+  }
+  if (ts.isExportDeclaration(node)) {
+    return { specifier: node.moduleSpecifier, typeOnly: node.isTypeOnly || onlyTypeSpecifiers(ts, node.exportClause) };
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    return { specifier: node.moduleReference.expression, typeOnly: node.isTypeOnly };
+  }
+  if (ts.isCallExpression(node)) return sqliteModuleCall(ts, node, checker);
+  return undefined;
+}
+
+function sqliteImport(ts, node, checker) {
+  const reference = sqliteReference(ts, node, checker);
+  const specifier = reference?.specifier;
+  if (!specifier || !ts.isStringLiteral(specifier) || !Object.hasOwn(FAMILIES.sqliteImport.modules, specifier.text)) return undefined;
+  return `${specifier.text}:${reference.typeOnly ? "type-only" : "value"}`;
+}
+
 /** Inspect one parsed source without executing it and return findings and binding diagnostics. */
 export function inspectFile(ts, source, file, checker, helpers) {
   const findings = [];
@@ -86,6 +125,8 @@ export function inspectFile(ts, source, file, checker, helpers) {
     }
   }
   const visit = (node) => {
+    const operation = sqliteImport(ts, node, checker);
+    if (operation) findings.push({ family: "sqliteImport", operation, ...location(node) });
     if (ts.isTypeNode(node) || ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) return;
     if (ts.isExportDeclaration(node)) {
       inspectExport(node);

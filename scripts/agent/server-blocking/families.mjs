@@ -1,3 +1,8 @@
+const sqliteModules = [
+  "bun:sqlite", "node:sqlite", "better-sqlite3", "sqlite3", "drizzle-orm/bun-sqlite",
+  "drizzle-orm/sqlite-core", "drizzle-orm/better-sqlite3", "drizzle-orm/sqlite-proxy",
+];
+
 /** Blocking families, module operation prefixes and unshadowed global objects. */
 export const FAMILIES = {
   filesystem: {
@@ -19,4 +24,9 @@ export const FAMILIES = {
     operations: ["execSync", "execFileSync", "spawnSync", "Bun.spawnSync", "Bun.sleepSync", "process.kill", "Atomics.wait"],
   },
   helper: { modules: {}, globals: {}, operations: [] },
+  sqliteImport: {
+    modules: Object.fromEntries(sqliteModules.map((specifier) => [specifier, ""])),
+    globals: {},
+    operations: sqliteModules.flatMap((specifier) => [`${specifier}:value`, `${specifier}:type-only`]),
+  },
 };
