@@ -5,8 +5,9 @@ import { FAMILIES } from "./families.mjs";
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function hasValidTopLevel(policy) {
-  return isRecord(policy) && Object.keys(policy).every((key) => key === "allowances" || key === "helpers")
-    && isRecord(policy.allowances) && (policy.helpers === undefined || Array.isArray(policy.helpers));
+  return isRecord(policy) && Object.keys(policy).every((key) => ["allowances", "helpers", "databaseBoundary"].includes(key))
+    && isRecord(policy.allowances) && (policy.helpers === undefined || Array.isArray(policy.helpers))
+    && (policy.databaseBoundary === undefined || Array.isArray(policy.databaseBoundary));
 }
 
 function hasValidFileEntry(sourceFile, operations) {
@@ -24,7 +25,11 @@ function hasValidAllowance(family, operation, allowance, helperOperations) {
     && typeof allowance.reason === "string" && allowance.reason.trim() !== "";
 }
 
-function collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations) {
+function collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations, databaseBoundary) {
+  if (family === "sqliteImport" && databaseBoundary.some((entry) => entry.path === sourceFile)) {
+    invalid(`SQLite allowance for database boundary file: ${sourceFile}`);
+    return;
+  }
   if (!hasValidFileEntry(sourceFile, operations)) {
     invalid(`Invalid file entry: ${sourceFile}`);
     return;
@@ -64,11 +69,40 @@ function collectHelpers(registrations, invalid) {
   return helpers;
 }
 
+function hasValidBoundaryEntry(entry) {
+  return isRecord(entry) && Object.keys(entry).every((key) => key === "path" || key === "reason")
+    && typeof entry.path === "string" && hasValidFileEntry(entry.path, {})
+    && typeof entry.reason === "string" && entry.reason.trim() !== "";
+}
+
+function collectDatabaseBoundary(root, files, registrations, invalid) {
+  const boundary = [];
+  const seen = new Set();
+  for (const entry of registrations) {
+    if (!hasValidBoundaryEntry(entry)) {
+      invalid("Invalid database boundary entry");
+      continue;
+    }
+    if (seen.has(entry.path)) {
+      invalid(`Duplicate database boundary entry: ${entry.path}`);
+      continue;
+    }
+    seen.add(entry.path);
+    if (!files.includes(entry.path) || !NodeFS.statSync(NodePath.join(root, entry.path), { throwIfNoEntry: false })?.isFile()) {
+      invalid(`Database boundary must name a scanned file: ${entry.path}`);
+      continue;
+    }
+    boundary.push(entry);
+  }
+  return boundary;
+}
+
 /** Load and validate the reviewed policy; never write or infer allowances. */
-export function loadPolicy(root) {
+export function loadPolicy(root, files) {
   const file = "scripts/agent/server-blocking/policy.json";
   const entries = [];
   let helpers = [];
+  let databaseBoundary = [];
   const diagnostics = [];
   const invalid = (message) => diagnostics.push({ category: "policy", file, message });
   let policy;
@@ -76,12 +110,13 @@ export function loadPolicy(root) {
     policy = JSON.parse(NodeFS.readFileSync(NodePath.join(root, file), "utf8"));
   } catch (error) {
     invalid(`Cannot read policy: ${error.message}`);
-    return { entries, helpers, diagnostics };
+    return { entries, helpers, databaseBoundary, diagnostics };
   }
   if (!hasValidTopLevel(policy)) {
-    invalid("Expected allowances and an optional helpers list");
-    return { entries, helpers, diagnostics };
+    invalid("Expected allowances and optional helpers and databaseBoundary lists");
+    return { entries, helpers, databaseBoundary, diagnostics };
   }
+  databaseBoundary = collectDatabaseBoundary(root, files, policy.databaseBoundary ?? [], invalid);
   helpers = collectHelpers(policy.helpers ?? [], invalid);
   const helperOperations = new Set(helpers.map((entry) => `${entry.file}#${entry.symbol}`));
   for (const [family, files] of Object.entries(policy.allowances)) {
@@ -90,10 +125,10 @@ export function loadPolicy(root) {
       continue;
     }
     for (const [sourceFile, operations] of Object.entries(files)) {
-      collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations);
+      collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations, databaseBoundary);
     }
   }
-  return { entries, helpers, diagnostics };
+  return { entries, helpers, databaseBoundary, diagnostics };
 }
 
 function violationCategory(group, files) {
@@ -103,10 +138,12 @@ function violationCategory(group, files) {
 }
 
 /** Require exact counts, including stale allowances and removed source paths. */
-export function comparePolicy(files, findings, entries) {
+export function comparePolicy(files, findings, entries, databaseBoundary) {
   const key = (entry) => JSON.stringify([entry.family, entry.file, entry.operation]);
   const groups = new Map();
-  for (const finding of findings) {
+  const comparedFindings = findings.filter((finding) => finding.family !== "sqliteImport"
+    || !databaseBoundary.some((entry) => entry.path === finding.file));
+  for (const finding of comparedFindings) {
     const identity = key(finding);
     if (!groups.has(identity)) groups.set(identity, { ...finding, calls: [], allowance: 0, reason: "No allowance" });
     groups.get(identity).calls.push({ line: finding.line, column: finding.column });

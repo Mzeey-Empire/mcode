@@ -27,7 +27,7 @@ root = ts.sys.realpath(root);
 const discovery = discoverSources(ts, root);
 const files = discovery.files.map((file) => relativeFile(root, file));
 const findings = [];
-const policy = loadPolicy(root);
+const policy = loadPolicy(root, files);
 const registry = registerHelpers(ts, root, discovery.sources, policy.helpers);
 const checker = createInspectionProgram(ts, discovery).getTypeChecker();
 const diagnostics = [...cliDiagnostics, ...discovery.diagnostics, ...policy.diagnostics, ...registry.diagnostics];
@@ -38,6 +38,6 @@ for (let index = 0; index < files.length; index += 1) {
   findings.push(...result.findings);
   diagnostics.push(...result.diagnostics);
 }
-const violations = comparePolicy(files, findings, policy.entries);
-console.log(formatReport(buildReport(files, findings, violations, diagnostics), json));
+const violations = comparePolicy(files, findings, policy.entries, policy.databaseBoundary);
+console.log(formatReport(buildReport(files, findings, violations, diagnostics, policy.databaseBoundary), json));
 process.exitCode = diagnostics.length > 0 ? 2 : violations.length > 0 ? 1 : 0;

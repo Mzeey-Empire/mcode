@@ -69,7 +69,7 @@ for (const [name, declaration, call, operation] of [
     NodeAssertStrict.equal(status, 1);
     NodeAssertStrict.deepEqual(report.findings, [{ family: "process", operation, file, line: 2, column: 3 }]);
     NodeAssertStrict.deepEqual(report.diagnostics, []);
-    NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 0, process: 1, helper: 0 });
+    NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 0, process: 1, helper: 0, sqliteImport: 0 });
   });
 }
 
@@ -111,7 +111,7 @@ NodeTest.test("asynchronous child-process, Bun and Atomics APIs count zero", () 
   NodeAssertStrict.equal(status, 0);
   NodeAssertStrict.deepEqual(report.findings, []);
   NodeAssertStrict.deepEqual(report.diagnostics, []);
-  NodeAssertStrict.deepEqual(report.files, [{ file, counts: { filesystem: {}, process: {}, helper: {} } }]);
+  NodeAssertStrict.deepEqual(report.files, [{ file, counts: { filesystem: {}, process: {}, helper: {}, sqliteImport: {} } }]);
 });
 
 for (const [name, source, message] of [

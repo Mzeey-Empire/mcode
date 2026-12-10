@@ -2,7 +2,8 @@ import { FAMILIES } from "./families.mjs";
 
 /** Resolve a counted module specifier without depending on any particular family. */
 export function resolveModule(specifier) {
-  const family = Object.keys(FAMILIES).find((key) => Object.hasOwn(FAMILIES[key].modules, specifier));
+  // SQLite counts module declarations and expressions, rather than callable bindings.
+  const family = Object.keys(FAMILIES).find((key) => key !== "sqliteImport" && Object.hasOwn(FAMILIES[key].modules, specifier));
   if (!family) return undefined;
   const prefix = FAMILIES[family].modules[specifier] || null;
   return { family, operation: prefix, prefix, module: specifier };

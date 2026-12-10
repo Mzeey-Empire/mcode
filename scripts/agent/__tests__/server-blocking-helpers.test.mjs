@@ -97,9 +97,9 @@ for (const [name, declaration, call] of [
       findingsAt(logFile, "appendFileSync", 3, 3, "filesystem"),
       findingsAt(logFile, flushOperation, 7, 13),
     ]);
-    NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 1, process: 0, helper: 2 });
-    NodeAssertStrict.deepEqual(report.files.find(({ file }) => file === caller).counts, { filesystem: {}, process: {}, helper: { [appendOperation]: 1 } });
-    NodeAssertStrict.deepEqual(report.files.find(({ file }) => file === logFile).counts, { filesystem: { appendFileSync: 1 }, process: {}, helper: { [flushOperation]: 1 } });
+    NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 1, process: 0, helper: 2, sqliteImport: 0 });
+    NodeAssertStrict.deepEqual(report.files.find(({ file }) => file === caller).counts, { filesystem: {}, process: {}, helper: { [appendOperation]: 1 }, sqliteImport: {} });
+    NodeAssertStrict.deepEqual(report.files.find(({ file }) => file === logFile).counts, { filesystem: { appendFileSync: 1 }, process: {}, helper: { [flushOperation]: 1 }, sqliteImport: {} });
   });
 }
 
