@@ -594,7 +594,7 @@ describe("live work fold expansion", () => {
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
-    expect(rows[1]).toMatchObject({ stepCount: 1, status: { label } });
+    expect(rows[1]).toMatchObject({ stepCount: count + 1, status: { label } });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -635,11 +635,12 @@ describe("live work fold expansion", () => {
     const closed = expandTranscriptNarrative(items, {}, new Set());
     expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold"]);
     const currentFold = closed[3]!;
-    expect(currentFold).toMatchObject({ stepCount: 1 });
+    expect(currentFold).toMatchObject({ stepCount: 2 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
-    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
+    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "active-tool", "live-work-fold"]);
     expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
     expect(opened[3]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
+    expect(opened[4]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
     const withText: ChatVirtualItem = {
       ...chunked,
       thoughtSegments: [
@@ -677,15 +678,16 @@ describe("live work fold expansion", () => {
     expect(rows[2]).toMatchObject({ stepCount: 2 });
   });
 
-  it("leaves running calls and unfinished reasoning out of the count and expanded work", () => {
+  it("includes running calls but leaves unfinished reasoning out of the count and expanded work", () => {
     const running: ChatVirtualItem = {
       ...flow,
       toolCalls: [{ id: "running", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false, startedAt: 1200 }],
       thoughtSegments: [{ text: "**Checking the result**", kind: "reasoning", startedAt: 1300 }],
     };
     const rows = expandTranscriptNarrative([fold, running], {}, new Set([fold.key]));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ type: "live-work-fold", stepCount: 0 });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
+    expect(rows[1]).toMatchObject({ type: "live-work-fold", stepCount: 1 });
   });
 
   it("shows a just-started turn as a header with no rows", () => {

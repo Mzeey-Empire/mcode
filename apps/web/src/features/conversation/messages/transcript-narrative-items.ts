@@ -197,7 +197,8 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: Cur
   const boundary = bodySegments.at(-1);
   const itemsAfterFlow = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator));
   const hasReply = itemsAfterFlow.some((item) => {
-    return item.type === "message" && item.message.role === "assistant";
+    return item.type === "message" && item.message.role === "assistant"
+      && !bodySegments.some((segment) => segment.text.trim() === item.message.content.trim());
   });
   const beforeBoundary = (startedAt: number | undefined): boolean => {
     if (hasReply) return true;
@@ -315,15 +316,14 @@ function expandItem(
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
-    const completedCalls = live.toolCalls.filter((call) => call.isComplete);
-    const completedWork = {
+    const currentWork = {
       ...live,
-      toolCalls: completedCalls,
       thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
     };
-    const rows = narrativeRows(context.livePrefix, buildNarrativeItems(completedWork).items);
+    const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
     const stepCount = rows.reduce((count, row) => {
       if (row.item.type === "tool-group") return count + row.item.group.calls.length;
+      if (row.item.type === "active-tool") return count + 1;
       if (row.item.type === "reasoning") return count + 1;
       if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
       return count;

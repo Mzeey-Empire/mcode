@@ -41,6 +41,33 @@ function makeToolCall(overrides: Partial<ToolCall> = {}): ToolCall {
 }
 
 describe("virtual item render isolation", () => {
+  it("folds the running chunk after saved prose under one turn header", () => {
+    const project = createTranscriptItemProjector();
+    const earlier = createMockMessage({ id: "fact", role: "assistant", thread_id: "thread-1", content: "First paragraph", sequence: 1 });
+    const answer = createMockMessage({ id: "answer", role: "assistant", thread_id: "thread-1", content: "Second paragraph", sequence: 2 });
+    const currentTurn = { threadId: "thread-1", executionId: "run", messageId: "answer", messageIds: ["fact", "answer"] };
+    const items = project({
+      messages: [earlier, answer], currentTurn, agentDisplayState: { phase: "streaming" },
+      agentStartTime: 1000, streamingText: "",
+      thoughtSegments: [{ text: "Second paragraph", startedAt: 1500, endedAt: 1550, isExplicitNonFinal: true }],
+      toolCalls: [makeToolCall({ id: "running", toolName: "Bash", toolInput: { command: "pwd" }, isComplete: false, startedAt: 1600 })],
+    });
+    const closed = expandTranscriptNarrative(items, {}, new Set(), currentTurn);
+    const liveRow = closed.find((item) => item.type === "live-work-fold");
+    expect(closed.filter((item) => item.type === "live-turn-header")).toHaveLength(1);
+    expect(closed.filter((item) => item.type === "narrative-row" && item.item.type !== "thought")).toHaveLength(0);
+    expect(liveRow).toMatchObject({ stepCount: 1 });
+    const view = render(<>{closed.filter((item) => item.type === "live-turn-header" || item.type === "live-work-fold")
+      .map((item) => <TranscriptItemRenderer key={item.key} item={item}
+        currentTurnMessageIdByThread={{ "thread-1": "answer" }} threadId="thread-1" showParentAgentProvenance={false} />)}</>);
+    expect(view.getAllByText(/^Working for /)).toHaveLength(1);
+    expect(view.getByTestId("live-work-block").textContent).toContain("1 step");
+    const opened = expandTranscriptNarrative(items, {}, new Set(liveRow ? [liveRow.key] : []), currentTurn);
+    const commands = opened.filter((item) => item.type === "narrative-row" && item.item.type === "active-tool");
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
+  });
+
   it("keeps one header above saved assistant facts until their turn settles", () => {
     const project = createTranscriptItemProjector();
     const user = createMockMessage({ id: "prompt", role: "user", thread_id: "thread-1", sequence: 1 });
