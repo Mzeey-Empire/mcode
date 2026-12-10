@@ -13,7 +13,7 @@ import { runStartupOrExit, startupFailureTarget } from "./startup-failure.js";
 import { publishServerEndpoint } from "./agent-runtime-contract.js";
 import { AttachmentService } from "../../features/attachments/storage/attachment-service.js";
 import { createWsServer } from "../transport/ws-server.js";
-import { broadcast, broadcastTerminalData, maxBufferedAmount, onSessionChange, sendToClient, sessionCount } from "../transport/push.js";
+import { broadcast, onSessionChange, sendToClient, sessionCount } from "../transport/push.js";
 import { PortPush } from "../transport/port-push.js";
 import { resolveServerBuildStage } from "../transport/application-rpc.js";
 import { appDisplayName } from "@mcode/contracts/build-stage";
@@ -286,6 +286,17 @@ function resolveAuthToken(): string {
 }
 
 const AUTH_TOKEN = resolveAuthToken();
+
+/** MCODE_TERMINAL_PORT pins the terminal data socket's port; by default the OS picks one. */
+function resolveTerminalDataPort(env: NodeJS.ProcessEnv): number {
+  const raw = env.MCODE_TERMINAL_PORT?.trim();
+  if (!raw) return 0;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("MCODE_TERMINAL_PORT must be a port number from 1 to 65535");
+  }
+  return port;
+}
 launchTelemetry.mark("auth token resolved");
 
 /**
@@ -354,7 +365,14 @@ const previousRun = inspectCleanShutdownMarker();
 recordStartupCheckpoint("configuration resolved and shutdown marker inspected");
 
 // Initialize DI container (PtyPidRegistry needs the data dir path at construction time)
-const container = await runStartupOrExit(() => setupContainer(getMcodeDir()), startupFailureTarget(getMcodeDir()));
+const container = await runStartupOrExit(() => setupContainer(getMcodeDir(), {
+  authToken: AUTH_TOKEN,
+  singleInstance: SINGLE_INSTANCE,
+  instanceToken: INSTANCE_TOKEN,
+  worktreeIdentity: WORKTREE_IDENTITY,
+  hostname: "127.0.0.1",
+  port: resolveTerminalDataPort(process.env),
+}), startupFailureTarget(getMcodeDir()));
 // Before anything spawns, so Windows puts each child in the job when it creates it.
 container.resolve<JobObject>("JobObject").containCurrentProcess();
 recordStartupCheckpoint("dependency container initialized");
@@ -800,36 +818,6 @@ threadAutoCompleteService.start();
 gitWatcherService.setThreadCheckoutChangedListener((threadId) => {
   ciWatcherService.unwatch(threadId);
 });
-
-// Wire up PTY sender to broadcast push events
-terminalService.setSender({
-  json: (channel, data) => {
-    broadcast(channel as Parameters<typeof broadcast>[0], data as Parameters<typeof broadcast>[1]);
-    portPush.send(channel, data);
-  },
-  data: (ptyId, seq, bytes) => {
-    broadcastTerminalData(ptyId, seq, bytes);
-    // The IPC socket adapter serializes via JSON.stringify. Base64 encoding
-    // produces ~33% overhead vs the raw bytes, much smaller than the
-    // number[] approach which creates one JSON number per byte (~3-4x).
-    portPush.send("terminal.data", {
-      ptyId,
-      payload: Buffer.from(bytes).toString("base64"),
-      encoding: "base64",
-      seq,
-    });
-  },
-  frame: (client, bytes) => {
-    if (client.readyState === 1) client.send(bytes);
-  },
-});
-
-// Poll ws.bufferedAmount every 50ms and drive server-side flow control.
-// unref() prevents this timer from keeping the process alive if everything
-// else has shut down.
-setInterval(() => {
-  terminalService.onBufferedAmountTick(maxBufferedAmount());
-}, 50).unref();
 
 /** Reconciles incomplete turns and reports any execution interrupted at boot. */
 async function recoverTurnsAtStartup(): Promise<void> {
@@ -1385,6 +1373,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => plannedRestart.record());
       // Admission is closed, so a scheduled resume that came due now would be refused; the next start fires it.
       turnResumeScheduler.beginShutdown();
+      terminalService.stopInputAdmission();
       const drained = stopAdmissionAndDrain();
       await coordinatorWake.dispose();
 

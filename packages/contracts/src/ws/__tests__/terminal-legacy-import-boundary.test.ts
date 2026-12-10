@@ -10,8 +10,6 @@ const SOURCE_ROOTS = [
   "packages/contracts/src",
 ] as const;
 const ALLOWED_LEGACY_IMPORTERS = new Set([
-  "apps/server/src/application/transport/__tests__/push.test.ts",
-  "apps/server/src/application/transport/push.ts",
   "apps/server/src/features/terminal/backends/terminal-backend.ts",
   "apps/web/src/features/terminal/adapters/terminal-client.ts",
   "apps/web/src/features/terminal/state/terminalStore.ts",
@@ -22,6 +20,18 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/web/src/features/terminal/adapters/__tests__/legacy-terminal-client.test.ts",
   // Constructs the only Terminal client now that the backend selector is gone.
   "apps/web/src/transport/ws-transport.ts",
+  // The data socket's output frame is the legacy binary frame, and the worker's replay buffer is the legacy one.
+  "apps/server/src/features/terminal/io/terminal-data-plane.ts",
+  "apps/server/src/features/terminal/io/__tests__/terminal-data-plane.test.ts",
+  "apps/server/src/features/terminal/testing/in-memory-terminal-data-channel.ts",
+  "apps/server/src/features/projects/environment/__tests__/project-action-service.test.ts",
+  "apps/server/src/features/terminal/io/terminal-io.worker.ts",
+  "apps/server/src/features/terminal/io/__tests__/data-socket-reader.ts",
+  "apps/server/src/features/terminal/io/__tests__/worker-pty-host-child.real.test.ts",
+  "apps/server/src/features/terminal/io/__tests__/terminal-data-client.worker.ts",
+  "apps/web/src/features/terminal/adapters/terminal-data-socket.ts",
+  "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",
+  "apps/web/src/features/terminal/surfaces/__tests__/TerminalView.focus.test.tsx",
   "packages/contracts/src/ws/__tests__/terminal-legacy-binary.test.ts",
   "packages/contracts/src/ws/channels.ts",
   "packages/contracts/src/ws/methods.ts",

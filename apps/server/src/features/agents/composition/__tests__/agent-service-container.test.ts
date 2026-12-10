@@ -52,7 +52,10 @@ describe("AgentService container composition", () => {
     container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-agent-service-composition-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory);
+    await setupContainer(temporaryDirectory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     databaseWriter = container.resolve(ApplicationDatabaseWriter);
     database = container.resolve<Database>("Database");
     workerRuntime = container.resolve(WorkerOwnedTurnRuntime);

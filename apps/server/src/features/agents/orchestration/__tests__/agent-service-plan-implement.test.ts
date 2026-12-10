@@ -110,7 +110,10 @@ describe("Plan Implement through production worker-owned admission", { timeout: 
   });
 
   async function openServiceSet() {
-    await setupContainer(directory);
+    await setupContainer(directory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     writer = container.resolve(ApplicationDatabaseWriter);
     workers = container.resolve(WorkerOwnedTurnRuntime);
     await workers.whenReady();

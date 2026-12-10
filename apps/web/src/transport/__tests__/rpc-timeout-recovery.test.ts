@@ -624,7 +624,9 @@ describe("interactive RPC timeout recovery", () => {
 
   it("allows a retry and cleans up an earlier terminal create that finishes late", async () => {
     const capabilities = latestRequest(socket, "terminal.capabilities");
-    socket.respond(capabilities, LEGACY_CAPABILITIES);
+    // Data discovery must succeed so its retries do not replace the selection
+    // while this test leaves only terminal.create unanswered.
+    socket.respond(capabilities, { ...LEGACY_CAPABILITIES, dataChannel: { port: 4242 } });
     await vi.advanceTimersByTimeAsync(0);
 
     const first = transport.terminalCreate("thread-1");
@@ -652,7 +654,7 @@ describe("interactive RPC timeout recovery", () => {
 
   it("caps late terminal cleanup handlers when an open socket never responds", async () => {
     const capabilities = latestRequest(socket, "terminal.capabilities");
-    socket.respond(capabilities, LEGACY_CAPABILITIES);
+    socket.respond(capabilities, { ...LEGACY_CAPABILITIES, dataChannel: { port: 4242 } });
     await vi.advanceTimersByTimeAsync(0);
 
     for (let attempt = 0; attempt < 8; attempt++) {

@@ -66,7 +66,10 @@ describe("routeMessage Agent RPCs", () => {
     const oldDatabase = process.env.MCODE_DB_PATH;
     process.env.MCODE_DB_PATH = NodePath.join(root, "app.sqlite");
     container.reset();
-    await setupContainer(root);
+    await setupContainer(root, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     const writer = container.resolve(ApplicationDatabaseWriter);
     const workers = container.resolve(WorkerOwnedTurnRuntime);
     const environment = container.resolve(WorkspaceEnvironmentService);

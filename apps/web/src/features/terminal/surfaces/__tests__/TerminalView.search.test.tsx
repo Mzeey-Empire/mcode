@@ -136,14 +136,14 @@ vi.mock("@/transport", async (importOriginal) => {
 });
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalWrite).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.write).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalResize).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalPause).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalResume).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.resume).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalSubscribe).mockReset().mockImplementation(() => vi.fn());
   vi.mocked(mockTransport.terminalDetachForSwitch).mockReset().mockImplementation(async () => undefined);
-  vi.mocked(mockTransport.terminalReattach).mockReset().mockImplementation(async () => ({ mode: "delta" as const }));
-  vi.mocked(mockTransport.terminalCheckpoint).mockReset().mockImplementation(async () => ({ accepted: true }));
+  vi.mocked(mockTransport.terminalData.reattach).mockReset().mockImplementation(async () => ({ mode: "delta" as const }));
+  vi.mocked(mockTransport.terminalData.checkpoint).mockReset().mockImplementation(async () => ({ accepted: true }));
   vi.mocked(mockTransport.ptySetLastSeq).mockReset();
   vi.mocked(mockTransport.ptyDeleteLastSeq).mockReset();
 });

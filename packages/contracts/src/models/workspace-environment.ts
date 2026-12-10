@@ -217,6 +217,7 @@ export const WorkspaceEnvironmentActionRunSchema = lazySchema(() =>
     runId: z.string().min(1).max(256),
     revision: z.number().int().nonnegative().max(2_147_483_647),
     terminalSessionId: z.string().min(1).max(256).nullable(),
+    runSeq: z.number().int().nonnegative().optional(),
     trigger: WorkspaceEnvironmentActionRunTriggerSchema,
     port: WorkspaceEnvironmentActionPortSchema().nullable(),
     actionName: z.string().min(1).max(256),

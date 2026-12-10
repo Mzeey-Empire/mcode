@@ -6,11 +6,9 @@ import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import {
   TerminalBackend,
   PreparedTerminalCommandApprovalMismatchError,
-  type TerminalBackendSender,
   type ActionTerminalRequest,
   type ActionTerminal,
   type PreparedActionLaunch,
-  type TerminalReattachResult,
 } from "../terminal-backend.js";
 import { TerminalService } from "./terminal-service.js";
 import type { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
@@ -28,6 +26,10 @@ const LEGACY_CAPABILITIES = Object.freeze({
 /** Adapts the frozen version 0 Terminal service to the boot-selected backend seam. */
 @injectable()
 export class LegacyTerminalBackend extends TerminalBackend {
+  /** Closes the worker's input admission at the main transport boundary. */
+  override stopInputAdmission(): void {
+    this.terminalService.stopInputAdmission();
+  }
   constructor(
     private readonly terminalService: TerminalService,
     @inject("ThreadRepo") private readonly threads: ThreadRepo,
@@ -37,14 +39,10 @@ export class LegacyTerminalBackend extends TerminalBackend {
     super();
   }
 
-  /** Reports the selected legacy protocol and its recovery features. */
-  capabilities(): TerminalBackendCapabilities {
-    return LEGACY_CAPABILITIES;
-  }
-
-  /** Installs the output sender used by the legacy service. */
-  setSender(sender: TerminalBackendSender): void {
-    this.terminalService.setSender(sender);
+  /** Reports the selected legacy protocol, its recovery features and, once it listens, the data socket. */
+  async capabilities(): Promise<TerminalBackendCapabilities> {
+    const dataChannel = await this.terminalService.dataChannel();
+    return dataChannel ? { ...LEGACY_CAPABILITIES, dataChannel: { port: dataChannel.port } } : LEGACY_CAPABILITIES;
   }
 
   /** Creates one legacy PTY for a thread, workspace, or home scope. */
@@ -61,26 +59,6 @@ export class LegacyTerminalBackend extends TerminalBackend {
   private profileWorkspaceId(scopeId: string): string | undefined {
     if (scopeId === HOME_TERMINAL_SCOPE_ID) return undefined;
     return this.threads.findById(scopeId)?.workspace_id ?? scopeId;
-  }
-
-  /** Pauses legacy PTY output for a client request. */
-  pause(ptyId: string): void {
-    this.terminalService.pause(ptyId);
-  }
-
-  /** Resumes legacy PTY output for a client request. */
-  resume(ptyId: string): void {
-    this.terminalService.resume(ptyId);
-  }
-
-  /** Applies WebSocket buffered-byte pressure to all legacy PTYs. */
-  onBufferedAmountTick(bufferedAmount: number): void {
-    this.terminalService.onBufferedAmountTick(bufferedAmount);
-  }
-
-  /** Writes input to one legacy PTY. */
-  write(ptyId: string, data: string): Promise<void> {
-    return this.terminalService.write(ptyId, data);
   }
 
   /** Resizes one legacy PTY. */
@@ -109,16 +87,6 @@ export class LegacyTerminalBackend extends TerminalBackend {
   /** Selects graceful process-tree shutdown for app exit. */
   setGracefulKill(enabled: boolean): void {
     this.terminalService.setGracefulKill(enabled);
-  }
-
-  /** Replays retained legacy output after reconnect. */
-  reattach(ptyId: string, lastSeq: number, cold?: boolean): TerminalReattachResult {
-    return this.terminalService.reattach(ptyId, lastSeq, cold);
-  }
-
-  /** Stores one bounded legacy renderer checkpoint. */
-  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
-    return this.terminalService.checkpoint(ptyId, seq, data);
   }
 
   /** Lists all active legacy PTYs. */

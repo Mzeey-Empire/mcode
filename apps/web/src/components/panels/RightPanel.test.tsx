@@ -166,7 +166,7 @@ vi.mock("@/transport", () => ({ getTransport: () => mockTransport }));
 
 beforeEach(() => {
   vi.mocked(mockTransport.terminalKill).mockReset();
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
   vi.mocked(mockTransport.terminalHasChildren).mockReset().mockResolvedValue({ hasChildren: false });
   vi.mocked(mockTransport.listOpenInApps).mockReset().mockResolvedValue([]);
   vi.mocked(mockTransport.getWorkspaceActionRun).mockReset();

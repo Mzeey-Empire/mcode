@@ -96,7 +96,10 @@ describe("provider switch on send", () => {
     container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-provider-switch-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory);
+    await setupContainer(temporaryDirectory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     const auditDirectory = temporaryDirectory;
     container.registerInstance(HandoffStorage, HandoffStorage.forTesting({ mcodeDirFn: () => auditDirectory }));
     databaseWriter = container.resolve(ApplicationDatabaseWriter);

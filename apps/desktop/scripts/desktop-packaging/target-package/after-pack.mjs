@@ -32,6 +32,7 @@ export const BUN_WORKER_FILENAMES = [
   "execution.worker.cjs",
   "canonical-agent-writer.worker.cjs",
   "process-start.worker.cjs",
+  "terminal-io.worker.cjs",
 ];
 
 /**

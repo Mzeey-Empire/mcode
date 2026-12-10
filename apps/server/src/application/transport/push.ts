@@ -5,7 +5,6 @@
 
 import type { WebSocket } from "ws";
 import { WS_CHANNELS, type WsChannelName } from "@mcode/contracts/ws/channels";
-import { encodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { logger } from "@mcode/shared";
 import { diag } from "@mcode/shared/diagnostics";
 import { getTransportPayloadValidator } from "./payload-validation.js";
@@ -105,20 +104,6 @@ export function subscribedThreadIds(): ReadonlySet<string> {
   return new Set([...threadSubscriptions.values()].flatMap((subscriptions) => [...subscriptions]));
 }
 
-/**
- * Returns the maximum ws.bufferedAmount across all currently-open clients.
- * Used by the socket coordinator to drive server-side flow control.
- */
-export function maxBufferedAmount(): number {
-  let max = 0;
-  for (const ws of clients) {
-    if (ws.readyState === ws.OPEN) {
-      if (ws.bufferedAmount > max) max = ws.bufferedAmount;
-    }
-  }
-  return max;
-}
-
 function payloadThreadId(data: unknown): string | undefined {
   if (!data || typeof data !== "object") return undefined;
   const threadId = (data as { threadId?: unknown }).threadId;
@@ -178,7 +163,7 @@ function sendBroadcastPayload(channel: WsChannelName, threadId: string | undefin
 }
 
 /** Count only push writes, so a large RPC response cannot evict its own client. */
-function canSendPayload(ws: WebSocket, channel: WsChannelName | "terminal.data", payloadBytes: number): boolean {
+function canSendPayload(ws: WebSocket, channel: WsChannelName, payloadBytes: number): boolean {
   const queuedBytes = queuedPushBytes.get(ws) ?? 0;
   if (queuedBytes + payloadBytes <= MAX_QUEUED_PUSH_BYTES) return true;
   logger.warn("Terminating slow WebSocket client for push recovery", {
@@ -201,7 +186,7 @@ function canSendPayload(ws: WebSocket, channel: WsChannelName | "terminal.data",
 
 function sendPush(
   ws: WebSocket,
-  channel: WsChannelName | "terminal.data",
+  channel: WsChannelName,
   payload: string | Uint8Array,
   payloadBytes: number,
 ): boolean {
@@ -239,25 +224,6 @@ export function sendToClient(
   if (!validation.ok) return false;
   const payload = JSON.stringify({ type: "push" as const, channel, data: validation.data });
   return sendPush(ws, channel, payload, Buffer.byteLength(payload, "utf8"));
-}
-
-/**
- * Broadcast a PTY data chunk as a binary WebSocket frame.
- *
- * Uses the terminal-binary envelope so clients can decode ptyId + seq without
- * a preceding text header. Non-PTY channels continue to use JSON `broadcast`.
- */
-export function broadcastTerminalData(
-  ptyId: string,
-  seq: number,
-  payload: Uint8Array,
-): void {
-  const frame = encodeTerminalDataFrame(ptyId, seq, payload);
-  for (const ws of clients) {
-    if (ws.readyState === ws.OPEN) {
-      sendPush(ws, "terminal.data", frame, frame.byteLength);
-    }
-  }
 }
 
 /**

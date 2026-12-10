@@ -4,7 +4,7 @@ import { act } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { emitPtyData, onPtyData } from "@/features/terminal/adapters/pty-data-registry";
+import { emitPtyData, emitPtyInputRejected, onPtyData } from "@/features/terminal/adapters/pty-data-registry";
 import { dropRemountAnchor } from "../terminalRemountScroll";
 import { dispatchTerminalClear } from "../terminalClear";
 import { TERMINAL_THEME_TOKENS } from "../terminalTheme";
@@ -56,14 +56,14 @@ const term = {
 const transport = {
   terminalCreate: vi.mocked(mockTransport.terminalCreate),
   terminalKill: vi.mocked(mockTransport.terminalKill),
-  terminalWrite: vi.mocked(mockTransport.terminalWrite),
+  dataWrite: vi.mocked(mockTransport.terminalData.write),
   terminalResize: vi.mocked(mockTransport.terminalResize),
-  terminalPause: vi.mocked(mockTransport.terminalPause),
-  terminalResume: vi.mocked(mockTransport.terminalResume),
+  dataPause: vi.mocked(mockTransport.terminalData.pause),
+  dataResume: vi.mocked(mockTransport.terminalData.resume),
   terminalSubscribe: vi.mocked(mockTransport.terminalSubscribe),
   terminalDetachForSwitch: vi.mocked(mockTransport.terminalDetachForSwitch),
-  terminalReattach: vi.mocked(mockTransport.terminalReattach),
-  terminalCheckpoint: vi.mocked(mockTransport.terminalCheckpoint),
+  dataReattach: vi.mocked(mockTransport.terminalData.reattach),
+  dataCheckpoint: vi.mocked(mockTransport.terminalData.checkpoint),
   ptySetLastSeq: vi.mocked(mockTransport.ptySetLastSeq),
   ptyDeleteLastSeq: vi.mocked(mockTransport.ptyDeleteLastSeq),
 };
@@ -100,10 +100,10 @@ vi.mock("@/transport", async (importOriginal) => {
 beforeEach(() => {
   vi.mocked(mockTransport.terminalCreate).mockReset();
   vi.mocked(mockTransport.terminalKill).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalWrite).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.write).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalResize).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalPause).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalResume).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.resume).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalSubscribe).mockReset().mockImplementation((ptyId: string, subscription: {
     onData?: (event: { ptyId: string; payload: Uint8Array; seq: number }) => void;
   }) => {
@@ -111,8 +111,8 @@ beforeEach(() => {
     return () => unsubscribe?.();
   });
   vi.mocked(mockTransport.terminalDetachForSwitch).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalReattach).mockReset().mockImplementation(() => Promise.resolve({ mode: "delta" }));
-  vi.mocked(mockTransport.terminalCheckpoint).mockReset().mockImplementation((_ptyId: string, _seq: number, _data: string) =>
+  vi.mocked(mockTransport.terminalData.reattach).mockReset().mockImplementation(() => Promise.resolve({ mode: "delta" }));
+  vi.mocked(mockTransport.terminalData.checkpoint).mockReset().mockImplementation((_ptyId: string, _seq: number, _data: string) =>
     Promise.resolve({ accepted: true }));
   vi.mocked(mockTransport.ptySetLastSeq).mockReset();
   vi.mocked(mockTransport.ptyDeleteLastSeq).mockReset();
@@ -142,19 +142,35 @@ describe("TerminalView Clear", () => {
     writeCompletes = [];
     serializedScreen = OLD_SCREEN;
     dropRemountAnchor("pty-clear");
+    term.options.disableStdin = false;
     useSettingsStore.setState({ settings: getDefaultSettings(), loaded: true });
+  });
+
+  it("prints a notice for each rejected write and keeps typing enabled across a remount", async () => {
+    const view = render(<TerminalView ptyId="pty-clear" visible={true} threadActive={true} />);
+    await settle();
+    act(() => emitPtyInputRejected("pty-clear"));
+    expect(term.write.mock.calls.map(([data]) => data).join("")).toContain("[Terminal input was not sent.");
+    expect(term.options.disableStdin).toBe(false);
+    term.write.mockClear();
+    act(() => emitPtyInputRejected("pty-clear"));
+    expect(term.write.mock.calls.map(([data]) => data).join("")).toContain("[Terminal input was not sent.");
+    view.unmount();
+    render(<TerminalView ptyId="pty-clear" visible={true} threadActive={true} />);
+    await settle();
+    expect(term.options.disableStdin).toBe(false);
   });
 
   it("checkpoints the cleared screen at the last painted sequence so a remount shows only new output", async () => {
     render(<TerminalView ptyId="pty-clear" visible={true} threadActive={true} />);
     await settle();
     emit("pty-clear", 4, "old output");
-    transport.terminalCheckpoint.mockClear();
+    transport.dataCheckpoint.mockClear();
 
     act(() => dispatchTerminalClear("pty-clear"));
 
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(transport.terminalCheckpoint).toHaveBeenCalledWith("pty-clear", 4, "cleared-state");
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 4, "cleared-state", { cols: 80, rows: 24 });
   });
 
   it("does not clear a different terminal", async () => {
@@ -171,7 +187,7 @@ describe("TerminalView Clear", () => {
     await settle();
     deferWrites = true;
     emit("pty-clear", 1, "queued");
-    transport.terminalCheckpoint.mockClear();
+    transport.dataCheckpoint.mockClear();
 
     act(() => dispatchTerminalClear("pty-clear"));
     expect(term.clear).not.toHaveBeenCalled();
@@ -181,6 +197,6 @@ describe("TerminalView Clear", () => {
     act(() => writeCompletes.shift()?.());
 
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(transport.terminalCheckpoint).toHaveBeenCalledWith("pty-clear", 1, "cleared-state");
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith("pty-clear", 1, "cleared-state", { cols: 80, rows: 24 });
   });
 });

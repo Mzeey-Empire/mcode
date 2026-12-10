@@ -368,7 +368,7 @@ export class ProjectActionService {
       }
     }
     const run = this.runFactory.createAwaitingApproval(this.runInput(context, resolved));
-    return this.publisher.persistAndPublish({ ...run, terminalSessionId: terminal.terminalSessionId });
+    return this.publisher.persistAndPublish({ ...run, terminalSessionId: terminal.terminalSessionId, runSeq: terminal.runSeq });
   }
 
   /** Environment resolution awaits, so the terminal an approval was bound to can close before the launch. */

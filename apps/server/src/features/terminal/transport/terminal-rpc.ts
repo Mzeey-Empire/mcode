@@ -25,14 +25,9 @@ type TerminalManagementMethod =
 type TerminalClassicMethod =
   | "terminal.capabilities"
   | "terminal.create"
-  | "terminal.write"
   | "terminal.resize"
   | "terminal.kill"
-  | "terminal.pause"
-  | "terminal.resume"
-  | "terminal.checkpoint"
   | "terminal.killByThread"
-  | "terminal.reattach"
   | "terminal.listActive"
   | "terminal.hasChildren";
 
@@ -125,25 +120,12 @@ const terminalClassicHandlers: TerminalClassicHandlers = {
       serverWorkTrace.record("terminal-create", params.threadId, undefined, NodePerfHooks.performance.now() - started);
     }
   },
-  "terminal.write": async (deps, params) => {
-    await deps.terminalService.write(params.ptyId, params.data);
-  },
   "terminal.resize": async (deps, params) => {
     await deps.terminalService.resize(params.ptyId, params.cols, params.rows);
   },
   "terminal.kill": async (deps, params) => await deps.terminalService.kill(params.ptyId),
-  "terminal.pause": (deps, params) => {
-    deps.terminalService.pause(params.ptyId);
-  },
-  "terminal.resume": (deps, params) => {
-    deps.terminalService.resume(params.ptyId);
-  },
-  "terminal.checkpoint": (deps, params) =>
-    deps.terminalService.checkpoint(params.ptyId, params.seq, params.data),
   "terminal.killByThread": async (deps, params) =>
     await deps.terminalService.killByThread(params.threadId),
-  "terminal.reattach": (deps, params) =>
-    deps.terminalService.reattach(params.ptyId, params.lastSeq, params.cold),
   "terminal.listActive": (deps) => deps.terminalService.listActiveSessions(),
   "terminal.hasChildren": (deps, params) => deps.terminalService.hasChildren(params.ptyId),
 };

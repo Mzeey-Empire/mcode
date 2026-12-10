@@ -16,7 +16,7 @@ import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { routeMessage, type RouterDeps } from "./ws-router.js";
 import { addClient, removeClient } from "./push.js";
 import { handleBinaryUpload } from "../../features/attachments/transport/binary-upload.js";
-import { extractToken, buildAuthCookie, matchesAuthToken } from "./auth.js";
+import { extractToken, buildAuthCookie, matchesAuthToken, validateInstanceAttachment } from "./auth.js";
 import { handleWorkspaceImageRequest } from "../../features/projects/files/transport/workspace-image-route.js";
 import { handleLaunchTelemetryRequest } from "./launch-telemetry-route.js";
 import * as NodeFS from "node:fs";
@@ -81,11 +81,6 @@ export function refreshBrowserAutomationHostAuthorization(
   };
 }
 
-type InstanceCheckResult =
-  | { ok: true }
-  | { ok: false; code: "WRONG_INSTANCE"; expectedWorktree: string | null; presentedWorktree: string | null };
-
-type InstanceAttachmentExpectation = Pick<WsServerDeps, "singleInstance" | "authToken" | "instanceToken" | "worktreeIdentity">;
 
 interface WsMessageContext {
   readonly connection: { conn: string; client: string };
@@ -115,54 +110,6 @@ class RequestAdmission {
   }
 }
 
-/** Query parameters used by browser clients to prove they target this dev instance. */
-export const INSTANCE_TOKEN_QUERY_PARAM = "instanceToken";
-export const WORKTREE_QUERY_PARAM = "worktree";
-
-/** Validates the single-instance token and worktree identity from a WebSocket request. */
-export function validateInstanceAttachment(
-  req: NodeHTTP.IncomingMessage,
-  expected: InstanceAttachmentExpectation,
-): InstanceCheckResult {
-  if (!expected.singleInstance) return { ok: true };
-
-  const parsedUrl = new URL(req.url ?? "/", "http://localhost");
-  const presentedInstanceToken = parsedUrl.searchParams.get(INSTANCE_TOKEN_QUERY_PARAM);
-  const presentedWorktree = parsedUrl.searchParams.get(WORKTREE_QUERY_PARAM);
-  const presentedAuthToken = extractToken(req);
-
-  if (matchesInstanceAttachment(presentedAuthToken, presentedInstanceToken, presentedWorktree, expected)) return { ok: true };
-
-  return {
-    ok: false,
-    code: "WRONG_INSTANCE",
-    expectedWorktree: expected.worktreeIdentity ?? null,
-    presentedWorktree,
-  };
-}
-
-/** Checks every token and worktree value that identifies a single dev instance. */
-function matchesInstanceAttachment(
-  presentedAuthToken: string | null | undefined,
-  presentedInstanceToken: string | null,
-  presentedWorktree: string | null,
-  expected: InstanceAttachmentExpectation,
-): boolean {
-  return matchesAuthToken(presentedAuthToken, expected.authToken)
-    && matchesInstanceToken(presentedInstanceToken, expected.instanceToken)
-    && matchesWorktreeIdentity(presentedWorktree, expected.worktreeIdentity);
-}
-
-/** Checks the per-instance attachment token. */
-function matchesInstanceToken(presented: string | null, expected: string | null | undefined): boolean {
-  return typeof expected === "string" && matchesAuthToken(presented, expected);
-}
-
-/** Checks the worktree identity that belongs to the instance token. */
-function matchesWorktreeIdentity(presented: string | null, expected: string | null | undefined): boolean {
-  return typeof presented === "string" && typeof expected === "string" && presented === expected;
-}
-
 /** Create and configure the HTTP + WebSocket server. */
 export function createWsServer(deps: WsServerDeps): {
   httpServer: NodeHTTP.Server;
@@ -171,6 +118,8 @@ export function createWsServer(deps: WsServerDeps): {
   stopAdmissionAndDrain(): Promise<void>;
 } {
   const admission = new RequestAdmission();
+  const terminalRelays = new Set<import("node:stream").Duplex>();
+  let acceptingTerminalConnections = true;
   let wss: WebSocketServer;
   const httpServer = NodeHTTP.createServer((req: NodeHTTP.IncomingMessage, res: NodeHTTP.ServerResponse) => {
     const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -186,7 +135,7 @@ export function createWsServer(deps: WsServerDeps): {
   });
 
   wss = new WebSocketServer({
-    server: httpServer,
+    noServer: true,
     maxPayload: 45 * 1024 * 1024,
     perMessageDeflate: {
       zlibDeflateOptions: { level: 6 },
@@ -201,10 +150,52 @@ export function createWsServer(deps: WsServerDeps): {
     },
   });
 
-  // The ws library forwards httpServer 'error' events to wss via
-  // `error: this.emit.bind(this, 'error')`. Without this listener, an
-  // EADDRINUSE on httpServer would crash the process before listen()'s
-  // EADDRINUSE retry handler in index.ts has a chance to run.
+  httpServer.on("upgrade", async (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.searchParams.get("terminalData") !== "1") {
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+      return;
+    }
+    if (!acceptingTerminalConnections) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    const channel = (await deps.terminalService.capabilities()).dataChannel;
+    if (!channel || !validateInstanceAttachment(req, deps).ok || !matchesAuthToken(extractToken(req), deps.authToken)) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    terminalRelays.add(socket);
+    socket.on("close", () => terminalRelays.delete(socket));
+    // Relay raw bytes so the worker owns framing, authentication and flow
+    // control even when only the main HTTPS endpoint is publicly reachable.
+    const upstream = NodeHTTP.request({
+      hostname: "127.0.0.1", port: channel.port, path: req.url,
+      headers: req.headers,
+    });
+    upstream.on("upgrade", (response, target, upstreamHead) => {
+      if (socket.destroyed) { target.destroy(); return; }
+      socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+      for (let index = 0; index < response.rawHeaders.length; index += 2) {
+        socket.write(`${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}\r\n`);
+      }
+      socket.write("\r\n");
+      if (upstreamHead.length) socket.write(upstreamHead);
+      if (head.length) target.write(head);
+      socket.pipe(target).pipe(socket);
+      socket.on("error", () => target.destroy());
+      target.on("error", () => socket.destroy());
+      socket.on("close", () => target.destroy());
+      target.on("close", () => socket.destroy());
+    });
+    upstream.on("response", () => socket.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+    socket.on("close", () => upstream.destroy());
+    upstream.end();
+  });
+
+  // A WebSocket upgrade failure must not become an unhandled server error.
   wss.on("error", (err) => {
     logger.error("WebSocketServer error", {
       error: (err as NodeJS.ErrnoException).message,
@@ -290,7 +281,11 @@ export function createWsServer(deps: WsServerDeps): {
     });
   });
 
-  return { httpServer, wss, stopAdmissionAndDrain: () => admission.stopAdmissionAndDrain() };
+  return { httpServer, wss, stopAdmissionAndDrain: async () => {
+    acceptingTerminalConnections = false;
+    await admission.stopAdmissionAndDrain();
+    for (const socket of terminalRelays) socket.destroy();
+  } };
 }
 
 /** Routes authenticated HTTP endpoints that require an asynchronous handler. */

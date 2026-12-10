@@ -52,7 +52,10 @@ describe("runStartupOrExit", () => {
   it("records the refusal for a damaged database and exits 78", async () => {
     NodeFS.writeFileSync(databasePath, "this is not a sqlite database".repeat(100));
 
-    const outcome = await runStartupOrExit(() => setupContainer(dataDir), { dataDir, startupId: STARTUP_ID, exit: fakeExit }).catch(
+    const outcome = await runStartupOrExit(() => setupContainer(dataDir, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    }), { dataDir, startupId: STARTUP_ID, exit: fakeExit }).catch(
       (error: unknown) => error,
     );
 

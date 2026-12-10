@@ -27,7 +27,10 @@ describe("server container terminal composition", () => {
     container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-container-terminal-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory);
+    await setupContainer(temporaryDirectory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     container.register<HostRuntime>("HostRuntime", { useValue: SENTINEL_HOST_RUNTIME });
     database = container.resolve<Database>("Database");
   });
@@ -45,13 +48,13 @@ describe("server container terminal composition", () => {
     temporaryDirectory = undefined;
   });
 
-  it("passes registered host facts to the terminal process-scope factory", () => {
+  it("passes registered host facts to the terminal process-scope factory", async () => {
     const scope = container.resolve(WindowsProcessScopeFactory).create();
     try {
       expect(scope.ready).toBe(false);
     } finally {
       scope.close();
     }
-    expect(container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities().backend).toBe("legacy");
+    expect((await container.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN).capabilities()).backend).toBe("legacy");
   });
 });

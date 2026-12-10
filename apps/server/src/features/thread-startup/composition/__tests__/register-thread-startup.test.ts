@@ -21,7 +21,10 @@ describe("registerThreadStartupServices", () => {
       NodePath.join(NodeOS.tmpdir(), "mcode-thread-startup-composition-"),
     );
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory);
+    await setupContainer(temporaryDirectory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     database = container.resolve<Database>("Database");
   });
 

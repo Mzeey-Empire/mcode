@@ -8,9 +8,14 @@ import { getTransport } from "@/transport";
 
 function typeSignInCommand(ptyId: string, argv: readonly string[]): void {
   // argv comes from a fixed adapter constant (see ProviderSignIn), so joining it into shell input is safe.
-  getTransport()
-    .terminalWrite(ptyId, `${argv.join(" ")}\r`)
-    .catch((err: unknown) => console.error("[signInToProvider] Failed to type the sign-in command", err));
+  void getTransport().terminalData.writeConfirmed(ptyId, `${argv.join(" ")}\r`).then((accepted) => {
+    if (accepted) return;
+    useToastStore.getState().show({
+      kind: "failed",
+      title: "Sign-in command wasn't sent",
+      meta: "Terminal connection is unavailable. Retry sign-in once it reconnects.",
+    });
+  });
 }
 
 function liveHomeTerminalId(): string | null {

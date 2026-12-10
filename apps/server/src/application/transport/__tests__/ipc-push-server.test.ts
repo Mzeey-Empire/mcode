@@ -64,7 +64,7 @@ describe("IpcPushServer", () => {
     await new Promise((r) => setTimeout(r, 50));
 
     const portLike = onAttach.mock.calls[0][0];
-    portLike.postMessage({ channel: "terminal.data", data: { id: "1", output: "hello" } });
+    portLike.postMessage({ channel: "thread.status", data: { threadId: "1", status: "running" } });
 
     const chunks: Buffer[] = [];
     client.on("data", (chunk) => chunks.push(chunk));
@@ -72,7 +72,7 @@ describe("IpcPushServer", () => {
 
     const buf = Buffer.concat(chunks);
     const frame = readFrame(buf);
-    expect(frame).toEqual({ channel: "terminal.data", data: { id: "1", output: "hello" } });
+    expect(frame).toEqual({ channel: "thread.status", data: { threadId: "1", status: "running" } });
 
     client.destroy();
   });

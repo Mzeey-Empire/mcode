@@ -13,11 +13,13 @@ import {
 } from "../../testing/terminal-workload-corpus.js";
 import { InMemoryPtyHostCleanupLedger } from "../../testing/in-memory-pty-host-cleanup-ledger.js";
 import type { PtyHostCreate } from "../pty-host-adapter.js";
-import { spawnPtyHostChild } from "../pty-host-child.js";
 import type { PtyHostEvent } from "../pty-host-protocol.js";
 import { PtyHostSupervisor, type PtyHostChild } from "../pty-host-supervisor.js";
+import { TerminalIoWorker } from "../../io/worker-pty-host-child.js";
+import { connectDataSocket, type DataSocketReader } from "../../io/__tests__/data-socket-reader.js";
 
 const SECOND_SESSION_ID = "12345678-abcd-4abc-8abc-abcdefabcdef";
+const DATA_TOKEN = "data-socket-token";
 const nativeRequire = NodeModule.createRequire(import.meta.url);
 const desktopRequire = NodeModule.createRequire(
   NodePath.resolve(process.cwd(), "../desktop/package.json"),
@@ -200,6 +202,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
       const tempDir = NodeFS.mkdtempSync(NodePath.join(devDir, "pty-host-test-"));
       const entryPath = NodePath.join(tempDir, "pty-host.cjs");
       let supervisor: PtyHostSupervisor | null = null;
+      let reader: DataSocketReader | undefined;
       try {
         await build({
           entryPoints: [
@@ -219,6 +222,10 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         const events: PtyHostEvent[] = [];
         const diagnostics: string[] = [];
         const children: PtyHostChild[] = [];
+        const terminalIo = new TerminalIoWorker({
+          authToken: DATA_TOKEN, singleInstance: false, instanceToken: null, worktreeIdentity: null,
+          hostname: "127.0.0.1", port: 0,
+        });
         supervisor = new PtyHostSupervisor({
           platform: TEST_PLATFORM,
           cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -226,8 +233,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           heartbeatDegradedMs: 5_000,
           heartbeatUnhealthyMs: 10_000,
           operationTimeoutMs: 20_000,
-          spawnHost: () => {
-            const child = spawnPtyHostChild({
+          commands: terminalIo,
+          spawnHost: (hostGeneration) => {
+            const child = terminalIo.spawnHost({
               platform: process.platform,
               architecture: process.arch,
               entryPath,
@@ -246,12 +254,30 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
                   .join(NodePath.delimiter),
               },
               onStderr: (text) => diagnostics.push(text),
-            });
+            }, hostGeneration);
             children.push(child);
             return child;
           },
         });
         supervisor.subscribe((event) => events.push(event));
+        // Output stays in the IO worker; the frames it sends on the data socket stand in for the host's output events.
+        const { port } = await terminalIo.dataChannelReady();
+        const socketReader = await connectDataSocket(`ws://127.0.0.1:${port}/?token=${DATA_TOKEN}`, (ptyId, seq, bytes) => {
+          events.push({
+            contractVersion: 1,
+            kind: "output",
+            sessionId: ptyId,
+            hostGeneration: supervisor.health().hostGeneration,
+            outputSeq: String(seq),
+            dataBase64: Buffer.from(bytes).toString("base64"),
+          });
+        });
+        reader = socketReader;
+        // The corpus uses the host session id as the terminal id; the worker stamps commandSeq from 1.
+        function routeShell(sessionId: string): void {
+          supervisor.route({ ptyId: sessionId, hostSessionId: sessionId, hostGeneration: "1", phase: "shell", runSeq: 1 });
+          socketReader.resume(sessionId);
+        }
         await expect(supervisor.start()).resolves.toMatchObject({
           state: "healthy",
         });
@@ -287,6 +313,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           const sessionId = corpusSessionId(index);
           const scriptPath = NodePath.join(tempDir, `${workload.id}.cjs`);
           NodeFS.writeFileSync(scriptPath, workload.program.source, "utf8");
+          // Match TerminalService: opening before create keeps a socket resume
+          // from overtaking the route and being discarded for an unknown terminal.
+          terminalIo.open(sessionId);
           const running = await supervisor.create({
             sessionId,
             hostGeneration: "1",
@@ -296,6 +325,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             cols: workload.initialDimensions.cols,
             rows: workload.initialDimensions.rows,
           });
+          routeShell(sessionId);
           expect(running).toMatchObject({
             state: "running",
             containment: IS_POSIX ? "process-group" : "job-object",
@@ -308,7 +338,6 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             10_000,
           );
           async function executeWorkload(): Promise<{
-            commandSeq: number;
             detachedOutputBytes: number;
             resizeTrace: TerminalResizeObservation[];
             startedAt: number;
@@ -322,14 +351,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
               elapsedMs: 0,
             },
           ];
-          await supervisor.send({
-            sessionId,
-            hostGeneration: "1",
-            attachmentEpoch: "1",
-            commandSeq: "1",
-            kind: "input",
-            data: workloadCommand(scriptPath, nodeExecutable),
-          });
+          await supervisor.write(sessionId, workloadCommand(scriptPath, nodeExecutable).toString("utf8"));
           await waitForEvent(
             events,
             (event) =>
@@ -376,29 +398,9 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             }
             commandSeq += 1;
             const sequence = String(commandSeq);
-            await supervisor.send(
-              step.kind === "write"
-                ? {
-                    sessionId,
-                    hostGeneration: "1",
-                    attachmentEpoch: "1",
-                    commandSeq: sequence,
-                    kind: "input",
-                    data: Buffer.from(
-                      process.platform === "win32"
-                        ? step.data.replace(/\n/g, "\r")
-                        : step.data,
-                    ),
-                  }
-                : {
-                    sessionId,
-                    hostGeneration: "1",
-                    attachmentEpoch: "1",
-                    commandSeq: sequence,
-                    kind: "resize",
-                    data: step.dimensions,
-                  },
-            );
+            await (step.kind === "write"
+              ? supervisor.write(sessionId, process.platform === "win32" ? step.data.replace(/\n/g, "\r") : step.data)
+              : supervisor.resize(sessionId, step.dimensions.cols, step.dimensions.rows));
             await waitForEvent(
               events,
               (event) =>
@@ -421,14 +423,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             const input = workload.completion.input;
             if (!input) return;
             commandSeq += 1;
-            await supervisor.send({
-              sessionId,
-              hostGeneration: "1",
-              attachmentEpoch: "1",
-              commandSeq: String(commandSeq),
-              kind: "input",
-              data: Buffer.from(process.platform === "win32" ? input.replace(/\n/g, "\r") : input),
-            });
+            await supervisor.write(sessionId, process.platform === "win32" ? input.replace(/\n/g, "\r") : input);
           }
 
           await sendCompletionInput();
@@ -449,10 +444,10 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             );
           });
 
-          return { commandSeq, detachedOutputBytes, resizeTrace, startedAt };
+          return { detachedOutputBytes, resizeTrace, startedAt };
           }
 
-          let { commandSeq, detachedOutputBytes, resizeTrace, startedAt } = await executeWorkload();
+          const { detachedOutputBytes, resizeTrace, startedAt } = await executeWorkload();
 
           let descendantPid: number | null = null;
           if (workload.completion.terminateAfter) {
@@ -467,13 +462,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
           }
           const workloadDurationMs = Date.now() - startedAt;
           const cleanupStartedAt = Date.now();
-          commandSeq += 1;
-          await supervisor.close({
-            sessionId,
-            hostGeneration: "1",
-            closeSeq: String(commandSeq),
-            reason: "user",
-          });
+          await supervisor.close({ ptyId: sessionId, sessionId, hostGeneration: "1", reason: "user" });
           const exit = await waitForEvent(
             events,
             (event) => event.kind === "exit" && event.sessionId === sessionId,
@@ -523,6 +512,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         if (!cleanupWorkload) throw new Error("Process cleanup corpus is missing");
         const cleanupScriptPath = NodePath.join(tempDir, "crash-process-cleanup.cjs");
         NodeFS.writeFileSync(cleanupScriptPath, cleanupWorkload.program.source, "utf8");
+        terminalIo.open(SECOND_SESSION_ID);
         await supervisor.create({
           sessionId: SECOND_SESSION_ID,
           hostGeneration: "1",
@@ -539,6 +529,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
         );
         if (running.kind !== "running")
           throw new Error("Expected a running PTY event");
+        routeShell(SECOND_SESSION_ID);
         await waitForOutput(
           events,
           SECOND_SESSION_ID,
@@ -546,14 +537,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
             TEST_PLATFORM === "windows" ? value.includes(">") : value.length > 0,
           10_000,
         );
-        await supervisor.send({
-          sessionId: SECOND_SESSION_ID,
-          hostGeneration: "1",
-          attachmentEpoch: "1",
-          commandSeq: "1",
-          kind: "input",
-          data: workloadCommand(cleanupScriptPath, nodeExecutable),
-        });
+        await supervisor.write(SECOND_SESSION_ID, workloadCommand(cleanupScriptPath, nodeExecutable).toString("utf8"));
         const crashOutput = await waitForOutput(
           events,
           SECOND_SESSION_ID,
@@ -592,6 +576,7 @@ describe.runIf(["win32", "darwin", "linux"].includes(process.platform))(
 
         await runAllWorkloads();
       } finally {
+        reader?.close();
         await supervisor?.shutdown();
         NodeFS.rmSync(tempDir, { recursive: true, force: true });
       }

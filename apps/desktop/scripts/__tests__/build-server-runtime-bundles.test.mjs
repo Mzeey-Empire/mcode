@@ -87,18 +87,22 @@ describe("buildServerRuntimeBundles", () => {
     const canonicalWriterWorkerOutFile = NodePath.join(fixtureRoot, "dist", "canonical-agent-writer.worker.cjs");
     const executionWorkerOutFile = NodePath.join(fixtureRoot, "dist", "execution.worker.cjs");
     const processStartWorkerOutFile = NodePath.join(fixtureRoot, "dist", "process-start.worker.cjs");
+    const terminalIoWorkerEntry = NodePath.join(serverRoot, "dist-tsc", "features", "terminal", "io", "terminal-io.worker.js");
+    const terminalIoWorkerOutFile = NodePath.join(fixtureRoot, "dist", "terminal-io.worker.cjs");
 
     await Promise.all([
       NodeFSPromises.mkdir(NodePath.dirname(ptyHostEntry), { recursive: true }),
       NodeFSPromises.mkdir(NodePath.dirname(canonicalWriterWorkerEntry), { recursive: true }),
       NodeFSPromises.mkdir(NodePath.dirname(executionWorkerEntry), { recursive: true }),
       NodeFSPromises.mkdir(NodePath.dirname(processStartWorkerEntry), { recursive: true }),
+      NodeFSPromises.mkdir(NodePath.dirname(terminalIoWorkerEntry), { recursive: true }),
     ]);
     await NodeFSPromises.writeFile(serverEntry, 'console.log("server-entry");\n');
     await NodeFSPromises.writeFile(ptyHostEntry, 'console.log("pty-host-entry");\n');
     await NodeFSPromises.writeFile(canonicalWriterWorkerEntry, 'console.log("canonical-writer-worker");\n');
     await NodeFSPromises.writeFile(executionWorkerEntry, 'console.log("execution-worker");\n');
     await NodeFSPromises.writeFile(processStartWorkerEntry, 'console.log("process-start-worker");\n');
+    await NodeFSPromises.writeFile(terminalIoWorkerEntry, 'console.log("terminal-io-worker");\n');
 
     await buildServerRuntimeBundles({
       serverRoot,
@@ -116,6 +120,7 @@ describe("buildServerRuntimeBundles", () => {
     expect(await NodeFSPromises.readFile(canonicalWriterWorkerOutFile, "utf8")).toContain("canonical-writer-worker");
     expect(await NodeFSPromises.readFile(executionWorkerOutFile, "utf8")).toContain("execution-worker");
     expect(await NodeFSPromises.readFile(processStartWorkerOutFile, "utf8")).toContain("process-start-worker");
+    expect(await NodeFSPromises.readFile(terminalIoWorkerOutFile, "utf8")).toContain("terminal-io-worker");
   }, 30_000);
 });
 

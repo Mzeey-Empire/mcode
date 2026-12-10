@@ -10,11 +10,12 @@ import { reapPtyHostCleanupRecords } from "../cleanup/reap-orphaned-terminals.js
 import type {
   PtyHostAdapter,
   PtyHostClose,
-  PtyHostCommand,
   PtyHostCreate,
   PtyHostDiagnostics,
   PtyHostHealth,
+  PtyHostRoute,
   PtyHostRunning,
+  TerminalDataChannel,
 } from "./pty-host-adapter.js";
 import {
   PTY_HOST_HEARTBEAT_INTERVAL_MS,
@@ -60,10 +61,26 @@ export interface PtyHostChild {
   removeAllListeners(): this;
 }
 
+/**
+ * The one sender of each routed session's input, resize and close: it stamps
+ * commandSeq and closeSeq in arrival order. The terminal I/O worker is the
+ * production channel; lifecycle (pending closes, health) stays with the supervisor.
+ */
+export interface PtyHostCommandChannel extends TerminalDataChannel {
+  route(route: PtyHostRoute): Promise<void>;
+  unroute(ptyId: string, hostSessionId: string): void;
+  input(ptyId: string, data: string): Promise<void>;
+  resize(ptyId: string, cols: number, rows: number): Promise<void>;
+  /** Resolves once the stamped close is handed to the host. */
+  close(input: PtyHostClose): Promise<void>;
+}
+
 /** Construction options for a supervised PTY host. */
 export interface PtyHostSupervisorOptions {
   readonly platform: TerminalPlatform;
-  readonly spawnHost: () => PtyHostChild;
+  /** Spawns the host for one generation; the command channel finds hosts by it. */
+  readonly spawnHost: (hostGeneration: string) => PtyHostChild;
+  readonly commands: PtyHostCommandChannel;
   readonly startupTimeoutMs?: number;
   readonly replacementDelayMs?: number;
   readonly heartbeatDegradedMs?: number;
@@ -230,31 +247,29 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     return result;
   }
 
-  /** Sends one ordered input or resize command to the healthy host. */
-  async send(command: PtyHostCommand): Promise<void> {
-    this.requireHealthyGeneration(command.hostGeneration);
-    this.sendMessage(
-      command.kind === "input"
-        ? {
-            contractVersion: 1,
-            kind: "command.input",
-            sessionId: command.sessionId,
-            hostGeneration: command.hostGeneration,
-            attachmentEpoch: command.attachmentEpoch,
-            commandSeq: command.commandSeq,
-            dataBase64: NodeBuffer.Buffer.from(command.data).toString("base64"),
-          }
-        : {
-            contractVersion: 1,
-            kind: "command.resize",
-            sessionId: command.sessionId,
-            hostGeneration: command.hostGeneration,
-            attachmentEpoch: command.attachmentEpoch,
-            commandSeq: command.commandSeq,
-            cols: command.data.cols,
-            rows: command.data.rows,
-          },
-    );
+  /** Terminal output lives with the command channel, in the terminal I/O worker. */
+  get terminalData(): TerminalDataChannel {
+    return this.options.commands;
+  }
+
+  /** Routes a running session's commands through the command channel. */
+  route(route: PtyHostRoute): Promise<void> {
+    return this.options.commands.route(route);
+  }
+
+  /** Stops routing commands to one host session. */
+  unroute(ptyId: string, hostSessionId: string): void {
+    this.options.commands.unroute(ptyId, hostSessionId);
+  }
+
+  /** Sends input through the channel that sequences the routed session. */
+  write(ptyId: string, data: string): Promise<void> {
+    return this.options.commands.input(ptyId, data);
+  }
+
+  /** Sends a resize through the channel that sequences the routed session. */
+  resize(ptyId: string, cols: number, rows: number): Promise<void> {
+    return this.options.commands.resize(ptyId, cols, rows);
   }
 
   /** Requests child inspection for one generation-bound PTY session. */
@@ -304,7 +319,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     return promise;
   }
 
-  /** Sends one ordered close barrier. */
+  /** Sends one ordered close barrier and resolves when the session exits. */
   async close(input: PtyHostClose): Promise<void> {
     this.requireHealthyGeneration(input.hostGeneration);
     const existing = this.pendingCloses.get(input.sessionId);
@@ -327,13 +342,14 @@ export class PtyHostSupervisor implements PtyHostAdapter {
       reject: rejectClose,
       timer,
     });
-    try {
-      this.sendMessage({ contractVersion: 1, kind: "close", ...input });
-    } catch (error) {
+    // The channel stamps closeSeq after the session's earlier commands; the
+    // exit event, not the send, settles the close.
+    this.options.commands.close(input).catch((error: unknown) => {
+      if (this.pendingCloses.get(input.sessionId)?.promise !== promise) return;
       clearTimeout(timer);
       this.pendingCloses.delete(input.sessionId);
-      throw error;
-    }
+      rejectClose(error instanceof Error ? error : new Error(String(error)));
+    });
     return promise;
   }
 
@@ -404,7 +420,7 @@ export class PtyHostSupervisor implements PtyHostAdapter {
     const generation = this.generation.toString();
     let child: PtyHostChild;
     try {
-      child = this.options.spawnHost();
+      child = this.options.spawnHost(generation);
     } catch (error) {
       return Promise.reject(
         error instanceof Error ? error : new Error(String(error)),

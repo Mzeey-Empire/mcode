@@ -65,7 +65,10 @@ export async function openWorkerServiceFixture(providerId: ProviderId = "codex",
   process.env.MCODE_DATA_DIR = NodePath.join(directory, "data");
   process.env.MCODE_DB_PATH = NodePath.join(directory, "app.sqlite");
   NodeFS.mkdirSync(process.env.MCODE_DATA_DIR, { recursive: true });
-  await setupContainer(directory, { createDatabaseWriterWorker });
+  await setupContainer(directory, {
+    authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+    hostname: "127.0.0.1", port: 0,
+  }, { createDatabaseWriterWorker });
   const writer = container.resolve(ApplicationDatabaseWriter);
   const workers = container.resolve(WorkerOwnedTurnRuntime);
   await workers.whenReady();

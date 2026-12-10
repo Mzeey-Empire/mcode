@@ -6,12 +6,21 @@ import type {
   PtyHostEvent,
   PtyHostServerMessage,
 } from "../pty-host-protocol.js";
-import { PtyHostSupervisor, type PtyHostChild } from "../pty-host-supervisor.js";
+import { PtyHostSupervisor, type PtyHostChild, type PtyHostCommandChannel } from "../pty-host-supervisor.js";
 import { PtyHostCleanupLedger } from "../../cleanup/terminal-cleanup-ledger.js";
 import { createOwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
 
 /** The fake host reports made-up root PIDs, so cleanup must never probe or kill a real process on the test machine. */
 const reapNoHostProcess = async () => undefined;
+
+/** These tests cover host lifecycle; command sequencing is the terminal I/O worker's, tested through the real worker. */
+const unusedCommands: PtyHostCommandChannel = {
+  route: async () => undefined,
+  unroute: () => undefined,
+  input: async () => undefined,
+  resize: async () => undefined,
+  close: async () => undefined,
+};
 
 const UUID = "abcdef12-abcd-4abc-8abc-abcdefabcdef";
 const createRequest = {
@@ -110,7 +119,7 @@ describe("PtyHostSupervisor", () => {
     const owned = createOwnedTestDatabase();
     const child = new FakeHostChild();
     const ledger = new PtyHostCleanupLedger(owned.db, owned.writer);
-    const supervisor = new PtyHostSupervisor({ platform: "windows", reapProcessTree: reapNoHostProcess, spawnHost: () => child, cleanupLedger: ledger });
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands, platform: "windows", reapProcessTree: reapNoHostProcess, spawnHost: () => child, cleanupLedger: ledger });
     const peerId = "abcdef12-abcd-4abc-8abc-abcdefabcdea";
     const observed: PtyHostEvent[] = [];
     supervisor.subscribe((event) => observed.push(event));
@@ -153,7 +162,7 @@ describe("PtyHostSupervisor", () => {
     const owned = createOwnedTestDatabase();
     const child = new FakeHostChild();
     const ledger = new PtyHostCleanupLedger(owned.db, owned.writer);
-    const supervisor = new PtyHostSupervisor({ platform: "windows", reapProcessTree: reapNoHostProcess, spawnHost: () => child, cleanupLedger: ledger });
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands, platform: "windows", reapProcessTree: reapNoHostProcess, spawnHost: () => child, cleanupLedger: ledger });
     const observed: string[] = [];
     let locked = false;
     supervisor.subscribe((event) => {
@@ -193,7 +202,7 @@ describe("PtyHostSupervisor", () => {
   it("waits for graceful host exit beyond the normal operation deadline", async () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       spawnHost: () => child,
@@ -220,7 +229,7 @@ describe("PtyHostSupervisor", () => {
   it("starts one healthy generation and replaces one crashed host", async () => {
     vi.useFakeTimers();
     const children: FakeHostChild[] = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -276,7 +285,7 @@ describe("PtyHostSupervisor", () => {
   it("probes a missed heartbeat and replaces the unresponsive host once", async () => {
     vi.useFakeTimers();
     const children: FakeHostChild[] = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -308,7 +317,7 @@ describe("PtyHostSupervisor", () => {
   it("accepts a running session after a delayed server create timer", async () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -343,7 +352,7 @@ describe("PtyHostSupervisor", () => {
   it("accepts a running session beyond five seconds under the default create deadline", async () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -384,7 +393,7 @@ describe("PtyHostSupervisor", () => {
   it("keeps a live host through a four-second server stall", async () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -416,7 +425,7 @@ describe("PtyHostSupervisor", () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
     const ledger = new InMemoryPtyHostCleanupLedger();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: ledger,
@@ -472,7 +481,7 @@ describe("PtyHostSupervisor", () => {
 
   it("waits for running and exit events at the adapter boundary", async () => {
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -502,9 +511,9 @@ describe("PtyHostSupervisor", () => {
     let closed = false;
     const closing = supervisor
       .close({
+        ptyId: "terminal",
         sessionId: UUID,
         hostGeneration: "1",
-        closeSeq: "1",
         reason: "user",
       })
       .then(() => {
@@ -529,7 +538,7 @@ describe("PtyHostSupervisor", () => {
   it("rejects startup when the handshake channel is unavailable", async () => {
     const child = new FakeHostChild();
     Object.defineProperty(child, "connected", { value: false });
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -544,7 +553,7 @@ describe("PtyHostSupervisor", () => {
 
   it("clears a rejected startup when spawning the host throws", async () => {
     const spawnError = new Error("PTY host executable is unavailable");
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -573,7 +582,7 @@ describe("PtyHostSupervisor", () => {
       children.push(child);
       return child;
     });
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -600,7 +609,7 @@ describe("PtyHostSupervisor", () => {
   it("rejects child inspection when the session exits before the host responds", async () => {
     const child = new FakeHostChild();
     child.respondToInspection = false;
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -641,7 +650,7 @@ describe("PtyHostSupervisor", () => {
     const reapProcessTree = vi.fn(async () => {
       throw new Error("cleanup failed");
     });
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
       spawnHost: () => {
@@ -695,7 +704,7 @@ describe("PtyHostSupervisor", () => {
       containment: "job-object",
     });
     const order: string[] = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       cleanupLedger: ledger,
       reapProcessTree: vi.fn(async () => {
@@ -720,7 +729,7 @@ describe("PtyHostSupervisor", () => {
     const ledger = new InMemoryPtyHostCleanupLedger();
     const child = new FakeHostChild();
     const reapProcessTree = vi.fn(async () => undefined);
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       cleanupLedger: ledger,
       reapProcessTree,
@@ -750,7 +759,7 @@ describe("PtyHostSupervisor", () => {
   it("restarts after the replacement budget is exhausted", async () => {
     vi.useFakeTimers();
     const children: FakeHostChild[] = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
@@ -790,7 +799,7 @@ describe("PtyHostSupervisor", () => {
   it("restarts after a host failure during startup", async () => {
     vi.useFakeTimers();
     const children: FakeHostChild[] = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       startupTimeoutMs: 100,
@@ -825,7 +834,7 @@ describe("PtyHostSupervisor", () => {
   it("accepts a queued heartbeat after a delayed server watchdog timer", async () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       heartbeatDegradedMs: 750,
@@ -863,7 +872,7 @@ describe("PtyHostSupervisor", () => {
     vi.useFakeTimers();
     const child = new FakeHostChild();
     child.respondToHandshake = false;
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       reapProcessTree: reapNoHostProcess,
       startupTimeoutMs: 100,
@@ -910,7 +919,7 @@ describe("PtyHostSupervisor", () => {
     vi.useFakeTimers();
     const children: FakeHostChild[] = [];
     const reapResolvers: Array<() => void> = [];
-    const supervisor = new PtyHostSupervisor({
+    const supervisor = new PtyHostSupervisor({ commands: unusedCommands,
       platform: "windows",
       cleanupLedger: new InMemoryPtyHostCleanupLedger(),
       spawnHost: () => {

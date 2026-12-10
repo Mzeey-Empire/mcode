@@ -14,6 +14,8 @@ export const TerminalBackendCapabilitiesSchema = lazySchema(() =>
           gap: z.literal(true),
         })
         .strict(),
+      /** The terminal I/O worker's data socket; the client reuses the main socket's host and query. */
+      dataChannel: z.object({ port: z.number().int().min(1).max(65_535) }).strict().optional(),
     })
     .strict(),
 );

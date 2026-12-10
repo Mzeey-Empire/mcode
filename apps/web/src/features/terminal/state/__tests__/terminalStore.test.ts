@@ -1,16 +1,16 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const terminalPause = vi.mocked(mockTransport.terminalPause);
-const terminalResume = vi.mocked(mockTransport.terminalResume);
+const terminalPause = vi.mocked(mockTransport.terminalData.pause);
+const terminalResume = vi.mocked(mockTransport.terminalData.resume);
 
 vi.mock("@/transport", () => ({
   getTransport: () => mockTransport,
 }));
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
-  vi.mocked(mockTransport.terminalResume).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.resume).mockReset().mockResolvedValue(undefined);
 });
 
 // Import AFTER vi.mock — vitest hoists vi.mock to the top automatically,
@@ -18,6 +18,91 @@ beforeEach(() => {
 import { useTerminalStore } from "../terminalStore";
 
 describe("terminalStore pause/resume wiring", () => {
+  it.each(["snapshot", "creation"])("retains an early restart over an older exited record from %s", (source) => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalRestart("early", 2);
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    const record = { runSeq: 1, state: "exited" as const, exitCode: 7 };
+    if (source === "snapshot") {
+      store.reconcileActiveSessions([{ ptyId: "early", threadId: "thread", ...record }]);
+    } else {
+      store.addTerminal("thread", "early", "pwsh", record);
+    }
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({
+      runSeq: 2, state: "running", exit: undefined, exitCode: undefined,
+    });
+  });
+
+  it.each([1, 2])("applies an early exit only to its own run when snapshot run %i arrives", (runSeq) => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([{ ptyId: "early", threadId: "thread", runSeq, state: "running" }]);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject(runSeq === 1
+      ? { runSeq: 1, state: "exited", exitCode: 7 }
+      : { runSeq: 2, state: "running", exitCode: undefined });
+  });
+
+  it("applies an early exit when creation supplies the terminal record", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("keeps an early exit across an older snapshot that omits its terminal", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([]);
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("forgets an early exit when its terminal is explicitly removed", () => {
+    const store = useTerminalStore.getState();
+    store.recordTerminalExit("early", { code: 7, signal: null, reason: "natural" }, 1);
+    store.removeTerminal("early");
+    store.addTerminal("thread", "early", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "running", exitCode: undefined });
+  });
+
+  it("evicts the oldest pending exit after 256 terminals", () => {
+    const store = useTerminalStore.getState();
+    for (let index = 0; index < 257; index++) {
+      store.recordTerminalExit(`early-${index}`, { code: 7, signal: null, reason: "natural" }, 1);
+    }
+    store.addTerminal("thread", "early-0", "pwsh", { runSeq: 1, state: "running" });
+    store.addTerminal("thread", "early-1", "pwsh", { runSeq: 1, state: "running" });
+    expect(useTerminalStore.getState().terminals.thread.map(({ id, state, exitCode }) => ({ id, state, exitCode }))).toEqual([
+      { id: "early-0", state: "running", exitCode: undefined },
+      { id: "early-1", state: "exited", exitCode: 7 },
+    ]);
+    expect(Object.keys(useTerminalStore.getState().pendingLifecycleByPty)).toHaveLength(255);
+  });
+
+  it("keeps an exit when an equal running snapshot arrives later", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 7, signal: null, reason: "natural" }, 1);
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 7 });
+  });
+
+  it("ignores snapshots and exits from before a restart", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 7, signal: null, reason: "natural" }, 1);
+    store.recordTerminalRestart("ordered", 2);
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "exited" }]);
+    store.recordTerminalExit("ordered", { code: 9, signal: null, reason: "natural" }, 1);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 2, state: "running", exit: undefined });
+  });
+
+  it("applies the first data socket exit after an earlier snapshot", () => {
+    const store = useTerminalStore.getState();
+    store.reconcileActiveSessions([{ ptyId: "ordered", threadId: "thread", runSeq: 1, state: "running" }]);
+    store.recordTerminalExit("ordered", { code: 3, signal: null, reason: "natural" }, 1);
+    expect(useTerminalStore.getState().terminals.thread[0]).toMatchObject({ runSeq: 1, state: "exited", exitCode: 3 });
+  });
   beforeEach(() => {
     terminalPause.mockClear();
     terminalResume.mockClear();
@@ -27,6 +112,7 @@ describe("terminalStore pause/resume wiring", () => {
       activeTerminalByScope: {},
       ptyToThread: {},
       terminalSearchByPty: {},
+      pendingLifecycleByPty: {},
       splitMode: false,
     });
   });

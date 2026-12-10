@@ -7,13 +7,6 @@ import type { WebSocket } from "ws";
 /** Dependency-injection token for the server Terminal backend. */
 export const TERMINAL_BACKEND_TOKEN = "TerminalBackend";
 
-/** Streams legacy Terminal output and exit events to connected clients. */
-export interface TerminalBackendSender {
-  json(channel: string, data: Record<string, unknown>): void;
-  data(ptyId: string, seq: number, bytes: Uint8Array): void;
-  frame?(client: WebSocket, bytes: Uint8Array): void;
-}
-
 /** Typed failure returned by the Terminal management boundary. */
 export class TerminalBackendError extends Error {
   readonly correlationId: string;
@@ -37,12 +30,6 @@ export class TerminalCapacityError extends Error {}
 /** A launch cancelled by closing its owning terminal. */
 export class ActionTerminalClosedError extends Error {}
 
-/** Result of a legacy Terminal reattachment. */
-export type TerminalReattachResult =
-  | { mode: "delta"; replayThrough: number }
-  | { mode: "checkpoint"; checkpoint: string; checkpointThrough: number; replayThrough: number }
-  | { mode: "reset"; discardThrough: number };
-
 /** A Terminal create that completed after its owning WebSocket disconnected. */
 export type DisconnectedTerminalCreate = { readonly method: "terminal.create"; readonly ptyId: string };
 
@@ -54,6 +41,7 @@ export interface PreparedActionLaunch {
 
 /** One attachable terminal whose command process is followed by an interactive shell. */
 export interface ActionTerminal {
+  readonly runSeq: number;
   readonly terminalSessionId: string;
   /** Actual latest launch facts, or null before the first command starts. */
   readonly snapshot: WorkspaceEnvironmentActionLaunchSnapshot | null;
@@ -102,13 +90,8 @@ export interface ActionTerminalRequest {
 
 /** Server Terminal backend used by server orchestration and transport. */
 export abstract class TerminalBackend {
-  abstract capabilities(): TerminalBackendCapabilities;
-  abstract setSender(sender: TerminalBackendSender): void;
+  abstract capabilities(): TerminalBackendCapabilities | Promise<TerminalBackendCapabilities>;
   abstract create(scopeId: string, replacesPtyId?: string): Promise<LegacyTerminalCreateResult>;
-  abstract pause(ptyId: string): void;
-  abstract resume(ptyId: string): void;
-  abstract onBufferedAmountTick(bufferedAmount: number): void;
-  abstract write(ptyId: string, data: string): Promise<void>;
   abstract resize(ptyId: string, cols: number, rows: number): Promise<void>;
   abstract kill(
     ptyId: string,
@@ -116,9 +99,9 @@ export abstract class TerminalBackend {
   ): Promise<void>;
   abstract killByThread(threadId: string, includeActions?: boolean): Promise<void>;
   abstract shutdown(): Promise<void>;
+  /** Closes terminal input admission before asynchronous server shutdown. */
+  stopInputAdmission(): void {}
   abstract setGracefulKill(enabled: boolean): void;
-  abstract reattach(ptyId: string, lastSeq: number, cold?: boolean): TerminalReattachResult;
-  abstract checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean };
   abstract listActiveSessions(): LegacyTerminalRecord[];
   abstract hasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;
 

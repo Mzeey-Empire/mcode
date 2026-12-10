@@ -14,9 +14,9 @@ import { HOME_TERMINAL_SCOPE_ID, TERMINAL_MAX_PER_SCOPE, type TerminalProfileRef
 import { type LegacyTerminalRecord, type LegacyTerminalCreateResult } from "@mcode/contracts/ws/terminal-legacy";
 import { type Settings } from "@mcode/contracts/models/settings";
 import { type WorkspaceEnvironmentActionLaunchSnapshot } from "@mcode/contracts/models/workspace-environment";
-import { TerminalFlowControl } from "./terminal-flow-control.js";
-import { TerminalReplayBuffer, replayCapBytesForScrollback } from "./terminal-replay-buffer.js";
-import type { PtyHostAdapter, PtyHostCommand } from "../../host/pty-host-adapter.js";
+import { replayCapBytesForScrollback } from "./terminal-replay-buffer.js";
+import type { PtyHostAdapter, TerminalDataEvent } from "../../host/pty-host-adapter.js";
+import type { TerminalDataSettings } from "../../io/terminal-data-plane.js";
 import type { PtyHostEvent } from "../../host/pty-host-protocol.js";
 import type { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import type { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
@@ -39,11 +39,8 @@ export interface LegacyTerminalLaunch {
 interface PtyProcess {
   readonly id: string;
   readonly hostGeneration: string;
-  readonly outputOffset: number;
   status: "creating" | "running";
   creation: Promise<boolean>;
-  commandSequence: bigint;
-  commandTail: Promise<void>;
   readonly exited: Promise<void>;
   resolveExit(): void;
   afterExit: "shell" | "retain" | "replace";
@@ -58,9 +55,12 @@ interface ActionState {
   readonly actionId: string;
   readonly shellLaunch: LegacyTerminalLaunch;
   readonly events: ActionTerminalEvents;
+  /** Set once a command has run, so a rerun clears the screen first. */
+  ran: boolean;
 }
 
 interface PtySession {
+  runSeq: number;
   readonly id: string;
   readonly threadId: string;
   readonly shell: string;
@@ -68,18 +68,11 @@ interface PtySession {
   readonly createdAt: string;
   readonly action: ActionState | null;
   phase: TerminalPhase;
-  sequence: number;
   cols: number;
   rows: number;
   transition: Promise<void>;
   operation: Promise<void>;
   closePromise: Promise<void> | null;
-}
-
-/** Callbacks for streaming PTY output and exit events to connected clients. */
-export interface PtySender {
-  json: (channel: string, data: Record<string, unknown>) => void;
-  data: (ptyId: string, seq: number, bytes: Uint8Array) => void;
 }
 
 const DEFAULT_COLS = 80;
@@ -97,18 +90,29 @@ function currentProcess(session: PtySession): PtyProcess | null {
   return session.phase.kind === "command" || session.phase.kind === "shell" ? session.phase.process : null;
 }
 
-/** Owns retained terminal records and routes each phase's host session to its stable web id. */
+function terminalDataSettings(terminal: Settings["terminal"]): TerminalDataSettings {
+  return {
+    scrollback: terminal.behavior.scrollback,
+    highBytes: terminal.flowControl.serverHighBytes,
+    lowBytes: terminal.flowControl.serverLowBytes,
+  };
+}
+
+/**
+ * Owns retained terminal records and routes each phase's host session to its
+ * stable web id. Output, replay and flow control live in the terminal I/O
+ * worker (TerminalDataPlane); this service tells it what only main knows.
+ */
 @injectable()
 export class TerminalService {
   private readonly sessions = new Map<string, PtySession>();
   private readonly hostSessions = new Map<string, PtySession>();
   private readonly threadIndex = new Map<string, Set<string>>();
-  private sender: PtySender | null = null;
-  private readonly flowControls = new Map<string, TerminalFlowControl>();
-  private readonly replayBuffers = new Map<string, TerminalReplayBuffer>();
   private lastScrollback: number;
+  private lastDataSettings: TerminalDataSettings;
   private readonly unsubscribeSettings: () => void;
   private readonly unsubscribeHost: () => void;
+  private readonly unsubscribeTerminalData: () => void;
   private useGracefulKill = false;
 
   constructor(
@@ -119,32 +123,24 @@ export class TerminalService {
     @inject(EnvService) private readonly envService: EnvService,
     @inject("PtyHost") private readonly host: PtyHostAdapter,
   ) {
-    // Keep server-side scrollback retention in sync with the terminal.scrollback
-    // setting: when the user changes it, resize all live replay buffers so
-    // running sessions honour the new retention window.
-    this.lastScrollback = this.settingsService.get().terminal.behavior.scrollback;
+    // The worker resizes live replay buffers when terminal.scrollback changes,
+    // so running sessions honour the new retention window.
+    const terminal = this.settingsService.get().terminal;
+    this.lastScrollback = terminal.behavior.scrollback;
+    this.lastDataSettings = terminalDataSettings(terminal);
+    this.host.terminalData.updateSettings(this.lastDataSettings);
     this.unsubscribeSettings = this.settingsService.on("change", (next) => {
-      this.applyScrollbackToReplayBuffers(next.terminal.behavior.scrollback);
+      // Unrelated settings edits stay off the worker.
+      const settings = terminalDataSettings(next.terminal);
+      if (settings.scrollback === this.lastDataSettings.scrollback &&
+          settings.highBytes === this.lastDataSettings.highBytes &&
+          settings.lowBytes === this.lastDataSettings.lowBytes) return;
+      this.lastScrollback = next.terminal.behavior.scrollback;
+      this.lastDataSettings = settings;
+      this.host.terminalData.updateSettings(settings);
     });
     this.unsubscribeHost = this.host.subscribe((event) => this.handleHostEvent(event));
-  }
-
-  /**
-   * Resize all live replay buffers to match a new terminal.scrollback value.
-   * No-op when the value is unchanged so unrelated settings edits are cheap.
-   */
-  private applyScrollbackToReplayBuffers(scrollback: number): void {
-    if (scrollback === this.lastScrollback) return;
-    this.lastScrollback = scrollback;
-    const cap = replayCapBytesForScrollback(scrollback);
-    for (const buffer of this.replayBuffers.values()) {
-      buffer.setCap(cap);
-    }
-  }
-
-  /** Set the sender used to stream PTY data to connected clients. */
-  setSender(sender: PtySender): void {
-    this.sender = sender;
+    this.unsubscribeTerminalData = this.host.terminalData.subscribeTerminalData((event) => this.handleTerminalData(event));
   }
 
   /** Creates an ordinary shell terminal, retaining its record after exit. */
@@ -174,16 +170,15 @@ export class TerminalService {
     this.assertCapacity(scopeId, action !== null);
     const session: PtySession = {
       id: uuid(), threadId: scopeId, shell: launch.executable, cwd,
-      createdAt: createdAt ?? new Date().toISOString(), action, phase: { kind: "pending" },
-      sequence: 0, cols: DEFAULT_COLS, rows: DEFAULT_ROWS,
+      createdAt: createdAt ?? new Date().toISOString(), action, phase: { kind: "pending" }, runSeq: 0,
+      cols: DEFAULT_COLS, rows: DEFAULT_ROWS,
       transition: Promise.resolve(), operation: Promise.resolve(), closePromise: null,
     };
     this.sessions.set(session.id, session);
     const index = this.threadIndex.get(scopeId) ?? new Set<string>();
     index.add(session.id);
     this.threadIndex.set(scopeId, index);
-    this.flowControls.set(session.id, this.createFlowControl(session.id, this.settingsService.get().terminal));
-    this.replayBuffers.set(session.id, new TerminalReplayBuffer(replayCapBytesForScrollback(this.lastScrollback)));
+    this.host.terminalData.open(session.id);
     return session;
   }
 
@@ -203,36 +198,32 @@ export class TerminalService {
     return session.createdAt;
   }
 
-  private createFlowControl(id: string, settings: Settings["terminal"]): TerminalFlowControl {
-    const flowControl = new TerminalFlowControl({
-      sink: (sequence, bytes) => this.sender?.data(id, sequence, bytes),
-      highBytes: settings.flowControl.serverHighBytes,
-      lowBytes: settings.flowControl.serverLowBytes,
-    });
-    flowControl.pause("client-request");
-    return flowControl;
-  }
-
   private async launchProcess(
     session: PtySession, kind: "command" | "shell", launch: LegacyTerminalLaunch, hostId = uuid(),
   ): Promise<void> {
     const { hostGeneration } = await this.host.start();
     this.assertOpen(session);
     let resolveExit = (): void => {};
+    session.runSeq += 1;
     const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
     const process: PtyProcess = {
-      id: hostId, hostGeneration, outputOffset: session.sequence, status: "creating",
-      creation: Promise.resolve(false), commandSequence: 0n, commandTail: Promise.resolve(),
+      id: hostId, hostGeneration, status: "creating",
+      creation: Promise.resolve(false),
       exited, resolveExit, afterExit: kind === "command" ? "shell" : "retain",
     };
     session.phase = { kind, process };
     this.hostSessions.set(hostId, session);
-    const creation = this.createHostProcess(session, process, launch);
+    const creation = this.createHostProcess(session, process, launch).then(async () => {
+      // An exit can end this phase before creation or route installation completes.
+      if (currentProcess(session) !== process) return;
+      await this.host.route({ ptyId: session.id, hostSessionId: hostId, hostGeneration, phase: kind, runSeq: session.runSeq });
+      if (currentProcess(session) === process) process.status = "running";
+    });
     process.creation = creation.then(() => true, () => false);
     try {
       await creation;
-      process.status = "running";
     } catch (error) {
+      this.host.unroute(session.id, hostId);
       this.hostSessions.delete(hostId);
       if (currentProcess(session) === process) {
         session.phase = { kind: "exited", exitCode: null };
@@ -310,7 +301,7 @@ export class TerminalService {
     }>,
   ): Promise<ActionTerminal> {
     const events = new ActionTerminalEvents(replayCapBytesForScrollback(this.lastScrollback));
-    const session = this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events });
+    const session = this.reserveTerminal(input.threadId, shellLaunch, { actionId: input.actionId, shellLaunch, events, ran: false });
     let snapshot: WorkspaceEnvironmentActionLaunchSnapshot | null = null;
     const run = (launch: PreparedActionLaunch): Promise<WorkspaceEnvironmentActionLaunchSnapshot> =>
       this.serializeAction(session, async () => {
@@ -319,6 +310,7 @@ export class TerminalService {
       });
     const terminal: ActionTerminal = {
       terminalSessionId: session.id, run,
+      get runSeq() { return session.runSeq; },
       get snapshot() { return snapshot; },
       stopCommand: (afterExit) => this.serializeAction(session, () => this.stopActionProcess(session, afterExit === "replace")),
       onCommandOutput: events.onCommandOutput, onCommandExit: events.onCommandExit, onClosed: events.onClosed,
@@ -351,9 +343,11 @@ export class TerminalService {
     this.assertOpen(session);
     session.action?.events.reset();
     // A rerun starts a new ConPTY/PTY that paints as if on a blank screen, so the previous run's rows must go first or the two overprint.
-    const isRerun = session.sequence > 0;
+    const isRerun = session.action?.ran === true;
+    if (session.action) session.action.ran = true;
     const echo = actionCommandEcho(session.shell, session.cwd, input.script);
-    this.recordOutput(session, ++session.sequence, isRerun ? Buffer.concat([RERUN_CLEAR_SCREEN, echo]) : echo);
+    // Posted before the create, so the echo precedes the command's output.
+    this.host.terminalData.inject(session.id, isRerun ? Buffer.concat([RERUN_CLEAR_SCREEN, echo]) : echo);
     const environment = this.envService.getEnv();
     try {
       await this.launchProcess(session, "command", { ...prepared.launch, environment });
@@ -405,69 +399,25 @@ export class TerminalService {
   }
 
   private async closeProcess(session: PtySession, process: PtyProcess, reason: "user" | "app-shutdown"): Promise<void> {
-    await process.commandTail.catch(() => undefined);
     if (currentProcess(session) !== process) return;
-    await this.host.close({
-      sessionId: process.id, hostGeneration: process.hostGeneration,
-      closeSeq: (process.commandSequence + 1n).toString(), reason,
-    });
+    // The host adapter sequences the close behind every write and resize already sent.
+    await this.host.close({ ptyId: session.id, sessionId: process.id, hostGeneration: process.hostGeneration, reason });
     // Some adapters acknowledge close without an exit event.
     if (currentProcess(session) === process) this.processExited(session, process, null);
   }
 
-  /**
-   * Hold a PTY under the client-request pause source. Idempotent.
-   * Throws if the PTY ID is not found.
-   */
-  pause(ptyId: string): void {
-    const fc = this.flowControls.get(ptyId);
-    if (this.sessions.get(ptyId)?.phase.kind === "exited") return;
-    if (!fc) throw new Error(`PTY not found: ${ptyId}`);
-    fc.pause("client-request");
-  }
-
-  /**
-   * Release the client-request pause source for a PTY. Idempotent.
-   * Throws if the PTY ID is not found.
-   */
-  resume(ptyId: string): void {
-    const fc = this.flowControls.get(ptyId);
-    if (!fc) throw new Error(`PTY not found: ${ptyId}`);
-    fc.release("client-request");
-  }
-
-  /**
-   * Invoked by the socket coordinator with the current worst-case
-   * ws.bufferedAmount across all connected clients.
-   */
-  onBufferedAmountTick(bufferedAmount: number): void {
-    for (const [, fc] of this.flowControls) {
-      if (bufferedAmount > fc.marks.high) {
-        fc.pause("socket-buffered");
-      } else if (bufferedAmount < fc.marks.low) {
-        fc.release("socket-buffered");
-      }
-    }
-  }
-
-  /** Writes to the currently attached process, never an earlier phase. */
+  /** Writes to the currently routed process, never an earlier phase. */
   write(ptyId: string, data: string): Promise<void> {
-    const process = this.requireRunningProcess(ptyId);
-    return this.sendCommand(process, (commandSeq) => ({
-      sessionId: process.id, hostGeneration: process.hostGeneration, attachmentEpoch: "0",
-      commandSeq, kind: "input", data: Buffer.from(data, "utf8"),
-    }));
+    this.requireRunningProcess(ptyId);
+    return this.host.write(ptyId, data);
   }
 
   /** Resizes the current process and retains dimensions for the following phase. */
   resize(ptyId: string, cols: number, rows: number): Promise<void> {
-    const process = this.requireRunningProcess(ptyId);
+    this.requireRunningProcess(ptyId);
     const session = this.sessions.get(ptyId);
     if (session) { session.cols = cols; session.rows = rows; }
-    return this.sendCommand(process, (commandSeq) => ({
-      sessionId: process.id, hostGeneration: process.hostGeneration, attachmentEpoch: "0",
-      commandSeq, kind: "resize", data: { cols, rows },
-    }));
+    return this.host.resize(ptyId, cols, rows);
   }
 
   private requireRunningProcess(ptyId: string): PtyProcess {
@@ -476,16 +426,6 @@ export class TerminalService {
     if (!process) throw new Error(`PTY not found: ${ptyId}`);
     if (session.closePromise || process.status !== "running") throw new Error("PTY is not running");
     return process;
-  }
-
-  private sendCommand(session: PtyProcess, makeCommand: (commandSeq: string) => PtyHostCommand): Promise<void> {
-    const send = async (): Promise<void> => {
-      const commandSeq = session.commandSequence + 1n;
-      await this.host.send(makeCommand(commandSeq.toString()));
-      session.commandSequence = commandSeq;
-    };
-    session.commandTail = session.commandTail.then(send, send);
-    return session.commandTail;
   }
 
   /** Closes a retained record, interrupting an active command without starting a shell. */
@@ -523,16 +463,20 @@ export class TerminalService {
     await Promise.all(ids.map((id) => this.kill(id)));
   }
 
-  /** Stops the host after in-flight creations and commands settle. */
+  /** Refuses socket input before asynchronous shutdown work starts. */
+  stopInputAdmission(): void {
+    this.host.terminalData.stopInputAdmission();
+  }
+
+  /** Stops the host after in-flight creations settle; its shutdown follows every command already sent. */
   async shutdown(): Promise<void> {
     this.unsubscribeSettings();
     this.unsubscribeHost();
+    this.unsubscribeTerminalData();
     const sessions = [...this.sessions.values()];
     await Promise.allSettled(sessions.map(async (session) => {
       await session.transition;
-      const process = currentProcess(session);
-      await process?.creation;
-      await process?.commandTail;
+      await currentProcess(session)?.creation;
     }));
     await this.host.shutdown();
     for (const session of sessions) this.removePty(session.id);
@@ -547,82 +491,9 @@ export class TerminalService {
     this.useGracefulKill = enabled;
   }
 
-  /**
-   * Replay buffered PTY output to a reconnecting client.
-   * Sends chunks with seq > lastSeq as binary frames through the normal sender
-   * path, then returns whether the replay window was exceeded.
-   *
-   * @param ptyId - The PTY session to replay.
-   * @param lastSeq - Last seq number the client received before the disconnect.
-   */
-  reattach(
-    ptyId: string,
-    lastSeq: number,
-    cold = false,
-  ):
-    | { mode: "delta"; replayThrough: number }
-    | { mode: "reset"; discardThrough: number }
-    | { mode: "checkpoint"; checkpoint: string; checkpointThrough: number; replayThrough: number } {
-    const replayBuffer = this.replayBuffers.get(ptyId);
-    if (!replayBuffer) throw new Error(`PTY not found: ${ptyId}`);
-    const replay = this.prepareReattachReplay(replayBuffer, lastSeq, cold);
-    this.sendReattachReplay(ptyId, replay.chunks, replay.gapped);
-    return this.reattachResult(replayBuffer, replay.restore, replay.gapped);
-  }
-
-  private prepareReattachReplay(
-    replayBuffer: TerminalReplayBuffer,
-    lastSeq: number,
-    cold: boolean,
-  ): {
-    readonly chunks: ReturnType<TerminalReplayBuffer["replay"]>["chunks"];
-    readonly gapped: boolean;
-    readonly restore: ReturnType<TerminalReplayBuffer["restoreCold"]> | null;
-  } {
-    const restore = cold ? replayBuffer.restoreCold() : null;
-    if (restore) {
-      return { chunks: restore.chunks, gapped: restore.mode === "reset", restore };
-    }
-    const replay = replayBuffer.replay(lastSeq);
-    return { ...replay, restore: null };
-  }
-
-  private sendReattachReplay(
-    ptyId: string,
-    chunks: ReturnType<TerminalReplayBuffer["replay"]>["chunks"],
-    gapped: boolean,
-  ): void {
-    const sender = this.sender;
-    if (!sender || gapped) return;
-    for (const { seq, bytes } of chunks) sender.data(ptyId, seq, bytes);
-  }
-
-  private reattachResult(
-    replayBuffer: TerminalReplayBuffer,
-    restore: ReturnType<TerminalReplayBuffer["restoreCold"]> | null,
-    gapped: boolean,
-  ):
-    | { mode: "delta"; replayThrough: number }
-    | { mode: "reset"; discardThrough: number }
-    | { mode: "checkpoint"; checkpoint: string; checkpointThrough: number; replayThrough: number } {
-    if (restore?.mode === "checkpoint") {
-      return {
-        mode: "checkpoint",
-        checkpoint: restore.checkpoint.data,
-        checkpointThrough: restore.checkpoint.seq,
-        replayThrough: replayBuffer.latest,
-      };
-    }
-    if (restore?.mode === "reset") return { mode: "reset", discardThrough: restore.discardThrough };
-    if (gapped) return { mode: "reset", discardThrough: replayBuffer.latest };
-    return { mode: "delta", replayThrough: replayBuffer.latest };
-  }
-
-  /** Saves a bounded serialized renderer state for a later cold mount. */
-  checkpoint(ptyId: string, seq: number, data: string): { accepted: boolean } {
-    const replayBuffer = this.replayBuffers.get(ptyId);
-    if (!replayBuffer) throw new Error(`PTY not found: ${ptyId}`);
-    return { accepted: replayBuffer.checkpointAt(seq, data) };
+  /** Waits for the terminal I/O worker's data socket to listen. */
+  async dataChannel(): Promise<{ readonly port: number } | null> {
+    return await this.host.terminalData.dataChannel();
   }
 
   /** Lists all retained records, including pending approval and exited terminals. */
@@ -639,6 +510,7 @@ export class TerminalService {
       kind: session.action ? "action" : "shell",
       ...(session.action ? { actionId: session.action.actionId } : {}),
       state: this.recordState(phase),
+      runSeq: session.runSeq,
       exitCode: phase.kind === "exited" ? phase.exitCode : null, createdAt: session.createdAt,
     };
   }
@@ -658,26 +530,23 @@ export class TerminalService {
   }
 
   private handleHostEvent(event: PtyHostEvent): void {
-    if (event.kind === "output") this.handleHostOutput(event);
     if (event.kind === "exit") this.handleHostExit(event);
     if (event.kind === "failure") this.handleHostFailure(event);
   }
 
-  private handleHostOutput(event: Extract<PtyHostEvent, { kind: "output" }>): void {
-    const session = this.hostSessions.get(event.sessionId);
-    const process = session && currentProcess(session);
-    if (!session || !process || process.hostGeneration !== event.hostGeneration) return;
-    const bytes = Buffer.from(event.dataBase64, "base64");
-    const sequence = process.outputOffset + Number(event.outputSeq);
-    if (sequence <= session.sequence) return;
-    session.sequence = sequence;
-    this.recordOutput(session, sequence, bytes);
-    if (session.phase.kind === "command") session.action?.events.emitOutput(bytes);
-  }
-
-  private recordOutput(session: PtySession, sequence: number, bytes: Uint8Array): void {
-    this.replayBuffers.get(session.id)?.record(sequence, bytes);
-    this.flowControls.get(session.id)?.push(sequence, bytes);
+  private handleTerminalData(event: TerminalDataEvent): void {
+    if (event.kind === "lost") {
+      this.removePty(event.ptyId);
+      return;
+    }
+    if (event.kind === "resized") {
+      const session = this.sessions.get(event.ptyId);
+      if (session) { session.cols = event.cols; session.rows = event.rows; }
+      return;
+    }
+    // The worker sends a command's output before releasing its exit, so it
+    // reaches the action owner while the command phase is still current.
+    this.sessions.get(event.ptyId)?.action?.events.emitOutput(event.bytes);
   }
 
   private handleHostExit(event: Extract<PtyHostEvent, { kind: "exit" }>): void {
@@ -698,6 +567,7 @@ export class TerminalService {
   private processExited(session: PtySession, process: PtyProcess, exitCode: number | null): void {
     const wasCommand = session.phase.kind === "command";
     this.hostSessions.delete(process.id);
+    this.host.unroute(session.id, process.id);
     session.phase = { kind: "exited", exitCode };
     if (wasCommand) session.action?.events.emitExit(session.closePromise ? 130 : exitCode);
     if (process.afterExit === "shell" && !session.closePromise && session.action) {
@@ -720,10 +590,7 @@ export class TerminalService {
   }
 
   private notifyTerminalExit(session: PtySession, exitCode: number | null): void {
-    this.flowControls.get(session.id)?.resume();
-    this.sender?.json("terminal.exit", {
-      ptyId: session.id, code: exitCode ?? 0, ...(exitCode === null ? { exitCode: null } : {}),
-    });
+    this.host.terminalData.exited(session.id, exitCode, session.runSeq);
   }
 
   private removePty(ptyId: string): void {
@@ -731,12 +598,14 @@ export class TerminalService {
     if (!session) return;
     this.sessions.delete(ptyId);
     const process = currentProcess(session);
-    if (process) this.hostSessions.delete(process.id);
+    if (process) {
+      this.hostSessions.delete(process.id);
+      this.host.unroute(ptyId, process.id);
+    }
     const index = this.threadIndex.get(session.threadId);
     index?.delete(ptyId);
     if (index?.size === 0) this.threadIndex.delete(session.threadId);
-    this.flowControls.delete(ptyId);
-    this.replayBuffers.delete(ptyId);
+    this.host.terminalData.remove(ptyId);
     session.action?.events.close();
   }
 }

@@ -11,6 +11,8 @@
  * whether a replay request covers a gap.
  */
 
+import type { TerminalCheckpointSize } from "@mcode/contracts/ws/terminal-data-channel";
+
 /** Default replay buffer capacity: 512 KB. */
 export const REPLAY_BUFFER_DEFAULT_CAP_BYTES = 512 * 1024;
 
@@ -69,6 +71,7 @@ export interface TerminalCheckpoint {
   readonly seq: number;
   readonly data: string;
   readonly bytes: number;
+  readonly size?: TerminalCheckpointSize;
 }
 
 /** Cold renderer restoration selected by the replay buffer. */
@@ -218,14 +221,14 @@ export class TerminalReplayBuffer {
    * Stale, future, and oversized checkpoints are rejected without replacing a
    * usable checkpoint.
    */
-  checkpointAt(seq: number, data: string): boolean {
+  checkpointAt(seq: number, data: string, size?: TerminalCheckpointSize): boolean {
     const bytes = new TextEncoder().encode(data).length;
     const active = this.buffer.slice(this.head);
     if (!this.canInstallCheckpoint(seq, bytes, active)) {
       return false;
     }
 
-    this.checkpoint = { seq, data, bytes };
+    this.checkpoint = { seq, data, bytes, size };
     while (this.head < this.buffer.length && this.buffer[this.head]!.seq <= seq) {
       const consumed = this.buffer[this.head++]!;
       this.bufferedBytes -= consumed.bytes.length;

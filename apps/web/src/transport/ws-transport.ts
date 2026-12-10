@@ -1,5 +1,6 @@
 import type { DiffStats } from "@mcode/contracts/models/diff-stats";
 import { reportLaunchMark, reportLaunchResponse } from "./launch-marks";
+import type { TerminalDataServerFrame } from "@mcode/contracts/ws/terminal-data-channel";
 import type { ThreadPullRequestLinkResult, ThreadPullRequestWatchResult } from "@mcode/contracts/thread-pull-request-links";
 import type { FileChangedLines, FileReadResult, WorkspaceFileChanges, WorkspaceFileList } from "@mcode/contracts/models/workspace-file";
 import type { ProjectIcon } from "@mcode/contracts/models/project-icon";
@@ -61,15 +62,14 @@ import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import type { ProviderStatus } from "@mcode/contracts/providers/provider-status";
 import type { GoalLookupResult } from "@mcode/contracts/models/goal";
-import { TERMINAL_DATA_TAG, decodeTerminalDataFrame } from "@mcode/contracts/ws/terminal-legacy-binary";
 import { stagedSnapshotIds } from "@/lib/staged-snapshot-ids";
 import { useThreadStore } from "@/stores/threadStore";
 import type { ApprovalRequest } from "@mcode/contracts/models/approval";
 import type { BuildStage } from "@mcode/contracts/build-stage";
 import { setAttachmentTransportWsUrl } from "@/lib/attachment-url";
 import { LegacyTerminalClient } from "@/features/terminal/adapters/legacy/legacy-terminal-client";
+import { TerminalDataSocket } from "@/features/terminal/adapters/terminal-data-socket";
 import type {
-  TerminalActiveSession,
   TerminalClient,
   TerminalClientSubscription,
 } from "@/features/terminal/adapters/terminal-client";
@@ -232,32 +232,6 @@ export const pushEmitter = new PushEmitter();
  */
 export const suppressedPushChannels = new Set<string>();
 
-/**
- * Last seq number seen per ptyId.
- * Updated by TerminalView on each received PTY data frame and read by the
- * reconnect handler to call terminal.reattach with the correct lastSeq.
- */
-export const ptyLastSeqMap = new Map<string, number>();
-
-/** Resolves the selected Terminal session in the currently active panel scope. */
-export function resolveSelectedTerminalId(input: {
-  readonly activeThreadId: string | null;
-  readonly activeWorkspaceId: string | null;
-  readonly activeTerminalByScope: Readonly<Record<string, string | null>>;
-}): string | null {
-  const scopeId = input.activeThreadId ?? input.activeWorkspaceId;
-  return scopeId ? input.activeTerminalByScope[scopeId] ?? null : null;
-}
-
-/** Returns whether reconnect may reattach the selected Terminal session for replay. */
-export function shouldReattachSelectedTerminal(
-  session: Pick<TerminalActiveSession, "ptyId" | "state">,
-  selectedTerminalId: string | null,
-): boolean {
-  return session.ptyId === selectedTerminalId &&
-    session.state !== "pending";
-}
-
 interface PendingCall {
   method: string;
   resolve: (value: unknown) => void;
@@ -397,44 +371,15 @@ export function createWsTransport(
   // retries, preventing a tight loop when the token is persistently wrong.
   let consecutiveAuthFailures = 0;
 
-  async function reattachTerminalSession(
-    terminalClient: TerminalClient,
-    session: TerminalActiveSession,
-  ): Promise<void> {
-    // -1 means "I have seen nothing" — server replays everything including seq=0.
-    const lastSeq = ptyLastSeqMap.get(session.ptyId) ?? -1;
-    const result = await terminalClient.reattach(session.ptyId, lastSeq);
-    if (result.mode === "reset") {
-      ptyLastSeqMap.set(session.ptyId, result.discardThrough);
-      terminalClient.notifyReconnectGap(session.ptyId);
-      return;
-    }
-    if (result.mode === "checkpoint") {
-      ptyLastSeqMap.set(session.ptyId, result.checkpointThrough);
-    }
-  }
-
-  async function reattachActiveTerminals(): Promise<void> {
+  /**
+   * Refreshes the store's terminal records. Output is not replayed here: each
+   * open view reattaches itself on the data socket, whose own reconnect covers it.
+   */
+  async function reconcileTerminalRecords(): Promise<void> {
     await terminalSelectionPromise;
     const activePtys = await terminalClient.listActive();
-    const [terminalStoreModule, workspaceStoreModule] = await Promise.all([
-      import("@/features/terminal/state/terminalStore"),
-      import("@/features/projects/state/workspaceStore"),
-    ]);
-    terminalStoreModule.useTerminalStore.getState().reconcileActiveSessions(activePtys);
-    const terminalState = terminalStoreModule.useTerminalStore.getState();
-    const workspaceState = workspaceStoreModule.useWorkspaceStore.getState();
-    const selectedTerminalId = resolveSelectedTerminalId({
-      activeThreadId: workspaceState.activeThreadId,
-      activeWorkspaceId: workspaceState.activeWorkspaceId,
-      activeTerminalByScope: terminalState.activeTerminalByScope,
-    });
-    const selectedSessions = activePtys.filter((session) =>
-      shouldReattachSelectedTerminal(session, selectedTerminalId),
-    );
-    await Promise.allSettled(
-      selectedSessions.map((session) => reattachTerminalSession(terminalClient, session)),
-    );
+    const { useTerminalStore } = await import("@/features/terminal/state/terminalStore");
+    useTerminalStore.getState().reconcileActiveSessions(activePtys);
   }
 
   /** Resolves when the current WebSocket connection is open. */
@@ -461,26 +406,6 @@ export function createWsTransport(
     // Rejection is consumed by rpc() awaiters; this swallows it when close()
     // settles `ready` with no one parked on it.
     ready.catch(() => {});
-  }
-
-  function emitTerminalDataFrame(view: Uint8Array): void {
-    try {
-      const decoded = decodeTerminalDataFrame(view);
-      if (!suppressedPushChannels.has("terminal.data")) {
-        pushEmitter.emit("terminal.data", decoded);
-      }
-    } catch (error) {
-      console.warn("[ws] failed to decode terminal.data frame", error);
-    }
-  }
-
-  function handleBinaryMessage(data: ArrayBuffer): void {
-    const view = new Uint8Array(data);
-    if (view[0] === TERMINAL_DATA_TAG) {
-      emitTerminalDataFrame(view);
-      return;
-    }
-    console.warn("[ws] unknown binary tag 0x" + view[0]?.toString(16));
   }
 
   function parseSocketMessage(data: string): Record<string, unknown> | null {
@@ -537,11 +462,9 @@ export function createWsTransport(
   }
 
   function handleSocketMessage(data: unknown): void {
-    if (data instanceof ArrayBuffer) {
-      handleBinaryMessage(data);
-      return;
-    }
-    const message = parseSocketMessage(data as string);
+    // Terminal output travels on the data socket; this socket carries only JSON.
+    if (typeof data !== "string") return;
+    const message = parseSocketMessage(data);
     if (!message || handleRpcResponse(message)) return;
     emitPushMessage(message);
   }
@@ -564,7 +487,9 @@ export function createWsTransport(
       options?.onStatusChange?.("connected");
       startHeartbeat();
       invalidateLiveTurnDiff();
-      void selectTerminalClientWithRecovery();
+      // Lifecycle updates also serve unviewed terminals. Let the data socket
+      // retry discovery even if capabilities are initially unavailable.
+      terminalData.connect();
 
       // Reconcile runningThreadIds with the server's authoritative set.
       // The client-side optimistic Set is lost on reload/reconnect; this
@@ -608,9 +533,8 @@ export function createWsTransport(
           .catch(() => {});
       });
 
-      // Reattach active terminals after reconnect.
       // Deferred import avoids a circular dependency at module evaluation time.
-      void reattachActiveTerminals().catch((error: unknown) => {
+      void reconcileTerminalRecords().catch((error: unknown) => {
         console.warn("[terminal] Could not restore terminal records", error);
       });
     };
@@ -859,9 +783,52 @@ export function createWsTransport(
     });
   }
 
+  let unsubscribeTerminalStore: (() => void) | undefined;
+  const terminalData = new TerminalDataSocket({
+    onOpen: () => {
+      void reconcileTerminalRecords().catch((error: unknown) => {
+        console.warn("[terminal] Could not restore terminal records", error);
+      });
+    },
+    resolveUrl: async (fresh) => {
+      const capabilities = await (fresh ? selectTerminalClientWithRecovery() : terminalCapabilities());
+      if (!capabilities.dataChannel) throw new Error("The server has no terminal data channel");
+      const dataUrl = new URL(url);
+      // Local desktop traffic bypasses main. Remote deployments retain their
+      // configured TLS endpoint and single exposed port through the relay.
+      if (window.desktopBridge?.getServerUrl && dataUrl.protocol === "ws:" &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(dataUrl.hostname)) {
+        dataUrl.port = String(capabilities.dataChannel.port);
+      } else {
+        dataUrl.searchParams.set("terminalData", "1");
+      }
+      return dataUrl.toString();
+    },
+    onLifecycle: import("@/features/terminal/state/terminalStore").then(({ useTerminalStore }) => {
+      if (!closed) {
+        unsubscribeTerminalStore = useTerminalStore.subscribe((state, previous) => {
+          if (state.ptyToThread === previous.ptyToThread) return;
+          for (const ptyId of Object.keys(previous.ptyToThread)) {
+            if (!(ptyId in state.ptyToThread)) terminalData.deleteLastSeq(ptyId);
+          }
+        });
+      }
+      return (entry: Extract<TerminalDataServerFrame, { t: "lifecycleSnapshot" }>["terminals"][number]) => {
+        if (entry.state === "running") {
+          useTerminalStore.getState().recordTerminalRestart(entry.ptyId, entry.runSeq);
+          return;
+        }
+        useTerminalStore.getState().recordTerminalExit(entry.ptyId, {
+          code: entry.exitCode, signal: null, reason: "natural",
+        }, entry.runSeq);
+      };
+    }),
+  });
+
   const terminalClient = new LegacyTerminalClient(
     <T>(method: string, params: Record<string, unknown>) =>
       rpc<T>(method, params, terminalRpcOptions(method)),
+    terminalData,
   );
 
   function terminalRpcOptions(method: string): RpcOptions | undefined {
@@ -1440,12 +1407,10 @@ export function createWsTransport(
       rpc<TerminalDiagnosticsBundle>("terminal.diagnostics.getBundle", {}),
     terminalCreate: (threadId, replacesSessionId) =>
       withTerminalClient((client) => client.create(threadId, replacesSessionId)),
-    terminalWrite: (ptyId, data) => withTerminalClient((client) => client.write(ptyId, data)),
     terminalResize: (ptyId, cols, rows) =>
       withTerminalClient((client) => client.resize(ptyId, cols, rows)),
     terminalKill: (ptyId) => withTerminalClient((client) => client.kill(ptyId)),
-    terminalPause: (ptyId) => withTerminalClient((client) => client.pause(ptyId)),
-    terminalResume: (ptyId) => withTerminalClient((client) => client.resume(ptyId)),
+    terminalData,
     terminalSubscribe: (ptyId, subscription: TerminalClientSubscription) =>
       terminalClient.subscribe(ptyId, subscription),
     terminalDetachForSwitch: (ptyId, checkpoint) =>
@@ -1455,20 +1420,14 @@ export function createWsTransport(
     },
     terminalKillByThread: (threadId) =>
       withTerminalClient((client) => client.killByThread(threadId)),
-    terminalReattach: (ptyId, lastSeq, cold) =>
-      withTerminalClient((client) => client.reattach(ptyId, lastSeq, cold)),
-    terminalCheckpoint: (ptyId, seq, data) =>
-      withTerminalClient((client) => client.checkpoint(ptyId, seq, data)),
     terminalListActive: () =>
       withTerminalClient((client) => client.listActive()),
     terminalHasChildren: (ptyId) =>
       withTerminalClient((client) => client.hasChildren(ptyId)),
     terminalDiagnostics: () =>
       withTerminalClient((client) => client.diagnostics()),
-    ptySetLastSeq: (ptyId, seq) => {
-      ptyLastSeqMap.set(ptyId, seq);
-    },
-    ptyDeleteLastSeq: (ptyId) => { ptyLastSeqMap.delete(ptyId); },
+    ptySetLastSeq: (ptyId, seq) => terminalData.setLastSeq(ptyId, seq),
+    ptyDeleteLastSeq: (ptyId) => terminalData.deleteLastSeq(ptyId),
 
     // Tool call records
     listToolCallRecords: (messageId) =>
@@ -1634,6 +1593,8 @@ export function createWsTransport(
       }
       rejectReady(new Error("Transport closed"));
       rejectPending("Transport closed");
+      terminalData.dispose();
+      unsubscribeTerminalStore?.();
       ws.close();
     },
   };

@@ -1,5 +1,5 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import { act, StrictMode } from "react";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
@@ -16,6 +16,12 @@ import {
   onPtyReconnectGap,
 } from "@/features/terminal/adapters/pty-data-registry";
 import { dropRemountAnchor } from "../terminalRemountScroll";
+import type { Terminal as XTerminal } from "@xterm/xterm";
+import type { SerializeAddon as XSerializeAddon } from "@xterm/addon-serialize";
+import { TerminalDataSocket } from "../../adapters/terminal-data-socket";
+import { TerminalDataClientFrameSchema, type TerminalDataClientFrame } from "@mcode/contracts/ws/terminal-data-channel";
+import type { TerminalCheckpoint } from "../../adapters/terminal-client";
+import { TerminalDataPeer } from "@/__tests__/helpers/terminal-data-peer";
 
 // jsdom doesn't implement ResizeObserver; TerminalView instantiates one in
 // its mount effect. A no-op stub is enough — fit is exercised via the
@@ -69,6 +75,8 @@ const bufferActive = {
 let onDataListener: ((data: string) => void) | null = null;
 let onSelectionListener: (() => void) | null = null;
 let serializedScreen = "serialized-screen";
+let realTerminal: XTerminal | undefined;
+let realSerializeAddon: XSerializeAddon | undefined;
 let lastTerminalOptions: Record<string, unknown> | undefined;
 type RestoreResult =
   | { mode: "delta"; replayThrough?: number }
@@ -112,14 +120,14 @@ const term = {
 const transport = {
   terminalCreate: vi.mocked(mockTransport.terminalCreate),
   terminalKill: vi.mocked(mockTransport.terminalKill),
-  terminalWrite: vi.mocked(mockTransport.terminalWrite),
+  dataWrite: vi.mocked(mockTransport.terminalData.write),
   terminalResize: vi.mocked(mockTransport.terminalResize),
-  terminalPause: vi.mocked(mockTransport.terminalPause),
-  terminalResume: vi.mocked(mockTransport.terminalResume),
+  dataPause: vi.mocked(mockTransport.terminalData.pause),
+  dataResume: vi.mocked(mockTransport.terminalData.resume),
   terminalSubscribe: vi.mocked(mockTransport.terminalSubscribe),
   terminalDetachForSwitch: vi.mocked(mockTransport.terminalDetachForSwitch),
-  terminalReattach: vi.mocked(mockTransport.terminalReattach),
-  terminalCheckpoint: vi.mocked(mockTransport.terminalCheckpoint),
+  dataReattach: vi.mocked(mockTransport.terminalData.reattach),
+  dataCheckpoint: vi.mocked(mockTransport.terminalData.checkpoint),
   ptySetLastSeq: vi.mocked(mockTransport.ptySetLastSeq),
   ptyDeleteLastSeq: vi.mocked(mockTransport.ptyDeleteLastSeq),
   listOpenInApps: vi.mocked(mockTransport.listOpenInApps),
@@ -130,6 +138,7 @@ const transport = {
 vi.mock("@xterm/xterm", () => {
   class Terminal {
     constructor(options: Record<string, unknown>) {
+      if (realTerminal) return realTerminal;
       lastTerminalOptions = options;
       Object.assign(term.options, options);
       return term as unknown as Terminal;
@@ -140,7 +149,9 @@ vi.mock("@xterm/xterm", () => {
 
 vi.mock("@xterm/addon-fit", () => {
   class FitAddon {
-    fit = vi.fn();
+    activate() {}
+    dispose() {}
+    fit = vi.fn(() => realTerminal?.resize(80, 24));
     proposeDimensions = vi.fn(() => ({ cols: 80, rows: 24 }));
   }
   return { FitAddon };
@@ -148,7 +159,10 @@ vi.mock("@xterm/addon-fit", () => {
 
 vi.mock("@xterm/addon-serialize", () => ({
   SerializeAddon: class {
-    serialize = vi.fn(() => serializedScreen);
+    constructor() {
+      if (realSerializeAddon) return realSerializeAddon;
+    }
+    serialize() { return serializedScreen; }
   },
 }));
 
@@ -163,13 +177,15 @@ vi.mock("@/transport", async (importOriginal) => {
 beforeEach(() => {
   vi.mocked(mockTransport.terminalCreate).mockReset().mockImplementation(() => Promise.resolve({ ptyId: "pty-replacement", shell: "pwsh" }));
   vi.mocked(mockTransport.terminalKill).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalWrite).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.write).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalResize).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalPause).mockReset().mockImplementation(() => Promise.resolve());
-  vi.mocked(mockTransport.terminalResume).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockImplementation(() => Promise.resolve());
+  vi.mocked(mockTransport.terminalData.resume).mockReset().mockImplementation(() => Promise.resolve());
   vi.mocked(mockTransport.terminalSubscribe).mockReset().mockImplementation((ptyId: string, subscription: {
     onData?: (event: { ptyId: string; payload: Uint8Array; seq: number }) => void;
     onExit?: (event: {
+      seq: number;
+      runSeq: number;
       ptyId: string;
       code: number;
       state: "exited" | "failed";
@@ -181,7 +197,9 @@ beforeEach(() => {
       subscription.onData ? onPtyData(ptyId, subscription.onData) : undefined,
       subscription.onExit
         ? onPtyExit(ptyId, (detail) => subscription.onExit?.({
+          seq: detail.seq,
           ptyId: detail.ptyId,
+          runSeq: detail.runSeq,
           code: detail.code,
           state: "exited",
           exit: { code: detail.code, signal: null, reason: "natural" },
@@ -193,16 +211,16 @@ beforeEach(() => {
   });
   vi.mocked(mockTransport.terminalDetachForSwitch).mockReset().mockImplementation(async (
     ptyId: string,
-    checkpoint?: Promise<{ seq: number; data: string } | undefined>,
+    checkpoint?: Promise<TerminalCheckpoint | undefined>,
   ) => {
     const state = checkpoint ? await checkpoint : undefined;
     if (state) {
-      await transport.terminalCheckpoint(ptyId, state.seq, state.data);
+      await transport.dataCheckpoint(ptyId, state.seq, state.data, state.size);
     }
   });
-  vi.mocked(mockTransport.terminalReattach).mockReset().mockImplementation(() =>
+  vi.mocked(mockTransport.terminalData.reattach).mockReset().mockImplementation(() =>
     Promise.resolve({ mode: "delta" }));
-  vi.mocked(mockTransport.terminalCheckpoint).mockReset().mockImplementation((_ptyId: string, _seq: number, _data: string) =>
+  vi.mocked(mockTransport.terminalData.checkpoint).mockReset().mockImplementation((_ptyId: string, _seq: number, _data: string) =>
     Promise.resolve({ accepted: true }));
   vi.mocked(mockTransport.ptySetLastSeq).mockReset();
   vi.mocked(mockTransport.ptyDeleteLastSeq).mockReset();
@@ -280,11 +298,13 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     linkProvider = undefined;
     lastTerminalOptions = undefined;
     serializedScreen = "serialized-screen";
+    realTerminal = undefined;
+    realSerializeAddon = undefined;
     Object.assign(term.options, { scrollback: 0, disableStdin: false });
     useSettingsStore.setState({ settings: getDefaultSettings(), loaded: true });
     term.write.mockImplementation((_data: string | Uint8Array, cb?: () => void) => cb?.());
     // clearAllMocks resets call history but keeps implementations.
-    transport.terminalReattach.mockResolvedValue({ mode: "delta" });
+    transport.dataReattach.mockResolvedValue({ mode: "delta" });
     // The remount-scroll anchor store is module-global; React Testing Library's
     // per-test unmount captures one, so clear it for deterministic mounts.
     for (const id of [
@@ -504,17 +524,202 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     });
     await settle();
 
-    expect(transport.terminalReattach).toHaveBeenCalledWith("pty-1", -1, true);
+    expect(transport.dataReattach).toHaveBeenCalledWith("pty-1", -1, true);
   });
 
-  // Newly created PTYs are paused server-side; the view releases them on mount.
-  it("resumes the PTY after the view mounts", async () => {
+  it("refits a running terminal after a delayed checkpoint replay even when panel geometry is unchanged", async () => {
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const { SerializeAddon } = await vi.importActual<typeof import("@xterm/addon-serialize")>("@xterm/addon-serialize");
+    const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    vi.spyOn(terminal, "open").mockImplementation(() => {});
+    vi.spyOn(terminal, "focus").mockImplementation(() => {});
+    vi.spyOn(terminal, "refresh").mockImplementation(() => {});
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    realTerminal = terminal;
+    realSerializeAddon = new SerializeAddon();
+    let finishReattach: (value: Awaited<ReturnType<typeof mockTransport.terminalData.reattach>>) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    const resize = vi.mocked(mockTransport.terminalData.resize);
+    resize.mockClear();
+    const view = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith("pty-1", 80, 24));
+    const initialResizeCount = resize.mock.calls.length;
+    const parsedSizes: Array<{ cols: number; rows: number }> = [];
+    const write = terminal.write.bind(terminal);
+    vi.spyOn(terminal, "write").mockImplementation((data, callback) => {
+      parsedSizes.push({ cols: terminal.cols, rows: terminal.rows });
+      write(data, callback);
+    });
+    await act(async () => {
+      finishReattach({ mode: "checkpoint", checkpoint: "restored prompt", checkpointThrough: 3, size: { cols: 43, rows: 12 } });
+    });
+    expect(parsedSizes[0]).toEqual({ cols: 43, rows: 12 });
+    await waitFor(() => {
+      expect({ cols: terminal.cols, rows: terminal.rows }).toEqual({ cols: 80, rows: 24 });
+      expect(resize.mock.calls.length).toBe(initialResizeCount + 1);
+      expect(resize).toHaveBeenLastCalledWith("pty-1", 80, 24);
+    });
+    view.unmount();
+  });
+
+  it("restores an exited terminal checkpoint at its original size without corrupting buffer text", async () => {
+    const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+    const { SerializeAddon } = await vi.importActual<typeof import("@xterm/addon-serialize")>("@xterm/addon-serialize");
+    const createTerminal = (cols: number, rows: number) => {
+      const terminal = new Terminal({ cols, rows, allowProposedApi: true });
+      // Keep the real parser, buffer and serializer; only the DOM renderer is absent.
+      vi.spyOn(terminal, "open").mockImplementation(() => {});
+      vi.spyOn(terminal, "focus").mockImplementation(() => {});
+      vi.spyOn(terminal, "refresh").mockImplementation(() => {});
+      realTerminal = terminal;
+      realSerializeAddon = new SerializeAddon();
+      return terminal;
+    };
+    const bufferText = (terminal: XTerminal) => Array.from(
+      { length: terminal.buffer.active.length },
+      (_, line) => terminal.buffer.active.getLine(line)!.translateToString(true),
+    ).join("\n").trimEnd();
+    const parsed = (terminal: XTerminal) => new Promise<void>((resolve) => terminal.write("", resolve));
+    let checkpoint: Extract<TerminalDataClientFrame, { t: "checkpoint" }> | undefined;
+    class ReplaySocket {
+      binaryType: BinaryType = "arraybuffer";
+      readonly readyState = 1;
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
+      close() {}
+      send(raw: string | ArrayBufferLike | Blob | ArrayBufferView) {
+        const frame = TerminalDataClientFrameSchema().parse(JSON.parse(String(raw)));
+        if (frame.t === "checkpoint") {
+          checkpoint = frame;
+          peer.send({ t: "checkpointed", id: frame.id, accepted: true });
+        } else if (frame.t === "reattach") {
+          if (checkpoint) {
+            peer.send({ t: "reattached", id: frame.id, result: {
+              mode: "checkpoint", checkpoint: checkpoint.data, checkpointThrough: checkpoint.seq,
+              size: checkpoint.size, replayThrough: 2,
+            } });
+          } else {
+            peer.send({ t: "reattached", id: frame.id, result: { mode: "delta", replayThrough: 0 } });
+          }
+        }
+      }
+    }
+    const socket = new ReplaySocket();
+    const peer = new TerminalDataPeer((data) => socket.onmessage?.({ data }));
+    const client = new TerminalDataSocket({ resolveUrl: async () => "ws://fixture.invalid", connect: () => socket });
+    client.connect();
+    await settle();
+    socket.onopen?.();
+    transport.dataReattach.mockImplementation((...args) => client.reattach(...args));
+    transport.dataCheckpoint.mockImplementation((...args) => client.checkpoint(...args));
+    useTerminalStore.getState().addTerminal("thread-1", "pty-1", "shell", { runSeq: 1, state: "running" });
+    const live = createTerminal(43, 12);
+    const first = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    await act(async () => {
+      peer.output("pty-1", 1, "PS C:\\dev-wt\\mcode-terminal-io\\.dev\\fixture-repo> \r\nFINAL_OUTPUT\r\n");
+      peer.send({ t: "exit", ptyId: "pty-1", seq: 2, runSeq: 1, code: 0, exitCode: 0 });
+      await parsed(live);
+    });
+    const expected = bufferText(live);
+    expect(expected).toContain("FINAL_OUTPUT");
+    expect(expected).toContain("[Process exited with code 0]");
+    first.unmount();
+    await settle();
+    const restored = createTerminal(80, 24);
+    const second = render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} sessionState="exited" />);
+    await settle();
+    await act(async () => { await parsed(restored); });
+    try {
+      expect(bufferText(restored)).toBe(expected);
+    } finally {
+      second.unmount();
+      await settle();
+      client.dispose();
+    }
+  });
+
+  it("shows replayed output and subsequent live output after mounting", async () => {
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
     await act(async () => {
       render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
     });
     await settle();
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 0, payload: new TextEncoder().encode("replayed") });
+    });
+    expect(term.write.mock.calls).toEqual([]);
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 1, payload: new TextEncoder().encode("live") });
+    });
+    expect(term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data))).toEqual(["replayed", "live"]);
+  });
 
-    expect(transport.terminalResume).toHaveBeenCalledWith("pty-1");
+  it("writes retained output before an exit received while reattach is pending", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    await act(async () => {
+      render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    });
+    await settle();
+    act(() => {
+      emitPtyData({ ptyId: "pty-1", seq: 0, payload: new TextEncoder().encode("final output") });
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 0 });
+    });
+    expect(term.write.mock.calls).toEqual([]);
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    await settle();
+    const written = term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("");
+    expect(written).toBe("final output\r\n\x1b[90m[Process exited with code 0]\x1b[0m\r\n");
+  });
+
+  it("ignores a queued exit from a run that restarted before replay flushes", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
+    let finishReattach: (value: { mode: "delta" }) => void = () => {};
+    transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { finishReattach = resolve; }));
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    act(() => {
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+      useTerminalStore.getState().recordTerminalRestart("pty-1", 2);
+    });
+    await act(async () => { finishReattach({ mode: "delta" }); });
+    await settle();
+    expect(term.options.disableStdin).toBe(false);
+    expect(term.write.mock.calls).toEqual([]);
+    act(() => { onDataListener?.("echo running\r"); });
+    expect(transport.dataWrite).toHaveBeenCalledWith("pty-1", "echo running\r");
+  });
+
+  it("deduplicates replayed exits at the last painted sequence", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "running" });
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    act(() => {
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+      emitPtyExit({ ptyId: "pty-1", seq: 1, runSeq: 1, code: 7 });
+    });
+    const written = term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("");
+    expect(written).toBe("\r\n\x1b[90m[Process exited with code 7]\x1b[0m\r\n");
+    expect(transport.ptySetLastSeq).toHaveBeenLastCalledWith("pty-1", 1);
+  });
+
+  it("does not append an exit banner already restored in a checkpoint", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-1", "shell", { runSeq: 1, state: "exited", exitCode: 7 });
+    const checkpoint = "final output\r\n[Process exited with code 7]\r\n";
+    transport.dataReattach.mockImplementationOnce(async () => {
+      emitPtyExit({ ptyId: "pty-1", seq: 2, runSeq: 1, code: 7 });
+      return { mode: "checkpoint", checkpoint, checkpointThrough: 2, replayThrough: 2 };
+    });
+    render(<TerminalView ptyId="pty-1" visible={true} threadActive={true} />);
+    await settle();
+    expect(term.write.mock.calls.map(([data]) => typeof data === "string" ? data : new TextDecoder().decode(data)).join("")).toBe(checkpoint);
   });
 
   it("submits serialized state at the last painted sequence before cold disposal", async () => {
@@ -564,7 +769,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   it("does not resume after a paused replay batch paints during cleanup", async () => {
     let finishWrite: (() => void) | undefined;
     let resolveReattach: (value: { mode: "delta" }) => void = () => {};
-    transport.terminalReattach.mockReturnValueOnce(
+    transport.dataReattach.mockReturnValueOnce(
       new Promise((resolve) => {
         resolveReattach = resolve;
       }),
@@ -592,12 +797,12 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       resolveReattach({ mode: "delta" });
     });
     await settle();
-    expect(transport.terminalPause).toHaveBeenCalledWith("pty-cold");
-    transport.terminalResume.mockClear();
+    expect(transport.dataPause).toHaveBeenCalledWith("pty-cold");
+    transport.dataResume.mockClear();
 
     view.unmount();
 
-    expect(transport.terminalCheckpoint).not.toHaveBeenCalled();
+    expect(transport.dataCheckpoint).not.toHaveBeenCalled();
     expect(term.dispose).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -606,21 +811,24 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     });
     await settle();
 
-    expect(transport.terminalCheckpoint).toHaveBeenCalledWith(
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith(
       "pty-cold",
       7,
       "painted",
+      { cols: 80, rows: 24 },
     );
-    expect(transport.terminalResume).not.toHaveBeenCalled();
+    expect(transport.dataResume).not.toHaveBeenCalled();
     expect(term.dispose).toHaveBeenCalledOnce();
   });
 
   it("waits for a boundary write before checkpointing and disposing", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-exit", "shell", { runSeq: 1, state: "running" });
     let finishBoundaryWrite: (() => void) | undefined;
     term.write.mockImplementation((data: string | Uint8Array, cb?: () => void) => {
-      if (typeof data === "string" && data.includes("Process exited")) {
+      const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+      if (text.includes("Process exited")) {
         finishBoundaryWrite = () => {
-          serializedScreen = data;
+          serializedScreen = text;
           cb?.();
         };
         return;
@@ -633,12 +841,12 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     );
     await settle();
     act(() => {
-      emitPtyExit({ ptyId: "pty-exit", code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", seq: 1, runSeq: 1, code: 1 });
     });
 
     view.unmount();
 
-    expect(transport.terminalCheckpoint).not.toHaveBeenCalled();
+    expect(transport.dataCheckpoint).not.toHaveBeenCalled();
     expect(term.dispose).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -646,16 +854,17 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     });
     await settle();
 
-    expect(transport.terminalCheckpoint).toHaveBeenCalledWith(
+    expect(transport.dataCheckpoint).toHaveBeenCalledWith(
       "pty-exit",
-      -1,
+      1,
       expect.stringContaining("Process exited with code 1"),
+      { cols: 80, rows: 24 },
     );
     expect(term.dispose).toHaveBeenCalledOnce();
   });
 
   it("writes a serialized checkpoint before its contiguous delta", async () => {
-    transport.terminalReattach.mockImplementationOnce(async () => {
+    transport.dataReattach.mockImplementationOnce(async () => {
       emitPtyData({
         ptyId: "pty-cold",
         seq: 8,
@@ -681,7 +890,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   });
 
   it("advances the processed floor for a checkpoint-only remount", async () => {
-    transport.terminalReattach.mockResolvedValueOnce({
+    transport.dataReattach.mockResolvedValueOnce({
       mode: "checkpoint",
       checkpoint: "checkpoint-only",
       checkpointThrough: 41,
@@ -712,7 +921,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
 
   // #746/#748: a gap in the retained window surfaces a trim banner at the top.
   it("writes a trim banner when the replay reports a gap", async () => {
-    transport.terminalReattach.mockImplementationOnce(async () => {
+    transport.dataReattach.mockImplementationOnce(async () => {
       emitPtyData({
         ptyId: "pty-2",
         seq: 12,
@@ -764,7 +973,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       <TerminalView ptyId="pty-a" visible={true} threadActive={true} />,
     );
     await settle();
-    expect(transport.terminalReattach).toHaveBeenCalledWith("pty-a", -1, true);
+    expect(transport.dataReattach).toHaveBeenCalledWith("pty-a", -1, true);
 
     await act(async () => {
       rerender(<TerminalView ptyId="pty-b" visible={true} threadActive={true} />);
@@ -774,14 +983,14 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     // Old view torn down (its per-pty seq tracking is cleared)...
     expect(transport.ptyDeleteLastSeq).toHaveBeenCalledWith("pty-a");
     // ...and the new pty reattaches at its own latest output.
-    expect(transport.terminalReattach).toHaveBeenCalledWith("pty-b", -1, true);
+    expect(transport.dataReattach).toHaveBeenCalledWith("pty-b", -1, true);
   });
 
   // #749: the replay burst is written in a single batched term.write rather
   // than one main-thread task per chunk.
   it("batches replayed frames into a single term.write", async () => {
     let resolveReattach: (v: { mode: "delta" }) => void = () => {};
-    transport.terminalReattach.mockReturnValueOnce(
+    transport.dataReattach.mockReturnValueOnce(
       new Promise((r) => {
         resolveReattach = r;
       }),
@@ -791,7 +1000,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       render(<TerminalView ptyId="pty-batch" visible={true} threadActive={true} />);
     });
     await settle(); // mounted with listeners attached; reattach still pending
-    expect(transport.terminalResume).not.toHaveBeenCalled();
+    expect(term.write.mock.calls).toEqual([]);
 
     // Replay and live frames can arrive out of order while the gate is open;
     // a repeated frame may also be redelivered when the paused stream resumes.
@@ -811,10 +1020,6 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     );
     expect(dataWrites.length).toBe(1);
     expect(Array.from(dataWrites[0][0] as Uint8Array)).toEqual([66, 67]);
-    expect(transport.terminalResume).toHaveBeenCalledWith("pty-batch");
-    expect(
-      transport.terminalReattach.mock.invocationCallOrder[0],
-    ).toBeLessThan(transport.terminalResume.mock.invocationCallOrder[0]!);
 
     term.write.mockClear();
     act(() => {
@@ -833,7 +1038,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
   it("keeps a cold view hidden until replay has painted", async () => {
     let resolveReattach: (value: { mode: "delta" }) => void = () => {};
     let finishReplayWrite: (() => void) | undefined;
-    transport.terminalReattach.mockReturnValueOnce(
+    transport.dataReattach.mockReturnValueOnce(
       new Promise((resolve) => {
         resolveReattach = resolve;
       }),
@@ -882,7 +1087,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     async function mountColdView(): Promise<() => Promise<void>> {
       let resolveReattach: (value: { mode: "delta" }) => void = () => {};
       let finishReplayWrite: (() => void) | undefined;
-      transport.terminalReattach.mockReturnValueOnce(
+      transport.dataReattach.mockReturnValueOnce(
         new Promise((resolve) => {
           resolveReattach = resolve;
         }),
@@ -954,27 +1159,28 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     });
 
     const sentReplies = () =>
-      transport.terminalWrite.mock.calls.filter(
+      transport.dataWrite.mock.calls.filter(
         (call) => (call as unknown as [string, string])[1] === DEVICE_ATTRIBUTES_REPLY,
       );
 
     async function mountColdReattach(result: RestoreResult, frames: readonly number[]) {
       let resolveReattach: (value: RestoreResult) => void = () => {};
-      transport.terminalReattach.mockReturnValueOnce(new Promise((resolve) => { resolveReattach = resolve; }));
+      transport.dataReattach.mockReturnValueOnce(new Promise((resolve) => { resolveReattach = resolve; }));
       render(<TerminalView ptyId="pty-cold" visible={true} threadActive={true} />);
       await settle();
-      await act(async () => {
-        resolveReattach(result);
-      });
+      // The replay and the reply share one socket, so the replayed frames come first.
       for (const seq of frames) {
         await act(async () => {
           emitPtyData({ ptyId: "pty-cold", seq, payload: DEVICE_ATTRIBUTES_QUERY });
         });
       }
+      await act(async () => {
+        resolveReattach(result);
+      });
       await settle();
     }
 
-    it("does not answer retained queries that reach the view after the reattach response", async () => {
+    it("does not answer retained queries the replay carries", async () => {
       await mountColdReattach({ mode: "delta", replayThrough: 3 }, [1, 2, 3]);
 
       expect(term.write.mock.calls.filter(([data]) => data instanceof Uint8Array)).toHaveLength(1);
@@ -995,35 +1201,20 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
 
       expect(sentReplies()).toHaveLength(1);
     });
-
-    it("writes what arrived when a replay frame never does", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        await mountColdReattach({ mode: "delta", replayThrough: 9 }, [1]);
-        expect(term.write.mock.calls.filter(([data]) => data instanceof Uint8Array)).toHaveLength(0);
-
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(2000);
-        });
-
-        expect(term.write.mock.calls.filter(([data]) => data instanceof Uint8Array)).toHaveLength(1);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
   });
 
   it("stops forwarding input as soon as the PTY exits", async () => {
+    useTerminalStore.getState().addTerminal("thread", "pty-exit", "shell", { runSeq: 1, state: "running" });
     render(<TerminalView ptyId="pty-exit" visible={true} threadActive={true} />);
     await settle();
-    transport.terminalWrite.mockClear();
+    transport.dataWrite.mockClear();
 
     await act(async () => {
-      emitPtyExit({ ptyId: "pty-exit", code: 1 });
+      emitPtyExit({ ptyId: "pty-exit", seq: 1, runSeq: 1, code: 1 });
       onDataListener?.("echo after exit\r");
     });
 
-    expect(transport.terminalWrite).not.toHaveBeenCalled();
+    expect(transport.dataWrite).not.toHaveBeenCalled();
     expect(term.options.disableStdin).toBe(true);
   });
 
@@ -1034,13 +1225,13 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
 
     rerender(<TerminalView ptyId="pty-exit" visible={true} threadActive={true} sessionState="running" />);
     await settle();
-    transport.terminalWrite.mockClear();
+    transport.dataWrite.mockClear();
     await act(async () => {
       onDataListener?.("echo after rerun\r");
     });
 
     expect(term.options.disableStdin).toBe(false);
-    expect(transport.terminalWrite).toHaveBeenCalledWith("pty-exit", "echo after rerun\r");
+    expect(transport.dataWrite).toHaveBeenCalledWith("pty-exit", "echo after rerun\r");
   });
 
   // Regression: an exited PTY must remain mounted so its completed output and
@@ -1195,7 +1386,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     render(<TerminalView ptyId="pty-gap" visible={true} threadActive={true} />);
     await settle();
     term.focus.mockClear();
-    transport.terminalReattach.mockClear();
+    transport.dataReattach.mockClear();
 
     act(() => {
       emitPtyReconnectGap({ ptyId: "pty-gap" });
@@ -1210,7 +1401,7 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
     });
     await settle();
 
-    expect(transport.terminalReattach).toHaveBeenCalledWith("pty-gap", -1, true);
+    expect(transport.dataReattach).toHaveBeenCalledWith("pty-gap", -1, true);
     expect(term.focus).toHaveBeenCalled();
   });
 
@@ -1393,14 +1584,14 @@ describe("TerminalView lifecycle (ADR-0010)", () => {
       <TerminalView ptyId="pty-warm" visible={false} threadActive={false} />,
     );
     await settle();
-    expect(transport.terminalPause).not.toHaveBeenCalled();
+    expect(transport.dataPause).not.toHaveBeenCalled();
 
     rerender(
       <TerminalView ptyId="pty-warm" visible={true} threadActive={true} />,
     );
     await settle();
 
-    expect(transport.terminalReattach).toHaveBeenCalledTimes(1);
+    expect(transport.dataReattach).toHaveBeenCalledTimes(1);
     expect(term.dispose).not.toHaveBeenCalled();
   });
 });

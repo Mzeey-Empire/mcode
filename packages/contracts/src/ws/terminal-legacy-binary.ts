@@ -12,10 +12,10 @@
  * which sends an untagged binary frame preceded by a JSON header text frame.
  */
 
-/** Tag byte identifying a terminal.data binary push frame. */
+/** Tag byte identifying a terminal output frame on the data socket. */
 export const TERMINAL_DATA_TAG = 0x01;
 
-/** Decoded view of a terminal.data binary frame. */
+/** Decoded view of a terminal output frame. */
 export interface TerminalDataFrame {
   readonly ptyId: string;
   readonly seq: number;
@@ -60,17 +60,17 @@ export function encodeTerminalDataFrame(
 export function decodeTerminalDataFrame(buf: Uint8Array): TerminalDataFrame {
   if (buf.length < 1 || buf[0] !== TERMINAL_DATA_TAG) {
     throw new Error(
-      `terminal.data frame: unexpected tag 0x${buf.length > 0 ? buf[0].toString(16) : "?"}`,
+      `terminal output frame: unexpected tag 0x${buf.length > 0 ? buf[0].toString(16) : "?"}`,
     );
   }
   if (buf.length < HEADER_FIXED_BYTES) {
-    throw new Error("terminal.data frame truncated (header)");
+    throw new Error("terminal output frame truncated (header)");
   }
   const ptyIdLen = buf[1];
   const ptyIdEnd = 2 + ptyIdLen;
   const seqEnd = ptyIdEnd + 4;
   if (buf.length < seqEnd) {
-    throw new Error("terminal.data frame truncated (ptyId/seq)");
+    throw new Error("terminal output frame truncated (ptyId/seq)");
   }
   const ptyId = _decoder.decode(buf.subarray(2, ptyIdEnd));
   const seq =

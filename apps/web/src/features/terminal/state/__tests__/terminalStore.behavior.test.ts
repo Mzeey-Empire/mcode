@@ -1,14 +1,14 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const terminalPause = vi.mocked(mockTransport.terminalPause);
+const terminalPause = vi.mocked(mockTransport.terminalData.pause);
 
 vi.mock("@/transport", () => ({
   getTransport: () => mockTransport,
 }));
 
 beforeEach(() => {
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
 });
 
 import { useTerminalStore } from "../terminalStore";

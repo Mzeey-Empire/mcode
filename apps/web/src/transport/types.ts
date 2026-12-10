@@ -669,16 +669,12 @@ export interface McodeTransport {
   terminalDiagnostics(): Promise<import("@mcode/contracts/models/terminal-diagnostics").TerminalDiagnosticsBundle>;
   /** Create a PTY, optionally closing an exited or failed record before starting its replacement. */
   terminalCreate(threadId: string, replacesSessionId?: string): Promise<import("@mcode/contracts/ws/terminal-legacy").LegacyTerminalCreateResult>;
-  /** Write data (keystrokes) to a PTY. */
-  terminalWrite(ptyId: string, data: string): Promise<void>;
+  /** The terminal data socket: input, flow control, reattach, checkpoint, output and exit all use it, not the RPC socket. */
+  readonly terminalData: import("@/features/terminal/adapters/terminal-data-socket").TerminalDataClient;
   /** Resize a PTY to the given dimensions. */
   terminalResize(ptyId: string, cols: number, rows: number): Promise<void>;
   /** Kill a single PTY by ID. */
   terminalKill(ptyId: string): Promise<void>;
-  /** Request the server to stop draining a PTY. Idempotent. */
-  terminalPause(ptyId: string): Promise<void>;
-  /** Request the server to resume a paused PTY. Idempotent. */
-  terminalResume(ptyId: string): Promise<void>;
   /** Subscribe one renderer controller to its selected Terminal attachment. */
   terminalSubscribe(
     ptyId: string,
@@ -695,36 +691,11 @@ export interface McodeTransport {
   terminalNotifyReconnectGap(ptyId: string): void;
   /** Kill all PTYs attached to a thread. */
   terminalKillByThread(threadId: string): Promise<void>;
-  /**
-   * Reattach to a PTY after a WebSocket reconnect.
-   * The server replays any buffered output with seq > lastSeq as binary frames
-   * before returning. Returns gapped=true when eviction means output was lost.
-   */
-  terminalReattach(
-    ptyId: string,
-    lastSeq: number,
-    cold?: boolean,
-  ): Promise<
-    | { mode: "delta"; replayThrough?: number }
-    | {
-        mode: "checkpoint";
-        checkpoint: string;
-        checkpointThrough: number;
-        replayThrough?: number;
-      }
-    | { mode: "reset"; discardThrough: number }
-  >;
-  /** Save a bounded serialized xterm state for a later cold renderer mount. */
-  terminalCheckpoint(
-    ptyId: string,
-    seq: number,
-    data: string,
-  ): Promise<{ accepted: boolean }>;
   /** List retained terminal records, including exited processes, during client hydration. */
   terminalListActive(): Promise<import("@mcode/contracts/ws/terminal-legacy").LegacyTerminalRecord[]>;
   /** Check whether a PTY has non-shell child processes running. */
   terminalHasChildren(ptyId: string): Promise<{ hasChildren: boolean }>;
-  /** Track the last seq number received for a PTY, used during reconnect reattach. */
+  /** Track the last seq number painted for a PTY, which a data socket reconnect reattaches from. */
   ptySetLastSeq(ptyId: string, seq: number): void;
   /** Remove the last-seq tracking entry for a PTY. Call on component unmount. */
   ptyDeleteLastSeq(ptyId: string): void;

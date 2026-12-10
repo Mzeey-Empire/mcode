@@ -5,6 +5,7 @@ import type { SearchAddon } from "@xterm/addon-search";
 import type { TerminalExitMetadata, TerminalSessionState } from "@mcode/contracts/models/terminal";
 import type { TerminalSettings } from "@mcode/contracts/models/terminal-settings";
 import { getTransport } from "@/transport";
+import { onPtyInputRejected } from "@/features/terminal/adapters/pty-data-registry";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -25,6 +26,7 @@ import { ClientTerminalFlowControl } from "./terminalFlowControl";
 import {
   TERMINAL_CLEANUP_TIMEOUT_MS,
   type TerminalDataEvent,
+  type TerminalExitEvent,
 } from "@/features/terminal/adapters/terminal-client";
 import { terminalScroll } from "./terminalScrollController";
 import {
@@ -228,9 +230,6 @@ export function loadXtermModules(): Promise<XtermModules> {
  * this threshold.
  */
 export const TERMINAL_REMOUNT_BUDGET_MS = 150;
-
-/** Longest the replay gate waits for in-flight replay frames after the reattach response. */
-const REPLAY_ARRIVAL_TIMEOUT_MS = 2000;
 
 type MountTimingWindow = Window & { __mcodeTerminalMountMs?: number };
 
@@ -875,17 +874,17 @@ export const TerminalView = memo(function TerminalView({
       const flowSettings =
         useSettingsStore.getState().settings.terminal.flowControl;
       const fc = new ClientTerminalFlowControl({
-        onPause: () => transport.terminalPause(ptyId).catch(() => {}),
+        onPause: () => transport.terminalData.pause(ptyId),
         onResume: () => {
           if (disposed) return;
-          transport.terminalResume(ptyId).catch(() => {});
+          transport.terminalData.resume(ptyId);
         },
         highBytes: flowSettings.clientHighBytes,
         lowBytes: flowSettings.clientLowBytes,
       });
 
       // Right-click pastes clipboard text into the PTY (native terminal convention — no context menu).
-      // term.paste() is used instead of transport.terminalWrite() so that xterm applies bracketed
+      // term.paste() is used instead of transport.terminalData.write() so that xterm applies bracketed
       // paste mode when the shell requests it, preventing embedded newlines from auto-executing commands.
       const handleContextMenu = (e: MouseEvent) => {
         e.preventDefault();
@@ -915,7 +914,7 @@ export const TerminalView = memo(function TerminalView({
       };
       el.addEventListener("paste", handlePaste, true);
 
-      // Forward keystrokes to the backend via WS RPC
+      // Forward keystrokes to the backend on the terminal data socket
       // xterm answers terminal queries (device attributes, cursor position) in
       // the same stream as keystrokes. Retained history holds queries that were
       // answered long ago, and answering them again types the reply into
@@ -924,7 +923,7 @@ export const TerminalView = memo(function TerminalView({
       const dataDisposable = term.onData((data) => {
         if (repliesSilenced || exitedRef.current || sessionEndedRef.current) return;
         resizeControllerRef.current?.flushBeforeInput();
-        transport.terminalWrite(ptyId, data).catch(() => {});
+        transport.terminalData.write(ptyId, data);
       });
 
       const onUserScroll = () => {
@@ -937,15 +936,15 @@ export const TerminalView = memo(function TerminalView({
       el.addEventListener("wheel", onWheel, { passive: true });
 
       // #748 reattach gate: a freshly mounted view replays the server's
-      // retained scrollback via terminal.reattach (below), then follows the
+      // retained scrollback via the data socket's reattach (below), then follows the
       // tail. Because the shell keeps streaming while no view is mounted, live
-      // frames (higher seq) can arrive while the reattach RPC is still in
+      // frames (higher seq) can arrive while the reattach is still in
       // flight, ahead of the replayed frames (lower seq). Buffer everything
       // until the replay completes, then write in seq order so the viewport
       // shows scrollback-then-tail, not a garbled tail-then-scrollback.
       let replaying = true;
       let replayMode: "cold" | "warm" = "cold";
-      const replayPending: TerminalDataEvent[] = [];
+      const replayPending: Array<TerminalDataEvent | TerminalExitEvent> = [];
       let replayPrefix: Uint8Array | null = null;
       // Highest seq actually written. seq is monotonic per PTY, so anything not
       // strictly newer has already been painted. Guards against double delivery:
@@ -986,14 +985,32 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
-      const writeChunk = (detail: TerminalDataEvent) => {
+      const streamPayload = (detail: TerminalDataEvent | TerminalExitEvent): Uint8Array | null => {
+        if ("payload" in detail) return detail.payload;
+        const store = useTerminalStore.getState();
+        const terminal = store.terminals[store.ptyToThread[ptyId]]?.find((record) => record.id === ptyId);
+        if (!terminal || (terminal.runSeq ?? 0) !== detail.runSeq) return null;
+        exitedRef.current = true;
+        term.options.disableStdin = true;
+        dropRemountAnchor(ptyId);
+        return new TextEncoder().encode(
+          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
+        );
+      };
+
+      const writeChunk = (detail: TerminalDataEvent | TerminalExitEvent) => {
         if (disposed || detail.seq <= lastWrittenSeq) return;
         lastWrittenSeq = detail.seq;
-        const n = detail.payload.length;
+        const payload = streamPayload(detail);
+        if (payload === null) {
+          void Promise.all(pendingWrites).then(() => transport.ptySetLastSeq(ptyId, detail.seq));
+          return;
+        }
+        const n = payload.length;
         fc.written(n);
         // xterm's callback form fires acked() only after bytes are committed to
         // the buffer, so client flow control reflects real write progress.
-        trackedWrite(detail.payload, () => {
+        trackedWrite(payload, () => {
           fc.acked(n);
           transport.ptySetLastSeq(ptyId, detail.seq);
         });
@@ -1013,28 +1030,23 @@ export const TerminalView = memo(function TerminalView({
         });
       };
 
-      /**
-       * Closes the replay gate. Frames up to `silenceThrough` are history whose
-       * queries must not be answered again; later frames are written normally.
-       */
-      const flushReplayGate = (silenceThrough = -1) => {
-        replaying = false;
+      const flushReplayOutput = (frames: Array<TerminalDataEvent | TerminalExitEvent>, silenceThrough: number, refitAfterReplay: boolean) => {
         // Replayed frames (lower seq) and any live frames buffered during the
         // reattach (higher seq) are merged here; sort restores wire order and
         // the lastWrittenSeq guard drops anything already painted.
-        replayPending.sort((a, b) => a.seq - b.seq);
+        frames.sort((a, b) => a.seq - b.seq);
         const history: Uint8Array[] = [];
         const live: Uint8Array[] = [];
         if (replayPrefix) {
           history.push(replayPrefix);
           replayPrefix = null;
         }
-        for (const detail of replayPending) {
+        for (const detail of frames) {
           if (detail.seq <= lastWrittenSeq) continue;
           lastWrittenSeq = detail.seq;
-          (detail.seq <= silenceThrough ? history : live).push(detail.payload);
+          const payload = streamPayload(detail);
+          if (payload !== null) (detail.seq <= silenceThrough ? history : live).push(payload);
         }
-        replayPending.length = 0;
 
         // #751: restore the prior scroll region if the user had scrolled up
         // before unmount; otherwise follow the tail. Record remount latency once
@@ -1051,12 +1063,17 @@ export const TerminalView = memo(function TerminalView({
 
         const finish = () => {
           transport.ptySetLastSeq(ptyId, lastWrittenSeq);
+          if (refitAfterReplay) {
+            // The checkpoint grid can replace an earlier fit without a panel resize.
+            resizeController.requestFit();
+            resizeController.flushResize(true);
+          }
           follow();
         };
         // #749: write the replay in one pass per group instead of one main-thread
         // task per chunk, so a large scrollback replay paints quickly.
         if (history.length === 0 && live.length === 0) {
-          follow();
+          finish();
         } else if (live.length === 0) {
           writeReplayFrames(history, silenceThrough >= 0, finish);
         } else if (history.length === 0) {
@@ -1067,29 +1084,10 @@ export const TerminalView = memo(function TerminalView({
         }
       };
 
-      // Desktop relays terminal.data over IPC, a separate path from the reattach
-      // response, so replay frames can still be in flight when the RPC resolves.
-      // The gate holds until the last replayed seq arrives, bounded so a dropped
-      // frame cannot leave the view hidden.
-      let awaitedReplay: { readonly throughSeq: number; readonly release: () => void } | null = null;
-      let awaitedReplayTimer: ReturnType<typeof setTimeout> | undefined;
-      const releaseAwaitedReplay = () => {
-        clearTimeout(awaitedReplayTimer);
-        const awaited = awaitedReplay;
-        awaitedReplay = null;
-        awaited?.release();
-      };
-      const releaseReplayWhenArrived = (throughSeq: number | undefined, release: () => void) => {
-        const arrived =
-          throughSeq === undefined ||
-          throughSeq <= lastWrittenSeq ||
-          replayPending.some((frame) => frame.seq >= throughSeq);
-        if (arrived) {
-          release();
-          return;
-        }
-        awaitedReplay = { throughSeq, release };
-        awaitedReplayTimer = setTimeout(releaseAwaitedReplay, REPLAY_ARRIVAL_TIMEOUT_MS);
+      const flushReplayGate = (silenceThrough = -1, refitAfterReplay = false) => {
+        replaying = false;
+        flushReplayOutput(replayPending, silenceThrough, refitAfterReplay);
+        replayPending.length = 0;
       };
 
       // Listen for PTY output via the direct callback registry. Attached BEFORE
@@ -1099,7 +1097,6 @@ export const TerminalView = memo(function TerminalView({
       const unsubPtyData = transport.terminalSubscribe(ptyId, { onData: (detail) => {
         if (replaying) {
           replayPending.push(detail);
-          if (awaitedReplay && detail.seq >= awaitedReplay.throughSeq) releaseAwaitedReplay();
           return;
         }
         writeChunk(detail);
@@ -1119,19 +1116,16 @@ export const TerminalView = memo(function TerminalView({
         );
       }});
 
+      const unsubInputRejected = onPtyInputRejected(ptyId, () => {
+        trackedWrite("\r\n\x1b[90m[Terminal input was not sent. The terminal may be reconnecting or unavailable.]\x1b[0m\r\n");
+      });
+
       // Listen for PTY exit via the direct callback registry (attached
       // pre-renderer for the same reason as pty-data: an early exit should
       // not be silently lost).
       const unsubPtyExit = transport.terminalSubscribe(ptyId, { onExit: (detail) => {
-        exitedRef.current = true;
-        term.options.disableStdin = true;
-        trackedWrite(
-          `\r\n\x1b[90m[Process ${detail.state === "failed" ? "failed" : "exited"} with code ${detail.code}]\x1b[0m\r\n`,
-        );
-        // Exit turns the renderer into a read-only tombstone, so a future mount
-        // starts from the server checkpoint instead of an obsolete scroll anchor.
-        dropRemountAnchor(ptyId);
-        useTerminalStore.getState().recordTerminalExit(ptyId, detail.exit);
+        if (replaying) replayPending.push(detail);
+        else writeChunk(detail);
       }});
 
       // The clear is queued behind output already handed to xterm, so it also
@@ -1145,7 +1139,7 @@ export const TerminalView = memo(function TerminalView({
           term.clear();
           // A rejected checkpoint only means the next cold mount may show the old
           // screen; the detach checkpoint on unmount retries with the live state.
-          transport.terminalCheckpoint(ptyId, throughSeq, serializeAddon.serialize()).catch(() => {});
+          transport.terminalData.checkpoint(ptyId, throughSeq, serializeAddon.serialize(), { cols: term.cols, rows: term.rows }).catch(() => {});
         });
       };
 
@@ -1162,7 +1156,7 @@ export const TerminalView = memo(function TerminalView({
           terminalScroll.restoreAfterResize(ptyId, term, intent);
         },
         sendResize: ({ cols, rows }) =>
-          transport.terminalResize(ptyId, cols, rows).catch(() => {}),
+          transport.terminalData.resize(ptyId, cols, rows).catch(() => {}),
       });
       resizeControllerRef.current = resizeController;
       flushResizeRpcRef.current = resizeController.flushResize;
@@ -1174,7 +1168,6 @@ export const TerminalView = memo(function TerminalView({
         if (cleanupStarted) return;
         cleanupStarted = true;
         disposed = true;
-        clearTimeout(awaitedReplayTimer);
         resizeController.dispose();
         resizeControllerRef.current = null;
         flushResizeRpcRef.current = null;
@@ -1193,6 +1186,7 @@ export const TerminalView = memo(function TerminalView({
         el.removeEventListener("paste", handlePaste, true);
         unsubPtyData();
         unsubReconnectGap();
+        unsubInputRejected();
         unsubPtyExit();
         transport.ptyDeleteLastSeq(ptyId);
         terminalScroll.clear(ptyId);
@@ -1216,6 +1210,7 @@ export const TerminalView = memo(function TerminalView({
           return {
             seq: checkpointSeq,
             data: serializeAddon.serialize(),
+            size: { cols: term.cols, rows: term.rows },
           };
         }), undefined);
         let detach: Promise<void>;
@@ -1259,14 +1254,17 @@ export const TerminalView = memo(function TerminalView({
       const reattach = (lastSeq: number, mode: "cold" | "warm") => {
         replaying = true;
         replayMode = mode;
-        return transport
-          .terminalReattach(ptyId, lastSeq, mode === "cold")
+        return transport.terminalData
+          .reattach(ptyId, lastSeq, mode === "cold")
         .then((result) => {
           if (disposed) return;
           setRecoveryAction(null);
           setRecoveryNotice(null);
           if (shownRef.current) focusUnlessAwaitingApproval(term, ptyId);
           if (result.mode === "checkpoint") {
+            // Serialization contains cursor movements and wraps relative to this grid.
+            // Restore it before parsing either the checkpoint or its output delta.
+            if (result.size) term.resize(result.size.cols, result.size.rows);
             lastWrittenSeq = result.checkpointThrough;
             transport.ptySetLastSeq(ptyId, result.checkpointThrough);
             replayPrefix = new TextEncoder().encode(result.checkpoint);
@@ -1284,10 +1282,9 @@ export const TerminalView = memo(function TerminalView({
           // A full cold replay is history that an earlier view already answered. A checkpoint
           // tail and a warm delta are output this view never saw, so their queries still need answers.
           const silenceThrough = mode === "cold" && result.mode === "delta" ? (result.replayThrough ?? -1) : -1;
-          releaseReplayWhenArrived(
-            result.mode === "reset" ? undefined : result.replayThrough,
-            () => flushReplayGate(silenceThrough),
-          );
+          // The replayed frames and this reply share the data socket, so every
+          // frame the replay holds has already reached replayPending.
+          flushReplayGate(silenceThrough, result.mode === "checkpoint");
         })
         .catch(() => {
           // Release the gate so any buffered live frames still paint, while
@@ -1296,11 +1293,6 @@ export const TerminalView = memo(function TerminalView({
           setRecoveryAction("reload");
           setRecoveryNotice("Terminal output could not be reattached. Reload available output or close this terminal.");
           flushReplayGate();
-        })
-        .finally(() => {
-          if (!disposed && !exitedRef.current && !sessionEndedRef.current && shownRef.current) {
-            transport.terminalResume(ptyId).catch(() => {});
-          }
         });
       };
 
@@ -1314,8 +1306,7 @@ export const TerminalView = memo(function TerminalView({
         void reattach(-1, "cold");
       };
 
-      // Newly created PTYs begin paused. Reattach first so retained output and
-      // any paused live frames share one sequence gate, then resume.
+      // Reattach replays retained output and resumes this reader through one sequence gate.
       void reattach(-1, "cold");
 
       // DOM renderer only at init; WebGL loads when this terminal becomes shown

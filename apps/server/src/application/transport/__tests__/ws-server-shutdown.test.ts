@@ -4,7 +4,7 @@ import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { AttachmentMetaSchema } from "@mcode/contracts/models/attachment";
 import { WebSocketResponseSchema } from "@mcode/contracts/ws/protocol";
 import { getMcodeDir } from "@mcode/shared";
@@ -38,12 +38,15 @@ describe("transport admission and shutdown drain", () => {
     }
   });
 
-  async function startServer(handler: HttpHandler, shutdown: (trigger: { trigger: "http"; client: string }) => void = () => undefined) {
+  async function startServer(handler: HttpHandler, shutdown: (trigger: { trigger: "http"; client: string }) => void = () => undefined, dataPort?: number) {
     const server = createWsServer({
       authToken: "test-token",
       shutdown,
       agentWorkload: { count: () => 0 },
-      terminalService: { disconnectClient: () => undefined },
+      terminalService: {
+        disconnectClient: () => undefined,
+        capabilities: () => ({ dataChannel: dataPort === undefined ? undefined : { port: dataPort } }),
+      },
       resolveBrowserAutomationHostAuthorization: () => null,
       reliabilityHarness: { enabled: true, handleRequest: handler },
       mcodeMcpServer: { handle: handler },
@@ -63,6 +66,46 @@ describe("transport admission and shutdown drain", () => {
     });
     return client;
   }
+
+  it("relays authenticated terminal frames through the configured main endpoint and closes them on shutdown", async () => {
+    const worker = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => worker.once("listening", resolve));
+    const address = worker.address();
+    if (typeof address !== "object" || address === null) throw new Error("Expected worker address");
+    const received = new Promise<string>((resolve) => worker.once("connection", (socket) => {
+      socket.once("message", (bytes) => {
+        resolve(bytes.toString());
+        socket.send(Buffer.from([0x54, 1, 2, 3]));
+      });
+    }));
+    try {
+      const server = await startServer(async () => undefined, undefined, address.port);
+      const endpoint = `ws://127.0.0.1:${port(server)}/?terminalData=1`;
+      const refused = new WebSocket(`${endpoint}&token=wrong`);
+      clients.push(refused);
+      const status = await new Promise<number | undefined>((resolve) => {
+        refused.once("unexpected-response", (_request, response) => { response.resume(); resolve(response.statusCode); });
+        refused.on("error", () => undefined);
+      });
+      expect(status).toBe(401);
+      const client = new WebSocket(`${endpoint}&token=test-token`);
+      clients.push(client);
+      const reply = new Promise<string>((resolve) => client.once("message", (bytes) => {
+        if (!Buffer.isBuffer(bytes)) throw new Error("Expected a binary frame buffer");
+        resolve(bytes.toString("hex"));
+      }));
+      await new Promise<void>((resolve, reject) => { client.once("open", resolve); client.once("error", reject); });
+      client.send('{"t":"write","ptyId":"terminal","data":"pwd\\r"}');
+      expect(await received).toBe('{"t":"write","ptyId":"terminal","data":"pwd\\r"}');
+      expect(await reply).toBe("54010203");
+      const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+      await server.stopAdmissionAndDrain();
+      await closed;
+    } finally {
+      for (const socket of worker.clients) socket.terminate();
+      await new Promise<void>((resolve) => worker.close(() => resolve()));
+    }
+  });
 
   it("passes the authenticated HTTP shutdown origin to the shutdown dependency", async () => {
     const origins: Array<{ trigger: "http"; client: string }> = [];

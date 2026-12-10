@@ -428,6 +428,7 @@ export async function buildServerRuntimeBundles({
   canonicalWriterWorkerOutFile = NodePath.resolve(NodePath.dirname(serverOutFile), "canonical-agent-writer.worker.cjs"),
   executionWorkerOutFile = NodePath.resolve(NodePath.dirname(serverOutFile), "execution.worker.cjs"),
   processStartWorkerOutFile = NodePath.resolve(NodePath.dirname(serverOutFile), "process-start.worker.cjs"),
+  terminalIoWorkerOutFile = NodePath.resolve(NodePath.dirname(serverOutFile), "terminal-io.worker.cjs"),
   production = false,
 }) {
   const shared = {
@@ -474,6 +475,11 @@ export async function buildServerRuntimeBundles({
     entryPoints: [NodePath.resolve(serverRoot, "dist-tsc/runtime/process/process-start.worker.js")],
     outfile: processStartWorkerOutFile,
   }));
+  bundles.push(build({
+    ...shared,
+    entryPoints: [NodePath.resolve(serverRoot, "dist-tsc/features/terminal/io/terminal-io.worker.js")],
+    outfile: terminalIoWorkerOutFile,
+  }));
   await Promise.all(bundles);
 }
 
@@ -510,5 +516,5 @@ export async function rebuildServerDevBundle(options = {}) {
     console.log(`[server-dev-bundle] Copied Drizzle migrations -> ${drizzleDst}`);
   }
 
-  console.log(`[server-dev-bundle] Complete: ${serverOutFile}, ${ptyHostOutFile}, execution.worker.cjs, process-start.worker.cjs`);
+  console.log(`[server-dev-bundle] Complete: ${serverOutFile}, ${ptyHostOutFile}, execution.worker.cjs, process-start.worker.cjs, terminal-io.worker.cjs`);
 }

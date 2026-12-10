@@ -13,8 +13,12 @@ import { PtyPidRegistry } from "../host/pty-pid-registry.js";
 import {
   resolvePtyHostEntryPath,
   resolvePtyHostExecutable,
-  spawnPtyHostChild,
 } from "../host/pty-host-child.js";
+import { TerminalIoWorker } from "../io/worker-pty-host-child.js";
+import type { TerminalDataChannelConfig } from "../io/terminal-io-protocol.js";
+
+/** Dependency-injection token for the one terminal I/O worker and its data socket. */
+export const TERMINAL_IO_WORKER_TOKEN = "TerminalIoWorker";
 import { TerminalBackend, TERMINAL_BACKEND_TOKEN } from "../backends/terminal-backend.js";
 import { LegacyTerminalBackend } from "../backends/legacy/legacy-terminal-backend.js";
 import { TerminalService as LegacyTerminalService } from "../backends/legacy/terminal-service.js";
@@ -26,7 +30,7 @@ import { WorkspaceTerminalPreferencesService } from "../preferences/workspace-te
 import { terminalPlatform } from "../terminal-platform.js";
 
 /** Register the terminal backend and diagnostics. */
-export function registerTerminalBackends(container: DependencyContainer): void {
+export function registerTerminalBackends(container: DependencyContainer, dataChannelConfig: TerminalDataChannelConfig): void {
   let terminalCommandService: TerminalCommandService | undefined;
   container.register(TerminalCommandService, {
     useFactory: (c) => {
@@ -56,21 +60,28 @@ export function registerTerminalBackends(container: DependencyContainer): void {
     { lifecycle: Lifecycle.Singleton },
   );
 
+  let terminalIo: TerminalIoWorker | undefined;
+  container.register(TERMINAL_IO_WORKER_TOKEN, {
+    // One worker per server process; it serves every host generation and the data socket.
+    useFactory: () => (terminalIo ??= new TerminalIoWorker(dataChannelConfig)),
+  } as never);
   let ptyHost: PtyHostSupervisor | undefined;
   container.register("PtyHost", {
     useFactory: (c: DependencyContainer) => {
       if (ptyHost) return ptyHost;
       const hostRuntime = c.resolve<HostRuntime>("HostRuntime");
+      const terminalIo = c.resolve<TerminalIoWorker>(TERMINAL_IO_WORKER_TOKEN);
       ptyHost = new PtyHostSupervisor({
         platform: terminalPlatform(hostRuntime.platform),
         cleanupLedger: c.resolve(PtyHostCleanupLedger),
-        spawnHost: () => spawnPtyHostChild({
+        commands: terminalIo,
+        spawnHost: (hostGeneration) => terminalIo.spawnHost({
           platform: hostRuntime.platform,
           architecture: hostRuntime.architecture,
           entryPath: resolvePtyHostEntryPath(process.argv[1] ?? process.cwd(), process.env),
           executablePath: resolvePtyHostExecutable(process.env),
           env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-        }),
+        }, hostGeneration),
       });
       return ptyHost;
     },
@@ -85,7 +96,7 @@ export function registerTerminalBackends(container: DependencyContainer): void {
         const terminalService = c.resolve<TerminalBackend>(TERMINAL_BACKEND_TOKEN);
         const host = c.resolve<PtyHostSupervisor>("PtyHost");
         return new TerminalDiagnosticsService({
-          backend: () => terminalService.capabilities().backend,
+          backend: () => "legacy",
           health: () => ({
             contractVersion: 1,
             state: host.health().state,

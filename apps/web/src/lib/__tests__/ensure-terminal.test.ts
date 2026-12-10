@@ -18,7 +18,7 @@ vi.mock("@/transport", () => ({
 beforeEach(() => {
   vi.mocked(mockTransport.terminalCreate).mockReset();
   vi.mocked(mockTransport.terminalKill).mockReset().mockResolvedValue(undefined);
-  vi.mocked(mockTransport.terminalPause).mockReset().mockResolvedValue(undefined);
+  vi.mocked(mockTransport.terminalData.pause).mockReset().mockResolvedValue(undefined);
 });
 
 describe("createTerminalForScope", () => {

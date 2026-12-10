@@ -84,7 +84,10 @@ describe("provider composition container", () => {
     container.reset();
     temporaryDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-provider-composition-"));
     process.env.MCODE_DB_PATH = NodePath.join(temporaryDirectory, "mcode.db");
-    await setupContainer(temporaryDirectory);
+    await setupContainer(temporaryDirectory, {
+      authToken: "terminal-test-token", singleInstance: false, instanceToken: null, worktreeIdentity: null,
+      hostname: "127.0.0.1", port: 0,
+    });
     database = container.resolve<Database>("Database");
     seedDatabase = openDatabase({ dbPath: process.env.MCODE_DB_PATH });
   });

@@ -7,6 +7,8 @@ export interface PtyDataPayload {
 
 /** Payload delivered to a registered PTY exit listener. */
 export interface PtyExitPayload {
+  readonly seq: number;
+  readonly runSeq: number;
   readonly ptyId: string;
   readonly code: number;
   readonly exitCode?: number | null;
@@ -29,6 +31,23 @@ type PtyReconnectGapCallback = (detail: PtyReconnectGapPayload) => void;
 const dataListeners = new Map<string, PtyDataCallback>();
 const exitListeners = new Map<string, Set<PtyExitCallback>>();
 const reconnectGapListeners = new Map<string, PtyReconnectGapCallback>();
+const inputRejectedListeners = new Map<string, Set<() => void>>();
+
+/** Observes each rejected write. */
+export function onPtyInputRejected(ptyId: string, callback: () => void): () => void {
+  const listeners = inputRejectedListeners.get(ptyId) ?? new Set<() => void>();
+  listeners.add(callback);
+  inputRejectedListeners.set(ptyId, listeners);
+  return () => {
+    listeners.delete(callback);
+    if (listeners.size === 0) inputRejectedListeners.delete(ptyId);
+  };
+}
+
+/** Makes a rejected write visible without blocking subsequent input. */
+export function emitPtyInputRejected(ptyId: string): void {
+  for (const listener of inputRejectedListeners.get(ptyId) ?? []) listener();
+}
 
 /**
  * Register a data listener for a specific PTY. Returns an unsubscribe function.
@@ -67,6 +86,11 @@ export function onPtyReconnectGap(ptyId: string, cb: PtyReconnectGapCallback): (
   }
   reconnectGapListeners.set(ptyId, cb);
   return () => { reconnectGapListeners.delete(ptyId); };
+}
+
+/** The PTYs that have a view listening for output, which a reconnect must reattach. */
+export function ptyIdsWithDataListener(): string[] {
+  return [...dataListeners.keys()];
 }
 
 /** Dispatch a data event to the registered listener for the given PTY. */
