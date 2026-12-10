@@ -135,6 +135,7 @@ function followEdge(context, source, file, edge) {
   // Workspace links may resolve through node_modules; identity belongs to the package source.
   const target = ts.sys.realpath(resolved.resolvedFileName);
   const targetFile = relativeFile(root, target);
+  context.graph.get(file).push({ target: targetFile, ...location });
   if (isFrontend(targetFile)) {
     diagnostic(context, file, "Server runtime import reaches frontend or Electron source: " + specifier + " (" + targetFile + ")", location);
     return;
@@ -154,6 +155,7 @@ function discoverFile(context, absoluteFile) {
   }
   context.identities.set(identity, file);
   context.files.push(absoluteFile);
+  context.graph.set(file, []);
   const source = readSource(context, absoluteFile, file);
   if (!source) return;
   context.sources.set(absoluteFile, source);
@@ -185,13 +187,13 @@ export function discoverSources(ts, root) {
   const { diagnostics, pending, options } = productionConfig(ts, root);
   const context = {
     ts, root, diagnostics, pending, options,
-    files: [], sources: new Map(), identities: new Map(), outputCache: new Map(), visited: new Set(),
+    files: [], sources: new Map(), graph: new Map(), identities: new Map(), outputCache: new Map(), visited: new Set(),
     windowsRoot: process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(root),
   };
   for (let index = 0; index < pending.length; index += 1) discoverFile(context, NodePath.resolve(pending[index]));
   context.files.sort((left, right) => relativeFile(root, left).localeCompare(relativeFile(root, right), "en"));
   if (context.files.length === 0) diagnostics.push({ category: "inspection", message: "Source discovery is empty" });
-  return { files: context.files, sources: context.sources, options: context.options, diagnostics };
+  return { files: context.files, sources: context.sources, graph: context.graph, options: context.options, diagnostics };
 }
 
 /** Normalize source identities to repository-relative forward-slash paths. */
