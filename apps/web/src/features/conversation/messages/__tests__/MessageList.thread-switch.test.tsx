@@ -289,10 +289,10 @@ describe("MessageList thread switch", () => {
     };
 
     const { rerender } = render(<MessageList displayThreadId="child-thread" />);
-    expect(screen.getByText("First chunk")).toBeInTheDocument();
+    expect(screen.getAllByText("First chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(1);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
+    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],
@@ -304,10 +304,10 @@ describe("MessageList thread switch", () => {
       },
     };
     rerender(<MessageList displayThreadId="child-thread" />);
-    expect(screen.getByText("First chunk, second chunk")).toBeInTheDocument();
+    expect(screen.getAllByText("First chunk, second chunk")).toHaveLength(1);
     expect(document.querySelectorAll(`[data-message-id="${sharedResponseId}"]`)).toHaveLength(0);
-    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(1);
-    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
+    expect(document.querySelectorAll(`[data-message-id="${completedResponseId}"]`)).toHaveLength(0);
+    expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
 
     recordOverridesByThread["child-thread"] = {
       messages: [],

@@ -218,8 +218,10 @@ describe("one lifecycle for the current turn", () => {
     expect(useThreadStore.getState().records.get(THREAD)?.streaming).toBe("Stale legacy parent buffer");
     expect(result.current.data.streamingText).toBeUndefined();
     expect(result.current.data.responseTextIsStreaming).toBe(false);
-    expect(result.current.items.find((item) => item.type === "message" && item.message.id === childAnswer.id))
-      .toMatchObject({ textIsStreaming: false });
+    expect(result.current.items.filter((item) => item.type === "narrative-row" && item.item.type === "thought"))
+      .toMatchObject([{ item: { type: "thought", segment: { text: "Saved answer" }, isActive: false } }]);
+    expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
+      .toEqual([]);
     expect(result.current.data.isAgentRunning).toBe(true);
 
     const completed = structuredClone(record.canonicalAgent.state);
@@ -232,6 +234,8 @@ describe("one lifecycle for the current turn", () => {
     expect(result.current.data.streamingText).toBeUndefined();
     expect(result.current.data.responseTextIsStreaming).toBe(false);
     expect(result.current.data.isAgentRunning).toBe(false);
+    expect(result.current.items.filter((item) => item.type === "message" && item.message.id === childAnswer.id))
+      .toMatchObject([{ message: { content: "Saved answer" } }]);
   });
 
   it("uses the canonical child lifecycle when the provider owns its execution", () => {

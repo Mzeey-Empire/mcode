@@ -449,10 +449,12 @@ describe("projectCanonicalMessageList", () => {
         if (row.type === "narrative-row") return row.item.type;
         return row.type;
       })).toEqual([
-        "message:Inspect README.md", "reasoning", "active-tool", "message:CHILD_PREFIX", "live-work-fold",
+        "message:Inspect README.md", "live-turn-header", "reasoning", "active-tool", "thought", "live-work-fold",
       ]);
+      expect(rows.filter((row) => row.type === "narrative-row" && row.item.type === "thought"))
+        .toMatchObject([{ item: { type: "thought", segment: { text: "CHILD_PREFIX" } } }]);
       expect(rows.filter((row) => row.type === "message" && row.message.content === "CHILD_PREFIX"))
-        .toHaveLength(1);
+        .toHaveLength(0);
       expect(projection.turnSummariesByMessageId).toEqual({});
     }
 
