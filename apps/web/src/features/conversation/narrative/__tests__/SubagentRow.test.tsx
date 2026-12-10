@@ -46,6 +46,7 @@ describe("subagent tile arrival", () => {
 
   it("glides only a tile arriving after mount and finishes without replaying on rerender or remount", () => {
     const { container, rerender, unmount } = render(group(["one", "two"]));
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     expect(container.querySelector(".animate-block-glide")).toBeNull();
     rerender(group(["one", "two", "three"]));
     const arriving = tile("Third").closest(".animate-block-glide");
@@ -65,6 +66,7 @@ describe("subagent tile arrival", () => {
 
   it("does not glide tiles added outside a live turn", () => {
     const { container, rerender } = render(group(["one", "two"], false));
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     rerender(group(["one", "two", "three"], false));
     expect(tile("Third")).toBeEnabled();
     expect(container.querySelector(".animate-block-glide")).toBeNull();
@@ -76,6 +78,7 @@ describe("subagent tile arrival", () => {
       addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
     }));
     const { container, rerender } = render(group(["one", "two"]));
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     rerender(group(["one", "two", "three"]));
     expect(tile("Third")).toBeEnabled();
     expect(container.querySelector(".animate-block-glide")).toBeNull();
