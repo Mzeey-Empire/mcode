@@ -3,6 +3,7 @@ import { Brain } from "lucide-react";
 import { formatDuration } from "@/lib/time";
 import { NarrativeToolRow, type RowExpansion } from "./NarrativeToolRow";
 import type { ThoughtSegment } from "./types";
+import { reasoningSummaryTitle } from "./activity-label";
 
 import { LazyMarkdownContent } from "@/components/chat/LazyMarkdownContent";
 
@@ -58,15 +59,6 @@ function thoughtLabel(startedAt: number, endedAt: number | undefined, isActive: 
   return `Thought for ${formatDuration(Math.max(1, Math.round((endedAt - startedAt) / 1000)))}`;
 }
 
-const LEADING_MARKER = /^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)+/;
-const WRAPPING_EMPHASIS = /^(\*\*|__|\*|_)(.+)\1$/;
-
-function thoughtPreview(text: string): string {
-  const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? "";
-  const unmarked = firstLine.trim().replace(LEADING_MARKER, "");
-  return unmarked.replace(WRAPPING_EMPHASIS, "$2").trim();
-}
-
 function ThoughtRowBody({ text, panelId }: { text: string; panelId: string }) {
   return (
     <div id={panelId} className="scroll-fade-y max-h-[24rem] min-w-0 max-w-full pt-1 pb-2 pl-6 text-sm text-muted">
@@ -96,7 +88,7 @@ export function ThoughtRow({ segment, isActive, virtualExpansion }: ThoughtRowPr
         isActive={isActive}
         hasText={hasText}
         open={open}
-        preview={hasText && !open ? thoughtPreview(segment.text) : ""}
+        preview={hasText && !open ? reasoningSummaryTitle(segment.text) : ""}
         onToggle={virtualExpansion?.onToggle ?? toggleLocal}
         panelId={panelId}
       />

@@ -169,12 +169,24 @@ type ExpandedTranscriptItem = ChatVirtualItem | TranscriptNarrativeItem | Transc
 type WorkFoldVirtualItem = Extract<ChatVirtualItem, { type: "work-fold" }>;
 type NarrativeFlowVirtualItem = Extract<ChatVirtualItem, { type: "narrative-flow" }>;
 
+function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVirtualItem[] {
+  const fold = items.find((item) => item.type === "live-work-fold");
+  const indicator = items.find((item) => item.type === "narrative-indicator");
+  if (!fold || !indicator) return items;
+  const flow = items[items.indexOf(fold) + 1];
+  const workRows = flow?.type === "narrative-flow" ? [flow] : [];
+  return items.flatMap((item): ChatVirtualItem[] => {
+    if (item === fold || item === workRows[0]) return [];
+    if (item !== indicator) return [item];
+    return [{ ...fold, status: indicator.status, stepCount: indicator.stepCount }, ...workRows];
+  });
+}
+
 /**
- * Whether a fold's rows show. A settled fold opens on request; a live fold starts open,
- * so its key in the set records that the user closed it.
+ * Work rows mount only when the user opens their fold.
  */
 export function isWorkFoldOpen(item: ChatVirtualItem, toggled: ReadonlySet<string>): boolean {
-  return item.type === "live-work-fold" ? !toggled.has(item.key) : toggled.has(item.key);
+  return toggled.has(item.key);
 }
 
 /**
@@ -198,9 +210,10 @@ export function expandTranscriptNarrative(
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    const next = items[index + 1];
+  const merged = mergeLiveWorkBlock(items);
+  for (let index = 0; index < merged.length; index += 1) {
+    const item = merged[index]!;
+    const next = merged[index + 1];
     const live = (item.type === "work-fold" || item.type === "live-work-fold") && next?.type === "narrative-flow" ? next : undefined;
     if (live) index += 1;
     expanded.push(...expandItem(item, live, context));

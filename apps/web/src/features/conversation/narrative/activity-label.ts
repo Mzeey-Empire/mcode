@@ -7,6 +7,13 @@ import type { ThoughtSegment } from "./types";
 
 const LABEL_LIMIT = 120;
 
+/** The title shown beside a reasoning segment's elapsed time. */
+export function reasoningSummaryTitle(text: string): string {
+  const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? "";
+  const unmarked = firstLine.trim().replace(/^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)+/, "");
+  return unmarked.replace(/^(\*\*|__|\*|_)(.+)\1$/, "$2").trim();
+}
+
 function shortLabel(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.slice(0, 1024).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
@@ -60,23 +67,38 @@ function fileActivity(tool: ToolCall, name: string): string | undefined {
 }
 
 /**
- * Shells read the command itself for every provider, so all providers word the same action alike.
- * Live recovered calls carry only the server's `_summary`, so this shares the shell row's extraction.
+ * Live recovered calls carry only the server's `_summary`, so the fallback shares the shell row's extraction.
  */
 function shellActivity(tool: ToolCall): string {
   const command = shortLabel(extractNarrativeCommand(tool));
   return shortLabel(command && `Running ${command}`) ?? "Running command";
 }
 
+function shellActivityWithReasoning(tool: ToolCall, thoughts: readonly ThoughtSegment[]): string {
+  const summary = thoughts.filter(isReasoningSegment).at(-1);
+  if (summary && tool.startedAt !== undefined && summary.startedAt > tool.startedAt) {
+    const title = shortLabel(reasoningSummaryTitle(summary.text));
+    if (title) return title;
+  }
+  return shellActivity(tool);
+}
+
 /** Status line label for one running tool call. */
-export function toolActivityLabel(tool: ToolCall): string {
+export function toolActivityLabel(tool: ToolCall, thoughts: readonly ThoughtSegment[] = []): string {
   if (tool.status === "queued") return "Command queued";
   if (tool.status === "waiting") return "Waiting for approval";
   if (tool.status === "denied") return "Command denied";
-  if (isShellTool(tool.toolName)) return shellActivity(tool);
+  const description = shortLabel(tool.toolInput.description);
+  if (description) return description;
+  if (isShellTool(tool.toolName)) return shellActivityWithReasoning(tool, thoughts);
   const name = resolveToolName(tool.toolName);
   return fileActivity(tool, name)
-    ?? shortLabel(tool.toolInput.description)
     ?? TOOL_PHASE_LABELS[name]
     ?? "Working";
+}
+
+/** One live sentence for simultaneous calls instead of several live rows. */
+export function runningActivityLabel(tools: readonly ToolCall[], thoughts: readonly ThoughtSegment[] = []): string {
+  if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => isShellTool(tool.toolName)) ? "commands" : "tools"} at once`;
+  return tools[0] ? toolActivityLabel(tools[0], thoughts) : "Working";
 }

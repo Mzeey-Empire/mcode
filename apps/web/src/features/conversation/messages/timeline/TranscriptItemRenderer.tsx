@@ -148,7 +148,8 @@ function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, thr
   const attention = useFoldAttention(fold.attentionCalls, threadId, threadId ? currentTurnMessageIdByThread[threadId] : undefined);
   return (
     <LiveWorkFold
-      startTime={fold.startTime}
+      status={fold.status ?? { label: "Thinking", icon: "layers" }}
+      stepCount={fold.stepCount ?? 0}
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(fold.key)}
       attention={attention}

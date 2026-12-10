@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { LiveWorkFold, WorkFold, liveWorkFoldLabel, workFoldLabel } from "../WorkFold";
+import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -82,23 +82,24 @@ describe("WorkFold attention", () => {
 });
 
 describe("LiveWorkFold", () => {
-  it("reads Working for from the turn start and ticks once a second", () => {
-    vi.setSystemTime(10_000);
-    const { getByRole } = render(<LiveWorkFold startTime={10_000} expanded onToggle={vi.fn()} />);
-    expect(getByRole("button", { name: "Working for 0s" })).toHaveAttribute("aria-expanded", "true");
-    act(() => { vi.advanceTimersByTime(3_000); });
-    expect(getByRole("button", { name: "Working for 3s" })).toBeInTheDocument();
-    act(() => { vi.advanceTimersByTime(60_000); });
-    expect(getByRole("button", { name: "Working for 1m 3s" })).toBeInTheDocument();
+  it("shows one live sentence above the step toggle, and paints feedback before mounting steps", () => {
+    const onToggle = vi.fn();
+    const { getByRole, getAllByTestId, getByTestId } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
+    expect(getAllByTestId("live-work-block")).toHaveLength(1);
+    const button = getByRole("button", { name: "25 steps" });
+    expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("counts a failure in the closed live header without waiting for the turn to end", () => {
-    vi.setSystemTime(0);
-    const { getByRole } = render(<LiveWorkFold startTime={0} expanded={false} onToggle={vi.fn()} attention={{ failed: 1, needsYou: 0 }} />);
-    expect(getByRole("button", { name: "Working for 0s 1 failed" })).toBeInTheDocument();
-  });
-
-  it("shows no time before the turn has a start", () => {
-    expect(liveWorkFoldLabel(undefined, 5_000)).toBe("Working");
+  it.each([false, true])("keeps the failure count visible with expanded=%s", (expanded) => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={expanded} onToggle={vi.fn()} attention={{ failed: 1, needsYou: 0 }} />);
+    expect(getByRole("button", { name: "25 steps 1 failed" })).toBeInTheDocument();
   });
 });
