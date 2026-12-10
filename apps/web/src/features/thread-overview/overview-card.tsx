@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { OVERVIEW_CARD_WIDTH } from "@/lib/composer-layout";
 import type { OverviewPresentation } from "@/stores/overviewStore";
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { OverviewProjectSettingsButton } from "./entries/project-actions";
 import type { OverviewScope } from "./overview-presentation";
 import { OVERVIEW_SECTIONS, type OverviewEntry } from "./overview-registry";
@@ -30,13 +30,17 @@ function useMoreBelow() {
     setMoreBelow(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1);
   }, []);
   useLayoutEffect(() => {
-    measure();
     if (typeof ResizeObserver === "undefined") return;
-    // Rows expand and load in after mount, which changes the overflow without a scroll event.
+    // Rows expand and load in after mount, which changes the overflow without a scroll event. The
+    // observer's first report sets the initial state, so mounting forces no layout of its own.
     const observer = new ResizeObserver(measure);
     if (scrollerRef.current) observer.observe(scrollerRef.current);
     if (contentRef.current) observer.observe(contentRef.current);
     return () => observer.disconnect();
+  }, [measure]);
+  // Without an observer nothing reports the first overflow, so read it once after the card paints.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") measure();
   }, [measure]);
   return { scrollerRef, contentRef, moreBelow, measure };
 }

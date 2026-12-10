@@ -27,7 +27,7 @@ import { isTranscriptGroupOpen, toolCallDisclosureKey, type TranscriptNarrativeI
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
 import { TranscriptViewport, type TranscriptHost, type TranscriptPosition } from "./transcript-viewport";
-import type { ViewportInsets } from "@/components/ui/virtual-viewport";
+import type { ViewportInsets, VirtualRow } from "@/components/ui/virtual-viewport";
 import { useToastStore } from "@/stores/toastStore";
 import { useMessageRevealStore, type MessageRevealRequest } from "./message-reveal-store";
 import { useFollowOnSend } from "./transcript-follow-request";
@@ -339,19 +339,35 @@ export function MessageList(props: MessageListProps) {
   );
 }
 
-function restoreTranscriptPosition(view: TranscriptViewport, threadId: string | null | undefined, items: readonly MessageListItem[]): void {
+const TAIL_POSITION: TranscriptPosition = { kind: "end" };
+
+/**
+ * Where a thread's transcript opens: the saved row, else the saved message, else the saved offset. The first
+ * row install takes this position, so the rows land once instead of at the tail first and then moving.
+ */
+function savedTranscriptPosition(threadId: string | null | undefined, items: readonly MessageListItem[]): TranscriptPosition {
   const saved = threadId ? recallScrollPosition(threadId) : undefined;
-  if (!saved || saved.atTail) {
-    view.moveTo({ kind: "end" });
-    return;
-  }
+  if (!saved || saved.atTail) return TAIL_POSITION;
   if (saved.rowAnchor && items.some((item) => item.key === saved.rowAnchor?.key)) {
-    view.moveTo({ kind: "reading", ...saved.rowAnchor });
-    return;
+    return { kind: "reading", ...saved.rowAnchor };
   }
   const anchor = items.find((item) => item.type === "message" && item.message.id === saved.anchorMessageId);
-  if (anchor) view.moveTo({ kind: "reading", key: anchor.key, offset: -(saved.anchorTop ?? 0) });
-  else view.restoreOffset(saved.scrollTop);
+  return anchor
+    ? { kind: "reading", key: anchor.key, offset: -(saved.anchorTop ?? 0) }
+    : { kind: "offset", top: saved.scrollTop };
+}
+
+function shouldRestoreTranscriptPosition(restored: boolean, loading: boolean, items: readonly MessageListItem[]): boolean {
+  // An empty loading window leaves restoration pending, so the saved position waits for rows to land on.
+  return !restored && !(loading && items.length === 0);
+}
+
+function rowsMatchItems(rows: readonly VirtualRow[], items: readonly MessageListItem[]): boolean {
+  if (rows.length !== items.length) return false;
+  for (let index = 0; index < items.length; index += 1) {
+    if (rows[index].id !== items[index].key || rows[index].height !== estimateMessageListItemHeight(items[index])) return false;
+  }
+  return true;
 }
 
 /**
@@ -492,6 +508,9 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   latest.current = { data, items, userRows, expandedGroups };
   const paginationDirection = useRef<"older" | "newer" | null>(null);
   const restored = useRef(false);
+  // The rows last installed and the viewport that holds them. A streamed token changes row content, not row
+  // identity or estimate, so the viewport is left alone until one of those moves.
+  const installedRows = useRef<{ readonly view: TranscriptViewport; readonly rows: readonly VirtualRow[] } | null>(null);
 
   const syncPosition = useCallback((position: TranscriptPosition) => {
     positionRef.current = position;
@@ -510,7 +529,8 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       current.data.renderedThreadId,
       view.viewport.scrollTop,
       position.kind === "end",
-      findViewportMessageAnchor(view.viewport),
+      // The tail restores without a message anchor, so a reader following the end skips the DOM walk.
+      position.kind === "end" ? undefined : findViewportMessageAnchor(view.viewport),
       position.kind === "reading" ? { key: position.key, offset: position.offset } : view.getReadingAnchor(),
       withoutKeys(current.expandedGroups, autoOpenedFolds.current),
     );
@@ -538,13 +558,17 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   useLayoutEffect(() => {
     const view = controllerRef.current;
     if (!view) return;
+    const firstInstall = shouldRestoreTranscriptPosition(restored.current, data.loading, items);
+    const installed = installedRows.current;
+    if (!firstInstall && installed?.view === view && rowsMatchItems(installed.rows, items)) return;
+    const rows = items.map((item) => ({ id: item.key, height: estimateMessageListItemHeight(item) }));
+    installedRows.current = { view, rows };
+    // Set before the install so the position it reports is the first one saved.
+    if (firstInstall) restored.current = true;
     measureMessageListPerformance("vlistRows", () => {
-      view.setRows(items.map((item) => ({ id: item.key, height: estimateMessageListItemHeight(item) })));
+      view.setRows(rows, firstInstall ? { position: savedTranscriptPosition(data.renderedThreadId, items) } : undefined);
     });
-    if (restored.current || data.loading && items.length === 0) return;
-    restored.current = true;
-    restoreTranscriptPosition(view, data.renderedThreadId, items);
-    if (data.renderedThreadId === data.activeThreadId && data.activeThreadId) {
+    if (firstInstall && data.renderedThreadId === data.activeThreadId && data.activeThreadId) {
       recordThreadPositioned(data.activeThreadId);
     }
   }, [items, data.loading, data.renderedThreadId, data.activeThreadId]);

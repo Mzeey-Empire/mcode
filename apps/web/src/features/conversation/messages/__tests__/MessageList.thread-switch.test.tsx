@@ -190,6 +190,7 @@ vi.mock("@/features/conversation/turn/TurnChangesBar", () => ({
 vi.mock("@/components/chat/HookActivitySection", () => ({ HookActivitySection: () => null }));
 
 import { MessageList, type SelectedTextCommentSourceNavigationRequest } from "../MessageList";
+import { VirtualViewport } from "@/components/ui/virtual-viewport";
 import { useMessageRevealStore } from "../message-reveal-store";
 import { useToastStore } from "@/stores/toastStore";
 import {
@@ -1370,6 +1371,69 @@ describe("MessageList thread switch", () => {
     await measureRows(container);
     expect(screen.getByTestId("transcript-viewport").scrollTop).toBe(125);
     expect(recallScrollPosition("thread-A")?.rowAnchor).toEqual({ key: "thread-A-1", offset: 25 });
+  });
+
+  it("positions a returning thread's cached reading row with one scroll, never passing through the tail", async () => {
+    fakeAnimationFrames();
+    messagesValue = transcriptRows();
+    const { container, rerender } = render(<MessageList />);
+    await measureRows(container);
+    readAt(screen.getByTestId("transcript-viewport"), 125);
+    activeThreadIdValue = currentThreadIdValue = "thread-B";
+    messagesValue = transcriptRows("thread-B");
+    act(() => rerender(<MessageList />));
+    await measureRows(container);
+
+    const setter = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")?.set;
+    if (!setter) throw new Error("Missing native scroll setter");
+    const writes: number[] = [];
+    vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (this: Element, top: number) {
+      if (this.getAttribute("data-testid") === "transcript-viewport") writes.push(top);
+      setter.call(this, top);
+    });
+    activeThreadIdValue = currentThreadIdValue = "thread-A";
+    messagesValue = transcriptRows();
+    act(() => rerender(<MessageList />));
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toBeLessThan(400);
+    await measureRows(container);
+    expect(screen.getByTestId("transcript-viewport").scrollTop).toBe(125);
+  });
+
+  it("saves a message anchor only once the reader leaves the tail", async () => {
+    fakeAnimationFrames();
+    // jsdom has no layout, so every rendered message reports a box that crosses the viewport's top edge.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1_000, 100));
+    messagesValue = transcriptRows();
+    const { container } = render(<MessageList />);
+    await measureRows(container);
+    expect(recallScrollPosition("thread-A")).toMatchObject({ atTail: true, anchorMessageId: undefined });
+    readAt(screen.getByTestId("transcript-viewport"), 125);
+    expect(recallScrollPosition("thread-A")).toMatchObject({ atTail: false, anchorMessageId: expect.any(String) });
+  });
+
+  it("leaves the viewport rows alone while a reply streams, and reinstalls them when a row arrives", async () => {
+    fakeAnimationFrames();
+    messagesValue = transcriptRows();
+    const { container, rerender } = render(<MessageList />);
+    await measureRows(container);
+    const installs = vi.spyOn(VirtualViewport.prototype, "setRows");
+    const streamTo = (content: string) => {
+      messagesValue = messagesValue.map((message, index) => index === messagesValue.length - 1 ? { ...message, content } : message);
+      act(() => rerender(<MessageList />));
+    };
+
+    streamTo("Message 11, first tokens");
+    streamTo("Message 11, first tokens and more");
+    expect(screen.getByText("Message 11, first tokens and more")).toBeInTheDocument();
+    expect(installs).not.toHaveBeenCalled();
+
+    messagesValue = [...messagesValue, { id: "thread-A-12", sequence: 12, role: "assistant", content: "Next reply" }];
+    act(() => rerender(<MessageList />));
+    expect(screen.getByText("Next reply")).toBeInTheDocument();
+    expect(installs).toHaveBeenCalledTimes(1);
+    expect(installs.mock.calls[0][0].map((row) => row.id)).toContain("thread-A-12");
   });
 
   it("keeps a restored offset that exceeds the row's provisional height", async () => {

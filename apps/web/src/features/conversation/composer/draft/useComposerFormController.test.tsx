@@ -1,6 +1,6 @@
 import { createMockThread } from "@mcode/contracts/testing";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ORCHESTRATION_MODES } from "@mcode/contracts/models/enums";
 import { type SelectedTextComment } from "@mcode/contracts/models/selected-text-comment";
 import { INTERACTION_MODES, PERMISSION_MODES } from "@/transport";
@@ -8,6 +8,7 @@ import { INTERACTION_MODES, PERMISSION_MODES } from "@/transport";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useComposerDraftStore, type ComposerDraft } from "@/stores/composerDraftStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import {
   useThreadDraftStore,
   type ThreadDraftPayload,
@@ -380,5 +381,101 @@ describe("useComposerFormController append requests", () => {
 
     act(() => useComposerDraftStore.getState().appendToComposer("thread-1", "mine"));
     await waitFor(() => expect(result.current.state.text).toBe("mine"));
+  });
+});
+
+describe("useComposerFormController durable draft writes", () => {
+  const storedDrafts = (key: string): Record<string, { input?: string; draft?: { input: string } }> =>
+    (JSON.parse(localStorage.getItem(key) ?? "{}") as { state?: { drafts?: Record<string, { input?: string }> } }).state?.drafts ?? {};
+  const storedThreadInput = (threadId: string) => storedDrafts("mcode-composer-drafts")[threadId]?.input;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    localStorage.clear();
+    useComposerDraftStore.setState({ drafts: {}, pendingPrefill: null });
+    useThreadDraftStore.setState({ drafts: {} });
+    useWorkspaceStore.setState({ threads: [], activeDraftId: null, activeWorkspaceId: "ws-1" });
+  });
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+  });
+
+  async function mountThread(threadId = "thread-1") {
+    const hook = renderHook(
+      ({ id }: { id: string }) => useComposerFormController({ threadId: id, isNewThread: false }),
+      { initialProps: { id: threadId } },
+    );
+    await act(async () => {});
+    return hook;
+  }
+
+  it("keeps typing in the store at once and writes the text once after a pause", async () => {
+    const { result } = await mountThread();
+    for (const text of ["h", "he", "hel"]) act(() => result.current.updateDraft(text, []));
+
+    expect(useComposerDraftStore.getState().getDraft("thread-1")?.input).toBe("hel");
+    expect(storedThreadInput("thread-1")).toBeUndefined();
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(storedThreadInput("thread-1")).toBe("hel");
+  });
+
+  it("writes a departing owner's text at once when the composer moves to another thread", async () => {
+    const { result, rerender } = await mountThread("thread-1");
+    act(() => result.current.updateDraft("draft one", []));
+    expect(storedThreadInput("thread-1")).toBeUndefined();
+
+    rerender({ id: "thread-2" });
+    await act(async () => {});
+
+    expect(storedThreadInput("thread-1")).toBe("draft one");
+  });
+
+  it("writes pending text when the composer unmounts", async () => {
+    const { result, unmount } = await mountThread();
+    act(() => result.current.updateDraft("unmounting", []));
+
+    unmount();
+
+    expect(storedThreadInput("thread-1")).toBe("unmounting");
+  });
+
+  it("removes already persisted text immediately when Send clears the draft", async () => {
+    const { result } = await mountThread();
+    act(() => result.current.updateDraft("send me", []));
+    flushPendingDraftWrites();
+    const submission = result.current.readSubmission();
+
+    act(() => { expect(result.current.clearSubmittedDraft(submission)).toBe(true); });
+
+    expect(storedThreadInput("thread-1")).toBeUndefined();
+    expect(localStorage.getItem("mcode-composer-drafts") ?? "").not.toContain("send me");
+  });
+
+  it("leaves nothing to restore when a send clears the draft before the write", async () => {
+    const { result } = await mountThread();
+    act(() => result.current.updateDraft("send me", []));
+    const submission = result.current.readSubmission();
+
+    act(() => { expect(result.current.clearSubmittedDraft(submission)).toBe(true); });
+    act(() => { vi.advanceTimersByTime(300); });
+
+    expect(storedThreadInput("thread-1")).toBeUndefined();
+    expect(localStorage.getItem("mcode-composer-drafts") ?? "").not.toContain("send me");
+  });
+
+  it("creates the new-thread draft at once on first input and writes it after the pause", async () => {
+    const { result } = renderHook(() => useComposerFormController({ isNewThread: true, workspaceId: "ws-1", draftId: null }));
+    await act(async () => {});
+
+    act(() => result.current.updateDraft("Ship it", []));
+    await act(async () => {});
+
+    const [id] = Object.keys(useThreadDraftStore.getState().drafts);
+    expect(useThreadDraftStore.getState().drafts[id].draft.input).toBe("Ship it");
+    expect(useWorkspaceStore.getState().activeDraftId).toBe(id);
+    expect(storedDrafts("mcode-thread-drafts")[id]).toBeUndefined();
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(storedDrafts("mcode-thread-drafts")[id]?.draft?.input).toBe("Ship it");
   });
 });

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 import type { ApprovalReviewMode, OrchestrationMode } from "@mcode/contracts/models/enums";
 import type { AttachedWorktree } from "@/lib/worktree";
 import type {
@@ -13,10 +13,10 @@ import {
 } from "@/stores/composerDraftStore";
 import {
   canPersistComposerDraft,
-  composerDraftStorage,
   parseStoredComposerDraft,
   serializeComposerDraft,
 } from "@/lib/composer-draft-storage";
+import { createDebouncedDraftStorage, flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 
 /** Local draft key for new No project threads. Server requests need a real workspace ID. */
 export const NO_PROJECT_DRAFT_WORKSPACE_ID = "no-project";
@@ -94,6 +94,8 @@ interface ThreadDraftState {
 }
 
 function sameDraftPayload(a: ThreadDraft, b: ThreadDraftPayload): boolean {
+  // Typing changes the input on every keystroke, so a differing input answers before any serialization.
+  if (a.draft.input !== b.draft.input) return false;
   return a.workspaceId === b.workspaceId
     && JSON.stringify(serializeComposerDraft(a.draft))
       === JSON.stringify(serializeComposerDraft(b.draft))
@@ -210,6 +212,7 @@ export const useThreadDraftStore = create<ThreadDraftState>()(
           const next = { ...get().drafts };
           delete next[id];
           set({ drafts: next });
+          flushPendingDraftWrites();
           return null;
         }
         if (existing && sameDraftPayload(existing, payload)) return id;
@@ -249,6 +252,7 @@ export const useThreadDraftStore = create<ThreadDraftState>()(
         const next = { ...get().drafts };
         delete next[id];
         set({ drafts: next });
+        flushPendingDraftWrites();
       },
 
       removeDraftAfterAttachmentTransfer: (id) => {
@@ -256,10 +260,12 @@ export const useThreadDraftStore = create<ThreadDraftState>()(
         const next = { ...get().drafts };
         delete next[id];
         set({ drafts: next });
+        flushPendingDraftWrites();
       },
 
       restoreDraft: (draft) => {
         set({ drafts: { ...get().drafts, [draft.id]: draft } });
+        flushPendingDraftWrites();
       },
 
       removeWorkspaceDrafts: (workspaceId) => {
@@ -274,22 +280,21 @@ export const useThreadDraftStore = create<ThreadDraftState>()(
           next[id] = draft;
         }
         set({ drafts: next });
+        flushPendingDraftWrites();
       },
     }),
     {
       name: "mcode-thread-drafts",
       version: 1,
-      storage: createJSONStorage(() => composerDraftStorage),
-      partialize: (state) => ({
+      // Persist calls partialize on every change, so it only hands over the live reference; the projection runs once per write.
+      partialize: (state) => ({ drafts: state.drafts }),
+      storage: createDebouncedDraftStorage(({ drafts }: { drafts: Record<string, ThreadDraft> }) => ({
         drafts: Object.fromEntries(
-          Object.entries(state.drafts)
+          Object.entries(drafts)
             .filter(([, draft]) => canPersistComposerDraft(draft.draft))
-            .map(([id, draft]) => [
-              id,
-              { ...draft, draft: serializeComposerDraft(draft.draft) },
-            ]),
+            .map(([id, draft]) => [id, { ...draft, draft: serializeComposerDraft(draft.draft) }]),
         ),
-      }),
+      })),
       merge: (persisted, current) => ({
         ...current,
         drafts: parseStoredThreadDrafts(

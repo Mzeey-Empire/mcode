@@ -310,6 +310,11 @@ function publishRows(viewport: VirtualViewport, rows: readonly VirtualRow[], fli
   if (reactProfilingEnabled) window.__mcodeReactPerformanceSink?.recordCounter?.("sidebar.setRows");
 }
 
+function sameRows(a: readonly VirtualRow[], b: readonly VirtualRow[]): boolean {
+  if (a === b) return true;
+  return a.length === b.length && a.every((row, index) => row.id === b[index].id && row.height === b[index].height);
+}
+
 interface RevealState {
   readonly threadId: string | null;
   /** Older was just opened for this thread; reveal its row once the next rows land. */
@@ -362,8 +367,10 @@ function usePublishRows(
   useLayoutEffect(() => {
     const viewport = controllerRef.current;
     if (!viewport) return;
-    // The reveal inputs re-run this effect without new rows; republishing them would be wasted work.
-    if (publishedRef.current?.viewport !== viewport || publishedRef.current.rows !== rows) {
+    // New items often carry the same rows (a Show more count, a tree line), and the reveal inputs re-run
+    // this effect without new rows; republishing identical keys and heights would be wasted work.
+    const published = publishedRef.current;
+    if (published?.viewport !== viewport || !sameRows(published.rows, rows)) {
       publishedRef.current = { viewport, rows };
       publishRows(viewport, rows, flip);
     }

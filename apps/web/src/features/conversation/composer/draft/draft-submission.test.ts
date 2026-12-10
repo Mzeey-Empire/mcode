@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftBrowserNotePage } from "@mcode/contracts/models/next-message-draft";
 import type { MessageMention } from "@mcode/contracts/models/mention";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { useComposerDraftStore } from "@/stores/composerDraftStore";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import {
   editDraftDiffComment,
   removeTakenDiffComments,
@@ -214,6 +216,15 @@ describe("draft submission lifecycle", () => {
   beforeEach(() => {
     useComposerDraftStore.setState({ drafts: {} });
     confirmMessage.mockReset();
+  });
+
+  it("durably removes already persisted comments as soon as Send succeeds", () => {
+    const handle = startSend();
+    flushPendingDraftWrites();
+
+    handle.succeeded();
+
+    expect(localStorage.getItem("mcode-composer-drafts") ?? "").not.toContain("review note");
   });
 
   it("freezes a Send that carries only Files comments and deletes them once it succeeds", () => {

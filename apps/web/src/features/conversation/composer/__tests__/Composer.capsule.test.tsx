@@ -1,6 +1,6 @@
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "../Composer";
@@ -290,5 +290,19 @@ describe("Composer capsule", () => {
       window.removeEventListener("mcode:open-settings", listener);
       act(() => useProviderAvailabilityStore.setState({ providers: [] }));
     }
+  });
+
+  it("writes the draft to storage when the editor loses focus, without waiting for the typing pause", async () => {
+    localStorage.removeItem("mcode-composer-drafts");
+    render(<Composer threadId="thread-1" workspaceId="ws-1" />);
+    const editor = screen.getByRole("textbox", { name: "Message Mcode" });
+
+    fireEvent.change(editor, { target: { value: "half a thought" } });
+    await waitFor(() => expect(useComposerDraftStore.getState().drafts["thread-1"]?.input).toBe("half a thought"));
+    expect(localStorage.getItem("mcode-composer-drafts") ?? "").not.toContain("half a thought");
+
+    fireEvent.blur(editor);
+
+    expect(localStorage.getItem("mcode-composer-drafts")).toContain("half a thought");
   });
 });

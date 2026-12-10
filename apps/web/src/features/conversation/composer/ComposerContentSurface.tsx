@@ -44,6 +44,7 @@ import { ComposerTray, composerTrayClass } from "./ComposerTray";
 import { ComposerTaskTab } from "./tasks/ComposerTaskTab";
 import { clearVisibleBrowserNotes } from "./draft/draft-browser-notes";
 import { useDraftWriteFailureStore } from "@/lib/composer-draft-storage";
+import { flushPendingDraftWrites } from "@/lib/debounced-draft-storage";
 import { ApprovalAnnouncer, ApprovalDock, useDelegatedThreadTitles, useDockApprovals } from "@/features/conversation/approvals/ApprovalDock";
 import { QuestionDock } from "@/features/conversation/approvals/QuestionDock";
 import { DiffCommentsComposerAttachment, type ComposerCodeComment } from "./DiffCommentsComposerAttachment";
@@ -301,6 +302,7 @@ function ComposerDraftCell({
       )}
       ref={model.editorContainerRef}
       onPaste={actions.onPaste}
+      onBlur={flushPendingDraftWrites}
     >
       <ComposerEditor
         capsule

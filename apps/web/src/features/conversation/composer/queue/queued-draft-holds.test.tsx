@@ -116,11 +116,15 @@ async function drainNext(): Promise<void> {
  * memory of sends this window started. It then reconciles the draft against the server.
  */
 async function reloadAndReconcile(): Promise<typeof import("../draft/draft-browser-notes")> {
+  window.dispatchEvent(new Event("pagehide"));
   vi.resetModules();
   const lifecycle = await import("../draft/draft-submission-lifecycle");
   const { useQueueStore: freshQueue } = await import("@/stores/queueStore");
   expect(freshQueue.getState().queues[THREAD_ID]).toBeUndefined();
   await lifecycle.reconcileOrphanedDraftSubmissions(THREAD_ID);
+  // Each module reset leaves a live copy of the debounced draft writer behind. Flush this copy now, or its
+  // pending write lands in the next test's localStorage and replaces that test's draft.
+  (await import("@/lib/debounced-draft-storage")).flushPendingDraftWrites();
   return import("../draft/draft-browser-notes");
 }
 
@@ -184,9 +188,11 @@ describe("a queued Send owns the draft elements it carries", () => {
     const { entry } = await queueSend();
     expect(readVisibleDiffComments(THREAD_ID)).toEqual([]);
 
+    window.dispatchEvent(new Event("pagehide"));
     vi.resetModules();
     const lifecycle = await import("../draft/draft-submission-lifecycle");
     await lifecycle.reconcileOrphanedDraftSubmissions(THREAD_ID);
+    (await import("@/lib/debounced-draft-storage")).flushPendingDraftWrites();
     const fresh = await import("../draft/draft-diff-comments");
 
     expect(mockTransport.confirmMessage).toHaveBeenCalledWith(THREAD_ID, entry.id);

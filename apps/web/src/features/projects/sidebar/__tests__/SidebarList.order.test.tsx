@@ -196,6 +196,27 @@ describe("SidebarList order", () => {
     expect(renderedThreadIds()).toContain("third");
     expect(projectIconCalls.get("ws-1")).toBe(before);
   });
+
+  it("publishes rows only when a row's key or height changes, while selecting still reveals the thread", () => {
+    const threads = Array.from({ length: PROJECT_ROW_CAP + 2 }, (_, index) => threadAt(`t${index}`, index + 1));
+    seed(threads);
+    render(<Harness />);
+    FakeVirtualViewport.published.length = 0;
+    const viewport = FakeVirtualViewport.latest!;
+    viewport.moves.length = 0;
+
+    // The oldest thread lands past the cap: the Show more count changes but no row appears, so the
+    // list holds the same keys and heights. Selecting a row in the same update still reveals it.
+    act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads, threadAt("t-oldest", 500)], activeThreadId: "t1" })));
+    expect(screen.getByRole("button", { name: "Show more (3)" })).toBeInTheDocument();
+    expect(FakeVirtualViewport.published).toHaveLength(0);
+    expect(viewport.moves.at(-1)?.position).toEqual({ kind: "target", key: "thread:t1", align: "center" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more (3)" }));
+    expect(FakeVirtualViewport.published).toHaveLength(1);
+    expect(FakeVirtualViewport.published[0]).toContain("thread:t-oldest");
+  });
+
 });
 
 describe("SidebarList Threads view", () => {
