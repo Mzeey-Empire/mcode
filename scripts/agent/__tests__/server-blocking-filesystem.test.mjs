@@ -46,7 +46,7 @@ NodeTest.test("each invocation counts once with exact call locations, without ex
     { family: "filesystem", operation: "readFileSync", file: "apps/server/src/calls.ts", line: 3, column: 20 },
     { family: "filesystem", operation: "readFileSync", file: "apps/server/src/calls.ts", line: 4, column: 1 },
   ]);
-  NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 3 });
+  NodeAssertStrict.deepEqual(report.familyInvocationTotals, { filesystem: 3, process: 0 });
 });
 
 for (const prefix of ["fs", "node:fs"]) {
@@ -72,7 +72,7 @@ NodeTest.test("native realpath counts once for named and object bindings", () =>
     { operation: "realpathSync.native", line: 2, column: 1 },
     { operation: "realpathSync.native", line: 2, column: 30 },
   ]);
-  NodeAssertStrict.deepEqual(report.files[0].counts, { filesystem: { "realpathSync.native": 2 } });
+  NodeAssertStrict.deepEqual(report.files[0].counts, { filesystem: { "realpathSync.native": 2 }, process: {} });
 });
 
 NodeTest.test("noncalls, declarations, unrelated objects, shadowing and asynchronous APIs count zero", () => {
@@ -105,8 +105,8 @@ NodeTest.test("inherited production config sorts zero rows, includes JavaScript,
   NodeAssertStrict.equal(report.scannedFileTotal, 2);
   NodeAssertStrict.equal(report.exemptFileTotal, 0);
   NodeAssertStrict.deepEqual(report.files, [
-    { file: "apps/server/src/a.js", counts: { filesystem: {} } },
-    { file: "apps/server/src/z.ts", counts: { filesystem: {} } },
+    { file: "apps/server/src/a.js", counts: { filesystem: {}, process: {} } },
+    { file: "apps/server/src/z.ts", counts: { filesystem: {}, process: {} } },
   ]);
 });
 
