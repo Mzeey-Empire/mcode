@@ -332,7 +332,6 @@ function expandItem(
     const rows = narrativeRows(context.livePrefix, buildNarrativeItems(currentWork).items);
     const stepCount = rows.reduce((count, row) => {
       if (row.item.type === "tool-group") return count + row.item.group.calls.length;
-      if (row.item.type === "active-tool") return count + 1;
       if (row.item.type === "reasoning") return count + 1;
       if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
       return count;

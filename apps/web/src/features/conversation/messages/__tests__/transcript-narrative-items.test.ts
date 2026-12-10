@@ -611,7 +611,7 @@ describe("live work fold expansion", () => {
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
     expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
-    expect(rows[1]).toMatchObject({ stepCount: count + 1, status: { label } });
+    expect(rows[1]).toMatchObject({ stepCount: count, status: { label } });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -654,10 +654,9 @@ describe("live work fold expansion", () => {
     const currentFold = closed[3]!;
     expect(currentFold).toMatchObject({ stepCount: 2 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
-    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "active-tool", "live-work-fold"]);
+    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
     expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
-    expect(opened[3]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
-    expect(opened[4]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
+    expect(opened[3]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "after" }, { id: "running" }] } } });
     const withText: ChatVirtualItem = {
       ...chunked,
       thoughtSegments: [
@@ -701,7 +700,7 @@ describe("live work fold expansion", () => {
     };
     const rows = expandTranscriptNarrative([fold, running], {}, new Set([fold.key]));
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
+    expect(rows[0]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "running" }] } } });
     expect(rows[1]).toMatchObject({ type: "live-work-fold", stepCount: 1 });
   });
 

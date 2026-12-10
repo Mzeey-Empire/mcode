@@ -63,9 +63,9 @@ describe("virtual item render isolation", () => {
     expect(view.getAllByText(/^Working for /)).toHaveLength(1);
     expect(view.getByTestId("live-work-block").textContent).toContain("1 step");
     const opened = expandTranscriptNarrative(items, {}, new Set(liveRow ? [liveRow.key] : []), currentTurn);
-    const commands = opened.filter((item) => item.type === "narrative-row" && item.item.type === "active-tool");
+    const commands = opened.filter((item) => item.type === "narrative-row" && item.item.type === "tool-group");
     expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatchObject({ inLiveWork: true, item: { toolCall: { id: "running" } } });
+    expect(commands[0]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "running" }] } } });
   });
 
   it("keeps one header above saved assistant facts until their turn settles", () => {
