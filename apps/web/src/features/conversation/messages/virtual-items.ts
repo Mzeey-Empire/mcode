@@ -407,6 +407,9 @@ export type ChatVirtualItem =
   | {
       key: string;
       type: "live-work-fold";
+      /** Live status and counts are joined when the transcript expands its work rows. */
+      status?: RunStatus;
+      stepCount?: number;
       /** Epoch ms when the turn started; the header's one clock counts from it. */
       startTime: number | undefined;
       /** Calls that failed or wait on the user, counted by the closed header. Omitted when there are none. */
@@ -752,6 +755,8 @@ function narrativeIndicatorItem({ toolCalls, isAgentRunning, thoughts, answering
   const status = deriveRunStatus({
     ...signals,
     activeTool: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)).at(-1),
+    activeTools: running.filter((toolCall) => !isSubagentLaunchToolName(toolCall.toolName)),
+    thoughts,
     subagentsRunning: running.some((toolCall) => isSubagentLaunchToolName(toolCall.toolName)),
     answering,
     summaryHeading: currentActivityHeading(thoughts),

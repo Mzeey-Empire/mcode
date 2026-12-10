@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
-import { useNow } from "@/features/subagents/live-duration";
+import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { TurnAttention } from "./turn-attention";
@@ -23,14 +24,9 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
     : `${ENDED_LABELS[outcome]} after ${duration}`;
 }
 
-/** Names a running turn and its elapsed time, for example "Working for 1m 42s". */
-export function liveWorkFoldLabel(startTime: number | undefined, now: number): string {
-  return startTime === undefined ? "Working" : `Working for ${formatDuration(Math.max(0, Math.floor((now - startTime) / 1000)))}`;
-}
-
 /** Props for {@link WorkFold}. */
 export interface WorkFoldProps {
-  /** Text from {@link workFoldLabel} or {@link liveWorkFoldLabel}. */
+  /** Text from {@link workFoldLabel}, or a live step count. */
   label: string;
   /** Whether the turn's narrative rows are showing below the fold. */
   expanded: boolean;
@@ -38,6 +34,8 @@ export interface WorkFoldProps {
   onToggle: () => void;
   /** What the hidden work holds for the user. Shown only while the fold is closed, because open rows say it themselves. */
   attention?: TurnAttention;
+  /** A live block keeps its failure count visible when its steps open. */
+  alwaysShowAttention?: boolean;
 }
 
 function AttentionWords({ attention }: { attention: TurnAttention }) {
@@ -51,7 +49,7 @@ function AttentionWords({ attention }: { attention: TurnAttention }) {
 }
 
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, expanded, onToggle, attention }: WorkFoldProps) {
+export function WorkFold({ label, expanded, onToggle, attention, alwaysShowAttention }: WorkFoldProps) {
   return (
     <button
       type="button"
@@ -61,7 +59,7 @@ export function WorkFold({ label, expanded, onToggle, attention }: WorkFoldProps
       data-testid="work-fold"
     >
       <span className="shrink-0">{label}</span>
-      {!expanded && attention && (attention.failed > 0 || attention.needsYou > 0) && (
+      {(!expanded || alwaysShowAttention) && attention && (attention.failed > 0 || attention.needsYou > 0) && (
         // The space is a text node so the accessible name reads as the visible words; flex layout ignores it.
         <>{" "}<AttentionWords attention={attention} /></>
       )}
@@ -76,14 +74,41 @@ export function WorkFold({ label, expanded, onToggle, attention }: WorkFoldProps
 
 /** Props for {@link LiveWorkFold}. */
 export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label"> {
-  /** Epoch ms when the turn started. */
-  startTime: number | undefined;
+  /** One sentence describing the current work. */
+  status: RunStatus;
+  /** Number of top-level calls in this turn. */
+  stepCount: number;
 }
 
-/** The fold of a running turn. It owns the turn's one clock and ticks once a second. */
-export function LiveWorkFold({ startTime, ...fold }: LiveWorkFoldProps) {
-  const now = useNow(true);
-  return <WorkFold label={liveWorkFoldLabel(startTime, now)} {...fold} />;
+/** One live sentence above the disclosure for this turn's work. */
+export function LiveWorkFold({ status, stepCount, expanded, onToggle, ...fold }: LiveWorkFoldProps) {
+  const [pending, setPending] = useState<boolean>();
+  const feedback = pending ?? expanded;
+  const frame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const toggle = () => {
+    if (pending !== undefined) return;
+    setPending(!expanded);
+    cancelAnimationFrame(frame.current);
+    // Paint the disclosure's feedback before mounting the work list.
+    frame.current = requestAnimationFrame(() => {
+      frame.current = requestAnimationFrame(() => {
+        setPending(undefined);
+        onToggle();
+      });
+    });
+  };
+  return (
+    <div data-testid="live-work-block" className="min-w-0">
+      <div className="flex h-6 min-w-0 items-center text-body-small text-ink">
+        <span className="relative min-w-0 text-fade whitespace-nowrap">
+          <span className="text-muted">{status.label}</span>
+          {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
+        </span>
+      </div>
+      <WorkFold {...fold} label={`${stepCount} ${stepCount === 1 ? "step" : "steps"}`} expanded={feedback} onToggle={toggle} alwaysShowAttention />
+    </div>
+  );
 }
 
 /** The approval-review sentence shown as the first row inside an open work fold. */

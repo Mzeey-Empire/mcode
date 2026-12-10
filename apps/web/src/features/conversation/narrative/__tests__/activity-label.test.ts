@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCall } from "@/transport/types";
-import { currentActivityHeading, toolActivityLabel } from "../activity-label";
+import { currentActivityHeading, runningActivityLabel, toolActivityLabel } from "../activity-label";
 
 function tool(overrides: Partial<ToolCall> = {}): ToolCall {
   return { id: "tool", toolName: "Read", toolInput: {}, output: null, isError: false, isComplete: false, ...overrides };
 }
 
 describe("tool activity label", () => {
-  it.each(["Bash", "PowerShell", "Shell", "Terminal", "command_execution"])("reads the %s command on one line, never the provider description", (toolName) => {
-    expect(toolActivityLabel(tool({ toolName, toolInput: { command: "bun run\n  lint", description: "Lint the web app" } }))).toBe("Running bun run lint");
+  it.each(["Bash", "PowerShell", "Shell", "Terminal", "command_execution"])("prefers the %s call's description", (toolName) => {
+    expect(toolActivityLabel(tool({ toolName, toolInput: { command: "bun run\n  lint", description: "Lint the web app" } }))).toBe("Lint the web app");
   });
 
   it("falls back when a shell call has no command", () => {
-    expect(toolActivityLabel(tool({ toolName: "Bash", toolInput: { description: "Lint the web app" } }))).toBe("Running command");
+    expect(toolActivityLabel(tool({ toolName: "Bash" }))).toBe("Running command");
   });
 
   it("reads the command and file from the summarized input that live recovery stores", () => {
@@ -42,6 +42,24 @@ describe("tool activity label", () => {
     const long = toolActivityLabel(tool({ toolName: "Bash", toolInput: { command: "x".repeat(5000) } }));
     expect(long).toBe(`Running ${"x".repeat(112)}`);
     expect(long).not.toContain("…");
+  });
+});
+
+describe("live command sentence", () => {
+  const command = tool({ toolName: "command_execution", toolInput: { command: "bun run lint" }, startedAt: 100 });
+  const summary = { text: "**Checking the web app**\nDetails", kind: "reasoning" as const, startedAt: 200, endedAt: 300 };
+  it("uses a newer reasoning title when the command has no description", () => {
+    expect(toolActivityLabel(command, [summary])).toBe("Checking the web app");
+    expect(toolActivityLabel({ ...command, toolInput: { description: "Run lint" } }, [summary])).toBe("Run lint");
+  });
+  it("keeps the command label when reasoning is older, equally old, or not reasoning", () => {
+    expect(toolActivityLabel(command, [{ ...summary, startedAt: 99 }])).toBe("Running bun run lint");
+    expect(toolActivityLabel(command, [{ ...summary, startedAt: 100 }])).toBe("Running bun run lint");
+    expect(toolActivityLabel(command, [{ ...summary, kind: "narration" }])).toBe("Running bun run lint");
+    expect(toolActivityLabel(command, [{ ...summary, text: "" }])).toBe("Running bun run lint");
+  });
+  it("summarizes parallel commands in one sentence", () => {
+    expect(runningActivityLabel([command, { ...command, id: "second" }, { ...command, id: "third" }], [summary])).toBe("Running 3 commands at once");
   });
 });
 
