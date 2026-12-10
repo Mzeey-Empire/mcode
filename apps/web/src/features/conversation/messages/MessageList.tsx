@@ -23,6 +23,7 @@ import { findViewportMessageAnchor } from "./message-list-scroll";
 import { useMessageListData, type MessageListData } from "./useMessageListData";
 import { useMessageListItems } from "./useMessageListItems";
 import { useTranscriptGroupExpansion } from "./useTranscriptGroupExpansion";
+import { useTranscriptParallelFold } from "./useTranscriptParallelFold";
 import { isTranscriptGroupOpen, isWorkFoldOpen, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 import { resolveUserMessagePreview } from "@/components/chat/user-message-preview";
 import { estimateMessageListItemHeight, type MessageListItem } from "./message-list-virtualization";
@@ -467,15 +468,17 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     data.renderedThreadId ? recallScrollPosition(data.renderedThreadId)?.expandedGroups ?? new Set() : new Set());
   // A fold the settle reveal opened collapses on the next visit unless the user touches it.
   const autoOpenedFolds = useRef(new Set<string>());
+  const { items } =
+    useMessageListItems({ ...data, expandedFolds: expandedGroups, expandedGroups: presentGroups, leadingContent: props.leadingContent, afterFirstUserContent: props.afterFirstUserContent });
+  const touchParallelGroup = useTranscriptParallelFold(items, expandedGroups, toggleExpandedGroup);
   const toggleGroup = useCallback((key: string, linkedKeys?: readonly string[], anchorKey = key) => {
     autoOpenedFolds.current.delete(key);
+    touchParallelGroup(key);
     const view = controllerRef.current;
     const top = view?.rowTop(anchorKey);
     if (top !== undefined) view?.moveTo({ kind: "reading", key: anchorKey, offset: -top });
     toggleExpandedGroup(key, linkedKeys);
-  }, [toggleExpandedGroup]);
-  const { items } =
-    useMessageListItems({ ...data, expandedFolds: expandedGroups, expandedGroups: presentGroups, leadingContent: props.leadingContent, afterFirstUserContent: props.afterFirstUserContent });
+  }, [toggleExpandedGroup, touchParallelGroup]);
   const itemsByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
   useForkPointReport(data.renderedThreadId, items, data.hasNewer, props.onForkPointChange);
   const userRows = useMemo(() => items.filter((item) =>
