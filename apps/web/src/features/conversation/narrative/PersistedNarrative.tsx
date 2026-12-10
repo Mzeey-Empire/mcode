@@ -18,8 +18,6 @@ export interface PersistedNarrativeProps {
   messageContent?: string;
   /** Opens one persisted subagent row in the shared detail panel. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
 }
 
 /**
@@ -38,7 +36,6 @@ export function PersistedNarrative({
   messageId,
   messageContent,
   onSubagentSelect,
-  onOpenSubagents,
 }: PersistedNarrativeProps) {
   const records = useThreadRecord(threadId, (r) => r.narrativeByMessage[messageId]);
 
@@ -56,7 +53,6 @@ export function PersistedNarrative({
       <NarrativeRows
         items={items}
         onSubagentSelect={onSubagentSelect}
-        onOpenSubagents={onOpenSubagents}
       />
     </div>
     </NarrativePerformanceBoundary>

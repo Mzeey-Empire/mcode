@@ -1,34 +1,26 @@
+import { useId, useState } from "react";
 import { useSubagentRoster } from "@/features/subagents/state/subagentRosterStore";
 import { useNow } from "@/features/subagents/live-duration";
-import { subagentOverviewCounts } from "@/features/subagents/subagent-status";
 import { formatSubagentDisplayName } from "@mcode/contracts/models/tool-call-record";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "@mcode/contracts/models/subagent-roster";
-import { Button } from "@/components/ui/button";
+import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import type { ToolCall } from "@/transport/types";
 import { useSubagentThreadId } from "./subagent-provider";
-import { SubagentTile, type SubagentTileView } from "./SubagentTile";
+import { SubagentGroupHeader } from "./SubagentGroupHeader";
+import { SubagentMoreTile } from "./SubagentMoreTile";
+import { SubagentTile } from "./SubagentTile";
+import { useSubagentDisclosure, type SubagentDisclosure } from "./subagent-disclosure";
+import { hiddenSummary, layoutSubagentSlots, sortByStart, type SubagentSlot } from "./subagent-slots";
 import type { SubagentActivity, SubagentRosterTarget } from "./types";
 
 interface SubagentRowProps {
   participants: readonly ToolCall[];
   /** Opens the selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
   /** Contiguous sibling Agent calls sharing one parent timeline unit. */
   activities?: readonly SubagentActivity[];
-}
-
-/** A tile's view with the key of the call it stands for. */
-type KeyedTileView = SubagentTileView & { key: string };
-
-const VISIBLE_CHIPS = 2;
-
-function remainingLabel(entries: readonly SubagentRosterEntry[]): string {
-  const counts = subagentOverviewCounts(entries);
-  const active = counts.needsYou + counts.running;
-  const done = counts.failed + counts.finished;
-  return [active > 0 ? `+${active} working` : "", done > 0 ? `${active > 0 ? "" : "+"}${done} finished` : ""].filter(Boolean).join(", ");
+  /** The row owner's open state, which outlives the row when the transcript virtualizes it away. */
+  disclosure?: SubagentDisclosure;
 }
 
 function entryForCall(entries: readonly SubagentRosterEntry[], call: ToolCall): SubagentRosterEntry | undefined {
@@ -41,10 +33,11 @@ function participantTitle(participant: ToolCall): string {
   return task ? formatSubagentDisplayName(task) : participant.subagentPresentation?.displayName ?? "Subagent";
 }
 
-function subagentTileView(participant: ToolCall, entry: SubagentRosterEntry | undefined): KeyedTileView {
+function subagentSlot(participant: ToolCall, entries: readonly SubagentRosterEntry[]): SubagentSlot {
+  const entry = entryForCall(entries, participant);
   return entry
-    ? { kind: "resolved", key: participant.id, title: entry.title, entry }
-    : { kind: "pending", key: participant.id, title: participantTitle(participant) };
+    ? { key: participant.id, view: { kind: "resolved", title: entry.title, entry }, rosterIndex: entries.indexOf(entry) }
+    : { key: participant.id, view: { kind: "pending", title: participantTitle(participant) }, rosterIndex: undefined };
 }
 
 function chipParticipants(participants: readonly ToolCall[], grouped: readonly SubagentActivity[] | undefined): readonly ToolCall[] {
@@ -53,48 +46,64 @@ function chipParticipants(participants: readonly ToolCall[], grouped: readonly S
     : participants;
 }
 
-function OverflowChip({ entries, onOpenSubagents }: { entries: readonly SubagentRosterEntry[]; onOpenSubagents: SubagentRowProps["onOpenSubagents"] }) {
-  const label = remainingLabel(entries);
-  if (!label) return null;
-  const target: SubagentRosterTarget = entries.some((entry) => isLiveSubagentStatus(entry.status)) ? "active" : "finished";
+/** One slot per agent: two calls of the same lineage resolve to one roster entry and are one agent. */
+function turnSlots(calls: readonly ToolCall[], entries: readonly SubagentRosterEntry[]): SubagentSlot[] {
+  const seen = new Set<string>();
+  return calls.map((call) => subagentSlot(call, entries)).filter((slot) => {
+    if (slot.view.kind === "pending") return true;
+    if (seen.has(slot.view.entry.id)) return false;
+    seen.add(slot.view.entry.id);
+    return true;
+  });
+}
+
+function resolvedEntries(slots: readonly SubagentSlot[]): SubagentRosterEntry[] {
+  return slots.flatMap((slot) => slot.view.kind === "resolved" ? [slot.view.entry] : []);
+}
+
+function tilesOf(slots: readonly SubagentSlot[], now: number, onSelect: SubagentRowProps["onSubagentSelect"]) {
+  return slots.map((slot) => <SubagentTile key={slot.key} view={slot.view} now={now} onSelect={onSelect} />);
+}
+
+function SubagentGroup({ slots, now, disclosure, onSelect }: {
+  readonly slots: readonly SubagentSlot[];
+  readonly now: number;
+  readonly disclosure: SubagentDisclosure;
+  readonly onSelect: SubagentRowProps["onSubagentSelect"];
+}) {
+  const panelId = useId();
+  // A keyboard toggle skips the motion; the flag stays until the next toggle, as on the other disclosure rows.
+  const [instant, setInstant] = useState(false);
+  const entries = resolvedEntries(sortByStart(slots));
+  const open = disclosure.groupOpen ?? false;
+  const { visible, hidden } = layoutSubagentSlots(slots);
+  const expanded = disclosure.moreOpen && hidden.length > 0;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="compact"
-      onClick={() => onOpenSubagents?.(target)}
-      className="h-7 rounded-full border-border px-2.5 text-xs text-muted hover:bg-hover/30"
-      aria-label={`Open full Subagents roster, ${label}`}
-    >
-      {label}
-    </Button>
+    <div className="flex min-w-0 max-w-full flex-col items-stretch">
+      <SubagentGroupHeader
+        entries={entries} open={open} now={now} instant={instant} panelId={panelId}
+        onToggle={(next, keyboard) => { setInstant(keyboard); disclosure.onGroupChange(next); }}
+      />
+      <AnimatedCollapsible open={open} instant={instant}>
+        <div id={panelId} className="mt-0.5 flex min-w-0 flex-col items-stretch gap-1.5">
+          {tilesOf(expanded ? sortByStart(slots) : visible, now, onSelect)}
+          {hidden.length > 0 && <SubagentMoreTile summary={hiddenSummary(hidden)} open={expanded} onToggle={disclosure.onMoreToggle} />}
+        </div>
+      </AnimatedCollapsible>
+    </div>
   );
 }
 
-/** Renders a turn's subagents as tiles whose words come from the thread's roster, one per line. */
-export function SubagentRow({
-  participants,
-  onSubagentSelect,
-  onOpenSubagents,
-  activities,
-}: SubagentRowProps) {
+/**
+ * Renders a turn's subagents with words from the thread's roster. One agent is its tile alone; two or more sit
+ * in a group under one header row, in start order, with the agents past the cap behind a "+N" tile.
+ */
+export function SubagentRow({ participants, onSubagentSelect, activities, disclosure: owned }: SubagentRowProps) {
   const entries = useSubagentRoster(useSubagentThreadId())?.entries ?? [];
   const grouped = activities && activities.length > 1 ? activities : undefined;
-  const tiles = chipParticipants(participants, grouped)
-    .slice(0, VISIBLE_CHIPS)
-    .map((participant) => subagentTileView(participant, entryForCall(entries, participant)));
-  const remainingEntries = (grouped?.slice(VISIBLE_CHIPS) ?? []).flatMap((activity) => {
-    const entry = entryForCall(entries, activity.toolCall);
-    return entry ? [entry] : [];
-  });
-  const now = useNow(tiles.some((view) => view.kind === "resolved" && isLiveSubagentStatus(view.entry.status)));
-
-  return (
-    <div className="flex min-w-0 max-w-full flex-col items-stretch gap-1.5">
-      {tiles.map(({ key, ...view }) => (
-        <SubagentTile key={key} view={view} now={now} onSelect={onSubagentSelect} />
-      ))}
-      <OverflowChip entries={remainingEntries} onOpenSubagents={onOpenSubagents} />
-    </div>
-  );
+  const slots = turnSlots(chipParticipants(participants, grouped), entries);
+  const now = useNow(resolvedEntries(slots).some((entry) => isLiveSubagentStatus(entry.status)));
+  const disclosure = useSubagentDisclosure(owned);
+  if (slots.length <= 1) return <div className="flex min-w-0 max-w-full flex-col">{tilesOf(slots, now, onSubagentSelect)}</div>;
+  return <SubagentGroup slots={slots} now={now} disclosure={disclosure} onSelect={onSubagentSelect} />;
 }

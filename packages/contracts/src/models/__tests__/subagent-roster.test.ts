@@ -9,7 +9,7 @@ const roster: SubagentRoster = {
     subagentType: "Explore", model: null, reasoningEffort: null, stepCount: 2, status: "stopped",
     startedAt: "2026-10-10T10:00:00.000Z", endedAt: "2026-10-10T10:01:00.000Z",
     tier: "steps", canStop: false, sourceToolCallId: "agent-1", childThreadId: null,
-    sourceMessageId: "message-1", parentEntryId: null, latestStep: null,
+    sourceMessageId: "message-1", parentEntryId: null, latestStep: null, resultSummary: null,
   }],
 };
 
@@ -23,6 +23,13 @@ describe("subagent wire contracts", () => {
     const parse = (entry: object) => SubagentRosterSchema().parse({ ...roster, entries: [entry] }).entries[0];
     expect(parse(older)?.latestStep).toBeNull();
     expect(parse({ ...older, latestStep: "Reading auth.ts" })?.latestStep).toBe("Reading auth.ts");
+  });
+
+  it("parses an older payload without a result summary as null and keeps a reported one", () => {
+    const { resultSummary: _omitted, ...older } = createMockSubagentRosterEntry();
+    const parse = (entry: object) => SubagentRosterSchema().parse({ ...roster, entries: [entry] }).entries[0];
+    expect(parse(older)?.resultSummary).toBeNull();
+    expect(parse({ ...older, resultSummary: "Fixed the build" })?.resultSummary).toBe("Fixed the build");
   });
 
   it("round-trips steps and summary", () => {

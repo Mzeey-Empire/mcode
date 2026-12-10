@@ -7,6 +7,7 @@ import { HookRow } from "./HookRow";
 import { ApprovalReceiptRow } from "./ApprovalReceiptRow";
 import { TimelineNote } from "./TimelineNote";
 import { SubagentRow } from "./SubagentRow";
+import type { SubagentDisclosure } from "./subagent-disclosure";
 import { DeltaBlock } from "./DeltaBlock";
 import { NarrativePerformanceRow } from "./NarrativePerformanceBoundary";
 
@@ -18,8 +19,8 @@ export interface NarrativeRowProps {
   item: NarrativeItem;
   /** Opens a selected canonical child through the composition root. */
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void;
-  /** Opens the owning thread's Subagents roster for aggregate activity. */
-  onOpenSubagents?: (target: SubagentRosterTarget) => void;
+  /** The transcript's open state for a subagent row, which keeps it across virtual unmounts. */
+  subagentDisclosure?: SubagentDisclosure;
 }
 
 function sameItems<T>(left: readonly T[], right: readonly T[]): boolean {
@@ -116,7 +117,7 @@ export function areNarrativeRowPropsEqual(
   if (left.rowId !== right.rowId) return false;
   if (left.item.type !== right.item.type) return false;
   if (left.onSubagentSelect !== right.onSubagentSelect) return false;
-  if (left.onOpenSubagents !== right.onOpenSubagents) return false;
+  if (left.subagentDisclosure !== right.subagentDisclosure) return false;
   if (left.item === right.item) return true;
   return sameNarrativeItems(left.item, right.item);
 }
@@ -124,7 +125,7 @@ export function areNarrativeRowPropsEqual(
 function renderItem(
   item: NarrativeItem,
   onSubagentSelect?: (id: string, target: SubagentRosterTarget) => void,
-  onOpenSubagents?: (target: SubagentRosterTarget) => void,
+  subagentDisclosure?: SubagentDisclosure,
 ): React.ReactNode {
   switch (item.type) {
     case "thought":
@@ -144,8 +145,8 @@ function renderItem(
         <SubagentRow
           participants={item.participants}
           activities={item.activities}
-          onOpenSubagents={onOpenSubagents}
           onSubagentSelect={onSubagentSelect}
+          disclosure={subagentDisclosure}
         />
       );
     case "delta":
@@ -162,11 +163,11 @@ export const NarrativeRow = memo(function NarrativeRow({
   rowId,
   item,
   onSubagentSelect,
-  onOpenSubagents,
+  subagentDisclosure,
 }: NarrativeRowProps) {
   return (
     <NarrativePerformanceRow rowId={rowId}>
-      {renderItem(item, onSubagentSelect, onOpenSubagents)}
+      {renderItem(item, onSubagentSelect, subagentDisclosure)}
     </NarrativePerformanceRow>
   );
 }, areNarrativeRowPropsEqual);

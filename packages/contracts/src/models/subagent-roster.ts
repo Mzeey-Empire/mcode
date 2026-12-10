@@ -45,6 +45,8 @@ export const SubagentRosterEntrySchema = lazySchema(() => z.object({
   stepCount: z.number().int().nonnegative(),
   /** What the agent is doing now: the label of its newest step while it runs. Null when it has no steps or has settled. */
   latestStep: z.string().nullable().default(null),
+  /** The agent's result once it has ended: the summary its detail holds. Null while it runs or when none was reported. */
+  resultSummary: z.string().nullable().default(null),
   status: SubagentStatusSchema,
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().nullable(),
