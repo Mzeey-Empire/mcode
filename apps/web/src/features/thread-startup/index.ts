@@ -7,7 +7,7 @@ export { useStartingThread, useStartupAgentRetry } from "./useStartupActions";
 /** Marks a failed startup seen once its trail is on screen. */
 export { useAcknowledgeStartupFailure } from "./useStartupActions";
 /** The Paper 04f decision a stopped startup asks for. */
-export { startupDecision, type StartupDecision } from "./startup-step-copy";
+export { startupDecision, startupTrailVisible, type StartupDecision } from "./startup-step-copy";
 /** Edit message for a startup that never produced a working thread. */
 export { editStartupMessage } from "./edit-startup-message";
 /** Keeps the unsent first messages of a No project workspace the server expired. */

@@ -52,25 +52,32 @@ describe("startupTrailRows", () => {
     ]), { now: Date.parse(at(17)), setupCommand: "bun install" });
 
     expect(rows).toEqual([
-      { phase: "fetch", tone: "done", label: "Fetched", meta: ["origin/main", "1s"], title: undefined, expandable: false },
-      { phase: "worktree", tone: "done", label: "Created worktree", meta: ["mcode-3f2a", "2s"], title: "/w/mcode-3f2a", expandable: false },
-      { phase: "setup", tone: "live", label: "Running setup", meta: ["bun install", "14s"], title: undefined, expandable: true },
+      { phase: "fetch", tone: "done", label: "Fetched", meta: ["origin/main"], metrics: "1s", title: undefined, expandable: false },
+      { phase: "worktree", tone: "done", label: "Created worktree", meta: ["mcode-3f2a"], metrics: "2s", title: "/w/mcode-3f2a", expandable: false },
+      { phase: "setup", tone: "live", label: "Running setup", meta: ["bun install"], metrics: "14s", title: undefined, expandable: true },
       { phase: "agent", tone: "pending", label: "Start thread", meta: [], title: undefined, expandable: false },
     ]);
   });
 
-  it("joins a failed row's argument and duration into one run", () => {
+  it("keeps a failed row's exit code and duration without an action name", () => {
     const [setup] = startupTrailRows(managed([
       { phase: "setup", state: "failed", startedAt: at(0), endedAt: at(14), detail: { phase: "setup", exitCode: 1 } },
     ]), { now: 0, setupCommand: "bun install" });
-    expect(setup).toMatchObject({ tone: "failed", label: "Setup failed", meta: ["exit 1 · 14s"] });
+    expect(setup).toMatchObject({ tone: "failed", label: "Setup failed", meta: [], metrics: "exit 1 · 14s" });
+  });
+
+  it("separates the failed action's name from its exit code and duration", () => {
+    const [setup] = startupTrailRows(managed([
+      { phase: "setup", state: "blocked", startedAt: at(0), endedAt: at(75), detail: { phase: "setup", exitCode: 1 } },
+    ]), { now: 0, setupCommand: "bun install", failedAction: "install" });
+    expect(setup).toMatchObject({ meta: ["install"], metrics: "exit 1 · 1m 15s" });
   });
 
   it("reads a setup step the server blocked on a failed command as failed, with its exit code", () => {
     const [setup] = startupTrailRows(managed([
       { phase: "setup", state: "blocked", startedAt: at(0), endedAt: at(14), detail: { phase: "setup", exitCode: 1 } },
     ]), { now: 0, setupCommand: "bun install" });
-    expect(setup).toEqual({ phase: "setup", tone: "failed", label: "Setup failed", meta: ["exit 1 · 14s"], title: undefined, expandable: false });
+    expect(setup).toEqual({ phase: "setup", tone: "failed", label: "Setup failed", meta: [], metrics: "exit 1 · 14s", title: undefined, expandable: false });
   });
 
   it("reads a setup step waiting on approval as a quiet decision row without meta", () => {
@@ -88,11 +95,11 @@ describe("startupTrailRows", () => {
       { phase: "setup", state: "blocked", startedAt: at(11) },
       { phase: "agent", state: "failed", startedAt: at(0), endedAt: at(30) },
     ]), { now: 0, setupCommand: "bun install" });
-    expect(rows.map(({ label, meta, tone }) => ({ label, meta, tone }))).toEqual([
-      { label: "Fetch stopped", meta: ["origin/main · 2s"], tone: "failed" },
-      { label: "Cancelled", meta: ["9s"], tone: "cancelled" },
-      { label: "Setup failed", meta: ["bun install"], tone: "failed" },
-      { label: "Thread didn't start", meta: ["30s"], tone: "failed" },
+    expect(rows.map(({ label, meta, metrics, tone }) => ({ label, meta, metrics, tone }))).toEqual([
+      { label: "Fetch stopped", meta: ["origin/main"], metrics: "2s", tone: "failed" },
+      { label: "Cancelled", meta: [], metrics: "9s", tone: "cancelled" },
+      { label: "Setup failed", meta: ["bun install"], metrics: undefined, tone: "failed" },
+      { label: "Thread didn't start", meta: [], metrics: "30s", tone: "failed" },
     ]);
   });
 
@@ -102,8 +109,8 @@ describe("startupTrailRows", () => {
       { phase: "fetch", state: "completed", startedAt: at(0), endedAt: at(3), detail: { phase: "fetch", ref: "pull/1804/head", pullRequestNumber: 1804 } },
     ]), { now: 0 });
     expect(rows.map((row) => row.meta)).toEqual([
-      ["#1804 · feat/sidebar-resize", "3s"],
-      ["#1804", "3s"],
+      ["#1804 · feat/sidebar-resize"],
+      ["#1804"],
     ]);
   });
 
@@ -201,7 +208,7 @@ bun other`, checkoutPath: "/repo", terminal: null, environmentNames: [] },
   it("names a replaced run by its action and keeps it out of approval and terminal selection", () => {
     const replaced = run("install", { runId: "manual-run", status: "awaiting-approval", actionName: "Install" });
     const view = startupSetupView([action("install", "running", "install-run")], { install: replaced });
-    expect(view).toEqual({ commands: ["Install"], pending: undefined, terminalSessionId: null });
+    expect(view).toEqual({ commands: ["Install"], pending: undefined, failedActionName: undefined, terminalSessionId: null });
   });
 
   it("exposes the run waiting for approval and points Open terminal at the failed action", () => {
@@ -240,6 +247,15 @@ bun other`, checkoutPath: "/repo", terminal: null, environmentNames: [] },
       { install: run("install", { status: "completed", exitCode: 0 }) },
     );
     expect(view.terminalSessionId).toBeNull();
+  });
+
+  it("names the failed action by its run's action name, not its id", () => {
+    const view = startupSetupView(
+      [action("install", "ready", "install-run"), action("migrate", "failed", "migrate-run")],
+      { install: run("install", { status: "completed", exitCode: 0, actionName: "Install" }), migrate: run("migrate", { status: "completed", exitCode: 1, actionName: "Migrate database" }) },
+    );
+    expect(view.failedActionName).toBe("Migrate database");
+    expect(startupSetupView([action("install", "running", "install-run")], { install: run("install") }).failedActionName).toBeUndefined();
   });
 
   it("falls back to the action name for a run without a script", () => {

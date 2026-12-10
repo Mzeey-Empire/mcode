@@ -117,7 +117,7 @@ describe("OverviewCard more-below fade", () => {
     vi.unstubAllGlobals();
   });
 
-  const card = () => <OverviewCard subject={subject} presentation="docked" entries={[entry("lane-row", "lane", true)]} />;
+  const card = () => <OverviewCard subject={subject} scope={scope} presentation="docked" entries={[entry("lane-row", "lane", true)]} />;
   const fade = () => document.querySelector('[data-slot="overview-card-fade"]');
 
   it("reads layout only when the observer reports, then follows the overflow and scrolling", () => {

@@ -60,7 +60,7 @@ export function useStartupSetupView(startup: ThreadStartup | undefined): Startup
 /** One decision a startup stopped at setup can take. */
 export type SetupDecisionAction = "retry" | "skip" | "approve";
 
-/** Retry setup, Skip setup and Run setup for a startup stopped at its setup step. */
+/** Retry setup, Continue without setup and Run setup for a startup stopped at its setup step. */
 export interface StartupSetupDecision {
   /** The action on its way to the server; every action stays disabled until it settles. */
   readonly pending: SetupDecisionAction | null;
@@ -69,7 +69,7 @@ export interface StartupSetupDecision {
 
 const SETUP_DECISION_FAILURE: Record<SetupDecisionAction, string> = {
   retry: "Could not retry setup",
-  skip: "Could not skip setup",
+  skip: "Could not continue without setup",
   approve: "Could not run setup",
 };
 
