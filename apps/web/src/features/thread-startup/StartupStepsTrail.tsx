@@ -401,6 +401,7 @@ function trailAnnouncement(fixing: StartupFix | undefined, override: string | un
 }
 
 function decisionStopPhase(startup: ThreadStartup | undefined): TrailPhase | undefined {
+  if (runsSetup(startup)) return "setup";
   return startup && startupDecision(startup) ? latestStartedStep(startup)?.phase : undefined;
 }
 

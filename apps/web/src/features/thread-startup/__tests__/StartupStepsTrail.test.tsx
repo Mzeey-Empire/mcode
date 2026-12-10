@@ -344,6 +344,20 @@ describe("StartupStepsTrail", () => {
     expect(startupTransport.continueAutomaticSetup).toHaveBeenCalledWith("thread-1");
   });
 
+  it("keeps running setup controls under Setup and before the pending Start thread row", () => {
+    seedRun("bun run dev", { status: "running" });
+    renderTrail({ startup: startup(), kind: "managed-worktree" });
+
+    const setupRow = screen.getByTestId("startup-step-setup");
+    const actions = screen.getByTestId("startup-actions");
+    expect(setupRow.nextElementSibling).toBe(actions);
+    expect(within(actions).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Continue without setup",
+      "Cancel",
+    ]);
+    expect(setupRow.parentElement?.nextElementSibling).toContainElement(screen.getByTestId("startup-step-agent"));
+  });
+
   it("offers no Continue without setup before setup starts", () => {
     renderTrail({ startup: startup({ phase: "worktree", steps: [{ phase: "thread", state: "completed" }, { phase: "worktree", state: "running", startedAt: at(0) }, { phase: "setup", state: "pending" }, { phase: "agent", state: "pending" }] }), kind: "managed-worktree" });
     expect(screen.queryByRole("button", { name: "Continue without setup" })).toBeNull();
