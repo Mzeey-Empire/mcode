@@ -92,10 +92,6 @@ function LiveActivityIcon({ status }: { status: RunStatus }) {
 
 function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded">) {
   return <>
-    {stepCount > 0 && <>
-      <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
-      <span className="shrink-0 text-muted">{stepCount} {stepCount === 1 ? "step" : "steps"}</span>{" "}
-    </>}
     <LiveActivityIcon status={status} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
       <span className="text-muted">{status.label}</span>
@@ -106,6 +102,12 @@ function LiveWorkContent({ status, stepCount, expanded }: Pick<LiveWorkFoldProps
       aria-hidden="true"
       className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "-rotate-90")}
     />}
+    {stepCount > 0 && <>
+      {" "}<span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted">
+        <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
+        <span>{stepCount} {stepCount === 1 ? "step" : "steps"}</span>
+      </span>
+    </>}
   </>;
 }
 

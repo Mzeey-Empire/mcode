@@ -98,7 +98,7 @@ describe("LiveWorkFold", () => {
       />;
     }
     const { getByRole } = render(<Disclosure />);
-    const button = getByRole("button", { name: "3 steps Thinking" });
+    const button = getByRole("button", { name: "Thinking 3 steps" });
     await user.tab();
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
@@ -118,7 +118,7 @@ describe("LiveWorkFold", () => {
     const onToggle = vi.fn();
     const { getByRole, getAllByTestId, getByTestId, rerender } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
     expect(getAllByTestId("live-work-block")).toHaveLength(1);
-    const button = getByRole("button", { name: "25 steps Checking the tests" });
+    const button = getByRole("button", { name: "Checking the tests 25 steps" });
     expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
     expect(button).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(button);
@@ -139,7 +139,7 @@ describe("LiveWorkFold", () => {
 
   it("names only the step count and the live activity", () => {
     const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={vi.fn()} />);
-    expect(getByRole("button", { name: "25 steps Running tests" })).toBeInTheDocument();
+    expect(getByRole("button", { name: "Running tests 25 steps" })).toBeInTheDocument();
   });
 
   it("shows only live activity with no count or chevron when no steps have finished", () => {
@@ -153,13 +153,15 @@ describe("LiveWorkFold", () => {
     expect(row.querySelector("svg")).not.toBeNull();
   });
 
-  it("places the chevron after the live label and retains the activity icon", () => {
-    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
-    const button = getByRole("button", { name: "3 steps Thinking" });
-    expect(button.lastElementChild?.matches("svg.lucide-chevron-right")).toBe(true);
-    expect(button.firstElementChild).toHaveAttribute("data-steps-icon");
-    expect(button.children[1]).toHaveTextContent("3 steps");
-    expect(button.lastElementChild?.previousElementSibling).toHaveTextContent("Thinking");
+  it("places the activity and chevron before the trailing step count", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers", kind: "thinking" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
+    const button = getByRole("button", { name: "Thinking 3 steps" });
+    const chevron = button.querySelector("svg.lucide-chevron-right");
+    expect(button.firstElementChild?.matches("svg.lucide-brain")).toBe(true);
+    expect(chevron?.previousElementSibling).toHaveTextContent("Thinking");
+    expect(chevron?.nextElementSibling).toBe(button.lastElementChild);
+    expect(button.lastElementChild?.firstElementChild).toHaveAttribute("data-steps-icon");
+    expect(button.lastElementChild).toHaveTextContent("3 steps");
   });
 
   it.each([
