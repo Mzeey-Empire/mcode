@@ -3,6 +3,14 @@ import { StartupFixSchema, StartupFixStartInputSchema, StartupFixStopInputSchema
 import { ThreadStartupStepDetailSchema } from "../thread-startup.js";
 
 describe("startup fix contracts", () => {
+  it("bounds action note message identifiers", () => {
+    const input = { threadId: "parent", clientRequestId: crypto.randomUUID(), target: { kind: "action", messageId: "x".repeat(256) } };
+    expect(StartupFixStartInputSchema().parse(input).target).toEqual(input.target);
+    for (const messageId of ["", "x".repeat(257)]) {
+      expect(StartupFixStartInputSchema().safeParse({ ...input, target: { kind: "action", messageId } }).success).toBe(false);
+    }
+  });
+
   it("accepts setup without trusting client-supplied attempt identity", () => {
     const input = { threadId: "parent", clientRequestId: crypto.randomUUID(), target: { kind: "setup" } };
     expect(StartupFixStartInputSchema().parse(input).target).toEqual({ kind: "setup" });

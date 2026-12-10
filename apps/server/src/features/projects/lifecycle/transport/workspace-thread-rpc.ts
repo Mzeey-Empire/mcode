@@ -16,7 +16,7 @@ import type { ThreadService } from "../../../thread-control/lifecycle/thread-ser
 import type { ThreadMoveService } from "../../../thread-control/lifecycle/thread-move-service.js";
 import type { ThreadMovePreflightService } from "../../../thread-control/lifecycle/thread-move-preflight.js";
 import type { ThreadAttentionService } from "../../../thread-control/attention/thread-attention-service.js";
-import type { ThreadDeletionTeardownService } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
+import type { ThreadDeletionTeardownService, ThreadDeletionFence } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
 import type { ProjectActionService } from "../../environment/project-action-service.js";
 import type { WorkspaceEnvironmentService } from "../../environment/workspace-environment-service.js";
 import type { GitWatcherService } from "../../git/git-watcher-service.js";
@@ -69,7 +69,7 @@ export interface WorkspaceThreadRouterDeps {
   threadMoveService: Pick<ThreadMoveService, "moveToProject">;
   threadMovePreflightService: Pick<ThreadMovePreflightService, "read">;
   workspaceMoveService: Pick<WorkspaceMoveService, "createProject" | "cancel" | "status" | "withDeletion">;
-  threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "teardownThread">;
+  threadDeletionTeardownService: Pick<ThreadDeletionTeardownService, "beginDeletion" | "teardownThread">;
   threadRepo: Pick<ThreadRepo, "findById" | "listAllByWorkspace" | "listAll">;
   workspaceRepo: Pick<WorkspaceRepo, "findById" | "removeRecent" | "setPinned" | "touchLastOpened">;
   gitWatcherService: Pick<GitWatcherService, "retryWatch" | "unwatchThreadWorktree" | "unwatchWorkspace" | "watchThreadWorktree" | "watchWorkspace">;
@@ -207,7 +207,7 @@ async function deleteWorkspace(
   return await deleteWorkspaceWithTeardown(
     deps,
     workspaceId,
-    (id) => deps.workspaceService.delete(id),
+    (id, fence) => deps.workspaceService.delete(id, fence),
     () => broadcast("workspace.orderChanged", {}),
   );
 }
@@ -219,7 +219,7 @@ async function forceDeleteWorkspace(
   return await deleteWorkspaceWithTeardown(
     deps,
     workspaceId,
-    (id) => deps.workspaceService.forceDelete(id),
+    (id, fence) => deps.workspaceService.forceDelete(id, fence),
     () => {
       broadcast("workspace.deleted", { workspaceId });
       broadcast("workspace.orderChanged", {});
@@ -230,14 +230,19 @@ async function forceDeleteWorkspace(
 async function deleteWorkspaceWithTeardown(
   deps: WorkspaceThreadRouterDeps,
   workspaceId: string,
-  removeWorkspace: (workspaceId: string) => Promise<boolean>,
+  removeWorkspace: (workspaceId: string, fence: ThreadDeletionFence) => Promise<boolean>,
   publishDeleted: () => void,
 ): Promise<boolean> {
   const releaseDeletionBarrier = deps.workspaceEnvironmentService.beginWorkspaceDeletion(workspaceId);
-  const releaseActionAdmission = await deps.projectActionService.beginWorkspaceTeardown(workspaceId);
+  let fence: ThreadDeletionFence | undefined;
+  let releaseActionAdmission: (() => void) | undefined;
   try {
-    await teardownWorkspaceThreads(deps, workspaceId);
-    const deleted = await removeWorkspace(workspaceId);
+    const threadIds = deps.threadRepo.listAllByWorkspace(workspaceId).map((thread) => thread.id);
+    fence = deps.threadDeletionTeardownService.beginDeletion(threadIds);
+    await fence.ready;
+    releaseActionAdmission = await deps.projectActionService.beginWorkspaceTeardown(workspaceId);
+    await teardownWorkspaceThreads(deps, workspaceId, fence);
+    const deleted = await removeWorkspace(workspaceId, fence);
     if (deleted) {
       await deps.workspaceEnvironmentService.removeWorkspaceApprovals(workspaceId);
       deps.gitWatcherService.unwatchWorkspace(workspaceId);
@@ -245,7 +250,8 @@ async function deleteWorkspaceWithTeardown(
     }
     return deleted;
   } finally {
-    releaseActionAdmission();
+    releaseActionAdmission?.();
+    fence?.release();
     releaseDeletionBarrier();
   }
 }
@@ -407,24 +413,18 @@ async function syncWorkspacePullRequests(
 async function teardownWorkspaceThreads(
   deps: WorkspaceThreadRouterDeps,
   workspaceId: string,
+  fence: ThreadDeletionFence,
 ): Promise<void> {
   await deps.workspaceEnvironmentService.cancelSetupForWorkspace(workspaceId);
   const threads = deps.threadRepo.listAllByWorkspace(workspaceId);
   const results = await Promise.allSettled(
-    threads.map((thread) => teardownWorkspaceThread(deps, thread)),
+    threads.map((thread) => deps.threadDeletionTeardownService.teardownThread(thread.id, fence)),
   );
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length === 0) return;
   throw new Error(
     `Workspace teardown failed for ${workspaceId}: ${failures.map(teardownFailureMessage).join("; ")}`,
   );
-}
-
-async function teardownWorkspaceThread(
-  deps: WorkspaceThreadRouterDeps,
-  thread: Pick<Thread, "id">,
-): Promise<void> {
-  await deps.threadDeletionTeardownService.teardownThread(thread.id);
 }
 
 function teardownFailureMessage(result: PromiseRejectedResult): string {

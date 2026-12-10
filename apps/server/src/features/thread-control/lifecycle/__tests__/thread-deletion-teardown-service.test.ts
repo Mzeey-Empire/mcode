@@ -27,7 +27,7 @@ describe("ThreadDeletionTeardownService", () => {
     service.bindAcceptedProgress({ discardThreads, finishThreadDeletion });
     const remove = vi.fn(() => removal);
     const deleting = service.deletePersistentData(["parent", "native-child"], remove);
-    expect(discardThreads).toHaveBeenCalledExactlyOnceWith(["parent", "native-child"]);
+    await vi.waitFor(() => expect(discardThreads).toHaveBeenCalledExactlyOnceWith(["parent", "native-child"]));
     expect(remove).not.toHaveBeenCalled();
     releaseSave?.();
     await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));

@@ -170,7 +170,7 @@ export interface TurnRuntimeLease {
 
 /** The only runtime authority available to turn admission. */
 export interface TurnRuntimeAdmissionAuthority {
-  reserve(command: SendMessageCommand): TurnRuntimeLease;
+  reserve(command: SendMessageCommand): TurnRuntimeLease | Promise<TurnRuntimeLease>;
   activate(lease: TurnRuntimeLease): void;
   abort(lease: TurnRuntimeLease): Promise<void>;
   release(lease: TurnRuntimeLease): void;
@@ -322,7 +322,7 @@ export class TurnAdmissionDispatchCoordinator {
     let lease: TurnRuntimeLease | undefined;
     try {
       this.completionHolds.cancel(command.threadId);
-      lease = runtime.reserve(prepared.value.providerSwitch?.command ?? command);
+      lease = await runtime.reserve(prepared.value.providerSwitch?.command ?? command);
       this.assertCurrentPlacement(prepared.value);
       this.reserveCommandEffect(prepared.value.commandEffect);
       return await this.commit(prepared.value, lease, runtime);

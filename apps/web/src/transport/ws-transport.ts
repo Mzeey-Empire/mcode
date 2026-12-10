@@ -1079,8 +1079,8 @@ export function createWsTransport(
         "workspace.environment.action.stop",
         { threadId, actionId },
       )).run,
-    restartWorkspaceAction: (threadId, actionId) =>
-      rpc<WorkspaceEnvironmentActionRun>("workspace.environment.action.restart", { threadId, actionId }),
+    restartWorkspaceAction: (threadId, actionId, expectedRunId) =>
+      rpc<WorkspaceEnvironmentActionRun>("workspace.environment.action.restart", { threadId, actionId, expectedRunId }),
     getWorkspaceActionRun: async (threadId, actionId) =>
       (await rpc<{ run: WorkspaceEnvironmentActionRun | null }>(
         "workspace.environment.action.get",

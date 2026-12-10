@@ -300,6 +300,15 @@ export type WorkspaceEnvironmentActionSlotInput = z.infer<
   ReturnType<typeof WorkspaceEnvironmentActionSlotInputSchema>
 >;
 
+/** Request to restart an Action, optionally bound to the run shown by a stop note. */
+export const WorkspaceEnvironmentActionRestartInputSchema = lazySchema(() =>
+  WorkspaceEnvironmentActionSlotInputSchema().extend({
+    expectedRunId: z.string().min(1).max(256).optional(),
+  }).strict(),
+);
+/** Request to restart an Action, optionally bound to the run shown by a stop note. */
+export type WorkspaceEnvironmentActionRestartInput = z.infer<ReturnType<typeof WorkspaceEnvironmentActionRestartInputSchema>>;
+
 /**
  * Request to start one Project Action slot.
  *

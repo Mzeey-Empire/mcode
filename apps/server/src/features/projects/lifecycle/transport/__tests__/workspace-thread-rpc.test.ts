@@ -79,6 +79,7 @@ it("refreshes connected clients only when a no-project workspace is created", as
     {
       teardownThread: vi.fn(async () => undefined),
       deletePersistentData: async <Result>(_ids: readonly string[], remove: () => Promise<Result>) => remove(),
+      beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
       notifyThreadsHidden: vi.fn(),
     },
     new FakeGitExecutor(),

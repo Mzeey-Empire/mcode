@@ -54,6 +54,7 @@ type ProjectActionStartOptions = {
   trigger: WorkspaceEnvironmentActionRun["trigger"];
   expectedScriptHash?: string;
   skipUnapproved?: boolean;
+  expectedPreviousRunId?: string;
 };
 
 /** Whether a run has already announced its preview, so each run opens at most one tab. */
@@ -98,6 +99,7 @@ export class ProjectActionService {
   }>();
   private readonly outputListeners = new Set<(run: WorkspaceEnvironmentActionRun, bytes: Uint8Array) => void>();
   private readonly active = new Map<string, ProjectActionSlotState>();
+  private readonly restarts = new Map<string, Promise<void>>();
   private readonly previews = new Map<string, ProjectActionPreviewRequest>();
   private readonly admission = new ProjectActionAdmissionGate();
   private readonly publisher: ProjectActionRunPublisher;
@@ -235,11 +237,33 @@ export class ProjectActionService {
   }
 
   /** Creates a fresh run after the previous command settles, reusing its terminal. */
-  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions = { trigger: "manual" }): Promise<WorkspaceEnvironmentActionRun> {
-    const active = await this.activeForSlot(slotKey(input.threadId, input.actionId));
-    if (active?.state === "pending-finalization") await this.retryFinalization(input, active);
-    else if (active) await this.stopRunningAction(input, active, "replace");
-    return await this.startNewRun(input, options);
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions & { expectedPreviousRunId: string }): Promise<WorkspaceEnvironmentActionRun | null>;
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options?: ProjectActionStartOptions): Promise<WorkspaceEnvironmentActionRun>;
+  async restart(input: WorkspaceEnvironmentActionSlotInput, options: ProjectActionStartOptions = { trigger: "manual" }): Promise<WorkspaceEnvironmentActionRun | null> {
+    const slot = slotKey(input.threadId, input.actionId);
+    const previous = this.restarts.get(slot);
+    let release!: () => void;
+    const settled = new Promise<void>((resolve) => { release = resolve; });
+    this.restarts.set(slot, settled);
+    try {
+      await previous;
+      const active = await this.activeForSlot(slot);
+      const current = this.get(input);
+      if (options.expectedPreviousRunId !== undefined && current?.runId !== options.expectedPreviousRunId) {
+        return this.withLiveRunSequence(current, this.terminals.get(slot)?.terminal);
+      }
+      if (active?.state === "pending-finalization") await this.retryFinalization(input, active);
+      else if (active) await this.stopRunningAction(input, active, "replace");
+      return await this.startNewRun(input, options);
+    } finally {
+      if (this.restarts.get(slot) === settled) this.restarts.delete(slot);
+      release();
+    }
+  }
+
+  private withLiveRunSequence(run: WorkspaceEnvironmentActionRun | null, terminal: ActionTerminal | undefined): WorkspaceEnvironmentActionRun | null {
+    if (!run || !terminal || run.terminalSessionId !== terminal.terminalSessionId) return run;
+    return { ...run, runSeq: terminal.runSeq };
   }
 
   /** Closes every Action terminal owned by one Thread and persists its final state. */

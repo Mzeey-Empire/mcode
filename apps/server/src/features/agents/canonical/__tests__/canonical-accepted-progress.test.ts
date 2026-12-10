@@ -58,6 +58,7 @@ import { ThreadAttentionService } from "../../../thread-control/attention/thread
 import { threadDescendantsSource } from "../../../thread-control/attention/thread-descendants.js";
 import { autoCompleteState } from "../../../thread-control/lifecycle/thread-auto-complete.js";
 import { ThreadDeletionTeardownService } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
+import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { WorkspaceService } from "../../../projects/lifecycle/workspace-service.js";
 import { ProjectLifecycleStore } from "../../../projects/lifecycle/project-lifecycle-store.js";
 import { projectLifecycleWriteOperations } from "../../../projects/lifecycle/project-lifecycle-write-operations.js";
@@ -2451,7 +2452,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
         return new ProjectLifecycleStore(db).beginWorkspaceDeletion(...input);
       } } as unknown as ApplicationDatabaseWriter;
       const unusedDependency = {} as never;
-      const workspaces = new WorkspaceService(unusedDependency, unusedDependency, lifecycleWriter, { removeForThread: () => {} },
+      const workspaces = new WorkspaceService(unusedDependency, new ThreadRepo(db, lifecycleWriter), lifecycleWriter, { removeForThread: () => {} },
         Object.assign(deletion, { teardownThread: () => new Promise<void>(() => {}) }), unusedDependency, { killByThread: async () => {} }, getMcodeDir());
 
       void workspaces.delete("workspace");

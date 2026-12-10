@@ -90,6 +90,7 @@ describe("Cleanup integration", () => {
       deleteThreadFiles: vi.fn().mockResolvedValue(undefined),
     } as unknown as HandoffStorage;
     mockThreadDeletion = {
+      beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
       teardownThread: vi.fn().mockResolvedValue(undefined),
       bindAcceptedProgress: vi.fn(),
       deletePersistentData: async <Result>(_ids: readonly string[], remove: () => Promise<Result>): Promise<Result> => remove(),

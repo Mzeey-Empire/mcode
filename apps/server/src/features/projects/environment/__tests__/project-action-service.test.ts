@@ -1032,8 +1032,10 @@ describe("ProjectActionService", () => {
   it("starts a replacement only after the prior Action stop barrier closes", async () => {
     const runs = new Runs();
     const stopBarrier = deferred<void>();
+    const stopStarted = deferred<void>();
     let first!: ReturnType<typeof session>;
     const stop = vi.fn(async () => {
+      stopStarted.resolve(undefined);
       await stopBarrier.promise;
       first.exit(null);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1056,7 +1058,7 @@ describe("ProjectActionService", () => {
     await service.start({ threadId: "thread-1", actionId: "build" });
 
     const restarting = service.restart({ threadId: "thread-1", actionId: "build" });
-    await Promise.resolve();
+    await stopStarted.promise;
     expect(stop).toHaveBeenCalledOnce();
     expect(openActionTerminal).toHaveBeenCalledOnce();
 

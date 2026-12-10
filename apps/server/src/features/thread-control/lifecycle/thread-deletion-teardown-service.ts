@@ -11,14 +11,41 @@ import { ThreadTeardownService } from "./thread-teardown-service.js";
 import { TurnResumeScheduler } from "../../agents/recovery/turn-resume-scheduler.js";
 import { ThreadStartupService } from "../../thread-startup/thread-startup-service.js";
 
+/** Fences held by one deletion attempt until its owner finishes or aborts. */
+export interface ThreadDeletionFence {
+  ready: Promise<void>;
+  release(): void;
+}
+
+/** Acquire all parent fences before teardown, retaining each release for this operation only. */
+export function acquireThreadDeletionFence(
+  threadIds: readonly string[],
+  acquire?: (threadId: string) => Promise<() => void>,
+): ThreadDeletionFence {
+  const releases: Array<() => void> = [];
+  const ready = Promise.allSettled(threadIds.map(async (threadId) => {
+    const release = await acquire?.(threadId);
+    if (release) releases.push(release);
+  })).then((results) => {
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
+  });
+  return { ready, release: () => { for (const release of releases.splice(0)) release(); } };
+}
+
 /** Stops every runtime resource that belongs to one thread before deletion. */
 @injectable()
 export class ThreadDeletionTeardownService {
-  private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
+  private beginStartupFixDeletion: ((threadId: string) => Promise<() => void>) | undefined;
 
   /** Compose repair containment before deleting its parent or releasing its checkout. */
-  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>): void {
-    this.stopStartupFix = stop;
+  bindStartupFixStop(begin: (threadId: string) => Promise<() => void>): void {
+    this.beginStartupFixDeletion = begin;
+  }
+
+  /** Begin one deletion operation; its caller owns releasing the returned fences. */
+  beginDeletion(threadIds: readonly string[]): ThreadDeletionFence {
+    return acquireThreadDeletionFence(threadIds, this.beginStartupFixDeletion);
   }
 
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
@@ -41,7 +68,8 @@ export class ThreadDeletionTeardownService {
   }
 
   /** Fence late admission while the exact in-flight save settles and persistent deletion runs. */
-  async deletePersistentData<Result>(threadIds: readonly string[], remove: () => Promise<Result>): Promise<Result> {
+  async deletePersistentData<Result>(threadIds: readonly string[], remove: () => Promise<Result>, fence?: ThreadDeletionFence): Promise<Result> {
+    await fence?.ready;
     const progress = this.acceptedProgress;
     if (!progress) throw new Error("Conversation deletion requires its accepted progress boundary");
     let deleted = false;
@@ -88,8 +116,8 @@ export class ThreadDeletionTeardownService {
   ) {}
 
   /** Stop thread work and detach its file watcher before persistent data is removed. */
-  async teardownThread(threadId: string): Promise<void> {
-    await this.stopStartupFix?.(threadId);
+  async teardownThread(threadId: string, fence?: ThreadDeletionFence): Promise<void> {
+    await fence?.ready;
     await this.resumeScheduler?.unschedule(threadId);
     const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
     let releaseActionAdmission: (() => void) | undefined;

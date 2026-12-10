@@ -30,7 +30,7 @@ export const StartupFixStartInputSchema = lazySchema(() => z.object({
   clientRequestId: z.string().uuid(),
   target: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("setup") }).strict(),
-    z.object({ kind: z.literal("action"), messageId: z.string() }).strict(),
+    z.object({ kind: z.literal("action"), messageId: z.string().min(1).max(256) }).strict(),
   ]),
 }).strict());
 /** Start a repair using the server's current failed setup or action note. */

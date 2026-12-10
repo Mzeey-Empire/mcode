@@ -125,6 +125,13 @@ export type { CreateAndSendCommand } from "../turns/thread-creation-coordinator.
 /** Orchestrates agent sessions, message sending, and event forwarding. */
 @injectable()
 export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeEventControl {
+  private startupFixGuard?: (threadId: string, reserve: () => TurnRuntimeLease) => Promise<TurnRuntimeLease>;
+
+  /** Contain checkout repairs at the reservation boundary shared by every Turn entry point. */
+  bindStartupFixGuard(guard: (threadId: string, reserve: () => TurnRuntimeLease) => Promise<TurnRuntimeLease>): void {
+    this.startupFixGuard = guard;
+  }
+
   /** Canonical per-thread execution identity and lifecycle authority. */
   private readonly turnRuntime = new TurnRuntimeRegistry();
   private readonly activeSessionIds = new Set<string>();
@@ -379,7 +386,9 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   private runtimeAdmissionAuthority(): TurnRuntimeAdmissionAuthority {
     return {
-      reserve: (command) => this.reserveTurnAdmission(command),
+      reserve: (command) => this.startupFixGuard
+        ? this.startupFixGuard(command.threadId, () => this.reserveTurnAdmission(command))
+        : this.reserveTurnAdmission(command),
       activate: (lease) => this.activateTurnAdmission(lease),
       abort: (lease) => this.abortTurnAdmission(lease),
       release: (lease) => this.releaseTurnAdmission(lease),

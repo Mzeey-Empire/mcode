@@ -73,6 +73,7 @@ function createThreadDeletionTeardownServiceMock(): ThreadDeletionTeardownServic
     teardownThread: vi.fn().mockResolvedValue(undefined),
     bindAcceptedProgress: vi.fn(),
     deletePersistentData: async <Result>(_ids: readonly string[], remove: () => Promise<Result>): Promise<Result> => remove(),
+    beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
     notifyThreadsHidden: vi.fn(),
   } as unknown as ThreadDeletionTeardownService;
 }
@@ -724,9 +725,7 @@ describe("WorkspaceService.delete - runtime teardown", () => {
 
     await workspaceService.delete(ws.id);
 
-    expect(mockThreadDeletion.teardownThread).toHaveBeenCalledWith(t1.id);
-    expect(mockThreadDeletion.teardownThread).toHaveBeenCalledWith(t2.id);
-    expect(mockThreadDeletion.teardownThread).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(mockThreadDeletion.teardownThread).mock.calls.map(([id]) => id)).toEqual([t1.id, t2.id]);
   });
 
   it("retains workspace data when runtime teardown fails", async () => {

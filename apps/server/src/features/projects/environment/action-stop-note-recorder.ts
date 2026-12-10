@@ -23,7 +23,7 @@ export class ActionStopNoteRecorder {
   }) {
     this.unsubscribe = [
       options.actions.onCommandOutput((run, bytes) => {
-        if (run.trigger !== "startup") return;
+        if (run.trigger !== "startup" && !hasReleasedRun(this.options.startups.findByThreadId(run.threadId), run)) return;
         const tail = this.tails.get(run.runId) ?? new RunTail();
         this.tails.set(run.runId, tail);
         tail.write(bytes);
@@ -53,7 +53,7 @@ export class ActionStopNoteRecorder {
   }
 
   private async record(run: WorkspaceEnvironmentActionRun, output: RunTail | undefined): Promise<void> {
-    if (run.trigger !== "startup" || run.status !== "failed" || run.exitCode === null || run.exitCode === 0) return;
+    if (run.status !== "failed" || run.exitCode === null || run.exitCode === 0) return;
     if (!run.startedAt || !run.finishedAt) return;
     if (this.options.messages.findById(`action-stop:${run.runId}`)) return;
     const evidence = output ?? new RunTail();
@@ -78,9 +78,13 @@ export class ActionStopNoteRecorder {
 function hasReleasedRun(startup: ThreadStartup | null, run: WorkspaceEnvironmentActionRun): boolean {
   const setup = startup?.steps.find((step) => step.phase === "setup");
   if (setup?.state !== "completed" || setup.detail?.phase !== "setup") return false;
+  // Setup retains the original run ID; runs started after its release inherit that slot's eligibility.
+  const isSuccessor = run.startedAt !== null && setup.endedAt !== undefined
+    && Date.parse(run.startedAt) >= Date.parse(setup.endedAt);
   // A failed run can only have reached ready while running through the release gate.
-  return setup.detail.actions?.some((entry) => entry.runId === run.runId
-    && entry.actionId === run.actionId && (entry.outcome === "ready" || entry.outcome === "skipped")) ?? false;
+  return setup.detail.actions?.some((entry) => entry.actionId === run.actionId
+    && (entry.outcome === "ready" || entry.outcome === "skipped")
+    && (entry.runId === run.runId ? run.trigger === "startup" : isSuccessor && Boolean(entry.runId))) ?? false;
 }
 
 class RunTail {

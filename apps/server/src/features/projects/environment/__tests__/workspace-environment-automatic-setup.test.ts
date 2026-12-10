@@ -20,6 +20,7 @@ import { WorkspaceEnvironmentService } from "../workspace-environment-service.js
 import { StartupFixService, type StartupFixDeps } from "../../../startup-fix/startup-fix-service.js";
 import { StartupFixStore } from "../../../startup-fix/startup-fix-store.js";
 import { CanonicalAgentStore } from "../../../agents/canonical/canonical-agent-store.js";
+import { MessageRepo } from "../../../agents/conversation/persistence/message-repo.js";
 import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
 import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
 import { StartupFixOutcomeObserver } from "../../../startup-fix/startup-fix-outcome-observer.js";
@@ -149,7 +150,7 @@ async function setupFix(f: Awaited<ReturnType<typeof harness>>, runtimeReleaseTi
     },
   };
   const service = new StartupFixService(deps);
-  f.service.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId), (threadId) => service.stopForContinue(threadId));
+  f.service.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
   const fix = await service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } });
   return { service, store, fix, deps, release: () => { phase = undefined; }, running: () => { phase = "running"; }, finalizing: () => { phase = "finalizing"; },
     attempts: () => f.owned.db.query("SELECT id FROM workspace_environment_automatic_setup_attempts WHERE thread_id = ? ORDER BY created_at, id").all(ACTION_TEST_THREAD),
@@ -195,6 +196,31 @@ describe("Setup follow-up after a fix", () => {
     expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
     expect(h.attempts()).toHaveLength(1);
     expect(f.projectActions.get(slot)).toEqual(failedRun);
+  });
+
+  it("dispatches the held first Turn through Continue after an unbound fix launch fails", async () => {
+    const f = await failedSetup();
+    const threads = new ThreadRepo(f.reader, f.owned.writer);
+    const store = new StartupFixStore(f.reader, f.owned.writer);
+    const service = new StartupFixService({
+      store, threads, startups: f.startups, environment: f.service, actions: f.projectActions,
+      messages: new MessageRepo(f.reader, f.owned.writer),
+      canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => undefined,
+      commands: { createAndSend: async () => { throw new Error("Provider unavailable"); } },
+      cancellation: {
+        threadStartupService: f.startups, threadStartupFetchDecisions: new ThreadStartupFetchDecisions(),
+        workspaceEnvironmentService: f.service, agentService: { stopSession: async () => {} },
+      },
+    });
+    f.service.bindSetupRecoveryGuard((threadId, kind, recover) => service.recoverSetup(threadId, kind, recover));
+    await expect(service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } }))
+      .rejects.toThrow("Provider unavailable");
+    expect(store.listAsParent(ACTION_TEST_THREAD)).toMatchObject([{ state: "failed", fixThreadId: null }]);
+    expect(f.dispatched).toEqual([]);
+    await f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD });
+    expect(f.dispatched).toEqual(["first-message"]);
+    expect(f.gate()).toMatchObject({ gate: "released-by-continue", queuedTurns: [{ state: "dispatched" }] });
+    expect(threads.listAll()).toHaveLength(1);
   });
 
   it("keeps the parent held until the stopped fix finishes finalizing", async () => {
@@ -280,6 +306,21 @@ describe("Setup follow-up after a fix", () => {
     expect(h.attempts()).toHaveLength(before.length + 1);
     expect(f.gate().attempt?.id).not.toBe(h.fix.target.kind === "setup" ? h.fix.target.attemptId : "");
     expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "completed", followUp: "done" });
+  });
+
+  it("retries a transient Setup follow-up after reopening without blocking startup", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    await h.store.settle(h.fix.fixId, "completed");
+    vi.spyOn(f.service, "retryAutomaticSetup").mockRejectedValueOnce(new Error("Persistence temporarily unavailable"));
+    await h.service.reconcileAtStartup();
+    expect(h.store.get(h.fix.fixId)?.followUp).toBe("pending");
+    expect(h.attempts()).toHaveLength(1);
+    const fresh = h.reopen();
+    await fresh.reconcileAtStartup();
+    await fresh.reconcileAtStartup();
+    expect(h.attempts()).toHaveLength(2);
+    expect(h.store.get(h.fix.fixId)?.followUp).toBe("done");
   });
 
   it.each([false, true])("recovers once after a crash with successor already accepted=%s", async (accepted) => {

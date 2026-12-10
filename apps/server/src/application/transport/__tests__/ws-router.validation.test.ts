@@ -1319,6 +1319,7 @@ describe("routeMessage workspace.delete watcher teardown", () => {
         teardownThread: vi.fn().mockResolvedValue(undefined),
       },
       threadDeletionTeardownService: {
+        beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
         teardownThread: vi
           .fn()
           .mockResolvedValueOnce(undefined)
@@ -1373,6 +1374,7 @@ describe("routeMessage workspace.delete watcher teardown", () => {
         teardownThread: vi.fn().mockResolvedValue(undefined),
       },
       threadDeletionTeardownService: {
+        beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
         teardownThread,
       },
       gitWatcherService: {
@@ -1617,6 +1619,7 @@ describe("routeMessage command approval deletion barriers", () => {
       githubService: { cancelForRepoPath: vi.fn().mockResolvedValue(undefined) },
       ciWatcherService: { teardownThread: vi.fn().mockResolvedValue(undefined) },
       threadDeletionTeardownService: {
+        beginDeletion: () => ({ ready: Promise.resolve(), release: () => {} }),
         teardownThread: vi.fn(() => {
           teardownEntered.resolve();
           return teardown.promise;

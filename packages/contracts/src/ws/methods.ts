@@ -34,6 +34,7 @@ import {
   WorkspaceEnvironmentActionListResultSchema,
   WorkspaceEnvironmentActionRunSchema,
   WorkspaceEnvironmentActionSlotInputSchema,
+  WorkspaceEnvironmentActionRestartInputSchema,
   WorkspaceEnvironmentActionStartInputSchema,
 } from "../models/workspace-environment.js";
 import type {
@@ -710,7 +711,7 @@ const workspaceEnvironmentActionMethods = (): Record<
     result: WorkspaceEnvironmentActionGetResultSchema() as z.ZodType<WorkspaceEnvironmentActionGetResult>,
   },
   "workspace.environment.action.restart": {
-    params: WorkspaceEnvironmentActionSlotInputSchema() as z.ZodType<WorkspaceEnvironmentActionSlotInput>,
+    params: WorkspaceEnvironmentActionRestartInputSchema(),
     result: WorkspaceEnvironmentActionRunSchema() as z.ZodType<WorkspaceEnvironmentActionRun>,
   },
 });
