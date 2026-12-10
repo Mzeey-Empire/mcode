@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
 
 beforeEach(() => {
@@ -82,6 +84,35 @@ describe("WorkFold attention", () => {
 });
 
 describe("LiveWorkFold", () => {
+  it("opens with Enter and closes with Space while keeping focus and aria-expanded", async () => {
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    function Disclosure() {
+      const [expanded, setExpanded] = useState(false);
+      return <LiveWorkFold
+        status={{ label: "Thinking", icon: "layers" }}
+        stepCount={3}
+        expanded={expanded}
+        onToggle={() => setExpanded((value) => !value)}
+      />;
+    }
+    const { getByRole } = render(<Disclosure />);
+    const button = getByRole("button", { name: "3 steps Thinking" });
+    await user.tab();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard(" ");
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+  });
+
   it("puts the count and live sentence in one toggle and paints feedback before mounting steps", () => {
     const onToggle = vi.fn();
     const { getByRole, getAllByTestId, getByTestId } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);

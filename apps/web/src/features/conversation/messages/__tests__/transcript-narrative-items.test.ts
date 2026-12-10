@@ -607,11 +607,40 @@ describe("live work fold expansion", () => {
     expect(opened.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold", "tool-group"]);
     expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
     expect(opened[3]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
-    const withText: ChatVirtualItem = { ...chunked, thoughtSegments: [...chunked.thoughtSegments, { text: "Now checking the result", startedAt: 1800, endedAt: 1900, isExplicitNonFinal: true }] };
+    const withText: ChatVirtualItem = {
+      ...chunked,
+      thoughtSegments: [
+        ...chunked.thoughtSegments,
+        { text: "Now checking the result", startedAt: 1800, endedAt: 1900, isExplicitNonFinal: true },
+      ],
+    };
     const advanced = expandTranscriptNarrative([fold, withText, indicator], {}, new Set([currentFold.key]));
-    expect(advanced.map(rowLabel)).toEqual(["tool-group", "thought", "tool-group", "thought", "active-tool", "live-work-fold"]);
+    const callIds = advanced.flatMap((row) => {
+      if (row.type !== "narrative-row") return [];
+      if (row.item.type === "tool-group") return row.item.group.calls.map((call) => call.id);
+      if ("toolCall" in row.item) return [row.item.toolCall.id];
+      return [];
+    });
+    expect(callIds).toEqual(["before", "after", "running"]);
+    const narration = advanced.flatMap((row) => {
+      return row.type === "narrative-row" && row.item.type === "thought" ? [row.item.segment.text] : [];
+    });
+    expect(narration).toEqual(["I found the files", "Now checking the result"]);
+    expect(advanced.filter((row) => row.type === "live-work-fold")).toHaveLength(1);
+    expect(advanced.some((row) => row.type === "narrative-row" && row.inLiveWork)).toBe(false);
     expect(advanced.at(-1)).toMatchObject({ stepCount: 0 });
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
+  });
+
+  it("leaves running calls and unfinished reasoning out of the count and expanded work", () => {
+    const running: ChatVirtualItem = {
+      ...flow,
+      toolCalls: [{ id: "running", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false, startedAt: 1200 }],
+      thoughtSegments: [{ text: "**Checking the result**", kind: "reasoning", startedAt: 1300 }],
+    };
+    const rows = expandTranscriptNarrative([fold, running], {}, new Set([fold.key]));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "live-work-fold", stepCount: 0, attentionCalls: [] });
   });
 
   it("shows a just-started turn as a header with no rows", () => {

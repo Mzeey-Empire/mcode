@@ -269,16 +269,22 @@ function expandItem(
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
-    const rows = liveNarrativeRows(live, context.livePrefix, context.transitions).filter((row) =>
-      row.item.type !== "active-tool" && !(row.item.type === "reasoning" && row.item.isActive));
+    const completedCalls = live.toolCalls.filter((call) => call.isComplete);
+    const completedWork = {
+      ...live,
+      toolCalls: completedCalls,
+      thoughtSegments: live.thoughtSegments.filter((segment) => segment.kind !== "reasoning" || segment.endedAt != null),
+    };
+    const rows = narrativeRows(context.livePrefix, buildNarrativeItems(completedWork).items);
     const stepCount = rows.reduce((count, row) => {
       if (row.item.type === "tool-group") return count + row.item.group.calls.length;
       if (row.item.type === "reasoning") return count + 1;
       if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
       return count;
     }, 0);
-    const fold = { ...item, stepCount, attentionCalls: attentionCallsOf(live.toolCalls, liveCallAttention) };
-    return isWorkFoldOpen(fold, context.expandedFolds) ? [fold, ...rows.map((row) => ({ ...row, inLiveWork: true }))] : [fold];
+    const fold = { ...item, stepCount, attentionCalls: attentionCallsOf(completedCalls, liveCallAttention) };
+    if (!isWorkFoldOpen(fold, context.expandedFolds)) return [fold];
+    return [fold, ...rows.map((row) => ({ ...row, inLiveWork: true }))];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];

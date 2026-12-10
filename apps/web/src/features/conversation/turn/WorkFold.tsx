@@ -85,14 +85,20 @@ function LiveWorkContent({ status, stepCount, expanded, attention }: Pick<LiveWo
   return <>
     {stepCount > 0 && <>
       <span className="shrink-0 text-muted">{stepCount} {stepCount === 1 ? "step" : "steps"}</span>{" "}
-      {attention && attention.failed > 0 && <><span className="shrink-0 text-error">· {attention.failed} failed</span>{" "}</>}
+      {attention && attention.failed > 0 && <>
+        <span className="shrink-0 text-error">· {attention.failed} failed</span>{" "}
+      </>}
     </>}
     <RunStatusIcon icon={status.icon} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
       <span className="text-muted">{status.label}</span>
       {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
     </span>
-    {stepCount > 0 && <ChevronRight size={14} aria-hidden="true" className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")} />}
+    {stepCount > 0 && <ChevronRight
+      size={14}
+      aria-hidden="true"
+      className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
+    />}
   </>;
 }
 
