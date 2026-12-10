@@ -6,6 +6,7 @@
 import "reflect-metadata";
 import type { AcpLifecyclePort, ClaudeLifecyclePort, CodexLifecyclePort, CopilotLifecyclePort, OpenCodeLifecyclePort } from "@mcode/providers";
 import { launchTelemetry } from "../../runtime/diagnostics/launch-telemetry.js";
+import { ModelCacheService } from "../../features/providers/models/model-cache-service.js";
 import { ServerDiagnosticsEffects } from "../../runtime/diagnostics/server-diagnostics.js";
 import type { Database } from "bun:sqlite";
 import { container, instanceCachingFactory, Lifecycle, type DependencyContainer } from "tsyringe";
@@ -39,12 +40,12 @@ import { AttachmentService } from "../../features/attachments/storage/attachment
 import { SnapshotService } from "../../features/projects/diffs/snapshots/snapshot-service.js";
 import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapshot-ref-pins.js";
 import { ensureSnapshotStoreId, SNAPSHOT_STORE_ID, type StoreId } from "../../features/projects/diffs/snapshots/snapshot-store-identity.js";
-import { SkillWatcherService } from "../../features/agents/skills/catalog/skill-watcher-service.js";
 import { DelegationTargetResolver } from "../../features/agents/collaboration/delegation-target-resolver.js";
 import { SettingsEffects, SettingsService } from "../../features/settings/settings-service.js";
 import { Effect, Layer } from "effect";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { AgentResources } from "../../features/agents/composition/agent-resources.js";
+import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
 import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
 import { CodexCatalogService } from "../../features/providers/catalog/codex-catalog-service.js";
 import { MemoryPressureService } from "../../runtime/memory/memory-pressure-service.js";
@@ -237,6 +238,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   effectRunner?: BoundaryRunner<never>;
   executionMailbox?: typeof ExecutionMailbox.Service;
   agentResources?: typeof AgentResources.Service;
+  agentFeatureResources?: typeof AgentFeatureResources.Service;
   providerResources?: typeof ProviderResources.Service;
   codexLifecycle?: CodexLifecyclePort;
   claudeLifecycle?: ClaudeLifecyclePort;
@@ -247,6 +249,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   resolveEffectServices?: () => Promise<{
     executionMailbox?: typeof ExecutionMailbox.Service;
     agentResources?: typeof AgentResources.Service;
+    agentFeatureResources?: typeof AgentFeatureResources.Service;
     providerResources?: typeof ProviderResources.Service;
     codexLifecycle?: CodexLifecyclePort;
     claudeLifecycle?: ClaudeLifecyclePort;
@@ -350,7 +353,8 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { useClass: AttachmentService },
     { lifecycle: Lifecycle.Singleton },
   );
-  registerAgentServices(container, effectServices?.agentResources ?? options.agentResources);
+  registerAgentServices(container, effectServices?.agentResources ?? options.agentResources,
+    effectServices?.agentFeatureResources ?? options.agentFeatureResources);
   registerWorktreeRepository(container);
   registerThreadStartupServices(container);
   registerPullRequestServices(container, effectServices);
@@ -360,11 +364,6 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { lifecycle: Lifecycle.Singleton },
   );
   registerProviderConfiguration(container, providerResources);
-  container.register(
-    SkillService,
-    { useClass: SkillService },
-    { lifecycle: Lifecycle.Singleton },
-  );
   registerProviderCatalogServices(container, providerResources);
   registerTerminalBackends(container, terminalDataChannel, effectServices);
   container.register(
@@ -387,11 +386,6 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
-    SkillWatcherService,
-    { useClass: SkillWatcherService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
     ScopedPreGrantService,
     { useClass: ScopedPreGrantService },
     { lifecycle: Lifecycle.Singleton },
@@ -408,8 +402,10 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   registerProviderRuntimeServices(container, container.resolve(ProviderResources.key));
   container.register(
     DelegationTargetResolver,
-    { useClass: DelegationTargetResolver },
-    { lifecycle: Lifecycle.Singleton },
+    { useFactory: instanceCachingFactory((c) => new DelegationTargetResolver(
+      c.resolve("IProviderRegistry"), c.resolve(ModelCacheService), c.resolve(SettingsService), c.resolve(ProviderAvailabilityService),
+      c.resolve(AgentFeatureResources.key), c.resolve("EffectRunner"),
+    )) },
   );
   registerProjectSupportServices(container);
   registerUtilityCompletionService(container, effectServices);

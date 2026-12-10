@@ -13,6 +13,7 @@ import { ActionPortMonitorsLive } from "../../features/projects/environment/acti
 import { PtyHostSupervisorsLive } from "../../features/terminal/host/pty-host-supervisor.js";
 import { SessionOccupancyLive } from "../../features/session-occupancy/session-occupancy-registry.js";
 import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
+import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
 
 /** Builds the bootstrap's shared resource owners, with a late diagnostics scope. */
 export function makeServerServices(options: {
@@ -22,6 +23,7 @@ export function makeServerServices(options: {
   utilityCompletion?: typeof UtilityCompletionLive;
 }) {
   const serverServices = Layer.mergeAll(
+    AgentFeatureResources.layer(),
     ProviderResources.layer(),
     DatabaseWriterLive,
     SettingsLive,

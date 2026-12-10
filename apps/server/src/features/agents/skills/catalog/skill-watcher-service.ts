@@ -2,10 +2,12 @@
  * Watches the shared non-Codex filesystem catalog used by Claude, Cursor, and
  * Copilot, then invalidates `SkillService` and broadcasts the affected providers.
  *
- * Mirrors the debounce + fs.watch pattern of `GitWatcherService`.
+ * Watchers and their trailing debounce share the agent-feature resource scope.
  */
 
 import { inject, injectable } from "tsyringe";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -17,7 +19,7 @@ const DEBOUNCE_MS = 200;
 
 @injectable()
 export class SkillWatcherService {
-  private readonly watchers: NodeFS.FSWatcher[] = [];
+  private readonly watchers: Array<() => void> = [];
   // Tracks which dirs already have a live watcher so repeated `watch(dir)`
   // calls (e.g. start() running twice across a stopAll(), or future code
   // paths that add overlapping roots) don't register duplicate FSWatchers
@@ -26,7 +28,7 @@ export class SkillWatcherService {
   // Roots we want watched. Stored on the instance so the parent-dir watch
   // can re-attempt registration when one of them is created post-startup.
   private dynamicRoots: string[] = [];
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private cancelDebounce: (() => void) | null = null;
   // Tracks whether start() has run, separately from watcher count: a fresh
   // install with no `~/.claude/{skills,commands,plugins}` directories would
   // otherwise leave `watchers.length === 0`, defeating the idempotency guard.
@@ -37,6 +39,8 @@ export class SkillWatcherService {
 
   constructor(
     @inject(SkillService) private readonly skills: SkillService,
+    private readonly resources: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /**
@@ -60,6 +64,7 @@ export class SkillWatcherService {
    *   should call `start()` with no arguments.
    */
   start(overrides?: { parentDirs?: string[]; roots?: string[] }): void {
+    if (this.resources.closed) return;
     if (this.started) {
       logger.debug("SkillWatcherService: start() ignored, already started", {
         watcherCount: this.watchers.length,
@@ -106,15 +111,7 @@ export class SkillWatcherService {
       return;
     }
     if (this.watchedDirs.has(parentDir)) return;
-    try {
-      const w = NodeFS.watch(parentDir, () => this.onParentChange(parentDir));
-      this.attachErrorHandler(w, parentDir);
-      this.watchers.push(w);
-      this.watchedDirs.add(parentDir);
-    } catch (err) {
-      const message = (err as Error).message;
-      logger.debug("SkillWatcherService: parent watch failed", { parentDir, message });
-    }
+    this.acquireWatcher(parentDir, false, () => this.onParentChange(parentDir));
   }
 
   /**
@@ -132,6 +129,7 @@ export class SkillWatcherService {
 
   /** Begin watching one directory. No-op when the path is missing or already watched. */
   watch(dir: string): void {
+    if (this.resources.closed) return;
     if (!NodeFS.existsSync(dir)) {
       logger.debug("SkillWatcherService: skip missing dir", { dir });
       return;
@@ -140,78 +138,65 @@ export class SkillWatcherService {
       logger.debug("SkillWatcherService: skip already-watched dir", { dir });
       return;
     }
-    try {
-      const w = NodeFS.watch(dir, { recursive: true }, () => this.onChange(dir));
-      this.attachErrorHandler(w, dir);
-      this.watchers.push(w);
-      this.watchedDirs.add(dir);
-    } catch (err) {
-      // Some platforms (BSD, network FS) reject recursive — fall back.
-      const outerMessage = (err as Error).message;
-      logger.debug("SkillWatcherService: recursive watch failed, falling back", {
-        dir,
-        message: outerMessage,
-      });
+    this.acquireWatcher(dir, true, () => this.onChange(dir));
+  }
+
+  private acquireWatcher(dir: string, recursive: boolean, onChange: () => void): void {
+    let cancel = () => {};
+    cancel = this.resources.hold(this.runner, () => {
+      let watcher: NodeFS.FSWatcher;
       try {
-        const w = NodeFS.watch(dir, () => this.onChange(dir));
-        this.attachErrorHandler(w, dir);
-        this.watchers.push(w);
-        this.watchedDirs.add(dir);
-      } catch (innerErr) {
-        const message = (innerErr as Error).message;
+        if (recursive) {
+          try {
+            watcher = NodeFS.watch(dir, { recursive: true }, onChange);
+          } catch (err) {
+            // Some platforms (BSD, network FS) reject recursive watching.
+            logger.debug("SkillWatcherService: recursive watch failed, falling back", { dir, message: String(err) });
+            watcher = NodeFS.watch(dir, onChange);
+          }
+        } else {
+          watcher = NodeFS.watch(dir, onChange);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         logger.warn("SkillWatcherService: watch failed", { dir, message });
+        return undefined;
       }
-    }
+      const onError = (err: Error) => {
+        logger.debug("SkillWatcherService: watcher error, dropping", { dir, message: err.message });
+        cancel();
+      };
+      watcher.on("error", onError);
+      const stop = () => cancel();
+      this.watchers.push(stop);
+      this.watchedDirs.add(dir);
+      return () => {
+        watcher.removeListener("error", onError);
+        watcher.close();
+        const index = this.watchers.indexOf(stop);
+        if (index !== -1) this.watchers.splice(index, 1);
+        this.watchedDirs.delete(dir);
+      };
+    });
   }
 
   /** Tear down every watcher (called from shutdown / tests). */
   stopAll(): void {
-    for (const w of this.watchers) {
-      try {
-        w.close();
-      } catch {
-        // ignore
-      }
-    }
+    for (const cancel of this.watchers.slice()) cancel();
     this.watchers.length = 0;
     this.watchedDirs.clear();
     this.dynamicRoots = [];
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.cancelDebounce?.();
+    this.cancelDebounce = null;
     this.debouncedListener = undefined;
     this.started = false;
   }
 
-  /**
-   * Wire a `error` handler so a single bad watcher cannot crash the process.
-   * On error, log at debug, close the watcher, and drop it from the registry.
-   */
-  private attachErrorHandler(w: NodeFS.FSWatcher, dir: string): void {
-    w.on("error", (err) => {
-      logger.debug("SkillWatcherService: watcher error, dropping", {
-        dir,
-        message: err.message,
-      });
-      try {
-        w.close();
-      } catch {
-        // ignore
-      }
-      const idx = this.watchers.indexOf(w);
-      if (idx !== -1) this.watchers.splice(idx, 1);
-      // Drop the dir from the dedup set too — otherwise a subsequent
-      // watch() for the same path would silently no-op even though the
-      // previous watcher is dead.
-      this.watchedDirs.delete(dir);
-    });
-  }
-
   private onChange(dir: string): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
+    if (this.resources.closed) return;
+    this.cancelDebounce?.();
+    this.cancelDebounce = this.resources.schedule(this.runner, DEBOUNCE_MS, () => {
+      this.cancelDebounce = null;
       logger.debug("SkillWatcherService: debounced change", { dir });
       // A SkillService throw must not poison subsequent debounce cycles.
       try {
@@ -235,6 +220,6 @@ export class SkillWatcherService {
           message: listenerErr instanceof Error ? listenerErr.message : String(listenerErr),
         });
       }
-    }, DEBOUNCE_MS);
+    });
   }
 }

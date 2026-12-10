@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import * as NodeCrypto from "node:crypto";
 import { inject, injectable } from "tsyringe";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import type { AcceptedCanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
 import type { DatabaseWriteOperation } from "../../../runtime/persistence/sqlite/database-write-operation.js";
@@ -21,7 +23,9 @@ export class CanonicalAgentBoundary {
   constructor(@inject("Database") db: Database,
     @inject(ApplicationDatabaseWriter) private readonly writer: ApplicationDatabaseWriter,
     @inject(CanonicalAgentWriterClient) private readonly canonicalWriter: CanonicalAgentWriterClient,
-    @inject("CanonicalAgentEventPublisher") private readonly publish: CanonicalAgentEventPublisher = publishCanonicalAgentEvents) {
+    @inject("CanonicalAgentEventPublisher") private readonly publish: CanonicalAgentEventPublisher = publishCanonicalAgentEvents,
+    @inject(AgentFeatureResources.key) private readonly features: typeof AgentFeatureResources.Service = AgentFeatureResources.make(),
+    @inject("EffectRunner") private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary }) {
     this.reader = new CanonicalAgentStore(db, publish);
   }
 
@@ -68,7 +72,7 @@ export class CanonicalAgentBoundary {
 
   /** Await all bounded display checkpoints before provider recovery reads their projections. */
   materializeConversationDisplay(): Promise<void> {
-    return new ConversationDisplayMaterializer(this.writer).runToCompletion();
+    return new ConversationDisplayMaterializer(this.writer, this.features, this.runner).runToCompletion();
   }
 
   private async mutate<Input, Output>(operation: DatabaseWriteOperation<Input, {

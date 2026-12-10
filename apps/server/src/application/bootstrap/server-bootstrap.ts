@@ -116,6 +116,7 @@ import {
 } from "../../features/agents";
 import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
 import { AgentResources } from "../../features/agents/composition/agent-resources.js";
+import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
 import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
 import { createProviderBackgroundTasks } from "../../features/providers/composition/provider-background-tasks.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
@@ -239,10 +240,12 @@ import { PullRequestReviewLinkRepo } from "../../features/pull-requests/reviews/
 import { TurnSteerService } from "../../features/agents/steering/turn-steer-service.js";
 
 function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwnedTurnRuntime,
-  plans: PlanRepo, turns: PlanTurnService, implement: PlanImplementRuntime): PlanService {
+  plans: PlanRepo, turns: PlanTurnService, implement: PlanImplementRuntime,
+  lifetime: ReturnType<typeof AgentFeatureResources.Service.persistence>): PlanService {
   const files = runtime.planFiles ?? new PlanFileWriter((threadId) => plans.listByThread(threadId));
+  files.bindResources(lifetime.resources, lifetime.runner);
   turns.bindPlanProjection(runtime.progress, files);
-  return new PlanService(writer, runtime.progress, files, implement);
+  return new PlanService(writer, runtime.progress, files, implement, lifetime.resources, lifetime.runner);
 }
 
 /** Keep remote access opt-in: MCODE_HOST overrides the loopback-only default. */
@@ -440,6 +443,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
       resolveEffectServices: () => effectRunner.run(Effect.all({
         executionMailbox: ExecutionMailbox,
         agentResources: AgentResources,
+        agentFeatureResources: AgentFeatureResources,
         providerResources: ProviderResources,
         codexLifecycle: CodexLifecycle,
         claudeLifecycle: ClaudeLifecycle,
@@ -710,14 +714,16 @@ turnSnapshotRepo.attention = threadAttentionService;
 snapshotRefPins.attention = threadAttentionService;
 invalidateAttentionOnSettledTurns(threadAttentionService, subscribeCommittedCanonicalEvents);
 const stopObservingSubagentAttention = subagentRosterService.onChanged((parentId) => threadAttentionService.invalidate(parentId));
+const planPersistence = container.resolve<typeof AgentFeatureResources.Service>(AgentFeatureResources.key).persistence(persistenceScope);
 const planService = createPlanService(databaseWriter, workerOwnedTurnRuntime, planRepo, planTurnService, {
   threads: threadRepo, providers: providerRegistry, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
   startups: threadStartupService, messages: messageRepo, threadService,
   reservations: container.resolve(ThreadControlMutationReservationService),
   grants: container.resolve(ScopedPreGrantService),
   git: gitWorktrees,
-});
-const planImplementStartupObserver = new PlanImplementStartupObserver(planService, threadStartupService);
+}, planPersistence);
+const planImplementStartupObserver = new PlanImplementStartupObserver(planService, threadStartupService,
+  planPersistence.resources, planPersistence.runner);
 const settleActionObserver = new SettleActionObserver({
   subscribe: subscribeCommittedCanonicalEvents,
   threads: threadRepo,
@@ -1557,6 +1563,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => startupFix.stop());
       await captureCleanupFailure(() => planImplementStartupObserver.stop());
       stopObservingSubagentRosters();
+      await captureCleanupFailure(() => subagentRosterService.release());
       stopObservingAgentWorkload();
       stopObservingWorkloadDeletions();
       stopObservingDelegatedRosters();
