@@ -1,5 +1,8 @@
 import { FAMILIES } from "./families.mjs";
 
+/** Scope shared by command help and every report. */
+export const AUDIT_LIMITATION = "Audit limitation: the inspector follows only supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector.";
+
 /** Build stable per-file rows, including files with zero invocations. */
 export function buildReport(files, findings, violations, diagnostics) {
   const familyTotals = Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, 0]));
@@ -15,13 +18,14 @@ export function buildReport(files, findings, violations, diagnostics) {
       row.counts[family] = Object.fromEntries(Object.entries(row.counts[family]).sort(([left], [right]) => left.localeCompare(right, "en")));
     }
   }
-  return { scannedFileTotal: files.length, exemptFileTotal: 0, files: rows, familyInvocationTotals: familyTotals, findings, violations, diagnostics };
+  return { scannedFileTotal: files.length, exemptFileTotal: 0, auditLimitation: AUDIT_LIMITATION, files: rows, familyInvocationTotals: familyTotals, findings, violations, diagnostics };
 }
 
 /** Render text or a single JSON object with diagnostics separate from budget violations. */
 export function formatReport(report, json) {
   if (json) return JSON.stringify(report, null, 2);
   const lines = [`Scanned files: ${report.scannedFileTotal}`, `Exempt files: ${report.exemptFileTotal}`];
+  lines.push(report.auditLimitation);
   for (const row of report.files) {
     const operations = Object.entries(row.counts.filesystem).sort(([left], [right]) => left.localeCompare(right, "en"));
     const total = operations.reduce((sum, [, count]) => sum + count, 0);
@@ -34,6 +38,9 @@ export function formatReport(report, json) {
     lines.push(`${violation.file}${calls ? `:${calls}` : ""} ${violation.family} ${violation.operation}: actual ${violation.actual}, allowance ${violation.allowance}; ${violation.reason} (${violation.category})`);
   }
   lines.push("Diagnostics:");
-  for (const diagnostic of report.diagnostics) lines.push(`${diagnostic.category}: ${diagnostic.file ?? ""} ${diagnostic.message}`);
+  for (const diagnostic of report.diagnostics) {
+    const position = diagnostic.line ? `:${diagnostic.line}:${diagnostic.column}` : "";
+    lines.push(`${diagnostic.category}: ${diagnostic.file ?? ""}${position} ${diagnostic.message}`);
+  }
   return lines.join("\n");
 }

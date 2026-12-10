@@ -6,13 +6,17 @@ import * as NodeURL from "node:url";
 import { discoverSources, relativeFile } from "./server-blocking/discover.mjs";
 import { inspectFile } from "./server-blocking/inspect.mjs";
 import { loadPolicy, comparePolicy } from "./server-blocking/policy.mjs";
-import { buildReport, formatReport } from "./server-blocking/report.mjs";
+import { AUDIT_LIMITATION, buildReport, formatReport } from "./server-blocking/report.mjs";
 
 const ts = NodeModule.createRequire(new URL("../../apps/server/package.json", import.meta.url))("typescript");
 let root = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 let json = false;
 const cliDiagnostics = [];
 const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log(`Usage: bun scripts/agent/check-server-blocking.mjs [--root <dir>] [--json]\n${AUDIT_LIMITATION}`);
+  process.exit(0);
+}
 for (let index = 0; index < args.length; index += 1) {
   if (args[index] === "--json") json = true;
   else if (args[index] === "--root" && args[index + 1] && !args[index + 1].startsWith("--")) root = NodePath.resolve(args[++index]);
