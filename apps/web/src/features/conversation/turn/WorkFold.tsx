@@ -1,10 +1,12 @@
-import { ChevronRight } from "lucide-react";
+import { Brain, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { RunStatusIcon } from "../narrative/NarrativeIndicator";
+import { DEFAULT_ICON, TOOL_ICONS } from "@/components/chat/tool-renderers/constants";
+import { StackedLayersIcon, stackedLayersIconClassName } from "@/components/ui/StackedLayersIcon";
 import type { TurnAttention } from "./turn-attention";
 
 const ENDED_LABELS: Record<Exclude<TurnOutcome, "completed">, string> = {
@@ -81,15 +83,22 @@ export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label"> {
   stepCount: number;
 }
 
+function LiveActivityIcon({ status }: { status: RunStatus }) {
+  if (status.icon !== "layers") return <RunStatusIcon icon={status.icon} />;
+  const ActivityIcon = status.kind === "thinking" ? Brain : TOOL_ICONS[status.kind ?? ""] ?? DEFAULT_ICON;
+  return <ActivityIcon className="size-3.5 shrink-0 text-muted" aria-hidden="true" />;
+}
+
 function LiveWorkContent({ status, stepCount, expanded, attention }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded" | "attention">) {
   return <>
     {stepCount > 0 && <>
+      <StackedLayersIcon className={stackedLayersIconClassName(false)} data-steps-icon />
       <span className="shrink-0 text-muted">{stepCount} {stepCount === 1 ? "step" : "steps"}</span>{" "}
       {attention && attention.failed > 0 && <>
         <span className="shrink-0 text-error">· {attention.failed} failed</span>{" "}
       </>}
     </>}
-    <RunStatusIcon icon={status.icon} />
+    <LiveActivityIcon status={status} />
     <span className="relative min-w-0 text-fade whitespace-nowrap">
       <span className="text-muted">{status.label}</span>
       {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}

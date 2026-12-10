@@ -102,3 +102,11 @@ export function runningActivityLabel(tools: readonly ToolCall[], thoughts: reado
   if (tools.length > 1) return `Running ${tools.length} ${tools.every((tool) => isShellTool(tool.toolName)) ? "commands" : "tools"} at once`;
   return tools[0] ? toolActivityLabel(tools[0], thoughts) : "Working";
 }
+
+/** Canonical step-row kind for the calls described by the live sentence. */
+export function runningActivityKind(tools: readonly ToolCall[]): string {
+  const first = tools[0];
+  if (!first) return "tool";
+  const kind = resolveToolName(first.toolName);
+  return tools.every((tool) => resolveToolName(tool.toolName) === kind) ? kind : "tool";
+}

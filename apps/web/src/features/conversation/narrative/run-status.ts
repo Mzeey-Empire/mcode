@@ -1,10 +1,10 @@
 import type { ToolCall } from "@/transport/types";
 import { statusPhrase } from "../turn-ending/provider-retry";
-import { runningActivityLabel, toolActivityLabel } from "./activity-label";
+import { runningActivityKind, runningActivityLabel, toolActivityLabel } from "./activity-label";
 import type { ThoughtSegment } from "./types";
 
 /** Single source for the status line label and icon. `dot` marks a turn held on the user, with no step count or clock. */
-export type RunStatus = { label: string; icon: "layers" | "spinner" | "dot" };
+export type RunStatus = { label: string; icon: "layers" | "spinner" | "dot"; kind?: string };
 
 /** A provider retry holding the turn; `errorStatus` is the HTTP status that triggered it, absent for connection errors. */
 export type RunRetry = { kind: "rate-limited" } | { kind: "retrying"; errorStatus?: number };
@@ -39,6 +39,7 @@ export interface RunStatusInput extends RunHoldingSignals {
 
 interface RunStatusRule {
   icon: RunStatus["icon"];
+  kind?: (input: RunStatusInput) => string;
   label: (input: RunStatusInput) => string | undefined;
 }
 
@@ -55,8 +56,12 @@ const RUN_STATUS_RULES: readonly RunStatusRule[] = [
   { icon: "spinner", label: (input) => (input.compacting ? "Compacting context" : undefined) },
   { icon: "spinner", label: (input) => (input.retry ? retryLabel(input.retry) : undefined) },
   { icon: "dot", label: (input) => (input.waitingFor ? WAITING_LABELS[input.waitingFor] : undefined) },
-  { icon: "layers", label: (input) => input.activeTools?.length ? runningActivityLabel(input.activeTools, input.thoughts) : input.activeTool ? toolActivityLabel(input.activeTool) : undefined },
-  { icon: "layers", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
+  {
+    icon: "layers",
+    kind: (input) => runningActivityKind(input.activeTools?.length ? input.activeTools : input.activeTool ? [input.activeTool] : []),
+    label: (input) => input.activeTools?.length ? runningActivityLabel(input.activeTools, input.thoughts) : input.activeTool ? toolActivityLabel(input.activeTool, input.thoughts) : undefined,
+  },
+  { icon: "layers", kind: () => "Agent", label: (input) => (input.subagentsRunning ? "Waiting on subagents" : undefined) },
   { icon: "layers", label: (input) => (input.planning ? "Planning" : undefined) },
   { icon: "layers", label: (input) => (input.answering ? "Answering" : undefined) },
 ];
@@ -75,7 +80,7 @@ export function descendantsRunStatus(descendants: NonNullable<RunHoldingSignals[
 export function deriveRunStatus(input: RunStatusInput): RunStatus {
   for (const rule of RUN_STATUS_RULES) {
     const label = rule.label(input);
-    if (label !== undefined) return { label, icon: rule.icon };
+    if (label !== undefined) return rule.kind ? { label, icon: rule.icon, kind: rule.kind(input) } : { label, icon: rule.icon };
   }
-  return { label: input.summaryHeading ?? "Thinking", icon: "layers" };
+  return { label: input.summaryHeading ?? "Thinking", icon: "layers", kind: "thinking" };
 }

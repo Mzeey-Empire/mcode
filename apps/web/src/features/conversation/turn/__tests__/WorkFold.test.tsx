@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
+import { deriveRunStatus } from "../../narrative/run-status";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -141,6 +142,7 @@ describe("LiveWorkFold", () => {
     expect(queryByText(/steps?/)).not.toBeInTheDocument();
     expect(queryByRole("button")).not.toBeInTheDocument();
     expect(row.querySelector("svg.lucide-chevron-right")).toBeNull();
+    expect(row.querySelector('[data-steps-icon]')).toBeNull();
     expect(row.querySelector("svg")).not.toBeNull();
   });
 
@@ -148,7 +150,24 @@ describe("LiveWorkFold", () => {
     const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
     const button = getByRole("button", { name: "3 steps Thinking" });
     expect(button.lastElementChild?.matches("svg.lucide-chevron-right")).toBe(true);
-    expect(button.children[1]?.tagName.toLowerCase()).toBe("svg");
+    expect(button.firstElementChild).toHaveAttribute("data-steps-icon");
+    expect(button.children[1]).toHaveTextContent("3 steps");
     expect(button.lastElementChild?.previousElementSibling).toHaveTextContent("Thinking");
+  });
+
+  it.each([
+    ["Bash", "Running bun run lint", "lucide-terminal"],
+    ["Edit", "Editing app.ts", "lucide-pencil"],
+    [undefined, "Thinking", "lucide-brain"],
+  ])("shows the activity icon for %s beside its live label", (toolName, label, iconClass) => {
+    const status = deriveRunStatus({
+      stopPending: false, compacting: false, subagentsRunning: false, answering: false,
+      activeTool: toolName ? { id: "tool", toolName, toolInput: { command: "bun run lint", file_path: "app.ts" }, output: null, isError: false, isComplete: false } : undefined,
+    });
+    const { getByTestId } = render(<LiveWorkFold status={status} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    const icon = row.querySelector(`svg.${iconClass}`);
+    expect(icon).not.toBeNull();
+    expect(icon?.nextElementSibling).toHaveTextContent(label);
   });
 });
