@@ -219,7 +219,7 @@ describe("hand-off in the sending window", () => {
     ["response, binding, completed", ["response", "binding", "completed"]],
     ["completed before the response", ["binding", "completed", "response"]],
     ["binding before the response", ["binding", "response", "completed"]],
-  ])("shows Setting up then Running, never Quiet: %s", async (_name, order) => {
-    expect(collapse(await runHandOff(order))).toEqual(["setting-up", "running"]);
+  ])("keeps an admitted turn Running through startup hand-off, never Quiet: %s", async (_name, order) => {
+    expect(collapse(await runHandOff(order))).toEqual(["running"]);
   });
 });

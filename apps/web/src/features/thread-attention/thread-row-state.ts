@@ -35,7 +35,7 @@ const needsYou = (label: NeedsYouLabel): ThreadRowState => ({ kind: "needs-you",
 
 /**
  * Picks the row state; the first match wins: Approval required, Answers required, Setup or
- * Fetch failed, Subagent needs you, Setting up, Running, Plan ready, Failed, Interrupted,
+ * Fetch failed, Subagent needs you, Running, Setting up, Plan ready, Failed, Interrupted,
  * Waiting, Finished, Quiet. A blocking question outranks a running startup or turn because
  * neither can progress without the user; a plan only matters once the turn that wrote it stops.
  * A failed startup shows until a window records that the user saw it; other settled outcomes
@@ -79,8 +79,8 @@ function liveRowState(facts: ThreadRowFacts): ThreadRowState | null {
   const { attention, activity } = facts;
   const waiting = attention?.waiting?.kind;
   const { startup } = activity;
-  if (startup.kind === "setting-up") return { kind: "setting-up", phase: startup.phase };
   if (activity.turnRunning) return { kind: "running" };
+  if (startup.kind === "setting-up") return { kind: "setting-up", phase: startup.phase };
   if (waiting === "plan") return needsYou("Plan ready");
   return null;
 }

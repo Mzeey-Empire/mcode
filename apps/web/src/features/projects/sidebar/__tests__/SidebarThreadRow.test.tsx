@@ -195,7 +195,40 @@ describe("SidebarThreadRow", () => {
       expectStatus("Fix setup", "Failed");
     });
 
-    it.each(["user-skipped", "not-configured"] as const)("labels a live startup skipped for %s only when it is a repair", (skipReason) => {
+    it.each([
+      ["setup", false, "Setting up"],
+      ["setup", true, "Running"],
+      ["agent", true, "Running"],
+    ] as const)("shows an ordinary thread's current activity during %s with turn running %s", (phase, turnRunning, label) => {
+      useSidebarWidthStore.setState({ width });
+      useSidebarUiStore.setState({ view });
+      useThreadStartupStore.getState().apply(createMockThreadStartup({
+        startupId: "startup-parent", threadId: "parent", state: "running", phase,
+      }));
+      useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [createMockThread({ id: "parent", workspace_id: "ws-1", title: "Parent", last_activity_at: new Date().toISOString() })], activeWorkspaceId: "ws-1" });
+      useThreadStore.setState({ runningThreadIds: new Set(turnRunning ? ["parent"] : []) });
+      render(<Harness />);
+      expect(within(status("Parent")).getByRole("img", { name: label })).toBeVisible();
+      if (!turnRunning) expectStatus("Parent", "Setting up");
+      expect(within(status("Parent")).queryByRole("img", { name: turnRunning ? "Setting up" : "Running" })).toBeNull();
+    });
+
+    it.each([false, true])("shows fresh setup after moving a thread with a finished turn, hydrated %s", (hydrated) => {
+      useSidebarWidthStore.setState({ width });
+      useSidebarUiStore.setState({ view });
+      useThreadStartupStore.getState().apply(createMockThreadStartup({
+        startupId: "startup-moved", threadId: "parent", state: "running", phase: "setup",
+      }));
+      threadAttentionStore.getState().apply(createMockThreadAttention({
+        ...finished("parent"), lastTurn: hydrated ? null : finished("parent").lastTurn,
+        seen: { sequence: 3, at: new Date().toISOString() },
+      }));
+      useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [createMockThread({ id: "parent", workspace_id: "ws-1", title: "Parent", worktree_path: "/alpha/moved", last_activity_at: new Date().toISOString() })], activeWorkspaceId: "ws-1" });
+      render(<Harness />);
+      expectStatus("Parent", "Setting up");
+    });
+
+    it.each(["user-skipped", "not-configured"] as const)("shows a running turn over a live startup skipped for %s", (skipReason) => {
       useSidebarWidthStore.setState({ width });
       useSidebarUiStore.setState({ view });
       const startup = createMockThreadStartup({
@@ -206,8 +239,8 @@ describe("SidebarThreadRow", () => {
       useWorkspaceStore.setState({ workspaces: [WORKSPACE], threads: [createMockThread({ id: "parent", workspace_id: "ws-1", title: "Parent", last_activity_at: new Date().toISOString() })], activeWorkspaceId: "ws-1" });
       useThreadStore.setState({ runningThreadIds: new Set(["parent"]) });
       render(<Harness />);
-      expect(status("Parent")).toHaveTextContent(skipReason === "user-skipped" ? /^Setting up$/ : /^$/);
-      expect(within(status("Parent")).getByRole("img", { name: "Setting up" })).toBeVisible();
+      expect(status("Parent")).toHaveTextContent(skipReason === "user-skipped" ? /^Running$/ : /^$/);
+      expect(within(status("Parent")).getByRole("img", { name: "Running" })).toBeVisible();
       act(() => useThreadStartupStore.getState().apply({ ...startup, state: "completed", revision: startup.revision + 1, steps: startup.steps.map((step) => step.phase === "agent" ? { ...step, state: "completed" } : step) }));
       expect(status("Parent")).toHaveTextContent(/^$/);
       expect(within(status("Parent")).getByRole("img", { name: "Running" })).toBeVisible();

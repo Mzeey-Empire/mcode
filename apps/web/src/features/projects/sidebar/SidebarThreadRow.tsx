@@ -253,7 +253,7 @@ function createThreadRowPresentation(
   const isUserCompleted = thread.user_completed_at !== null;
   return {
     look: threadRowLook(rowState),
-    showStatusWord: setupRepair || (rowState.kind === "needs-you" && rowState.label === "Setup failed"),
+    showStatusWord: setupRepair || rowState.kind === "setting-up" || (rowState.kind === "needs-you" && rowState.label === "Setup failed"),
     titleTone: threadTitleTone(rowState, isActive),
     isStaleWorktree: worktreePresence(ctx.worktreeListing, thread) === "missing",
     ...threadProviderPresentation(thread.provider, ctx.availableProviders),
