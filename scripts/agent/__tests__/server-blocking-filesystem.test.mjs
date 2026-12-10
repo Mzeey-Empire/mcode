@@ -113,7 +113,7 @@ NodeTest.test("inherited production config sorts zero rows, includes JavaScript,
 for (const [name, source, message] of [
   ["syntax errors", "const broken = ;", /Expression expected/],
   ["unresolved first-party imports", "import { missing } from './missing';", /Unresolved first-party import/],
-  ["unsupported filesystem bindings", "const fs = require('fs'); fs.readFileSync('a');", /Unsupported filesystem import binding/],
+  ["escaping filesystem bindings", "import fs from 'fs'; consume(fs);", /Escaping reference/],
 ]) {
   NodeTest.test(`${name} produce inspection diagnostics and exit 2`, () => {
     const { status, report } = scan({ "invalid.ts": source });
