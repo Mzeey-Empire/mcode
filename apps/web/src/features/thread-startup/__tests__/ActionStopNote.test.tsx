@@ -13,6 +13,7 @@ vi.mock("@/transport", async (importOriginal) => ({
 }));
 
 import { MessageBubble } from "@/features/conversation/messages/MessageBubble";
+import { createTranscriptItemProjector } from "@/features/conversation/messages/virtual-items";
 import { useProjectActionStore } from "@/features/projects/environment/state/project-action-store";
 import { useTerminalStore } from "@/features/terminal";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
@@ -114,6 +115,24 @@ describe("a stopped startup action in the timeline", () => {
     renderNote(stopMessage({ dismissedAt: "2026-12-08T10:05:00.000Z" }));
     expect(screen.queryByTestId("action-stop-note")).toBeNull();
     expect(screen.queryByText(/stopped/)).toBeNull();
+  });
+
+  it("removes the rendered note when its cached transcript row receives a dismissed marker", () => {
+    const projectTranscript = createTranscriptItemProjector();
+    const message = stopMessage();
+    const transcript = (nextMessage: typeof message) => (
+      <TooltipProvider>
+        {projectTranscript({ messages: [nextMessage], toolCalls: [], agentDisplayState: { phase: "completed" }, agentStartTime: undefined, streamingText: "" })
+          .map((item) => item.type === "message" ? <MessageBubble key={item.key} message={item.message} /> : null)}
+      </TooltipProvider>
+    );
+    const { rerender } = render(transcript(message));
+    expect(screen.getByTestId("action-stop-note")).toHaveTextContent("web stopped");
+
+    rerender(transcript({ ...message, actionStop: { ...stop, dismissedAt: "2026-12-08T10:05:00.000Z" } }));
+
+    expect(screen.queryByTestId("action-stop-note")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
   });
 
   it("dismisses by thread and message id, and shows it pending until the call settles", async () => {
