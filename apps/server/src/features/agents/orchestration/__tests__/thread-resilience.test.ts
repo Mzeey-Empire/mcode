@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import { Database } from "bun:sqlite";
+import { applySQLiteConnectionPolicy } from "../../../../runtime/persistence/sqlite/sqlite-connection-policy.js";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import { MessageSchema } from "@mcode/contracts/models/message";
 import { isThreadSaveBlocked } from "../../canonical/accepted-save-failure.js";
@@ -462,6 +463,7 @@ describe("thread resilience without model tokens", { timeout: 30_000 }, () => {
     // Another connection moves the thread's durable revision, so the next accepted save no longer follows the saved head.
     const outside = new Database(NodePath.join(active.directory, "app.sqlite"));
     try {
+      applySQLiteConnectionPolicy(outside, true);
       outside.run("UPDATE canonical_agent_threads SET conversation_revision = conversation_revision + 1 WHERE id = ?", [active.thread.id]);
     } finally {
       outside.close();
