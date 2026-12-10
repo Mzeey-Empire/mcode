@@ -166,7 +166,7 @@ function blocksOtherActions(pending: SetupDecisionAction | null): (action: Setup
 
 function ShowOutputToggle({ open, onToggle }: { readonly open: boolean; readonly onToggle: () => void }) {
   return (
-    <Button type="button" variant="ghost" size="compact" className="-ml-[7px] -mt-1 h-6 w-fit gap-2.5 px-2 text-caption text-muted hover:text-ink" aria-expanded={open} onClick={onToggle}>
+    <Button type="button" variant="ghost" size="compact" className="-ml-[7px] -mt-1 mb-1 h-6 w-fit gap-2.5 px-2 text-caption text-muted hover:text-ink aria-expanded:bg-transparent aria-expanded:hover:bg-hover" aria-expanded={open} onClick={onToggle}>
       {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
       {open ? "Hide output" : "Show output"}
     </Button>
