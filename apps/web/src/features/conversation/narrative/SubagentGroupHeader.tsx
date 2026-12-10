@@ -115,7 +115,8 @@ export function SubagentGroupHeader({ entries, open, now, instant, panelId, onTo
       )}
     >
       <Avatars entries={entries} shown={shown} open={open} instant={instant} />
-      <span data-fixed className="shrink-0">Subagents</span>
+      {/* Open, the avatars give way to the tiles, so the word keeps the row named. */}
+      {open && <span data-fixed className="shrink-0">Subagents</span>}
       <AttentionWords needsYou={needsYou} failed={failed} />
       <span data-fixed className="ml-auto w-12 shrink-0 text-right font-mono text-xs tabular-nums whitespace-nowrap">{time}</span>
       <span data-fixed className="flex shrink-0 pl-0.5">

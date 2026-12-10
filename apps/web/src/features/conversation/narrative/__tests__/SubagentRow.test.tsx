@@ -265,6 +265,7 @@ describe("SubagentRow authoritative roster", () => {
       seedMany(2);
       mountMany(2);
       expect(header()).toHaveAttribute("aria-expanded", "false");
+      expect(header()).not.toHaveTextContent("Subagents");
       expect(screen.queryByRole("button", { name: /^Agent 1/ })).not.toBeInTheDocument();
       fireEvent.click(header());
       expect(header()).toHaveAttribute("aria-expanded", "true");
@@ -416,11 +417,11 @@ describe("SubagentRow authoritative roster", () => {
       it("drops avatars one at a time, to one, before the words, time and chevron lose room", () => {
         seedMany(7);
         vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect(390));
-        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(90);
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(135);
         mountMany(7);
         expect(avatarProviders()).toHaveLength(2);
         cleanup();
-        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(120);
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(180);
         mountMany(7);
         expect(avatarProviders()).toHaveLength(1);
         expect(header()).toHaveTextContent("+6");
