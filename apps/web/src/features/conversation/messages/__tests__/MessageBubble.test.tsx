@@ -382,8 +382,8 @@ describe("MessageBubble user messages", () => {
       expect(await view.findByRole("link", { name: WAKE_TOKEN_NAME })).toHaveAttribute("href", "https://github.com/o/r/pull/412");
       expect(view.queryByText("Prompt")).toBeNull();
       expect(view.queryByText("private wake prompt")).toBeNull();
-      if (mixed) expect(view.getByText("Implementation")).toBeVisible();
-      else expect(view.queryByTestId("delegated-task-wake-up")).toBeNull();
+      expect(view.queryByText("Implementation")).toBeNull();
+      expect(view.queryByTestId("delegated-task-wake-up")).toBeNull();
     });
   });
   it("offers Copy but no Fork on a user message", () => {
@@ -410,19 +410,21 @@ describe("MessageBubble user messages", () => {
     expect(container.querySelector("[data-testid='markdown-content']")).toBeNull();
   });
 
-  it("renders a delegated-task wake-up as from the Delegated thread, not a user bubble", () => {
-    const { container, getByRole } = render(
+  it.each(["completed", "failed", "cancelled", "interrupted", "denied", "needs_input", "setup_blocked"] as const)("hides a %s delegated-task wake-up and its prompt", (status) => {
+    const { container, queryByRole, queryByText } = render(
       <MessageBubble message={{
         ...makeMessage("[Delegated task Fix login] completed\nSummary: done"),
         systemNotice: {
           kind: "delegated-task", presentation: "timeline",
-          delegatedTasks: [{ taskId: "t1", threadId: "child-1", title: "Fix login", providerId: "codex", status: "completed" }],
+          delegatedTasks: [{ taskId: "t1", threadId: "child-1", title: "Fix login", providerId: "codex", status }],
         },
       }} />,
     );
 
-    expect(getByRole("button", { name: "Open Fix login subagent details" })).toHaveTextContent("From Fix login");
-    expect(getByRole("note")).toHaveTextContent("finished");
+    expect(queryByRole("button", { name: "Open Fix login subagent details" })).toBeNull();
+    expect(queryByRole("note")).toBeNull();
+    expect(queryByText("Prompt")).toBeNull();
+    expect(container).not.toHaveTextContent("Summary: done");
     expect(container.querySelector("[data-testid='markdown-content']")).toBeNull();
   });
 

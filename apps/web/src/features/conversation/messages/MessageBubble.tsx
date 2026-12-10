@@ -36,7 +36,6 @@ import { TURN_REVERT_NOTICE_KINDS, TurnRevertReceipt } from "../turn-revert/Turn
 import { HtmlVisualFrame } from "../html-visual/HtmlVisualFrame";
 import { ProviderSwitchMarker } from "../provider-switch/ProviderSwitchMarker";
 import { ThreadMoveMarker } from "../thread-move/ThreadMoveMarker";
-import { DelegatedTaskWakeUp } from "./DelegatedTaskWakeUp";
 import { PullRequestWakeNotes } from "./PullRequestWakeNotes";
 
 /** Text may still arrive while the turn runs, even after its own text stream ended at a boundary. */
@@ -934,11 +933,8 @@ function serverUserNotice(message: Message): ReactNode {
   if (message.role !== "user") return null;
   if (message.systemNotice?.kind === "provider-turn") return <TimelineNote text={message.content} />;
   if (message.systemNotice?.kind === "delegated-task") {
-    if (message.pullRequestWake) {
-      const tasks = message.systemNotice.delegatedTasks;
-      return <>{tasks && <DelegatedTaskWakeUp tasks={tasks} />}<PullRequestWakeNotes entries={message.pullRequestWake} /></>;
-    }
-    return <DelegatedTaskWakeUp tasks={message.systemNotice.delegatedTasks ?? []} prompt={message.content} />;
+    // Delegated results already live on the subagent tiles; keep their wake prompt out of the user transcript.
+    return <>{message.pullRequestWake && <PullRequestWakeNotes entries={message.pullRequestWake} />}</>;
   }
   return null;
 }

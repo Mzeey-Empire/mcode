@@ -145,7 +145,7 @@ export class SubagentRosterService {
     for (const call of roots) {
       const provider = ProviderIdSchema.safeParse(call.provider).data ?? fallback;
       const steps = this.stepsFor(call.toolCallId, calls, byId);
-      const entry = narrativeRosterEntry(rootEvidence(call, calls, byId), steps.length, provider, this.reporting[provider]?.childSteps ?? false);
+      const entry = narrativeRosterEntry(rootEvidence(call, calls, byId), steps, provider, this.reporting[provider]?.childSteps ?? false);
       entries.set(entry.id, entry);
     }
     for (const child of children) {
@@ -260,6 +260,8 @@ export class SubagentRosterService {
     return {
       ...canonicalEntryMetadata(row, narrative),
       id, provider: row.provider, status, tier: "transcript",
+      // The canonical status is the live one, so a step from a narrative that lags it must not outlive the agent.
+      latestStep: isLiveSubagentStatus(status) ? narrative?.latestStep ?? null : null,
       canStop: isLiveSubagentStatus(status) && this.withStopAvailability(parentId, row).canStop,
       sourceToolCallId, childThreadId: row.id, sourceMessageId: narrative?.sourceMessageId ?? null,
       parentEntryId: canonicalParentEntryId(row, children),
