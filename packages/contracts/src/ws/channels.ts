@@ -31,6 +31,7 @@ import { ProviderCatalogChangeSchema } from "../providers/capability-catalog.js"
 import { ProviderModelInfoSchema } from "../providers/models.js";
 import { WorkspaceEnvironmentActionRunSchema, WorkspaceEnvironmentLoopbackUrlSchema } from "../models/workspace-environment.js";
 import { ThreadStartupSchema } from "../thread-startup.js";
+import { StartupFixSchema } from "../startup-fix.js";
 import { VisualPreviewRequestSchema } from "./visual-preview.js";
 
 /** Maximum canonical semantic events published in one durable batch. */
@@ -94,6 +95,7 @@ export const WS_CHANNELS = {
   }),
   /** Publishes a complete authoritative startup snapshot after each lifecycle change. */
   "thread.startup.updated": ThreadStartupSchema(),
+  "startupFix.updated": StartupFixSchema(),
   /**
    * Publishes the latest retained result for one Project Action slot.
    *

@@ -86,6 +86,7 @@ import {
   ThreadService,
 } from "../../features/thread-control";
 import { StartupAgentPhaseObserver, ThreadStartupService } from "../../features/thread-startup";
+import { registerStartupFix } from "../../features/startup-fix/composition/register-startup-fix.js";
 import { ThreadStartupFetchDecisions } from "../../features/thread-startup/thread-startup-fetch-decisions.js";
 import {
   ApprovalService,
@@ -744,6 +745,19 @@ const gitPush = container.resolve(GitPushService);
 const gitCommit = container.resolve(GitCommitService);
 const commitMessages = container.resolve(CommitMessageGenerator);
 const threadDeletionTeardownService = container.resolve(ThreadDeletionTeardownService);
+const startupFix = registerStartupFix({
+  database: db, writer: databaseWriter,
+  environment: workspaceEnvironmentService, deletion: threadDeletionTeardownService, threads: threadService,
+  owners: {
+    threads: threadRepo, startups: threadStartupService, environment: workspaceEnvironmentService,
+    actions: projectActionService, canonical: canonicalSink, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
+    cancellation: { threadStartupService, threadStartupFetchDecisions, workspaceEnvironmentService, agentService },
+  },
+  publish: (fix) => {
+    broadcast("startupFix.updated", fix);
+    portPush.send("startupFix.updated", fix);
+  },
+});
 if (workerOwnedTurnRuntime.progress) {
   threadDeletionTeardownService.bindAcceptedProgress(workerOwnedTurnRuntime.progress);
 }
@@ -1048,6 +1062,7 @@ const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
   threadControlService,
   threadStartupService,
   threadStartupFetchDecisions,
+  startupFixService: startupFix.service,
   externalThreadControlPairingService,
   externalThreadControlMcpRuntime,
   gitComparison,
@@ -1466,6 +1481,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => backgroundTools.noteStoppedCommandsAtShutdown(backgroundCommands));
       // Turns are drained, so no further turn facts arrive; finish startup writes before the writer closes.
       await captureCleanupFailure(() => startupAgentPhaseObserver.stop());
+      await captureCleanupFailure(() => startupFix.stop());
       await captureCleanupFailure(() => planImplementStartupObserver.stop());
       stopObservingSubagentRosters();
       stopObservingAgentWorkload();

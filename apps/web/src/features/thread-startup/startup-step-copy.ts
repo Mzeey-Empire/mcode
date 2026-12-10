@@ -2,10 +2,10 @@ import { getThreadStartupPhases, type ThreadStartup, type ThreadStartupAction, t
 import { type WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
 import { formatDuration } from "@/lib/time";
 
-/** Keeps the user's setup bypass visible after startup completes. */
+/** Keeps setup repair context visible after startup completes. */
 export function startupTrailVisible(startup: ThreadStartup): boolean {
   return startup.state !== "completed" || startup.steps.some((step) => step.phase === "setup" && step.state === "skipped"
-    && step.detail?.phase === "setup" && step.detail.skipReason === "user-skipped");
+    && step.detail?.phase === "setup" && (step.detail.skipReason === "user-skipped" || step.detail.skipReason === "fixing-setup"));
 }
 
 /** Startup phases the trail draws. The "thread" phase is bookkeeping and never renders. */
@@ -72,6 +72,7 @@ const TONE_BY_STATE: Record<ThreadStartupStepState, TrailRowTone> = {
 
 const SKIP_REASON_COPY: Record<Exclude<NonNullable<SetupDetail["skipReason"]>, "user-skipped">, string> = {
   delegation: "delegated task",
+  "fixing-setup": "· fixing setup",
   "plan-implement": "implementing a plan",
   "not-configured": "not configured",
   "thread-running-here": "thread running here",

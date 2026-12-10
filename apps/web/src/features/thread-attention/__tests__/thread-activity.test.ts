@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { createMockThread, createMockThreadStartup, createMockWorkspace } from "@mcode/contracts/testing";
 import type { ThreadStartup } from "@mcode/contracts/thread-startup";
+import type { StartupFix } from "@mcode/contracts/startup-fix";
 import type { CreateAndSendResult } from "@mcode/contracts/ws/methods";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { __clearPendingThreadCreationsForTests, useWorkspaceStore, type PendingStartup } from "@/features/projects/state/workspaceStore";
 import { useThreadStartupStore } from "@/features/thread-startup/state/thread-startup-store";
+import { useStartupFixStore } from "@/features/thread-startup/state/startup-fix-store";
 import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
 import { threadAttentionStore } from "../thread-attention-store";
 import { deriveThreadActivity, startupHolds, type StartupActivity, type ThreadActivityFacts } from "../thread-activity";
@@ -39,6 +41,7 @@ beforeEach(() => {
   threadAttentionStore.setState({ byThreadId: {}, visitBaselines: {}, onScreenThreadId: null });
   useWorkspaceStore.setState({ workspaces: [], threads: [], activeThreadId: null, pendingStartupByThreadId: {} });
   useThreadStartupStore.setState({ recordsByStartupId: {}, startupIdByThreadId: {}, dismissedStartupIds: new Set() });
+  useStartupFixStore.setState({ fixesById: {} });
 });
 
 describe("deriveThreadActivity", () => {
@@ -77,6 +80,14 @@ describe("deriveThreadActivity", () => {
     expect(startupOf({ local, record: record({ state: "completed", phase: "agent" }) })).toEqual({ kind: "none" });
   });
 
+  it.each(["completed", "cancelled"] as const)("does not hold a %s startup for a linked fix that still runs", (state) => {
+    const activity = deriveThreadActivity({
+      record: record({ state, phase: "agent" }), local: NO_LOCAL, turnRunning: true, setupFixRunning: true,
+    });
+    expect(activity).toEqual({ startup: { kind: "none" }, turnRunning: true });
+    expect(startupHolds(activity)).toBe(false);
+  });
+
   it("holds the thread only while setting up or waiting on the user", () => {
     const holds = (startup: Partial<ThreadStartup>) => startupHolds(deriveThreadActivity({ record: record(startup), local: NO_LOCAL, turnRunning: false }));
     expect(holds({ state: "running", phase: "worktree" })).toBe(true);
@@ -87,9 +98,31 @@ describe("deriveThreadActivity", () => {
 });
 
 describe("row state from the startup record", () => {
-  it.each(["fetch", "worktree", "agent"] as const)("shows Setting up for a running %s with no pending entry", (phase) => {
+  it.each(["fetch", "worktree", "setup", "agent"] as const)("shows Setting up for a running %s with no pending entry", (phase) => {
     applyRecord(record({ state: "running", phase }));
     expect(readThreadRowState("a")).toEqual({ kind: "setting-up", phase });
+  });
+
+  it.each(["failed", "stopped"] as const)("shows Setting up during a linked fix, then Setup failed when it %s", (state) => {
+    applyRecord(record({ state: "blocked", phase: "setup", block: SETUP_FAILED }));
+    const { result } = renderHook(() => useThreadRowState("a"));
+    const fix: StartupFix = {
+      fixId: "00000000-0000-4000-8000-000000000001",
+      parentThreadId: "a", fixThreadId: "fix-a",
+      target: { kind: "setup", actionId: "install", attemptId: "attempt-1" },
+      state: "running", stopCause: null, followUp: null,
+      createdAt: SEEN, endedAt: null, revision: 1,
+    };
+    expect(result.current).toEqual({ kind: "needs-you", label: "Setup failed" });
+
+    act(() => useStartupFixStore.getState().apply(fix));
+    expect(result.current).toEqual({ kind: "setting-up", phase: "setup" });
+    expect(readThreadRowState("a")).toEqual({ kind: "setting-up", phase: "setup" });
+    expect(readThreadRowState("unrelated")).toEqual({ kind: "quiet" });
+
+    act(() => useStartupFixStore.getState().apply({ ...fix, state, endedAt: SEEN, revision: 2 }));
+    expect(result.current).toEqual({ kind: "needs-you", label: "Setup failed" });
+    expect(readThreadRowState("a")).toEqual({ kind: "needs-you", label: "Setup failed" });
   });
 
   it("shows Fetch failed for a blocked fetch, even with this window's pending entry", () => {
@@ -186,7 +219,7 @@ describe("hand-off in the sending window", () => {
     ["response, binding, completed", ["response", "binding", "completed"]],
     ["completed before the response", ["binding", "completed", "response"]],
     ["binding before the response", ["binding", "response", "completed"]],
-  ])("shows Setting up then Running, never Quiet: %s", async (_name, order) => {
-    expect(collapse(await runHandOff(order))).toEqual(["setting-up", "running"]);
+  ])("keeps an admitted turn Running through startup hand-off, never Quiet: %s", async (_name, order) => {
+    expect(collapse(await runHandOff(order))).toEqual(["running"]);
   });
 });

@@ -2,14 +2,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleX, Minus, Wrench } from "lucide-react";
 import type { ThreadStartup, ThreadStartupKind } from "@mcode/contracts/thread-startup";
 import type { WorkspaceEnvironmentActionRun } from "@mcode/contracts/models/workspace-environment";
+import type { StartupFix } from "@mcode/contracts/startup-fix";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { OriginFetchActions } from "./OriginFetchActions";
+import { ThreadLink } from "./StartupFixLinks";
+import { useRunningSetupFix, useStartFix, useStopFix } from "./useStartupFix";
 import { StartupSetupOutput } from "./StartupSetupOutput";
 import { useStartupCancel, useStartupFetchDecision, useStartupSetupDecision, useStartupSetupView, type SetupDecisionAction } from "./useStartupActions";
 import {
+  formatStartupDuration,
   placeholderTrailRows,
   latestStartedStep,
   startupDecision,
@@ -156,9 +161,6 @@ function StartupDetailLine({ startup, pending }: { readonly startup: ThreadStart
 /** A quiet text action: a compact ghost button in muted caption text that turns ink on hover. */
 const TEXT_ACTION_CLASS = "px-2 text-caption text-muted hover:text-ink";
 
-/** The recovery action: error text on a faint error tint, the press shown by a 2px inset error ring. Never amber or solid red. */
-const FIX_ACTION_CLASS = "px-3 text-caption text-error bg-[color-mix(in_oklch,var(--color-error)_14%,transparent)] hover:bg-[color-mix(in_oklch,var(--color-error)_22%,transparent)] active:bg-[color-mix(in_oklch,var(--color-error)_22%,transparent)] active:inset-ring-2 active:inset-ring-error";
-
 /** While one decision is in flight its button shows loading and stays focusable; the others disable. */
 function blocksOtherActions(pending: SetupDecisionAction | null): (action: SetupDecisionAction) => boolean {
   return (action) => pending !== null && pending !== action;
@@ -173,25 +175,37 @@ function ShowOutputToggle({ open, onToggle }: { readonly open: boolean; readonly
   );
 }
 
-/**
- * Fix with agent leads, then the two ways to unblock the thread. Fix with agent has no handler in this layer, so it is disabled.
- * The quiet pair hangs 9px (border plus padding) into the gutter so a wrapped line starts on the Fix edge.
- */
-function SetupFailedActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
+/** While a fix runs the only action is Stop fix: the server rejects Continue without setup and Retry setup until a later change. */
+function StopFixAction({ threadId }: { readonly threadId: string }) {
+  const stop = useStopFix(threadId);
+  return (
+    <div className="-ml-[9px] flex flex-wrap items-center gap-1">
+      <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} loading={stop.pending} onClick={stop.run}>Stop fix</Button>
+    </div>
+  );
+}
+
+function SetupFailedChoices({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
   const decision = useStartupSetupDecision(threadId, view.pending);
+  const fix = useStartFix(threadId);
   const blocks = blocksOtherActions(decision.pending);
   return (
     <>
-      <Button type="button" variant="ghost" size="compact" className={FIX_ACTION_CLASS} disabled>
+      <Button type="button" variant="recovery" size="compact" className="px-3 text-caption" disabled={decision.pending !== null} loading={fix.pending} onClick={fix.run}>
         <Wrench className="size-3.5" aria-hidden />
         Fix with agent
       </Button>
       <div className="-ml-[9px] flex flex-wrap items-center gap-1">
-        <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={blocks("skip")} loading={decision.pending === "skip"} onClick={() => decision.run("skip")}>Continue without setup</Button>
-        <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={blocks("retry")} loading={decision.pending === "retry"} onClick={() => decision.run("retry")}>Retry setup</Button>
+        <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={blocks("skip") || fix.pending} loading={decision.pending === "skip"} onClick={() => decision.run("skip")}>Continue without setup</Button>
+        <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={blocks("retry") || fix.pending} loading={decision.pending === "retry"} onClick={() => decision.run("retry")}>Retry setup</Button>
       </div>
     </>
   );
+}
+
+function SetupFailedActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
+  const fixing = useRunningSetupFix(threadId);
+  return fixing ? <StopFixAction threadId={threadId} /> : <SetupFailedChoices threadId={threadId} view={view} />;
 }
 
 function SetupApprovalActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
@@ -243,7 +257,23 @@ function offersOutputToggle(startup: ThreadStartup | undefined): startup is Thre
   return startupDecision(startup) === "setup-failed" && startup?.threadId !== undefined;
 }
 
-function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
+/** The Setup row while a fix thread works on it: its title is the link, and a fix thread this client has not loaded reads without one. */
+function FixingRow({ fix, now }: { readonly fix: StartupFix; readonly now: number }) {
+  const fixThread = useWorkspaceStore((state) => fix.fixThreadId ? state.threads.find((thread) => thread.id === fix.fixThreadId) : undefined);
+  return (
+    <div data-testid="startup-step-setup" data-tone="live" className="flex h-6 items-center gap-2 text-caption">
+      <MarkSlot><StatusMark tone="live" /></MarkSlot>
+      <span className={cn("shrink-0", LABEL_CLASS.live)}>
+        Fixing setup
+        {fixThread ? <> in <ThreadLink threadId={fixThread.id} className="font-normal">{fixThread.title}</ThreadLink></> : null}
+      </span>
+      <MetaText>{formatStartupDuration(now - Date.parse(fix.createdAt))}</MetaText>
+    </div>
+  );
+}
+
+function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCard, stopPhase, decision, fixing }: Pick<StartupStepsTrailProps, "startup" | "kind"> & {
+  readonly fixing: StartupFix | undefined;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
   readonly onToggleOutput: () => void;
@@ -252,11 +282,11 @@ function TrailSteps({ startup, kind, view, outputOpen, onToggleOutput, outputCar
   readonly stopPhase: TrailPhase | undefined;
   readonly decision: ReactNode;
 }) {
-  const now = useLiveNow(startupHasLiveStep(startup));
+  const now = useLiveNow(startupHasLiveStep(startup) || fixing !== undefined);
   const rows = startup ? startupTrailRows(startup, { now, setupCommand: view.commands.at(-1), failedAction: view.failedActionName }) : placeholderTrailRows(kind);
   return rows.map((row) => (
     <div key={row.phase} className="flex flex-col gap-0.5">
-      <TrailRow row={row} expanded={outputOpen} onToggle={onToggleOutput} />
+      {fixing && row.phase === "setup" ? <FixingRow fix={fixing} now={now} /> : <TrailRow row={row} expanded={outputOpen} onToggle={onToggleOutput} />}
       {row.phase === "setup" ? outputCard : null}
       {row.phase === stopPhase ? decision : null}
     </div>
@@ -298,8 +328,9 @@ function SetupOutputCard({ startup, view, open, onOpenTerminal, onEditScript }: 
   );
 }
 
-function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outputCard, actions, onCancel }: {
+function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outputCard, actions, onCancel, fixing }: {
   readonly startup: ThreadStartup | undefined;
+  readonly fixing: boolean;
   readonly view: StartupSetupView;
   readonly outputOpen: boolean;
   readonly onToggleOutput: () => void;
@@ -307,10 +338,10 @@ function StartupDecisionBlock({ startup, view, outputOpen, onToggleOutput, outpu
   readonly actions: ReactNode;
   readonly onCancel: (() => void) | undefined;
 }) {
-  const toggleUnderCause = offersOutputToggle(startup);
+  const toggleUnderCause = offersOutputToggle(startup) && !fixing;
   return (
     <>
-      <StartupDetailLine startup={startup} pending={view.pending} />
+      {fixing ? null : <StartupDetailLine startup={startup} pending={view.pending} />}
       {toggleUnderCause ? <ShowOutputToggle open={outputOpen} onToggle={onToggleOutput} /> : null}
       {toggleUnderCause ? outputCard : null}
       <TrailActions startup={startup} view={view} actions={actions} onCancel={onCancel} />
@@ -335,6 +366,8 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
   const [outputOpen, setOutputOpen] = useState(false);
   const toggleOutput = () => setOutputOpen((open) => !open);
   const stopPhase = decisionStopPhase(startup);
+  const runningFix = useRunningSetupFix(startup?.threadId);
+  const fixing = startupDecision(startup) === "setup-failed" ? runningFix : undefined;
   const outputCard = <SetupOutputCard startup={startup} view={view} open={outputOpen} onOpenTerminal={onOpenTerminal} onEditScript={onEditScript} />;
   const decision = (
     <StartupDecisionBlock
@@ -343,6 +376,7 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
       outputOpen={outputOpen}
       onToggleOutput={toggleOutput}
       outputCard={outputCard}
+      fixing={fixing !== undefined}
       actions={actions}
       onCancel={startup?.state === "blocked" ? undefined : cancel}
     />
@@ -350,8 +384,8 @@ export function StartupStepsTrail({ startup, startupId, kind, actions, onOpenTer
   if (startup && !startupTrailVisible(startup)) return null;
   return (
     <section aria-label="Thread startup" data-testid="startup-trail" className="flex flex-col gap-0.5 pl-2">
-      <p role="status" className="sr-only">{startupTrailAnnouncement(startup)}</p>
-      <TrailSteps startup={startup} kind={kind} view={view} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
+      <p role="status" className="sr-only">{fixing ? "Fixing setup" : startupTrailAnnouncement(startup)}</p>
+      <TrailSteps startup={startup} kind={kind} view={view} fixing={fixing} outputOpen={outputOpen} onToggleOutput={toggleOutput} outputCard={offersOutputToggle(startup) ? null : outputCard} stopPhase={stopPhase} decision={decision} />
       {stopPhase ? null : decision}
     </section>
   );

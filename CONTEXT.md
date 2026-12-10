@@ -226,6 +226,12 @@ _Avoid_: Setup gate, Setup run status
 
 ### Startup action
 A Project action marked **Run on startup**, run before the first Turn of a Thread starting in a worktree.
+An action can hold Setup until it exits or run alongside the agent after its release condition passes.
+
+### Fix Thread
+An ordinary Thread that repairs a failed Setup on the original Thread's worktree, using its provider and execution settings.
+It appears in the sidebar, skips Setup with the `fixing-setup` reason, and starts with the failed command and that attempt's output.
+Its relationship to the original Thread is repair provenance, separate from fork lineage and delegation.
 
 
 

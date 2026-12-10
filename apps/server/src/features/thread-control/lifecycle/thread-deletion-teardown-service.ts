@@ -14,6 +14,13 @@ import { ThreadStartupService } from "../../thread-startup/thread-startup-servic
 /** Stops every runtime resource that belongs to one thread before deletion. */
 @injectable()
 export class ThreadDeletionTeardownService {
+  private stopStartupFix: ((threadId: string) => Promise<unknown>) | undefined;
+
+  /** Compose repair containment before deleting its parent or releasing its checkout. */
+  bindStartupFixStop(stop: (threadId: string) => Promise<unknown>): void {
+    this.stopStartupFix = stop;
+  }
+
   private acceptedProgress: Pick<import("../../agents/canonical/canonical-accepted-progress.js").CanonicalAcceptedProgress,
     "discardThreads" | "finishThreadDeletion"> | undefined;
   private readonly deletionListeners = new Set<(hiddenThreadIds: readonly string[]) => void>();
@@ -82,6 +89,7 @@ export class ThreadDeletionTeardownService {
 
   /** Stop thread work and detach its file watcher before persistent data is removed. */
   async teardownThread(threadId: string): Promise<void> {
+    await this.stopStartupFix?.(threadId);
     await this.resumeScheduler?.unschedule(threadId);
     const releaseDeletionBarrier = this.workspaceEnvironmentService.beginThreadDeletion(threadId);
     let releaseActionAdmission: (() => void) | undefined;

@@ -638,6 +638,38 @@ export const projectActionRuns = sqliteTable(
   ],
 );
 
+/** Durable links from failed startup actions to ordinary repair Threads. */
+export const startupActionFixes = sqliteTable(
+  "startup_action_fixes",
+  {
+    id: text("id").primaryKey().notNull(),
+    parentThreadId: text("parent_thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+    fixThreadId: text("fix_thread_id").references(() => threads.id, { onDelete: "set null" }),
+    clientRequestId: text("client_request_id").notNull(),
+    target: text("target", { enum: ["setup", "action"] }).notNull(),
+    actionId: text("action_id").notNull(),
+    setupAttemptId: text("setup_attempt_id"),
+    actionRunId: text("action_run_id"),
+    state: text("state", { enum: ["running", "completed", "failed", "stopped"] }).notNull(),
+    stopCause: text("stop_cause", { enum: ["user", "continued", "thread-deleted"] }),
+    followUp: text("follow_up", { enum: ["pending", "done"] }),
+    revision: integer("revision").notNull().default(0),
+    createdAt: text("created_at").notNull().default(timestampDefault),
+    endedAt: text("ended_at"),
+  },
+  (table) => [
+    uniqueIndex("idx_startup_action_fixes_active").on(table.parentThreadId).where(sql`${table.state} = 'running'`),
+    uniqueIndex("idx_startup_action_fixes_thread").on(table.fixThreadId),
+    uniqueIndex("idx_startup_action_fixes_request").on(table.parentThreadId, table.clientRequestId),
+    check("startup_action_fixes_state", sql`${table.state} IN ('running', 'completed', 'failed', 'stopped')`),
+    check("startup_action_fixes_stop_cause", sql`${table.stopCause} IS NULL OR ${table.stopCause} IN ('user', 'continued', 'thread-deleted')`),
+    check("startup_action_fixes_follow_up", sql`${table.followUp} IS NULL OR ${table.followUp} IN ('pending', 'done')`),
+    check("startup_action_fixes_completed", sql`(${table.state} = 'completed') = (${table.followUp} IS NOT NULL)`),
+    check("startup_action_fixes_running", sql`(${table.state} = 'running') = (${table.endedAt} IS NULL)`),
+    check("startup_action_fixes_target", sql`(${table.target} = 'setup' AND ${table.setupAttemptId} IS NOT NULL AND ${table.actionRunId} IS NULL) OR (${table.target} = 'action' AND ${table.actionRunId} IS NOT NULL AND ${table.setupAttemptId} IS NULL)`),
+  ],
+);
+
 export const toolCallRecords = sqliteTable(
   "tool_call_records",
   {

@@ -324,17 +324,6 @@ describe("StartupStepsTrail", () => {
     expect(names).toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
   });
 
-  it("draws Fix with agent disabled until a fix is wired, and it starts nothing", async () => {
-    renderTrail({ startup: blockedSetup(), kind: "managed-worktree" });
-    const fix = screen.getByRole("button", { name: "Fix with agent" });
-    expect(fix).toBeDisabled();
-    await userEvent.click(fix);
-    expect(startupTransport.retryAutomaticSetup).not.toHaveBeenCalled();
-    expect(startupTransport.continueAutomaticSetup).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Continue without setup" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Retry setup" })).toBeEnabled();
-  });
-
   it("marks a step that has not started with a hollow circle and a finished one with a check", () => {
     renderTrail({ startup: startup(), kind: "managed-worktree" });
     const pendingMark = screen.getByTestId("startup-step-agent").querySelector("svg");

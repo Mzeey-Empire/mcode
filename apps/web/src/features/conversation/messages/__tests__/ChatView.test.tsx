@@ -214,6 +214,7 @@ import { createEmptyThreadRecord } from "@/stores/thread-record";
 import { shownLiveFrames } from "@/stores/thread-store/shown-live-frames";
 
 import { useThreadStartupStore } from "@/features/thread-startup";
+import { useStartupFixStore } from "@/features/thread-startup/state/startup-fix-store";
 import { useToastStore } from "@/stores/toastStore";
 import { useThreadDraftStore } from "@/stores/threadDraftStore";
 import {
@@ -431,6 +432,27 @@ describe("ChatView - Thread Title Double-Click Rename", () => {
     expect(screen.getByText("My Thread")).toBeInTheDocument();
     // No input is shown
     expect(screen.queryByTestId("chat-header-title-input")).not.toBeInTheDocument();
+  });
+
+  it("keeps the fix thread parent link out of the canvas header", async () => {
+    const parent = makeThread({ id: "parent", title: "Parent setup" });
+    setupWorkspaceMock(defaultWorkspaceState({ threads: [makeThread(), parent] }));
+    useStartupFixStore.getState().apply({
+      fixId: "00000000-0000-4000-8000-0000000000f1",
+      parentThreadId: parent.id,
+      fixThreadId: "thread-1",
+      target: { kind: "setup", actionId: "install", attemptId: "attempt-1" },
+      state: "running", stopCause: null, followUp: null,
+      createdAt: "2026-09-02T12:00:00.000Z", endedAt: null, revision: 1,
+    });
+    onTestFinished(() => useStartupFixStore.setState({ fixesById: {} }));
+
+    await renderChatView();
+
+    const header = screen.getByTestId("chat-header-title").closest("header")!;
+    expect(header).toHaveTextContent("My Thread");
+    expect(within(header).queryByTestId("startup-fix-parent")).toBeNull();
+    expect(within(header).queryByRole("link", { name: "Parent setup" })).toBeNull();
   });
 
   it("docks the Overview beside the composer once a preparing thread's pane mounts", async () => {

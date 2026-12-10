@@ -1,0 +1,30 @@
+import type { Database } from "bun:sqlite";
+import type { StartupFix } from "@mcode/contracts/startup-fix";
+import type { ApplicationDatabaseWriter } from "../../../runtime/persistence/sqlite/application-database-writer.js";
+import type { WorkspaceEnvironmentService } from "../../projects/environment/workspace-environment-service.js";
+import type { ThreadDeletionTeardownService } from "../../thread-control/lifecycle/thread-deletion-teardown-service.js";
+import type { ThreadService } from "../../thread-control/lifecycle/thread-service.js";
+import { StartupFixService, type StartupFixDeps } from "../startup-fix-service.js";
+import { StartupFixStore } from "../startup-fix-store.js";
+import { StartupFixOutcomeObserver } from "../startup-fix-outcome-observer.js";
+
+/** Compose repair ownership, committed pushes and lifecycle guards with the existing owners. */
+export function registerStartupFix(input: {
+  database: Database;
+  writer: ApplicationDatabaseWriter;
+  owners: Omit<StartupFixDeps, "store">;
+  environment: WorkspaceEnvironmentService;
+  deletion: ThreadDeletionTeardownService;
+  threads: ThreadService;
+  publish: (fix: StartupFix) => void;
+}) {
+  const store = new StartupFixStore(input.database, input.writer);
+  const service = new StartupFixService({ ...input.owners, store });
+  const unsubscribe = store.subscribe(input.publish);
+  input.environment.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId));
+  input.deletion.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
+  input.threads.bindStartupFixStop((threadId) => service.stop(threadId, "thread-deleted"));
+  const observer = new StartupFixOutcomeObserver(store, input.owners.startups);
+  observer.start();
+  return { service, stop: async () => { await observer.stop(); unsubscribe(); } };
+}

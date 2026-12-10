@@ -2,6 +2,7 @@ import type { ThreadStartup, ThreadStartupPhase } from "@mcode/contracts/thread-
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { startupDecision } from "@/features/thread-startup/startup-step-copy";
 import { useThreadStartupStore } from "@/features/thread-startup/state/thread-startup-store";
+import { runningSetupFix, useStartupFixStore } from "@/features/thread-startup/state/startup-fix-store";
 import { isThreadExecuting, useThreadStore } from "@/stores/threadStore";
 
 /** A thread's startup, read the same way everywhere. Server record wins; local placeholder only until it exists. */
@@ -23,6 +24,7 @@ export interface ThreadActivityFacts {
   readonly record: ThreadStartup | undefined;
   readonly local: { readonly preparing: boolean; readonly pendingStartup: boolean; readonly createFailed: boolean };
   readonly turnRunning: boolean;
+  readonly setupFixRunning?: boolean;
 }
 
 /** The startup maps a thread reads its record from, as held by the thread startup store. */
@@ -73,8 +75,10 @@ function localActivity(local: ThreadActivityFacts["local"]): StartupActivity {
 
 /** Picks a thread's activity. The server record outranks the local placeholder as soon as it exists. */
 export function deriveThreadActivity(facts: ThreadActivityFacts): ThreadActivity {
+  const startup = facts.record ? recordActivity(facts.record) : localActivity(facts.local);
   return {
-    startup: facts.record ? recordActivity(facts.record) : localActivity(facts.local),
+    startup: facts.setupFixRunning && startup.kind === "needs-you" && startup.decision === "setup-failed"
+      ? { kind: "setting-up", phase: "setup" } : startup,
     turnRunning: facts.turnRunning,
   };
 }
@@ -89,10 +93,11 @@ type LocalFlags = Partial<ThreadActivityFacts["local"]>;
 /** Subscribes to one thread's activity; the row re-renders only when its own facts change. */
 export function useThreadActivity(threadId: string, local: LocalFlags = {}): ThreadActivity {
   const record = useThreadStartupStore((state) => threadStartupRecord(state, threadId));
+  const setupFixRunning = useStartupFixStore((state) => runningSetupFix(state.fixesById, threadId) !== undefined);
   const pendingStartup = useWorkspaceStore((state) => state.pendingStartupByThreadId[threadId] !== undefined);
   const turnRunning = useThreadStore((state) => isThreadExecuting(threadId, state));
   const { preparing = false, createFailed = false } = local;
-  return deriveThreadActivity({ record, local: { preparing, pendingStartup, createFailed }, turnRunning });
+  return deriveThreadActivity({ record, local: { preparing, pendingStartup, createFailed }, turnRunning, setupFixRunning });
 }
 
 /** Reads one thread's activity outside React from the same facts as {@link useThreadActivity}. */
@@ -100,6 +105,7 @@ export function readThreadActivity(threadId: string, local: LocalFlags = {}): Th
   const { preparing = false, createFailed = false } = local;
   return deriveThreadActivity({
     record: threadStartupRecord(useThreadStartupStore.getState(), threadId),
+    setupFixRunning: runningSetupFix(useStartupFixStore.getState().fixesById, threadId) !== undefined,
     local: { preparing, pendingStartup: useWorkspaceStore.getState().pendingStartupByThreadId[threadId] !== undefined, createFailed },
     turnRunning: isThreadExecuting(threadId, useThreadStore.getState()),
   });

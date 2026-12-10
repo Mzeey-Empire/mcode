@@ -31,6 +31,11 @@ export const FLOOR_TABLE_NAME = "mcode_schema_compatibility";
  * contain {@link floorUpsertStatement} for that migration's `when` and the step's own tag.
  */
 export const CONTRACT_STEPS: Readonly<Record<string, ContractStep>> = {
+  "0123_gray_epoch": {
+    breaks: [],
+    expandedIn: "0123_gray_epoch",
+    reason: "Older builds reject the fixing-setup skip reason stored in thread startup steps.",
+  },
   "0117_workspace_move_copy": {
     breaks: [],
     expandedIn: "0117_workspace_move_copy",
