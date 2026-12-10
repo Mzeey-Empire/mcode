@@ -778,6 +778,43 @@ export class CanonicalAcceptedProgress {
     return accepted;
   }
 
+  /** Publish a persisted stop note through the same ordered message projection as live turns. */
+  publishActionStop(message: Message): void {
+    this.assertOpen();
+    const parsed = MessageSchema().parse(message);
+    if (!parsed.actionStop || parsed.role !== "system") throw new Error("Expected an action stop note");
+    const thread = this.thread(parsed.thread_id);
+    this.assertAdmission(thread);
+    const itemId = `action-stop-message:${parsed.id}`;
+    const previous = thread.state.items[itemId];
+    if (previous && JSON.stringify(previous.payload) === JSON.stringify({ projection: "message", message: parsed })) return;
+    this.publishActionStopMessage(thread, parsed, itemId);
+  }
+
+  private publishActionStopMessage(thread: ProgressThread, parsed: Message, itemId: string): void {
+    const modelThread = thread.state.threads[parsed.thread_id] ?? this.canonical.loadThreadForAcceptance(parsed.thread_id);
+    if (!modelThread) throw new Error("Action stop note requires an existing conversation");
+    const previous = thread.state.items[itemId];
+    const originalTurn = previous && thread.state.turns[previous.turnId];
+    const { execution, phase, nativeCursor } = this.threadSystemExecution(thread, {
+      type: "system", threadId: parsed.thread_id, subtype: "action-stop",
+      turnExecutionId: originalTurn?.executionId ?? undefined,
+    });
+    const operationId = `action-stop:${NodeCrypto.randomUUID()}`;
+    const routing = execution;
+    const events: import("./canonical-agent-boundary.js").CanonicalAgentEventDraft[] = [];
+    if (!thread.state.threads[parsed.thread_id]) events.push({ eventId: `${operationId}:thread`, routing,
+      sourceProviderId: modelThread.providerId, sourceIdentities: [], payload: { type: "thread.recorded", thread: modelThread } });
+    events.push({ eventId: `${operationId}:message`, routing: { ...routing, itemId },
+      sourceProviderId: modelThread.providerId, sourceIdentities: [], payload: { type: "item.recorded", item: {
+        id: itemId, threadId: parsed.thread_id, turnId: execution.turnId, kind: "message", providerIdentities: [],
+        payload: { projection: "message", message: parsed }, createdAt: parsed.timestamp,
+        updatedAt: parsed.actionStop?.dismissedAt ?? parsed.timestamp,
+      } } });
+    this.acceptAuxiliary(thread, operationId, execution, events, phase, nativeCursor);
+    thread.messageSequence = Math.max(thread.messageSequence, parsed.sequence + 1);
+  }
+
   /** Admit one answered marker behind its exact accepted assistant content. */
   markPlanAnswered(threadId: string, messageId: string): boolean {
     this.assertOpen();

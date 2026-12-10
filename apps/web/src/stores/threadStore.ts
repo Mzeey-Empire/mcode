@@ -1114,6 +1114,20 @@ function steeredMessagesPatch(threadId: string, record: ThreadRecord): Partial<T
   return { messages, ...(evicted ? { hasMoreMessages: true } : {}) };
 }
 
+function actionStopMessagesPatch(threadId: string, record: ThreadRecord): Partial<ThreadRecord> {
+  const notes = new Map<string, Message>();
+  for (const item of Object.values(record.canonicalAgent.state.items)) {
+    if (item.threadId !== threadId || item.payload.projection !== "message") continue;
+    const parsed = MessageSchema().safeParse(item.payload.message);
+    if (parsed.success && parsed.data.thread_id === threadId && parsed.data.actionStop) notes.set(parsed.data.id, parsed.data);
+  }
+  if (notes.size === 0) return {};
+  const messagesById = new Map(record.messages.map((message) => [message.id, message]));
+  for (const [id, note] of notes) messagesById.set(id, note);
+  const { messages, evicted } = capMessages([...messagesById.values()]);
+  return { messages, ...(evicted ? { hasMoreMessages: true } : {}) };
+}
+
 function capMessages(messages: Message[]): { messages: Message[]; evicted: boolean } {
   const selected = selectConversationWindow(messages, {
     maxBytes: ACTIVE_CONVERSATION_MESSAGE_BYTES,
@@ -3589,7 +3603,10 @@ export const useThreadStore = create<ThreadState>((zustandSet, get) => {
     if (visibleChanged && shouldFlushCanonicalText(frame, update.replica.state)) flushPendingTextDeltas();
     set((state) => {
       const record = getThreadRecord(state.records, frame.threadId);
-      const projection = visibleChanged ? canonicalProgressProjection(frame, record) : {};
+      const narrative = visibleChanged ? canonicalProgressProjection(frame, record) : {};
+      const projection = visibleChanged
+        ? { ...narrative, ...actionStopMessagesPatch(frame.threadId, { ...record, ...narrative }) }
+        : {};
       const projected = { ...record, ...projection };
       const records = patchThreadRecord(state.records, frame.threadId, {
         ...projection,

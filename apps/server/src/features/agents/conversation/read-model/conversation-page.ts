@@ -225,6 +225,7 @@ export function loadConversationTail(
     providerSwitch: message.providerSwitch,
     ...(message.threadMove ? { threadMove: message.threadMove } : {}),
     pullRequestWake: message.pullRequestWake,
+    actionStop: message.actionStop,
     visual: message.visual,
     is_internal: message.is_internal,
     parentAgentProvenance: message.parentAgentProvenance,

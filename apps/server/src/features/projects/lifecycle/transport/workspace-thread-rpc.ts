@@ -24,6 +24,8 @@ import type { WorkspaceRepo } from "../../persistence/workspace-repo.js";
 import type { FilesystemBrowser } from "../filesystem-browser.js";
 import type { WorkspaceEnricher } from "../workspace-enricher.js";
 import type { WorkspaceService } from "../workspace-service.js";
+import type { MessageRepo } from "../../../agents/conversation/persistence/message-repo.js";
+import type { CanonicalAcceptedProgress } from "../../../agents/canonical/canonical-accepted-progress.js";
 import type { WorkspaceMoveService } from "../workspace-move-service.js";
 
 type WorkspaceThreadRpcMethod = Exclude<
@@ -51,6 +53,8 @@ type WorkspaceThreadRpcHandlerMap = {
 
 /** Defines the feature services required to route validated Workspace and Thread RPC calls. */
 export interface WorkspaceThreadRouterDeps {
+  messageRepo: Pick<MessageRepo, "dismissActionStop">;
+  canonicalProgress?: Pick<CanonicalAcceptedProgress, "publishActionStop">;
   workspaceService: Pick<WorkspaceService, "create" | "createNoProject" | "delete" | "findById" | "forceDelete" | "list" | "rename" | "reorder">;
   workspaceEnvironmentService: Pick<
     WorkspaceEnvironmentService,
@@ -117,6 +121,11 @@ const workspaceThreadHandlers = {
   "thread.reopen": (deps, params) => reopenThread(deps, params.threadId),
   "thread.cleanupBlockedCount": (deps) => deps.threadCompletionService.cleanupBlockedCount(),
   "thread.retryCleanup": (deps, params) => retryThreadCleanup(deps, params.threadId),
+  "thread.actionStop.dismiss": async (deps, params) => {
+    if (!deps.canonicalProgress) throw new Error("Canonical progress unavailable");
+    const message = await deps.messageRepo.dismissActionStop(params.threadId, params.messageId, new Date().toISOString());
+    if (message) deps.canonicalProgress.publishActionStop(message);
+  },
   "thread.updateTitle": async (deps, params) => {
     const changed = await deps.threadService.updateTitle(params.threadId, params.title);
     if (changed) void deps.threadTitleService.applyToProvider(params.threadId);

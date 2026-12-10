@@ -531,6 +531,7 @@ export const messages = sqliteTable(
     providerSwitch: text("provider_switch"),
     threadMove: text("thread_move"),
     pullRequestWake: text("pull_request_wake"),
+    actionStop: text("action_stop"),
     /** JSON HtmlVisual shown by a system message in the timeline. */
     visual: text("visual"),
   },

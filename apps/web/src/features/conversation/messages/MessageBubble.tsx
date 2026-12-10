@@ -27,6 +27,7 @@ import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
 import { PlannedRestartNotice } from "../narrative/PlannedRestartNotice";
+import { ActionStopNote } from "@/features/thread-startup";
 import { isPlannedRestartNotice } from "@mcode/shared/planned-restart";
 import { parseGoalStatusNotice } from "@/lib/goal-message";
 import { useRetriableAttachmentImage } from "@/components/chat/useRetriableAttachmentImage";
@@ -745,6 +746,7 @@ function SystemMessageContent({ message }: Pick<MessageBubbleProps, "message">) 
   if (message.providerSwitch) return <ProviderSwitchMarker providerSwitch={message.providerSwitch} />;
   if (message.threadMove) return <ThreadMoveMarker threadMove={message.threadMove} />;
   if (message.visual) return <HtmlVisualFrame visual={message.visual} />;
+  if (message.actionStop) return <ActionStopNote message={message} />;
   return <SystemNoticeContent message={message} />;
 }
 

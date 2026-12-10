@@ -41,6 +41,8 @@ const transportDefaults: Partial<McodeTransport> = {
   forgetWorkspaceEnvironmentApproval: vi.fn().mockResolvedValue(undefined),
   listWorkspaceActionRuns: vi.fn().mockResolvedValue([]),
   stopWorkspaceAction: vi.fn().mockResolvedValue(null),
+  restartWorkspaceAction: vi.fn(),
+  dismissActionStop: vi.fn().mockResolvedValue(undefined),
   getWorkspaceActionRun: vi.fn().mockResolvedValue(null),
   deleteWorkspace: vi.fn().mockResolvedValue(true),
   touchLastOpened: vi.fn().mockResolvedValue(undefined),

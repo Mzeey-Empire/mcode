@@ -47,7 +47,8 @@ export interface StartupStepsTrailProps {
   readonly onEditScript?: () => void;
 }
 
-const LABEL_CLASS: Record<TrailRowTone, string> = {
+/** Label colours by tone; the stopped-action note reuses the trail's failed label. */
+export const LABEL_CLASS: Record<TrailRowTone, string> = {
   done: "text-muted",
   live: "font-medium text-ink",
   pending: "text-muted",
@@ -57,7 +58,8 @@ const LABEL_CLASS: Record<TrailRowTone, string> = {
   cancelled: "font-medium text-muted",
 };
 
-function StatusMark({ tone }: { readonly tone: TrailRowTone }) {
+/** The trail's status glyph for a tone. */
+export function StatusMark({ tone }: { readonly tone: TrailRowTone }) {
   switch (tone) {
     case "done":
       return <Check size={12} className="text-muted" />;
@@ -77,14 +79,15 @@ function StatusMark({ tone }: { readonly tone: TrailRowTone }) {
   }
 }
 
-function MarkSlot({ children }: { readonly children: ReactNode }) {
+/** The fixed-width slot that keeps every row's label on one edge. */
+export function MarkSlot({ children }: { readonly children: ReactNode }) {
   return <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{children}</span>;
 }
 
 const META_CLASS = "text-fade min-w-0 font-mono text-caption text-muted";
 
 /** A mono meta segment; a shortened argument reveals its full value, such as the worktree path, on hover. */
-function MetaText({ children, fullValue, wrap = false }: { readonly children: ReactNode; readonly fullValue?: string; readonly wrap?: boolean }) {
+export function MetaText({ children, fullValue, wrap = false }: { readonly children: ReactNode; readonly fullValue?: string; readonly wrap?: boolean }) {
   const className = wrap ? "min-w-0 whitespace-pre-wrap wrap-anywhere font-mono text-caption text-muted sm:text-fade" : META_CLASS;
   if (!fullValue) return <span className={className}>{children}</span>;
   return (
@@ -161,7 +164,7 @@ function StartupDetailLine({ startup, pending }: { readonly startup: ThreadStart
 }
 
 /** A quiet text action: a compact ghost button in muted caption text that turns ink on hover. */
-const TEXT_ACTION_CLASS = "px-2 text-caption text-muted hover:text-ink";
+export const TEXT_ACTION_CLASS = "px-2 text-caption text-muted hover:text-ink";
 
 /** While one decision is in flight its button shows loading and stays focusable; the others disable. */
 function blocksOtherActions(pending: SetupDecisionAction | null): (action: SetupDecisionAction) => boolean {

@@ -736,6 +736,8 @@ function sameMessage(left: Message, right: Message): boolean {
     left.quoted_text === right.quoted_text,
     left.model === right.model,
     left.is_internal === right.is_internal,
+    left.systemNotice === right.systemNotice,
+    left.actionStop === right.actionStop,
   ].every(Boolean);
 }
 
