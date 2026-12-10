@@ -74,18 +74,22 @@ function insertAfterFirstUserMessage(
 function createCurrentTurn({
   renderedThreadId,
   currentTurnMessageId,
+  currentTurnMessageIds,
+  messages,
   currentTurnResponseKey,
   assistantResponseKeys,
   turnExecutionId,
 }: Pick<
   MessageListItemsInput,
-  "renderedThreadId" | "currentTurnMessageId" | "currentTurnResponseKey" | "assistantResponseKeys" | "turnExecutionId"
+  "renderedThreadId" | "currentTurnMessageId" | "currentTurnMessageIds" | "messages" | "currentTurnResponseKey" | "assistantResponseKeys" | "turnExecutionId"
 >): CurrentTurnResponseIdentity | undefined {
   if (!renderedThreadId) return undefined;
+  const latestTurnMessage = [...messages].reverse().find((message) => message.role === "assistant" && currentTurnMessageIds?.includes(message.id));
   return {
     threadId: renderedThreadId,
     executionId: turnExecutionId ?? undefined,
-    messageId: currentTurnMessageId || undefined,
+    messageId: currentTurnMessageId || latestTurnMessage?.id,
+    messageIds: currentTurnMessageIds,
     responseKey: currentTurnResponseKey || undefined,
     responseKeysByMessageId: assistantResponseKeys,
   };
@@ -134,6 +138,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
     () => createCurrentTurn({
       renderedThreadId,
       currentTurnMessageId,
+      currentTurnMessageIds: input.currentTurnMessageIds,
+      messages,
       currentTurnResponseKey,
       assistantResponseKeys,
       turnExecutionId,
@@ -141,6 +147,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
     [
       assistantResponseKeys,
       currentTurnMessageId,
+      input.currentTurnMessageIds,
+      messages,
       currentTurnResponseKey,
       renderedThreadId,
       turnExecutionId,

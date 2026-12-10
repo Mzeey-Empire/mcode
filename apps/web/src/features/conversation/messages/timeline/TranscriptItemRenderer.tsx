@@ -137,7 +137,7 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
       expanded={expanded === true}
       onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}
-      turnId={fold.messageId}
+      turnId={fold?.messageId}
     />
   );
 }
