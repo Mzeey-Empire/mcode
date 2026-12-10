@@ -1,0 +1,39 @@
+import { FAMILIES } from "./families.mjs";
+
+/** Build stable per-file rows, including files with zero invocations. */
+export function buildReport(files, findings, violations, diagnostics) {
+  const familyTotals = Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, 0]));
+  const rows = files.map((file) => ({ file, counts: Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, {}])) }));
+  const byFile = new Map(rows.map((row) => [row.file, row]));
+  for (const finding of findings) {
+    const counts = byFile.get(finding.file).counts[finding.family];
+    counts[finding.operation] = (counts[finding.operation] ?? 0) + 1;
+    familyTotals[finding.family] += 1;
+  }
+  for (const row of rows) {
+    for (const family of Object.keys(FAMILIES)) {
+      row.counts[family] = Object.fromEntries(Object.entries(row.counts[family]).sort(([left], [right]) => left.localeCompare(right, "en")));
+    }
+  }
+  return { scannedFileTotal: files.length, exemptFileTotal: 0, files: rows, familyInvocationTotals: familyTotals, findings, violations, diagnostics };
+}
+
+/** Render text or a single JSON object with diagnostics separate from budget violations. */
+export function formatReport(report, json) {
+  if (json) return JSON.stringify(report, null, 2);
+  const lines = [`Scanned files: ${report.scannedFileTotal}`, `Exempt files: ${report.exemptFileTotal}`];
+  for (const row of report.files) {
+    const operations = Object.entries(row.counts.filesystem).sort(([left], [right]) => left.localeCompare(right, "en"));
+    const total = operations.reduce((sum, [, count]) => sum + count, 0);
+    const detail = operations.map(([operation, count]) => `${operation} ${count}`).join(", ");
+    lines.push(`${row.file}  filesystem ${total}${total > 0 ? ` (${detail})` : ""}`);
+  }
+  lines.push(`Per-family invocation totals (not unique runtime operations): filesystem ${report.familyInvocationTotals.filesystem}`, "Budget violations:");
+  for (const violation of report.violations) {
+    const calls = violation.calls.map((call) => `${call.line}:${call.column}`).join(", ");
+    lines.push(`${violation.file}${calls ? `:${calls}` : ""} ${violation.family} ${violation.operation}: actual ${violation.actual}, allowance ${violation.allowance}; ${violation.reason} (${violation.category})`);
+  }
+  lines.push("Diagnostics:");
+  for (const diagnostic of report.diagnostics) lines.push(`${diagnostic.category}: ${diagnostic.file ?? ""} ${diagnostic.message}`);
+  return lines.join("\n");
+}
