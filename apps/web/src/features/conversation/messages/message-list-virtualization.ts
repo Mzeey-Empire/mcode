@@ -24,6 +24,7 @@ const PROVISIONAL_HEIGHT_BY_ITEM_TYPE: Record<ChatVirtualItem["type"], number> =
   "work-fold": 32,
   "live-work-fold": 56,
   "turn-meta-line": 24,
+  "still-running": 76,
   "narrative-indicator": 32,
   "turn-end-notice": 56,
 };

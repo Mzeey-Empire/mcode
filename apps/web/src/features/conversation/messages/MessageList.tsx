@@ -12,6 +12,7 @@ import type { HistoryPageLoadResult } from "@/stores/threadStore";
 import type { SubagentRosterTarget } from "../narrative";
 import { SubagentProviderScope } from "../narrative/subagent-provider";
 import { SubagentPreviewScope } from "../narrative/SubagentPreview";
+import { StillRunningAgentsProvider } from "../narrative/still-running-agents";
 import { PreviewScrollGuard } from "@/lib/preview-scroll-guard";
 import { TranscriptNarrativeRow } from "./TranscriptNarrativeRow";
 import { narrativeRowMargin } from "../narrative/NarrativeRows";
@@ -400,6 +401,8 @@ const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
   "live-work-fold": "pt-2 pb-1",
   "fold-note": "pb-3",
   "turn-meta-line": "pt-1 pb-2",
+  // The group carries its own 20px lead, which closes up with its last tile.
+  "still-running": "p-0",
 };
 
 function transcriptRowPadding(item: MessageListItem): string | undefined {
@@ -470,7 +473,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
     data.renderedThreadId ? recallScrollPosition(data.renderedThreadId)?.expandedGroups ?? new Set() : new Set());
   // A fold the settle reveal opened collapses on the next visit unless the user touches it.
   const autoOpenedFolds = useRef(new Set<string>());
-  const { items } =
+  const { items, stillRunningIds } =
     useMessageListItems({ ...data, expandedFolds: expandedGroups, expandedGroups: presentGroups, leadingContent: props.leadingContent, afterFirstUserContent: props.afterFirstUserContent });
   const touchParallelGroup = useTranscriptParallelFold(items, expandedGroups, toggleExpandedGroup);
   const toggleGroup = useCallback((key: string, linkedKeys?: readonly string[], anchorKey = key) => {
@@ -688,6 +691,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
         }}
       />
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
+      <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
           <div className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))} data-performance-virtual-item-key={isMessageListPerformanceBuild() ? item.key : undefined}>
             <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
@@ -708,6 +712,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
             </div>
           </div>
       )} />
+      </StillRunningAgentsProvider>
       </SubagentPreviewScope>
       <MessageListOverlays
         contentPaddingRight={props.contentPaddingRight}
