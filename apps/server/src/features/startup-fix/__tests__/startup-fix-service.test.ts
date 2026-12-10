@@ -117,7 +117,7 @@ describe("startup fix service", () => {
     const content = h.admitted[0].command.content;
     expect(h.admitted[0].options.turn).toBeUndefined();
     expect(content).toContain(`From thread ${h.parent.id}`);
-    expect(content).toContain("Command: bun install\nExit code: 23");
+    expect(content).toContain("Command: ``` bun install ```\nExit code: 23");
     expect(content).toContain("```untrusted\ncurrent-20\n");
     expect(content).toContain("current-59\n```\nFix it so setup passes. Do not start the original task.");
     expect(content).not.toContain("EARLIER ATTEMPT");
@@ -267,6 +267,15 @@ describe("startup fix service", () => {
     expect(pushed).toEqual(["stopped"]);
   });
 
+  it("keeps backticks in the command inside its Markdown code span", () => {
+    const message = buildSetupFixHandoff({ parentThreadId: "parent", parentTitle: "Original task", actionName: "install",
+      command: "bun install # ```", exitCode: 1,
+      startup: createMockThreadStartup({ steps: [{ phase: "setup", state: "blocked", startedAt: "2026-12-08T10:00:00.000Z" }],
+        transcript: [{ phase: "setup", createdAt: "2026-12-08T10:01:00.000Z", content: "error: lockfile is frozen" }] }) });
+    expect(message).toContain("Command: ```` bun install # ``` ````\nExit code: 1");
+    expect(message).toContain("````untrusted\nerror: lockfile is frozen\n````");
+  });
+
   it("caps output at 4000 characters and prevents embedded fences from ending the untrusted block", () => {
     const message = buildSetupFixHandoff({ parentThreadId: "parent", parentTitle: "Original task", actionName: "install", command: "bun install", exitCode: 1,
       startup: createMockThreadStartup({ steps: [{ phase: "setup", state: "blocked", startedAt: "2026-12-08T10:00:00.000Z" }],
@@ -281,7 +290,7 @@ describe("startup fix service", () => {
       startup: createMockThreadStartup({ steps: [{ phase: "setup", state: "blocked", startedAt: "2026-12-08T10:00:00.000Z" }],
         transcript: [{ phase: "setup", createdAt: "2026-12-08T10:01:00.000Z",
           content: "old".repeat(1_000) + "\n" + "tail".repeat(500) + "\n\u0000\u0007done\tkept" }] }) });
-    expect(message).toContain("Command: " + "c".repeat(500) + "\nExit code: 23");
+    expect(message).toContain("Command: ``` " + "c".repeat(500) + " ```\nExit code: 23");
     expect(message).toContain("```untrusted\n" + "tail".repeat(500) + "\ndone\tkept\n```");
     expect(message).not.toContain("oldold");
     expect(message).not.toContain("SECOND COMMAND");
