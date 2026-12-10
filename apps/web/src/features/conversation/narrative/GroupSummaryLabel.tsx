@@ -1,6 +1,7 @@
 import { projectBrowserNarrativeResult } from "@mcode/contracts/models/browser-narrative";
 import type { ToolCall } from "@/transport/types";
 import { isCancelledCall } from "./narrative-builder-helpers";
+import { FailedWord } from "./NarrativeToolRow";
 
 /** How one finished tool call ended. */
 export type ToolCallOutcome = "completed" | "failed" | "cancelled" | "denied";
@@ -29,13 +30,13 @@ export function GroupSummaryLabel({ text, calls }: { text: string; calls: readon
   const cancelled = calls.filter((call) => toolCallOutcome(call) === "cancelled").length;
   const denied = calls.filter((call) => toolCallOutcome(call) === "denied").length;
   const outcomes = [
-    failed > 0 ? `${failed} failed` : null,
     cancelled > 0 ? `${cancelled} cancelled` : null,
     denied > 0 ? `${denied} denied` : null,
   ].filter(Boolean);
   return (
     <>
       <span className="text-fade">{text}</span>
+      {failed > 0 ? <span className="shrink-0 whitespace-pre">{" · "}<FailedWord>{`${failed} failed`}</FailedWord></span> : null}
       {outcomes.length > 0 ? <span className="shrink-0 whitespace-pre">{` · ${outcomes.join(" · ")}`}</span> : null}
     </>
   );

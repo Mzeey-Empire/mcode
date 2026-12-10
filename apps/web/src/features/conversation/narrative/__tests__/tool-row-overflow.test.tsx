@@ -136,7 +136,6 @@ describe("narrative tool row layout classes", () => {
     await openShellPanel(child);
 
     expect(screen.getByRole("region", { name: "Shell output" })).toBeTruthy();
-    expect(screen.getByText("Shell")).toBeTruthy();
     expect(container.querySelector("code")?.textContent).toBe(LONG_SHELL_COMMAND);
     expect(screen.getByText("command output")).toBeTruthy();
   });
@@ -263,7 +262,7 @@ describe("narrative tool row layout classes", () => {
     expect(screen.getByRole("button", { name: /Ran command/ })).not.toHaveTextContent(/0:0[01]/);
   });
 
-  it("shows cancelled for a persisted cancelled shell call", () => {
+  it("shows cancelled once, in the row, for a persisted cancelled shell call", () => {
     const group: ToolGroup = {
       calls: [makeBashCall({ isComplete: true, isCancelled: true })],
     };
@@ -271,7 +270,7 @@ describe("narrative tool row layout classes", () => {
     render(<ToolSummaryLine group={group} />);
 
     fireEvent.click(screen.getByRole("button", { name: /Ran command/ }));
-    expect(screen.getAllByText("cancelled")).toHaveLength(2);
+    expect(screen.getAllByText("cancelled")).toHaveLength(1);
   });
 
   it("normalizes older persisted Codex command summaries before display", () => {
@@ -346,7 +345,7 @@ describe("narrative tool row layout classes", () => {
     expect(notice.textContent).toContain("full output saved");
   });
 
-  it("shows a shell exit code status badge inside the expanded panel", async () => {
+  it("shows the recorded exit code inside the expanded panel", async () => {
     const group: ToolGroup = {
       calls: [
         makeBashCall({
@@ -370,10 +369,9 @@ describe("narrative tool row layout classes", () => {
     const panel = screen.getByRole("region", { name: "Shell output" });
     const exitCode = screen.getByText("exit code 1");
     expect(panel).toContainElement(exitCode);
-    expect(exitCode).toHaveAttribute("role", "status");
   });
 
-  it.each(["file_change", "apply_patch", "Edit"])("reads a lone failed %s as Edit failed with its file", (toolName) => {
+  it.each(["file_change", "apply_patch", "Edit"])("reads a lone failed %s with its file and the word failed", (toolName) => {
     const { container } = render(
       <ToolSummaryLine
         group={{
@@ -388,8 +386,9 @@ describe("narrative tool row layout classes", () => {
       />,
     );
 
-    const row = screen.getByRole("button", { name: /^Edit failed/ });
-    expect(row).toHaveTextContent(/^Edit failedconfig\.ts$/);
+    const row = screen.getByRole("button", { name: /^Edited file/ });
+    expect(row).toHaveTextContent(/^Edited fileconfig\.tsfailed$/);
+    expect(within(row).getByText("failed")).toHaveClass("text-status-label-error");
     expect(container.querySelector(".lucide-pencil")).toBeTruthy();
     expect(screen.queryByText("patch did not apply")).toBeNull();
     fireEvent.click(row);
@@ -431,9 +430,11 @@ describe("narrative tool row layout classes", () => {
     // jsdom drops the count's leading space from the name; Chromium keeps it.
     const summary = screen.getByRole("button", { name: /^Read 2 files ?· 1 failed$/ });
     expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(within(summary).getByText("1 failed")).toHaveClass("text-status-label-error");
     fireEvent.click(summary);
-    expect(screen.getByText("Read file")).toBeVisible();
-    expect(screen.getByText("Read failed")).toBeVisible();
+    expect(screen.getAllByText("Read file")).toHaveLength(2);
+    // Only the failed child carries the word; the summary's own meta reads "1 failed".
+    expect(screen.getAllByText("failed")).toHaveLength(1);
   });
 });
 
@@ -464,7 +465,7 @@ describe.each(MCODE_MCP_SPELLINGS)("Mcode MCP task tools named %s*", (prefix) =>
       { toolName: `${prefix}task_status` },
       { toolName: `${prefix}task_status` },
       { toolName: `${prefix}task_cancel` },
-    ])).toBe("Checked 2 tasks, Cancelled 1 task");
+    ])).toBe("Checked 2 tasks, cancelled 1 task");
   });
 
   it("labels a task_status row with the task title instead of the raw id", () => {

@@ -765,3 +765,35 @@ describe("buildPersistedNarrativeItems", () => {
     expect(hookExecution(persistedItem(first, "hook"))).toBe(hookExecution(persistedItem(second, "hook")));
   });
 });
+
+describe("steps of narration and calls", () => {
+  it("keeps a thought between two calls inside their step", () => {
+    const items = buildPersistedNarrativeItems({
+      thoughts: [
+        makeThought({ id: "narration", text: "Reading the config", sort_order: 0 }),
+        makeThought({ id: "reasoning", kind: "reasoning", text: "Which file sets the limit?", sort_order: 2 }),
+      ],
+      tools: [makeTool({ id: "read-1", sort_order: 1 }), makeTool({ id: "read-2", sort_order: 3 })],
+      hooks: [],
+    });
+
+    expect(items.map((item) => item.type)).toEqual(["thought", "tool-group"]);
+    const group = persistedItem(items, "tool-group");
+    expect(group?.type === "tool-group" && group.group.calls.map((call) => call.id)).toEqual(["read-1", "read-2"]);
+    expect(group?.type === "tool-group" && group.group.thoughts?.map((entry) => [entry.segment.id, entry.afterCalls]))
+      .toEqual([["reasoning", 1]]);
+  });
+
+  it("starts a new step at each narration line", () => {
+    const items = buildPersistedNarrativeItems({
+      thoughts: [
+        makeThought({ id: "first", text: "Reading", sort_order: 0 }),
+        makeThought({ id: "second", text: "Editing", sort_order: 2 }),
+      ],
+      tools: [makeTool({ id: "read-1", sort_order: 1 }), makeTool({ id: "edit-1", tool_name: "Edit", sort_order: 3 })],
+      hooks: [],
+    });
+
+    expect(items.map((item) => item.type)).toEqual(["thought", "tool-group", "thought", "tool-group"]);
+  });
+});

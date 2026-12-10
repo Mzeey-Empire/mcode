@@ -9,6 +9,7 @@ import { ProviderIcon, ProviderIconStack, providerLabel } from "@/components/ui/
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { TREE_LINE_CLASS as SHARED_TREE_LINE_CLASS } from "@/components/ui/tree-line";
 import { cancelPrefetch, prefetchOnPointerDown, schedulePrefetch } from "@/features/conversation";
 import { ProjectIcon } from "@/features/projects/icons/ProjectIcon";
 import { STATUS_LABEL_TEXT_CLASS, StatusMark } from "@/components/ui/status-mark";
@@ -484,7 +485,7 @@ const SURFACE_CLASS: Record<ThreadRowVariant, string> = {
 
 // The fill starts 18px in, after the line, so hover and selection never paint over it. Each row
 // draws its own segment and an 8px-radius elbow into its title, so the line survives virtualization.
-const TREE_LINE_CLASS = "ml-4.5 before:pointer-events-none before:absolute before:inset-y-0 before:-left-2 before:w-px before:bg-tree after:pointer-events-none after:absolute after:top-0 after:-left-2 after:w-2 after:rounded-bl-[8px] after:border-b after:border-l after:border-tree";
+const TREE_LINE_CLASS = `ml-4.5 ${SHARED_TREE_LINE_CLASS}`;
 const TREE_ELBOW_CLASS: Record<Exclude<ThreadRowVariant, "flat">, string> = { grouped: "after:h-5", closed: "after:h-4" };
 
 /** A Projects view row's segment of its project's thread line, curving into a one-line title. */

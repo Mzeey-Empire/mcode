@@ -117,7 +117,7 @@ describe("parallel sub-agent nesting", () => {
   it("never renders in-flight subagent children as active top-level rows", () => {
     // Devin child markers carry subagent_context and never get their own
     // terminal update, so they stay isComplete=false until the owning Agent
-    // resolves them. They must not leak into the top-level active-tool rows;
+    // resolves them. They must not leak into a top-level step;
     // that is what painted every narrative element as currently running.
     const tools: ToolCall[] = [
       mkTool({ id: "call-spawn", toolName: "Agent", startedAt: 1000, isComplete: true }),
@@ -135,7 +135,7 @@ describe("parallel sub-agent nesting", () => {
       isAgentRunning: true,
     });
 
-    expect(items.filter((i) => i.type === "active-tool")).toEqual([]);
+    expect(items.filter((i) => i.type === "tool-group")).toEqual([]);
     const agentItem = requiredSubagentItem(
       items.find((i) => i.type === "subagent" && i.toolCall.id === "agent-1"),
     );

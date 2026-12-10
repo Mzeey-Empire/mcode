@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
+import { TREE_LINE_CLASS } from "@/components/ui/tree-line";
 import { useThreadStore } from "@/stores/threadStore";
 import { useThreadRecord } from "@/stores/thread-selectors";
-import { BrowserActivityCall, isBrowserNarrativeCall } from "../narrative/BrowserActivityRow";
-import { ActiveToolRow } from "../narrative/ActiveToolRow";
 import { NarrativeRow } from "../narrative/NarrativeRow";
 import type { RowExpansion } from "../narrative/NarrativeToolRow";
 import { ThoughtRow } from "../narrative/ThoughtRow";
-import { ToolCallDetailRow, ToolSummaryLine } from "../narrative/ToolSummaryLine";
+import { StepChildRow, ToolSummaryLine } from "../narrative/ToolSummaryLine";
 import type { SubagentRosterTarget, ThoughtSegment } from "../narrative/types";
 import { toolCallDisclosureKey, transcriptGroupCallKeys, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
 
@@ -45,19 +44,27 @@ function callExpansionFor(
   return key ? { open, onToggle: () => onToggle(key, [], row.key) } : undefined;
 }
 
-function ToolChildRow({ row, open, entering, expansion }: {
+function ToolChildRow({ row, open, callExpanded, entering, expansion, onToggle }: {
   row: TranscriptToolItem;
   open: boolean;
+  callExpanded: boolean;
   entering?: boolean;
   expansion?: RowExpansion;
+  onToggle: TranscriptNarrativeRowProps["onToggle"];
 }) {
+  const { child } = row;
   return (
-    // Like a running row, an opening group's children fade in at full height so the row below moves once.
+    // An opening step's children fade in at full height so the row below moves once. The rail is continuous across stacked children.
     <AnimatedCollapsible open={open} className={entering ? "transition-[grid-template-rows,opacity] starting:opacity-0" : undefined}>
-      <ul className={`min-w-0 max-w-full pt-1 pl-6 ${row.index === row.count - 1 ? "pb-2" : ""}`} aria-label={`Tool call ${row.index + 1} of ${row.count}`}>
-        {isBrowserNarrativeCall(row.toolCall)
-          ? <BrowserActivityCall toolCall={row.toolCall} />
-          : <ToolCallDetailRow toolCall={row.toolCall} expansion={expansion} />}
+      <ul
+        className={`ml-6 min-w-0 max-w-full ${row.index === row.count - 1 ? "pb-2" : ""}`}
+        aria-label={`Tool call ${row.index + 1} of ${row.count}`}
+      >
+        <li className={`relative min-w-0 max-w-full after:h-3 ${TREE_LINE_CLASS} ${row.index === row.count - 1 ? "before:hidden" : ""}`}>
+          {child.kind === "thought"
+            ? <TranscriptThoughtRow rowKey={row.key} segment={child.segment} isActive={child.isActive} expanded={callExpanded} onToggle={onToggle} />
+            : <StepChildRow child={child} expansion={expansion} />}
+        </li>
       </ul>
     </AnimatedCollapsible>
   );
@@ -84,7 +91,7 @@ function disclosureItemRow(
   onToggle: TranscriptNarrativeRowProps["onToggle"],
 ) {
   if (row.item.type === "tool-group") {
-    return <ToolSummaryLine {...row.item} virtualExpansion={callExpansion ?? { open: expanded, onToggle: () => onToggle(row.key, transcriptGroupCallKeys(row)) }} />;
+    return <ToolSummaryLine group={row.item.group} live={row.item.live} virtualExpansion={callExpansion ?? { open: expanded, onToggle: () => onToggle(row.key, transcriptGroupCallKeys(row)) }} />;
   }
   if (row.item.type === "reasoning") {
     return <TranscriptThoughtRow rowKey={row.key} segment={row.item.segment} isActive={row.item.isActive} expanded={expanded} onToggle={onToggle} />;
@@ -99,21 +106,9 @@ export function TranscriptNarrativeRow({ row, threadId, expanded, callExpanded =
     : null;
   const callExpansion = callExpansionFor(row, callExpanded, onToggle);
   if (row.type === "tool-row") {
-    return <>{loader}<ToolChildRow row={row} open={expanded} entering={entering} expansion={callExpansion} /></>;
+    return <>{loader}<ToolChildRow row={row} open={expanded} callExpanded={callExpanded} entering={entering} expansion={callExpansion} onToggle={onToggle} /></>;
   }
   const disclosureRow = disclosureItemRow(row, expanded, callExpansion, onToggle);
   if (disclosureRow) return <>{loader}{disclosureRow}</>;
-  if (row.item.type === "active-tool") {
-    return (
-      <>
-        {loader}
-        {/* An open running shell skips its exit collapse, because its completed row takes over the same open output. */}
-        {/* A running row fades in at full height: growing it open would slide over the row below, whose position the viewport corrects a frame late. */}
-        <AnimatedCollapsible open={row.transition !== "exiting" || callExpanded} className={row.transition === "entering" ? "transition-[grid-template-rows,opacity] starting:opacity-0" : undefined}>
-          <ActiveToolRow toolCall={row.item.toolCall} expansion={callExpansion} />
-        </AnimatedCollapsible>
-      </>
-    );
-  }
   return <>{loader}<NarrativeRow rowId={row.key} item={row.item} onSubagentSelect={onSubagentSelect} onOpenSubagents={onOpenSubagents} /></>;
 }

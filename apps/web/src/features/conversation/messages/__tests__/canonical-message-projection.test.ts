@@ -449,7 +449,7 @@ describe("projectCanonicalMessageList", () => {
         if (row.type === "narrative-row") return row.item.type;
         return row.type;
       })).toEqual([
-        "message:Inspect README.md", "message:CHILD_PREFIX", "live-work-fold", "reasoning", "active-tool",
+        "message:Inspect README.md", "message:CHILD_PREFIX", "live-work-fold", "tool-group",
       ]);
       expect(rows.filter((row) => row.type === "message" && row.message.content === "CHILD_PREFIX"))
         .toHaveLength(1);

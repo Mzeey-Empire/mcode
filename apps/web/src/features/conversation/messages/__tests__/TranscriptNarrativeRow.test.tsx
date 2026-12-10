@@ -28,12 +28,12 @@ function narrativeRow(item: NarrativeItem, firstCallId: string): TranscriptNarra
   return { type: "narrative-row", key: `narrative:live:tool:${firstCallId}:0`, item, index: 0 };
 }
 
-function toolGroupRow(calls: readonly ToolCall[]): TranscriptNarrativeItem {
-  return narrativeRow({ type: "tool-group", group: { calls: [...calls] }, hasError: false, hasCancelled: false }, calls[0]!.id);
+function toolGroupRow(calls: readonly ToolCall[], live?: ToolCall): TranscriptNarrativeItem {
+  return narrativeRow({ type: "tool-group", group: { calls: [...calls] }, hasError: false, hasCancelled: false, ...(live ? { live } : {}) }, calls[0]!.id);
 }
 
 function activeRow(toolCall: ToolCall): TranscriptNarrativeItem {
-  return narrativeRow({ type: "active-tool", toolCall }, toolCall.id);
+  return toolGroupRow([toolCall], toolCall);
 }
 
 function isTranscriptRow(row: { type: string }): row is TranscriptNarrativeItem | TranscriptToolItem {
@@ -93,9 +93,11 @@ describe("TranscriptNarrativeRow call disclosure", () => {
     expect(screen.queryByText("second output")).toBeNull();
   });
 
-  it("opens the earlier group an open running shell completes into, and collapsing it closes the shell", async () => {
+  it("keeps an open shell child open as its running step settles, and collapsing the step closes it", async () => {
     const read: ToolCall = { id: "read-1", toolName: "Read", toolInput: { file_path: "a.ts" }, output: "contents", isError: false, isComplete: true };
-    const view = render(<Transcript items={[toolGroupRow([read]), activeRow(shellCall("tc-1"))]} />);
+    const running = shellCall("tc-1");
+    const view = render(<Transcript items={[toolGroupRow([read, running], running)]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Running a command/ }));
     fireEvent.click(screen.getByRole("button", { name: /Running command/ }));
 
     view.rerender(<Transcript items={[toolGroupRow([read, shellCall("tc-1", { isComplete: true, output: "first output" })])]} />);
@@ -105,9 +107,9 @@ describe("TranscriptNarrativeRow call disclosure", () => {
     expect(within(shellChild).getByRole("button", { name: /Ran command/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(shellChild).getByText("first output")).toBeVisible();
 
-    const summary = screen.getByRole("button", { name: /Read 1 file/ });
+    const summary = screen.getByRole("button", { name: /Read 1 file, ran 1 command/ });
     expect(summary).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(summary);
-    expect(screen.getByRole("button", { name: /Read 1 file/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /Read 1 file, ran 1 command/ })).toHaveAttribute("aria-expanded", "false");
   });
 });
