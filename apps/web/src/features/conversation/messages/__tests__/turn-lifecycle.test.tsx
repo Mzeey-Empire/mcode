@@ -81,6 +81,39 @@ afterEach(() => {
 });
 
 describe("one lifecycle for the current turn", () => {
+  it("keeps a parent turn's recovered anchors in the work stream until the turn ends", () => {
+    const record = createEmptyThreadRecord();
+    record.messages = [answer("recovered-anchor", EXECUTION)];
+    record.turnExecutionId = EXECUTION;
+    record.runtimePhase = "running";
+    record.canonicalAgent.state.turns["canonical-turn"] = {
+      ...canonicalTurn("Running", { kind: "user" }), executionId: EXECUTION,
+    };
+    record.canonicalAgent.state.items.recovery = {
+      id: "recovery", threadId: THREAD, turnId: "canonical-turn", kind: "reasoning",
+      payload: { projection: "narrativeRecovery", narrative: { record: { message_id: "recovered-anchor" } } },
+      providerIdentities: [], createdAt: NOW, updatedAt: NOW,
+    };
+    resetThreadStoreForTests({ records: new Map([[THREAD, record]]) });
+    seed([entry("working-child", { sourceMessageId: "recovered-anchor" })]);
+    const roster = useSubagentRosterStore.getState().loads.get("parent")!;
+    useSubagentRosterStore.setState({ loads: new Map([[THREAD, roster]]) });
+    const { result } = renderHook(() => {
+      const data = useMessageListData(THREAD);
+      return useMessageListItems({ ...data, expandedFolds: NO_FOLDS, expandedGroups: NO_FOLDS });
+    });
+    expect([...result.current.stillRunningIds]).toEqual([]);
+    act(() => useThreadStore.setState({ records: new Map([[THREAD, {
+      ...record, runtimePhase: "completed", canonicalAgent: {
+        ...record.canonicalAgent, state: { ...record.canonicalAgent.state, turns: {
+          "canonical-turn": { ...canonicalTurn("Completed", { kind: "user" }), executionId: EXECUTION, endedAt: NOW },
+        } },
+      },
+    }]]) }));
+    expect([...result.current.stillRunningIds]).toEqual(["call:working-child"]);
+    act(() => seed([]));
+  });
+
   it("keeps subagents in the work stream while the coordinator waits on background work", () => {
     const record = createEmptyThreadRecord();
     record.messages = [answer("current-answer", EXECUTION)];
@@ -213,6 +246,7 @@ describe("one lifecycle for the current turn", () => {
     useThreadStore.getState().applyThreadRuntimeSnapshot({ threadId: THREAD, turnExecutionId: EXECUTION, phase: "running" });
     const { result } = renderHook(useLifecycle);
     expect(result.current.data.currentTurnMessageId).toBe("");
+    expect(result.current.data.currentTurnMessageIds).toBeUndefined();
     expect(result.current.data.agentDisplayState).toEqual({ phase: "streaming" });
     expect(result.current.folds.map((row) => [row.messageId, row.outcome]))
       .toEqual([["previous-answer", "interrupted"]]);
