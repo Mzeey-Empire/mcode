@@ -562,12 +562,12 @@ function UserMessageFooter({
   userGoal: { condition: string } | null;
 }) {
   return (
-    <div className="flex flex-col items-end gap-0.5 pr-1">
+    <div className="flex items-center justify-end gap-2 pr-1">
       <UserMessageActions
         displayText={displayText}
         interactive={interactive}
       />
-      <div className="flex items-center gap-2 font-mono text-xs tabular-nums text-muted/55">
+      <div className="flex items-center gap-2 font-mono text-xs tabular-nums text-muted">
         {userGoal && <GoalReceipt label="Sent as goal" tone="muted" />}
         <span>{formattedTime}</span>
       </div>
