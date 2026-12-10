@@ -180,9 +180,19 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVir
   if (!fold || !indicator) return items;
   const flow = items[items.indexOf(fold) + 1];
   if (flow?.type !== "narrative-flow") return items;
-  const boundary = flow.thoughtSegments.filter((segment) => segment.kind !== "reasoning" && segment.text.trim().length > 0).at(-1);
-  const hasReply = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator)).some((item) => item.type === "message" && item.message.role === "assistant");
-  const beforeBoundary = (startedAt: number | undefined) => hasReply || (boundary !== undefined && (startedAt ?? Infinity) <= boundary.startedAt);
+  const bodySegments = flow.thoughtSegments.filter((segment) => {
+    return segment.kind !== "reasoning" && segment.text.trim().length > 0;
+  });
+  const boundary = bodySegments.at(-1);
+  const itemsAfterFlow = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator));
+  const hasReply = itemsAfterFlow.some((item) => {
+    return item.type === "message" && item.message.role === "assistant";
+  });
+  const beforeBoundary = (startedAt: number | undefined): boolean => {
+    if (hasReply) return true;
+    if (!boundary || startedAt === undefined) return false;
+    return startedAt <= boundary.startedAt;
+  };
   const callsById = new Map(flow.toolCalls.map((call) => [call.id, call]));
   const belongsToEarlierChunk = (call: ToolCall): boolean => {
     const parent = call.parentToolCallId ? callsById.get(call.parentToolCallId) : undefined;
