@@ -32,6 +32,7 @@ import { useToastStore } from "@/stores/toastStore";
 import { getTransport } from "@/transport";
 import type { Workspace } from "@/transport/types";
 import { useWorkspaceStore } from "../state/workspaceStore";
+import { useReadOnlyProject } from "@/stores/dev-thread-tools";
 import { useSidebarScope } from "./ScopeBar";
 import { NO_PROJECT_NAME, isInClosedScope, type SidebarItem } from "./sidebar-model";
 import { useCompletionStore } from "./completion-store";
@@ -417,6 +418,8 @@ function ProjectRowActions({
   onDelete,
   onCreateThread,
 }: { workspace: Workspace; onOpenInExplorer: (event: React.MouseEvent) => void; onRename: (event: React.MouseEvent) => void; onDelete: (event: React.MouseEvent) => void; onCreateThread: (event: React.MouseEvent) => void }) {
+  const readOnly = useReadOnlyProject(workspace.id);
+  if (readOnly) return null;
   return (
     <div data-testid={`project-row-actions-${workspace.id}`} className="hidden shrink-0 items-center justify-end gap-1 group-hover/ws:flex group-focus-within/ws:flex has-data-popup-open:flex">
       <Tooltip>

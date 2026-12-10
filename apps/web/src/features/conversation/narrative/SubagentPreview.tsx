@@ -103,7 +103,7 @@ function SubagentPreviewContent({ entry }: { readonly entry: SubagentRosterEntry
 }
 
 function SubagentPreviewBody({ entry }: { readonly entry: SubagentRosterEntry }) {
-  const now = useNow(isLiveSubagentStatus(entry.status));
+  const now = useNow(isLiveSubagentStatus(entry.status), entry.childThreadId ?? undefined);
   const run = subagentRunSummary(entry);
   const time = elapsed(entry, now);
   return (

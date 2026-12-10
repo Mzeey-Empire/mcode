@@ -20,6 +20,7 @@ import { NoProjectMark } from "@/features/projects/icons/ProjectIcon";
 import { useIsNoProjectWorkspace } from "@/features/projects/state/workspace-selectors";
 import { selectNewThreadIsNoProject, useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useToastStore } from "@/stores/toastStore";
+import { DevThreadToolbar, useReadOnlyThread } from "@/stores/dev-thread-tools";
 import type { SelectedTextCommentEditorDraft } from "@/stores/composerDraftStore";
 import { PRIMARY_CONTENT_RAIL_CLASS } from "@/lib/layout-rails";
 import { OverviewLayer } from "@/features/thread-overview/overview-layer";
@@ -328,12 +329,13 @@ interface ThreadHeaderRename {
 /** Renders the thread header for both surface variants; the preparing variant omits `rename` and `paneWidth` and passes its own `actions`. */
 function ThreadHeader({ state, rename, forkPoint, paneWidth, actions }: { state: ChatViewState; rename?: ThreadHeaderRename; forkPoint?: ThreadForkPoint | null; paneWidth?: number; actions?: ReactNode }) {
   const thread = state.activeThread!;
+  const readOnly = useReadOnlyThread(thread.id);
   const noProject = useIsNoProjectWorkspace(thread.workspace_id);
   return (
     <CanvasHeader>
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <CanvasBreadcrumb projectName={state.activeWorkspaceName || undefined} workspaceId={thread.workspace_id} icon={noProject ? <NoProjectMark size={14} /> : undefined}>
-          {rename ? (
+          {rename && !readOnly ? (
             <ThreadHeaderTitle thread={thread} rename={rename} forkPoint={forkPoint ?? null} />
           ) : (
             <span data-testid="chat-header-title" className="text-fade text-label text-ink">{thread.title}</span>
@@ -647,6 +649,8 @@ function ChatMessageStage({ state, interactions, startupTrail, contentPaddingRig
 /** Renders the composer and plan question wizard for an active thread. */
 function ActiveThreadComposer({ state, interactions, pendingSelectedTextComment, pendingSelectedTextCommentDeletion, pendingSelectedTextCommentEditor, unavailableSelectedTextCommentIds, startingThread, paddingRight }: Pick<ChatViewSurfaceProps, "state" | "interactions" | "pendingSelectedTextComment" | "pendingSelectedTextCommentDeletion" | "pendingSelectedTextCommentEditor" | "unavailableSelectedTextCommentIds"> & { readonly startingThread: ComposerStartingThread | undefined; readonly paddingRight: string | undefined }) {
   const thread = state.activeThread!;
+  const readOnly = useReadOnlyThread(thread.id);
+  if (readOnly) return null;
   return (
     <div data-testid="chat-composer-stage" style={{ paddingRight }}>
       <Composer threadId={thread.id} workspaceId={state.activeWorkspaceId ?? undefined} branchFromMessageId={state.branchFromMessageId} branchFromMessageContent={state.branchFromMessageContent} selectedTextComment={pendingSelectedTextComment ?? undefined} onSelectedTextCommentConsumed={interactions.onSelectedTextCommentConsumed} selectedTextCommentDeletion={pendingSelectedTextCommentDeletion ?? undefined} onSelectedTextCommentDeletionConsumed={interactions.onSelectedTextCommentDeletionConsumed} selectedTextCommentEditorUpdate={pendingSelectedTextCommentEditor} onSelectedTextCommentEditorUpdateConsumed={interactions.onSelectedTextCommentEditorChangeConsumed} onOpenSelectedTextCommentSource={interactions.onOpenSelectedTextCommentSource} unavailableSelectedTextCommentIds={unavailableSelectedTextCommentIds} onBranchModeExit={interactions.onExitForkMode} startingThread={startingThread} />
@@ -724,6 +728,7 @@ function ActiveThreadSurface(props: ChatViewSurfaceProps & { readonly startup: R
         <div ref={topChromeRef} className="relative z-(--layer-sticky)">
           <ThreadHeader state={state} rename={{ editingThreadId, onEditingThreadIdChange, onSaveTitle: interactions.onSaveTitle, onBranch: interactions.onBranch }} forkPoint={forkPoint} paneWidth={paneWidth} />
           <ActiveThreadBanners state={state} />
+          <DevThreadToolbar key={thread.id} threadId={thread.id} />
           {showConversationLoadError ? <div className="mx-3 mb-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3"><p data-testid="conversation-error-banner" role="alert" className="text-sm text-destructive">Could not refresh conversation: {state.sessionError}</p></div> : null}
           <TurnSavingNotice lostProgress={state.lostProgress} />
         </div>

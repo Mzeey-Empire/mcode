@@ -17,6 +17,7 @@ import { startupHolds, useThreadActivity } from "@/features/thread-attention/thr
 import { useThreadRowState } from "@/features/thread-attention/thread-row-presentation";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useReadOnlyThread } from "@/stores/dev-thread-tools";
 import { isThreadExecuting } from "@/stores/threadStore";
 import { rpcFailureMessage } from "@/transport/rpc-failure-message";
 import type { Thread } from "@/transport/types";
@@ -156,10 +157,14 @@ type ContentPlacement = Pick<ComponentProps<typeof DropdownMenuContent>, "align"
 const NO_ITEMS: readonly ContextMenuItem[] = [];
 
 function ThreadMenuContent({ target, actions, leadingItems = NO_ITEMS, ...placement }: { target: ThreadMenuTarget; actions: ThreadMenuActions; leadingItems?: readonly ContextMenuItem[] } & ContentPlacement) {
+  const readOnly = useReadOnlyThread(target.threadId);
   const thread = useWorkspaceStore((s) => s.threads.find((candidate) => candidate.id === target.threadId));
   const workspace = useWorkspaceStore((s) => s.workspaces.find((candidate) => candidate.id === thread?.workspace_id));
   const noProject = workspace?.kind === "no_project";
   if (!thread) return null;
+  if (readOnly) return <DropdownMenuContent sideOffset={4} className="min-w-40" {...placement}>
+    <CopySubmenu target={target} thread={thread} noProject={noProject} />
+  </DropdownMenuContent>;
   return (
     <DropdownMenuContent sideOffset={4} className="min-w-40" {...placement}>
       {leadingItems.map((item, index) =>

@@ -1,6 +1,7 @@
 import { useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import type { WorkspaceThread } from "@/lib/workspace-thread";
 import { useMoveBlock } from "../thread-move/use-move-block";
+import { useDevThreadTools, useReadOnlyThread } from "@/stores/dev-thread-tools";
 
 export type SidebarDragData =
   | { readonly type: "project"; readonly workspaceId: string }
@@ -31,6 +32,8 @@ export function threadDropOnProject(event: Pick<DragEndEvent, "active" | "over">
   const dragged = sidebarDragData(event.active);
   const target = sidebarDragData(event.over);
   if (dragged?.type !== "thread" || target?.type !== "project") return null;
+  const tools = useDevThreadTools.getState();
+  if (tools.threads.has(dragged.threadId) || tools.projects.has(target.workspaceId)) return null;
   return { threadId: dragged.threadId, workspaceId: target.workspaceId };
 }
 
@@ -39,7 +42,9 @@ export function threadDropOnProject(event: Pick<DragEndEvent, "active" | "over">
  * Enter and Space already select the row, and the menu and the palette reach the same dialog by keyboard.
  */
 export function useThreadMoveDrag(thread: Pick<WorkspaceThread, "id" | "clientPreparing" | "clientError">) {
-  const draggable = useMoveBlock(thread) === null;
+  const readOnly = useReadOnlyThread(thread.id);
+  const block = useMoveBlock(thread);
+  const draggable = !readOnly && block === null;
   const { setNodeRef, listeners, isDragging } = useDraggable({
     id: `thread:${thread.id}`,
     data: { type: "thread", threadId: thread.id } satisfies SidebarDragData,
