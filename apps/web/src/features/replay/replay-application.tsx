@@ -4,7 +4,6 @@ import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tool
 import { useThreadStore } from "@/stores/threadStore";
 import { patchThreadRecord } from "@/stores/thread-record";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
-import { getConversationResidency } from "@/features/conversation/residency/conversation-residency";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { useSidebarUiStore } from "@/features/projects/sidebar/sidebar-ui-store";
 import type { createReplayClient } from "./replay-client";
@@ -38,13 +37,8 @@ function reloadFamily(threadIds: string[]): void {
     return { records, currentThreadId: selected };
   });
   useSubagentRosterStore.getState().invalidate(threadIds);
-  const residency = getConversationResidency();
-  for (const id of threadIds) {
-    const load = residency.isConversationVisible(id)
-      ? residency.refreshVisibleConversation(id)
-      : residency.prefetch(id);
-    void load;
-  }
+  // Canonical recovery refreshes history after installing the replacement turn. Loading it here
+  // lets an answer and roster arrive first, making a running turn look settled between those replies.
 }
 
 /** Installs the lazy replay client into application caches, clocks and thread chrome. */

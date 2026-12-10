@@ -54,7 +54,7 @@ import type { ConversationTail } from "@mcode/contracts/models/conversation-tail
 import type { SubagentRoster, SubagentDetail } from "@mcode/contracts/models/subagent-roster";
 import type { CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import type { BackgroundCommand } from "@mcode/contracts/models/tool-call-record";
-import type { SetThreadSubscriptionsInput, SetThreadSubscriptionsResult } from "@mcode/contracts/ws/methods";
+import type { SetThreadSubscriptionsInput } from "@mcode/contracts/ws/methods";
 import type { TurnSnapshot } from "@mcode/contracts/models/turn-snapshot";
 import type { PrDraft, CreatePrResult, ThreadChecks } from "@mcode/contracts/github";
 import type { ProviderUsageInfo } from "@mcode/contracts/providers/usage";
@@ -1320,8 +1320,17 @@ export function createWsTransport(
     listRunning: () => rpc<import("@mcode/contracts/models/turn-runtime").TurnRuntimeSnapshot[]>("agent.listRunning", {}),
     subscribeThread: (threadId) => rpc<void>("push.subscribeThread", { threadId }),
     unsubscribeThread: (threadId) => rpc<void>("push.unsubscribeThread", { threadId }),
-    setThreadSubscriptions: (input: SetThreadSubscriptionsInput) =>
-      rpc<SetThreadSubscriptionsResult>("push.setThreadSubscriptions", input),
+    setThreadSubscriptions: async (input: SetThreadSubscriptionsInput) => {
+      const result = WS_METHODS()["push.setThreadSubscriptions"].result.parse(
+        await rpc<unknown>("push.setThreadSubscriptions", input),
+      );
+      const client = await replayClient;
+      // One subscription reply can contain several replay families, each with its own generation.
+      if (client && result.canonicalRecoveries.some((recovery) => !client.acceptsReply(recovery.replay))) {
+        throw new Error("Replay generation changed");
+      }
+      return result;
+    },
     getThreadGoal: (threadId) =>
       rpc<GoalLookupResult>("thread.goal.get", { threadId }),
     clearThreadGoal: (threadId) =>
