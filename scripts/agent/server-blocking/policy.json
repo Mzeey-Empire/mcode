@@ -3,7 +3,7 @@
     "filesystem": {
       "apps/server/src/application/bootstrap/agent-runtime-contract.ts": {
         "writeFileSync": {
-          "count": 2,
+          "count": 3,
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         },
         "lstatSync": {
