@@ -172,7 +172,8 @@ describe("fix thread links in the startup trail", () => {
       useThreadStartupStore.getState().apply(skipped);
       useThreadStore.setState({ runningThreadIds: new Set(["thread-1"]) });
     });
-    expect(result.current).toEqual({ kind: "setting-up", phase: "agent" });
+    // The parent's own turn is running, so it outranks the startup record that has not completed yet.
+    expect(result.current).toEqual({ kind: "running" });
     act(() => useThreadStartupStore.getState().apply({
       ...skipped, state: "completed", revision: 3,
       steps: skipped.steps.map((step) => step.phase === "agent" ? { ...step, state: "completed" } : step),
