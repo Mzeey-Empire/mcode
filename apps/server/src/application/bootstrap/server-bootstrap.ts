@@ -116,6 +116,8 @@ import {
 } from "../../features/agents";
 import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
 import { AgentResources } from "../../features/agents/composition/agent-resources.js";
+import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
+import { createProviderBackgroundTasks } from "../../features/providers/composition/provider-background-tasks.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
 import { SnapshotRefPins } from "../../features/projects/diffs/snapshots/snapshot-ref-pins.js";
@@ -212,7 +214,7 @@ import {
 import { ProviderRegistry } from "../../features/providers/composition/provider-registry.js";
 import { ProviderEventIngress } from "../../features/providers/composition/provider-event-ingress.js";
 import type { CursorProviderBoundary } from "@mcode/providers";
-import { ModelCacheService, startupModelProviderIds } from "../../features/providers/models/model-cache-service.js";
+import { ModelCacheService } from "../../features/providers/models/model-cache-service.js";
 import { RecapService } from "../../features/agents/recap/recap-service.js";
 import { seedAgentRuntimeWorkspace } from "../../runtime/startup/dev-agent-seed.js";
 import { WebSocket } from "ws";
@@ -254,7 +256,7 @@ function resolveListenAddress(env: NodeJS.ProcessEnv) {
 /** Start the server runtime and install its shutdown handlers. */
 export async function startServer(): Promise<void> {
 const backpressureInterval = createStartupInterval();
-const providerStatusInterval = createStartupInterval();
+let providerBackgroundTasks: ReturnType<typeof createProviderBackgroundTasks> | undefined;
 const diagnosticsScope = Scope.makeUnsafe();
 const earlyDiagnostics = installServerDiagnostics();
 let disposeRuntime: (() => Promise<void>) | undefined;
@@ -272,7 +274,7 @@ function cleanupStartup(error: unknown, code: number): Promise<void> {
   return startupCleanup ??= (async () => {
     recordServerExitError(error);
     backpressureInterval.stop();
-    providerStatusInterval.stop();
+    providerBackgroundTasks?.stop();
     try { await disposeRuntime?.(); }
     finally { await closeDiagnostics(code); }
   })();
@@ -297,9 +299,6 @@ process.title = appDisplayName(resolveServerBuildStage()).replace(/^Mcode/, "Mco
 
 const { port: PREFERRED_PORT, host: HOST } = resolveListenAddress(process.env);
 const MAX_PORT_ATTEMPTS = 10;
-/** Background sign-in re-check cadence; the bell also refreshes when opened. */
-const PROVIDER_STATUS_REFRESH_MS = 6 * 60 * 60 * 1000;
-
 /** Path to the server lock file used for service discovery across instances. */
 const LOCK_FILE_PATH = NodePath.join(getMcodeDir(), "server.lock");
 
@@ -441,6 +440,7 @@ const { container, codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecyc
       resolveEffectServices: () => effectRunner.run(Effect.all({
         executionMailbox: ExecutionMailbox,
         agentResources: AgentResources,
+        providerResources: ProviderResources,
         codexLifecycle: CodexLifecycle,
         claudeLifecycle: ClaudeLifecycle,
         acpLifecycle: AcpLifecycle,
@@ -676,49 +676,19 @@ await seedAgentRuntimeWorkspace({
   workspaceRepo,
 });
 
-/** Tracks CLI path edits so model catalog caches refresh when a different binary is targeted. */
-let lastCliPathsForModelCache = settingsService.get().provider.cli;
-let lastProviderUsageWarmupSnapshot = JSON.stringify(settingsService.get().provider);
 settingsService.on("change", (next) => {
   diag.configure({ enabled: next.diagnostics.recording });
-  if (next.provider.cli.cursor !== lastCliPathsForModelCache.cursor) {
-    void launchTelemetry.trackLaunchTask("model cache invalidation", modelCacheService.invalidate("cursor")).catch((error: unknown) => {
-      logger.error("Failed to invalidate Cursor model cache", { error });
-    });
-  }
-  if (next.provider.cli.copilot !== lastCliPathsForModelCache.copilot) {
-    void launchTelemetry.trackLaunchTask("model cache invalidation", modelCacheService.invalidate("copilot")).catch((error: unknown) => {
-      logger.error("Failed to invalidate Copilot model cache", { error });
-    });
-  }
-  lastCliPathsForModelCache = next.provider.cli;
-  // Re-warm the Codex version gate when its CLI path changes so the next
-  // send is a cache hit (no blocking spawnSync on the send path).
-  warmCodexVersionGate(next);
-  const nextProviderUsageWarmupSnapshot = JSON.stringify(next.provider);
-  if (nextProviderUsageWarmupSnapshot !== lastProviderUsageWarmupSnapshot) {
-    lastProviderUsageWarmupSnapshot = nextProviderUsageWarmupSnapshot;
-    void launchTelemetry.trackLaunchTask("provider usage warmup", providerUsageWarmup.warmEnabledProviders(true));
-  }
 });
-
-/** CLI path most recently warmed, so unrelated settings changes do not probe again. */
-let warmedCodexPath: string | null = null;
-
-/**
- * Warms the Codex `--version` gate cache off the send path, then republishes
- * availability because the Codex `turn-steer` declaration follows that version.
- * No-op when the provider is disabled or the CLI path has not changed.
- */
-function warmCodexVersionGate(s = settingsService.get()): void {
-  if (!s.provider.enabled.codex) return;
-  const cliPath = s.provider.cli.codex || "codex";
-  if (cliPath === warmedCodexPath) return;
-  warmedCodexPath = cliPath;
-  void launchTelemetry.trackLaunchTask("codex version warmup", warmCodexProviderVersion(cliPath, sharedProcessStartWorkerClient().run)).then(() => {
-    broadcast("providers.availability", providerAvailability.listAvailability());
-  });
-}
+providerBackgroundTasks = createProviderBackgroundTasks(container.resolve(ProviderResources.key), container.resolve("EffectRunner"), {
+  settings: settingsService,
+  availability: providerAvailability,
+  usage: providerUsageWarmup,
+  status: providerStatus,
+  models: modelCacheService,
+  warmVersion: async (path) => { await warmCodexProviderVersion(path, sharedProcessStartWorkerClient().run); },
+  track: (name, task) => launchTelemetry.trackLaunchTask(name, task),
+  publish: (list) => broadcast("providers.availability", list),
+});
 
 const prDraftService = container.resolve(PrDraftService);
 const recapService = container.resolve(RecapService);
@@ -970,34 +940,7 @@ async function interruptThreadStartupsAtStartup(): Promise<void> {
   }
 }
 
-// Register broadcast callback so settings changes propagate to clients
-providerAvailability.onChange((list) => {
-  broadcast("providers.availability", list);
-});
-// Run startup CLI verification and emit initial availability snapshot.
-// Wrapped in .then() rather than top-level await: the desktop bundle emits
-// CJS via esbuild, which does not support top-level await. Fire-and-forget
-// is safe here — onChange broadcasts during verify, and the final snapshot
-// is broadcast after verifyAllEnabled resolves.
-launchTelemetry.trackLaunchTask("provider availability", providerAvailability.verifyAllEnabled())
-  .then(() => {
-    broadcast("providers.availability", providerAvailability.listAvailability());
-    // Warm the Codex version gate at boot so the first send never pays a
-    // blocking `codex --version` spawnSync.
-    warmCodexVersionGate();
-    void launchTelemetry.trackLaunchTask("provider usage warmup", providerUsageWarmup.warmEnabledProviders(true));
-    void launchTelemetry.trackLaunchTask("provider status", providerStatus.refresh());
-    providerStatusInterval.start(() => void providerStatus.refresh(), PROVIDER_STATUS_REFRESH_MS);
-    const modelProviders = startupModelProviderIds(providerAvailability.listAvailability());
-    void launchTelemetry.trackLaunchTask("model cache", modelCacheService.refreshProviders(modelProviders)).catch((err: unknown) => {
-      logger.warn("Model cache startup refresh failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
-  })
-  .catch((err: unknown) => {
-    logger.error("Provider availability startup verification failed", err);
-  });
+providerBackgroundTasks.start();
 
 /** Removes expired turn snapshots before accepting new work. */
 async function removeExpiredSnapshots(): Promise<void> {
@@ -1545,7 +1488,7 @@ async function shutdown(): Promise<void> {
       await captureCleanupFailure(() => providerCatalogService.close());
 
       // 2. Shutdown provider registry
-      providerStatusInterval.stop();
+      providerBackgroundTasks?.stop();
       await shutdownProviderResources({
         providers: providerRegistry,
         codexLifecycle,

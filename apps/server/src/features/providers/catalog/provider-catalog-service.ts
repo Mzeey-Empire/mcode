@@ -1,7 +1,10 @@
 import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderCapabilityEntry, ProviderCatalogChange, ProviderCatalogContext, ProviderCatalogRequest, ProviderCatalogSnapshot, ProviderCapabilityKind, SelectableProviderAgent } from "@mcode/contracts/providers/capability-catalog";
 import { logger } from "@mcode/shared";
 import { ProviderCatalogSnapshotRepo } from "./persistence/provider-catalog-snapshot-repo.js";
+import { ProviderResources } from "../composition/provider-resources.js";
 
 /** Inputs for one stale-while-revalidate provider catalog request. */
 export interface ProviderCatalogLoadInput {
@@ -222,7 +225,16 @@ export class ProviderCatalogService {
   constructor(
     @inject(ProviderCatalogSnapshotRepo)
     private readonly snapshotRepo: ProviderCatalogSnapshotRepo,
-  ) {}
+    @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    @inject("EffectRunner", { isOptional: true }) private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
+  ) {
+    resources.onDispose(runner, () => {
+      this.closing = true;
+      this.changedHandlers.clear();
+      this.trackedContexts.clear();
+      this.inflight.clear();
+    });
+  }
 
   /** Returns cached state immediately and starts one background refresh for the context. */
   request(input: ProviderCatalogLoadInput): ProviderCatalogSnapshot {
@@ -338,9 +350,12 @@ export class ProviderCatalogService {
       pendingSubscribers: new Map(),
     };
     this.inflight.set(persistenceKey, job);
-    const refresh = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.runRefresh(persistenceKey, job));
+    const refresh = this.resources.run(this.runner, this.resources.defer().pipe(
+      Effect.andThen(Effect.promise(() => this.runRefresh(persistenceKey, job))),
+    ));
     this.activeRefreshes.add(refresh);
     void refresh.catch((error: unknown) => {
+        if (this.resources.closed) return;
         logger.warn("Provider catalog background refresh could not persist", {
           providerId: input.request.providerId,
           workspaceId: input.request.workspaceId,
@@ -374,6 +389,7 @@ export class ProviderCatalogService {
   }
 
   private emitChange(change: ProviderCatalogChange): void {
+    if (this.resources.closed) return;
     for (const handler of this.changedHandlers) {
       try {
         handler(change);
@@ -428,6 +444,17 @@ export class ProviderCatalogService {
       };
     }
 
+    // Disposal cancels discovery; a save already submitted to the writer still settles.
+    if (this.resources.closed) return;
+    await this.persistRefresh(persistenceKey, job, refreshed, confirmedEntryKinds);
+  }
+
+  private async persistRefresh(
+    persistenceKey: string,
+    job: CatalogRefreshJob,
+    refreshed: ProviderCatalogSnapshot,
+    confirmedEntryKinds: readonly ProviderCapabilityKind[] | undefined,
+  ): Promise<void> {
     let persisted = false;
     for (const { visible, input } of job.subscribers.values()) {
       const next = refreshed.freshness.status === "fresh"

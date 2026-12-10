@@ -5,6 +5,9 @@ import { isChildRoutedRuntimeEvent, type ProviderRuntimeEvent } from "@mcode/con
 import { isTurnDiffSource, type IProviderRegistry, type ProviderFileMutationStart, type ProviderTurnDiffUpdate, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { inject, injectable } from "tsyringe";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { ProviderResources } from "./provider-resources.js";
 import { eventApplyType, serverWorkTrace } from "../../agents/diagnostics/server-work-trace.js";
 import { serverOperationTimeline } from "../../../runtime/diagnostics/server-operation-timeline.js";
 import type { ProjectedCommittedProviderEvent } from "../../agents/execution/execution-worker-handler.js";
@@ -155,6 +158,10 @@ export class ProviderEventIngress {
   constructor(
     @inject(PROVIDER_EVENT_INGRESS_DIAGNOSTIC_SINK)
     private readonly diagnostics: ProviderEventIngressDiagnosticSink = logProviderEventIngressDiagnostic,
+    @inject(ProviderResources.key, { isOptional: true })
+    private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
+    @inject("EffectRunner", { isOptional: true })
+    private readonly runner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
   ) {}
 
   /** Subscribe once after providers and the downstream event consumer exist. */
@@ -163,16 +170,23 @@ export class ProviderEventIngress {
     this.started = true;
     this.consumer = consumer;
     for (const provider of providerRegistry.resolveAll()) {
-      provider.on("file_mutation_start", (event) => {
-        if (this.admissionClosed) return;
-        serverOperationTimeline.measure("provider-callback", event.threadId, event.turnExecutionId,
-          () => consumer.handleProviderFileMutation(event));
-      });
-      if (isTurnDiffSource(provider)) provider.onTurnDiff((event) => {
-        if (this.admissionClosed) return;
-        // Native turn IDs are not Thread IDs; only the execution is bound here.
-        serverOperationTimeline.measure("provider-callback", undefined, event.turnExecutionId,
-          () => consumer.handleProviderTurnDiff(event));
+      this.resources.subscribe(this.runner, () => {
+        let active = true;
+        // The facade's void-returning on API has no removal handle; fence its retained callback.
+        provider.on("file_mutation_start", (event) => {
+          if (!active || this.admissionClosed) return;
+          serverOperationTimeline.measure("provider-callback", event.threadId, event.turnExecutionId,
+            () => consumer.handleProviderFileMutation(event));
+        });
+        const unsubscribe = isTurnDiffSource(provider)
+          ? provider.onTurnDiff((event) => {
+            if (!active || this.admissionClosed) return;
+            // Native turn IDs are not Thread IDs; only the execution is bound here.
+            serverOperationTimeline.measure("provider-callback", undefined, event.turnExecutionId,
+              () => consumer.handleProviderTurnDiff(event));
+          })
+          : undefined;
+        return () => { active = false; unsubscribe?.(); };
       });
     }
     if (this.pendingEventCount > 0) this.scheduleDrain();
@@ -209,7 +223,7 @@ export class ProviderEventIngress {
 
   /** Deliver writer-projected events after their durable reply without reapplying old turn writes. */
   acceptProjectedCommitted(events: readonly ProjectedCommittedProviderEvent[]): void {
-    if (this.admissionClosed || this.stopped || !this.consumer?.handleProjectedCommitted) {
+    if (this.admissionClosed || this.stopped || this.resources.closed || !this.consumer?.handleProjectedCommitted) {
       throw new Error("Worker-owned provider publication is unavailable");
     }
     this.enqueueProjected(events, "worker-commit");
@@ -330,12 +344,12 @@ export class ProviderEventIngress {
   private scheduleYieldedDrain(): void {
     if (this.drainScheduled) return;
     this.drainScheduled = true;
-    setImmediate(() => this.drain());
+    this.resources.start(this.runner, this.resources.defer().pipe(Effect.andThen(Effect.sync(() => this.drain()))));
   }
 
   private drain(): void {
     this.drainScheduled = false;
-    if (!this.consumer) return;
+    if (this.stopped || this.resources.closed || !this.consumer) return;
     for (let delivered = 0; delivered < MAX_PROVIDER_EVENTS_PER_DRAIN; delivered += 1) {
       const queued = this.takeNextPendingEvent();
       if (!queued) break;
