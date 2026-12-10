@@ -386,6 +386,18 @@ export function selectVerificationSkills(changedFiles, readFile, readRemovedLine
   return skills;
 }
 
+function serverBlockingJobs(files) {
+  const changed = files.some((file) => (
+    file.startsWith("apps/server/")
+    || file.startsWith("packages/")
+    || file.startsWith("scripts/agent/server-blocking/")
+    || file === "scripts/agent/check-server-blocking.mjs"
+    || /(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/.test(file)
+  ));
+  if (!changed) return [];
+  return [{ label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] }];
+}
+
 /**
  * The checks the changed files call for. `exists` reports whether a repository-relative path is on disk, so deleted
  * files still select their workspace but never reach the linter. `listFiles` and `readFile` use repository-relative paths.
@@ -423,6 +435,7 @@ export function planChecks({
   if (agentTests.length > 0) {
     jobs.push({ label: `agent script tests (${agentTests.length})`, cwd: ".", args: ["scripts/agent/test-scripts.mjs", ...agentTests] });
   }
+  jobs.push(...serverBlockingJobs(files));
   const sharedConfig = files.filter((file) => SHARED_CONFIG_FILES.has(file) || file.startsWith(`${OXLINT_PLUGIN_DIR}/`));
   if (sharedConfig.length > 0) {
     notes.push(`Shared config changed (${sharedConfig.join(", ")}): scoped checks cannot vouch for it. Run bun run lint, bun run typecheck, and bun run check:changed --full too.`);
