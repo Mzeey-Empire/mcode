@@ -1,7 +1,7 @@
 import { FAMILIES } from "./families.mjs";
 
 /** Scope shared by command help and every report. */
-export const AUDIT_LIMITATION = "Audit limitation: the inspector follows only supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector.";
+export const AUDIT_LIMITATION = "Audit limitation: the inspector follows only supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed.";
 
 /** Build stable per-file rows, including files with zero invocations. */
 export function buildReport(files, findings, violations, diagnostics) {
@@ -27,12 +27,16 @@ export function formatReport(report, json) {
   const lines = [`Scanned files: ${report.scannedFileTotal}`, `Exempt files: ${report.exemptFileTotal}`];
   lines.push(report.auditLimitation);
   for (const row of report.files) {
-    const operations = Object.entries(row.counts.filesystem).sort(([left], [right]) => left.localeCompare(right, "en"));
-    const total = operations.reduce((sum, [, count]) => sum + count, 0);
-    const detail = operations.map(([operation, count]) => `${operation} ${count}`).join(", ");
-    lines.push(`${row.file}  filesystem ${total}${total > 0 ? ` (${detail})` : ""}`);
+    const families = Object.entries(row.counts).map(([family, counts]) => {
+      const operations = Object.entries(counts).sort(([left], [right]) => left.localeCompare(right, "en"));
+      const total = operations.reduce((sum, [, count]) => sum + count, 0);
+      const detail = operations.map(([operation, count]) => `${operation} ${count}`).join(", ");
+      return `${family} ${total}${total > 0 ? ` (${detail})` : ""}`;
+    });
+    lines.push(`${row.file}  ${families.join("  ")}`);
   }
-  lines.push(`Per-family invocation totals (not unique runtime operations): filesystem ${report.familyInvocationTotals.filesystem}`, "Budget violations:");
+  const totals = Object.entries(report.familyInvocationTotals).map(([family, count]) => `${family} ${count}`).join(", ");
+  lines.push(`Per-family invocation totals (not unique runtime operations): ${totals}`, "Budget violations:");
   for (const violation of report.violations) {
     const calls = violation.calls.map((call) => `${call.line}:${call.column}`).join(", ");
     lines.push(`${violation.file}${calls ? `:${calls}` : ""} ${violation.family} ${violation.operation}: actual ${violation.actual}, allowance ${violation.allowance}; ${violation.reason} (${violation.category})`);

@@ -102,7 +102,7 @@ NodeTest.test("type-only declarations and named specifiers do not reach package 
     const { status, report } = scan();
     NodeAssertStrict.equal(status, 0);
     NodeAssertStrict.deepEqual(report.diagnostics, []);
-    NodeAssertStrict.deepEqual(report.files, [{ file: "apps/server/src/main.ts", counts: { filesystem: {} } }]);
+    NodeAssertStrict.deepEqual(report.files, [{ file: "apps/server/src/main.ts", counts: { filesystem: {}, process: {} } }]);
     NodeAssertStrict.deepEqual(report.findings, []);
   }, {
     sources: { "apps/server/src/main.ts": [

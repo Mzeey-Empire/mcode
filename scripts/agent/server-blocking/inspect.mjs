@@ -6,7 +6,8 @@ function exportsCountedMember(ts, clause, binding) {
   return clause.elements.some((element) => {
     if (element.isTypeOnly) return false;
     const name = (element.propertyName ?? element.name).text;
-    return name === "default" || FAMILIES[binding.family].operations.some((key) => key === name || key.startsWith(name + "."));
+    const operation = binding.prefix ? `${binding.prefix}.${name}` : name;
+    return name === "default" || FAMILIES[binding.family].operations.some((key) => key === operation || key.startsWith(operation + "."));
   });
 }
 
@@ -70,13 +71,14 @@ export function inspectFile(ts, source, file, options) {
       inspectProperty(node, parent, binding);
       return;
     }
+    if (binding.global && binding.operation === binding.prefix) return;
     if (!isSupportedReference(ts, node, binding)) diagnose(node, "Escaping reference", binding);
   }
 
   function inspectProperty(node, parent, binding) {
-    if (ts.isElementAccessExpression(parent) && !ts.isStringLiteral(parent.argumentExpression) && !binding.operation) {
+    if (ts.isElementAccessExpression(parent) && !ts.isStringLiteral(parent.argumentExpression) && binding.operation === binding.prefix) {
       diagnose(parent, "Nonliteral computed binding", binding);
-    } else if (binding.operation && !resolve(parent)) {
+    } else if (binding.operation !== binding.prefix && !resolve(parent)) {
       diagnose(node, "Escaping reference", binding);
     }
   }

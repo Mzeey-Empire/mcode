@@ -2,8 +2,17 @@ import { FAMILIES } from "./families.mjs";
 
 /** Resolve a counted module specifier without depending on any particular family. */
 export function resolveModule(specifier) {
-  const family = Object.keys(FAMILIES).find((key) => FAMILIES[key].modules.includes(specifier));
-  return family ? { family, operation: null, module: specifier } : undefined;
+  const family = Object.keys(FAMILIES).find((key) => Object.hasOwn(FAMILIES[key].modules, specifier));
+  if (!family) return undefined;
+  const prefix = FAMILIES[family].modules[specifier] || null;
+  return { family, operation: prefix, prefix, module: specifier };
+}
+
+function resolveGlobal(name) {
+  const family = Object.keys(FAMILIES).find((key) => Object.hasOwn(FAMILIES[key].globals, name));
+  if (!family) return undefined;
+  const prefix = FAMILIES[family].globals[name] || null;
+  return { family, operation: prefix, prefix, module: name, global: true };
 }
 
 function member(binding, name) {
@@ -64,7 +73,8 @@ function resolveIdentifier(ts, expression, checker, bindings, seen) {
   const symbol = ts.isShorthandPropertyAssignment(expression.parent)
     ? checker.getShorthandAssignmentValueSymbol(expression.parent)
     : checker.getSymbolAtLocation(expression);
-  if (!symbol || seen.has(symbol)) return undefined;
+  if (!symbol) return resolveGlobal(expression.text);
+  if (seen.has(symbol)) return undefined;
   if (bindings.has(symbol)) return bindings.get(symbol);
   seen.add(symbol);
   return resolveDeclaration(ts, symbol.valueDeclaration, checker, bindings, seen);
