@@ -18,4 +18,5 @@ export const FAMILIES = {
     globals: { Bun: "Bun", process: "process", Atomics: "Atomics" },
     operations: ["execSync", "execFileSync", "spawnSync", "Bun.spawnSync", "Bun.sleepSync", "process.kill", "Atomics.wait"],
   },
+  helper: { modules: {}, globals: {}, operations: [] },
 };

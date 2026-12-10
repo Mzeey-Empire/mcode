@@ -1,4 +1,5 @@
-import { isConstBinding, resolveBindings, resolveModule, resolveOperation } from "./bindings.mjs";
+import { isConstBinding, resolveBindings, resolveHelper, resolveModule, resolveOperation } from "./bindings.mjs";
+import { relativeFile } from "./discover.mjs";
 import { FAMILIES } from "./families.mjs";
 
 function exportsCountedMember(ts, clause, binding) {
@@ -24,20 +25,13 @@ function isSupportedReference(ts, node, binding) {
 }
 
 /** Inspect one parsed source without executing it and return findings and binding diagnostics. */
-export function inspectFile(ts, source, file, options) {
+export function inspectFile(ts, source, file, checker, helpers) {
   const findings = [];
   const diagnostics = [];
-  const absoluteFile = source.fileName;
   const location = (node) => {
     const position = source.getLineAndCharacterOfPosition(node.getStart(source));
     return { file, line: position.line + 1, column: position.character + 1 };
   };
-  // A single-file program supplies lexical symbols, without loading or inspecting dependency code.
-  const program = ts.createProgram([absoluteFile], { ...options, noLib: true, noResolve: true }, {
-    ...ts.createCompilerHost(options),
-    getSourceFile: (name) => name === absoluteFile ? source : undefined,
-  });
-  const checker = program.getTypeChecker();
   const bindings = resolveBindings(ts, source, checker);
   const resolve = (node) => resolveOperation(ts, node, checker, bindings);
   const diagnose = (node, message, binding) => {
@@ -84,6 +78,8 @@ export function inspectFile(ts, source, file, options) {
   }
 
   function inspectCall(node) {
+    const helper = resolveHelper(ts, node.expression, checker, helpers);
+    if (helper) findings.push({ family: "helper", operation: helper, ...location(node) });
     const binding = resolveOperation(ts, node.expression, checker, bindings);
     if (binding && FAMILIES[binding.family].operations.includes(binding.operation)) {
       findings.push({ family: binding.family, operation: binding.operation, ...location(node) });
@@ -102,4 +98,44 @@ export function inspectFile(ts, source, file, options) {
   };
   visit(source);
   return { findings, diagnostics };
+}
+
+function collectConstHelpers(ts, statement, declarations) {
+  if (!(statement.declarationList.flags & ts.NodeFlags.Const)) return;
+  for (const declaration of statement.declarationList.declarations) {
+    if (ts.isIdentifier(declaration.name)) declarations.set(declaration.name.text, declaration);
+  }
+}
+
+function collectMethodHelpers(ts, statement, declarations) {
+  if (!statement.name) return;
+  for (const method of statement.members) {
+    if (ts.isMethodDeclaration(method) && method.body && (ts.isIdentifier(method.name) || ts.isStringLiteral(method.name))) {
+      declarations.set(`${statement.name.text}.${method.name.text}`, method);
+    }
+  }
+}
+
+function declaredHelpers(ts, source) {
+  const declarations = new Map();
+  for (const statement of source.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) declarations.set(statement.name.text, statement);
+    if (ts.isVariableStatement(statement)) collectConstHelpers(ts, statement, declarations);
+    if (ts.isClassDeclaration(statement)) collectMethodHelpers(ts, statement, declarations);
+  }
+  return declarations;
+}
+
+/** Bind reviewed registrations to declarations and diagnose deleted, renamed or unreachable helpers. */
+export function registerHelpers(ts, root, sources, registrations) {
+  const byFile = new Map([...sources.values()].map((source) => [relativeFile(root, source.fileName), declaredHelpers(ts, source)]));
+  const helpers = new Map();
+  const diagnostics = [];
+  for (const entry of registrations) {
+    const operation = `${entry.file}#${entry.symbol}`;
+    const declaration = byFile.get(entry.file)?.get(entry.symbol);
+    if (declaration) helpers.set(declaration, operation);
+    else diagnostics.push({ category: "policy", file: "scripts/agent/server-blocking/policy.json", message: `Stale helper registration: ${operation}` });
+  }
+  return { helpers, diagnostics };
 }

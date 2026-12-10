@@ -198,3 +198,20 @@ export function discoverSources(ts, root) {
 export function relativeFile(root, file) {
   return NodePath.relative(root, file).split(NodePath.sep).join("/");
 }
+
+/** Build one checker over discovered sources, without loading libraries or dependency declarations. */
+export function createInspectionProgram(ts, discovery) {
+  const options = { ...discovery.options, noLib: true, types: [] };
+  const sources = new Map([...discovery.sources].map(([file, source]) => [NodePath.resolve(file), source]));
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (file) => sources.get(NodePath.resolve(file));
+  host.resolveModuleNames = (specifiers, containingFile) => specifiers.map((specifier) => {
+    if (!isFirstPartySpecifier(specifier, options)) return undefined;
+    const resolved = ts.resolveModuleName(specifier, containingFile, options, ts.sys).resolvedModule;
+    if (!resolved) return undefined;
+    const target = ts.sys.realpath(resolved.resolvedFileName);
+    if (!sources.has(NodePath.resolve(target))) return undefined;
+    return { ...resolved, resolvedFileName: target, isExternalLibraryImport: false };
+  });
+  return ts.createProgram(discovery.files, options, host);
+}

@@ -49,7 +49,7 @@ for (const [name, policy] of [
   ["zero count", policyFor(0)],
   ["negative count", policyFor(-1)],
   ["fractional count", policyFor(1.5)],
-  ["unknown top-level key", { allowances: {}, helpers: {} }],
+  ["unknown top-level key", { allowances: {}, unknown: {} }],
   ["unknown family", { allowances: { unknown: {} } }],
   ["unknown operation", policyFor(1, sourceFile, "bogusSync")],
   ["unknown allowance key", { allowances: { filesystem: { [sourceFile]: { readFileSync: { count: 1, reason: "read", extra: true } } } } }],
@@ -112,9 +112,9 @@ NodeTest.test("text report separates diagnostics and violations and labels invoc
   const { status, report } = scan(undefined, { [sourceFile]: readSource, "apps/server/src/zero.ts": "export {};" }, false);
   NodeAssertStrict.equal(status, 2);
   NodeAssertStrict.match(report, /^Scanned files: 2\nExempt files: 0\n/);
-  NodeAssertStrict.match(report, /apps\/server\/src\/read.ts  filesystem 1 \(readFileSync 1\)  process 0\n/);
-  NodeAssertStrict.match(report, /apps\/server\/src\/zero.ts  filesystem 0  process 0\n/);
-  NodeAssertStrict.match(report, /Per-family invocation totals \(not unique runtime operations\): filesystem 1, process 0\n/);
+  NodeAssertStrict.match(report, /apps\/server\/src\/read.ts  filesystem 1 \(readFileSync 1\)  process 0  helper 0\n/);
+  NodeAssertStrict.match(report, /apps\/server\/src\/zero.ts  filesystem 0  process 0  helper 0\n/);
+  NodeAssertStrict.match(report, /Per-family invocation totals \(not unique runtime operations\): filesystem 1, process 0, helper 0\n/);
   NodeAssertStrict.match(report, /Budget violations:\n.*read.ts:2:1 filesystem readFileSync: actual 1, allowance 0; No allowance/);
   NodeAssertStrict.match(report, /\nDiagnostics:\npolicy: scripts\/agent\/server-blocking\/policy.json Cannot read policy:/);
 });

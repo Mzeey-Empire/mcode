@@ -5,7 +5,8 @@ import { FAMILIES } from "./families.mjs";
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function hasValidTopLevel(policy) {
-  return isRecord(policy) && Object.keys(policy).every((key) => key === "allowances") && isRecord(policy.allowances);
+  return isRecord(policy) && Object.keys(policy).every((key) => key === "allowances" || key === "helpers")
+    && isRecord(policy.allowances) && (policy.helpers === undefined || Array.isArray(policy.helpers));
 }
 
 function hasValidFileEntry(sourceFile, operations) {
@@ -15,20 +16,21 @@ function hasValidFileEntry(sourceFile, operations) {
     && isRecord(operations);
 }
 
-function hasValidAllowance(family, operation, allowance) {
-  return FAMILIES[family].operations.includes(operation) && isRecord(allowance)
+function hasValidAllowance(family, operation, allowance, helperOperations) {
+  const knownOperation = family === "helper" ? helperOperations.has(operation) : FAMILIES[family].operations.includes(operation);
+  return knownOperation && isRecord(allowance)
     && Object.keys(allowance).every((key) => key === "count" || key === "reason")
     && Number.isSafeInteger(allowance.count) && allowance.count > 0
     && typeof allowance.reason === "string" && allowance.reason.trim() !== "";
 }
 
-function collectFileAllowances(family, sourceFile, operations, entries, invalid) {
+function collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations) {
   if (!hasValidFileEntry(sourceFile, operations)) {
     invalid(`Invalid file entry: ${sourceFile}`);
     return;
   }
   for (const [operation, allowance] of Object.entries(operations)) {
-    if (!hasValidAllowance(family, operation, allowance)) {
+    if (!hasValidAllowance(family, operation, allowance, helperOperations)) {
       invalid(`Invalid allowance: ${family} ${sourceFile} ${operation}`);
       continue;
     }
@@ -36,10 +38,37 @@ function collectFileAllowances(family, sourceFile, operations, entries, invalid)
   }
 }
 
+function hasValidHelper(entry) {
+  return isRecord(entry) && Object.keys(entry).every((key) => ["file", "symbol", "reason"].includes(key))
+    && typeof entry.file === "string" && hasValidFileEntry(entry.file, {})
+    && typeof entry.symbol === "string" && /^[\p{ID_Start}_$][\p{ID_Continue}$]*(\.[\p{ID_Start}_$][\p{ID_Continue}$]*)?$/u.test(entry.symbol)
+    && typeof entry.reason === "string" && entry.reason.trim() !== "";
+}
+
+function collectHelpers(registrations, invalid) {
+  const helpers = [];
+  const seen = new Set();
+  for (const entry of registrations) {
+    if (!hasValidHelper(entry)) {
+      invalid("Invalid helper registration");
+      continue;
+    }
+    const operation = `${entry.file}#${entry.symbol}`;
+    if (seen.has(operation)) {
+      invalid(`Duplicate helper registration: ${operation}`);
+      continue;
+    }
+    seen.add(operation);
+    helpers.push(entry);
+  }
+  return helpers;
+}
+
 /** Load and validate the reviewed policy; never write or infer allowances. */
 export function loadPolicy(root) {
   const file = "scripts/agent/server-blocking/policy.json";
   const entries = [];
+  let helpers = [];
   const diagnostics = [];
   const invalid = (message) => diagnostics.push({ category: "policy", file, message });
   let policy;
@@ -47,22 +76,24 @@ export function loadPolicy(root) {
     policy = JSON.parse(NodeFS.readFileSync(NodePath.join(root, file), "utf8"));
   } catch (error) {
     invalid(`Cannot read policy: ${error.message}`);
-    return { entries, diagnostics };
+    return { entries, helpers, diagnostics };
   }
   if (!hasValidTopLevel(policy)) {
-    invalid("Expected only an allowances object");
-    return { entries, diagnostics };
+    invalid("Expected allowances and an optional helpers list");
+    return { entries, helpers, diagnostics };
   }
+  helpers = collectHelpers(policy.helpers ?? [], invalid);
+  const helperOperations = new Set(helpers.map((entry) => `${entry.file}#${entry.symbol}`));
   for (const [family, files] of Object.entries(policy.allowances)) {
     if (!Object.hasOwn(FAMILIES, family) || !isRecord(files)) {
       invalid(`Invalid family: ${family}`);
       continue;
     }
     for (const [sourceFile, operations] of Object.entries(files)) {
-      collectFileAllowances(family, sourceFile, operations, entries, invalid);
+      collectFileAllowances(family, sourceFile, operations, entries, invalid, helperOperations);
     }
   }
-  return { entries, diagnostics };
+  return { entries, helpers, diagnostics };
 }
 
 function violationCategory(group, files) {
