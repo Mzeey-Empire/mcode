@@ -1,0 +1,1988 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work log + Ledger · chat stream grouping</title>
+<script>
+(function () {
+  var p = new URLSearchParams(location.search), t = p.get('theme');
+  var dark = t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.classList.toggle('dark', dark);
+  /* Narrow rules hang off .nw so a sheet can show a 358px phone column beside the 1280 page. */
+  var mq = window.matchMedia('(max-width:560px)');
+  document.documentElement.classList.toggle('nw', mq.matches);
+  if (mq.addEventListener) mq.addEventListener('change', function (e) { document.documentElement.classList.toggle('nw', e.matches); });
+})();
+</script>
+<style>
+@font-face{font-family:"Public Sans Variable";font-style:normal;font-weight:100 900;font-display:block;src:url(assets/fonts/public-sans-variable.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono Variable";font-style:normal;font-weight:100 800;font-display:block;src:url(assets/fonts/jetbrains-mono-variable.woff2) format("woff2")}
+
+/* Tokens copied from apps/web/src/index.css (ramps, light roles, dark roles). */
+:root{
+  --neutral-50:oklch(99% 0.005 260);--neutral-100:oklch(95.5% 0.005 260);--neutral-200:oklch(90% 0.005 260);
+  --neutral-300:oklch(65% 0.005 260);--neutral-400:oklch(50% 0.010 260);--neutral-600:oklch(24% 0.005 260);
+  --neutral-800:oklch(19% 0.005 260);--neutral-900:oklch(16% 0.005 260);
+  --clay-400:oklch(78% 0.130 25);
+  --page:var(--neutral-100);--background:var(--neutral-50);--ink:var(--neutral-800);
+  --hover:var(--neutral-100);--selected:var(--neutral-200);--field:var(--neutral-100);
+  --muted:oklch(47% 0.010 260);
+  --panel:var(--neutral-50);--info:oklch(50% 0.160 260);--provider-mark-opacity:0.85;
+  --border:oklch(92.5% 0.005 260);--control-border:var(--neutral-300);--focus:oklch(52% 0.170 264);
+  --status-label-error:oklch(49% 0.140 25);
+  --primary:oklch(52% 0.170 75);--success:oklch(52% 0.120 145);--error:oklch(52% 0.140 25);--label-attention:oklch(48% 0.170 75);--label-success:oklch(48% 0.120 145);
+  --diff-add-text:oklch(0.40 0.12 145);--diff-remove-text:oklch(0.48 0.15 25);
+  --font-sans:"Public Sans Variable","Public Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","Cascadia Code",Consolas,monospace;
+  --radius-composer:1.4rem;
+  --duration-fast:120ms;--duration-standard:180ms;
+  /* apps/web/src/index.css --elevation-popover: light lifts the card off the chat; dark matches the app (a drop shadow, near-invisible on the black page). */
+  --elevation-popover:0 12px 32px #1418201f,0 2px 6px #1418200f;
+  /* Streaming reveal (play): a block glides in once; each text chunk fades in once. */
+  --glide-dur:200ms;--glide-y:5px;--chunk-dur:280ms;
+  /* The Subagents header's avatars fade and close up when it opens, and back when it closes; 150ms, one shot. No app token is that length, so it is local [one-off]. */
+  --avatar-dur:150ms;
+  --ease-standard:cubic-bezier(0.2,0,0,1);
+  /* Candidate-local roles. --narration: narration sits one step above tool rows. --tree: the rail under an opened row (from the Ledger candidate). */
+  --narration:color-mix(in oklch,var(--ink) 45%,var(--muted));
+  --tree:oklch(80% 0.005 260);
+  /* Play only. */
+  --play-lit:450ms;--play-beat:700ms;
+  color-scheme:light;
+}
+.dark{
+  --elevation-popover:0 16px 40px oklch(0 0 0 / 0.45);
+  --page:oklch(0% 0 0);--background:oklch(0% 0 0);--ink:var(--neutral-100);
+  --hover:color-mix(in oklch,var(--neutral-100) 5%,transparent);--selected:color-mix(in oklch,var(--neutral-100) 12%,transparent);
+  --field:var(--neutral-600);--muted:var(--neutral-300);
+  --panel:oklch(13% 0.003 260);--info:oklch(70% 0.140 260);--provider-mark-opacity:0.7;
+  --border:oklch(19% 0.003 260);--control-border:var(--neutral-400);--focus:oklch(62% 0.190 264);
+  --status-label-error:var(--clay-400);
+  --primary:oklch(72% 0.170 75);--success:oklch(78% 0.130 145);--error:oklch(78% 0.130 25);--label-attention:var(--primary);--label-success:var(--success);
+  --diff-add-text:oklch(0.86 0.09 145);--diff-remove-text:oklch(0.86 0.09 25);
+  --tree:oklch(34% 0.005 260);
+  color-scheme:dark;
+}
+
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--background);color:var(--ink);font:400 14px/20px var(--font-sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
+code{font-family:var(--font-mono)}
+
+/* App frame: quiet placeholders around the real chat column. */
+.app{display:grid;grid-template-columns:304px minmax(0,1fr);min-height:100vh}
+.side{background:var(--page);border-right:1px solid var(--border);padding:20px 16px;display:flex;flex-direction:column;gap:20px}
+.side .brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.side .brand i{width:20px;height:20px;border-radius:6px;background:var(--selected)}
+.side .search{height:32px;border-radius:16px;background:var(--background);border:1px solid var(--border)}
+.side .list{display:flex;flex-direction:column;gap:2px}
+.side .item{height:44px;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;justify-content:center}
+.side .item b{display:block;height:8px;border-radius:6px;background:var(--selected);opacity:.7}
+.side .item b+b{height:6px;width:38%;opacity:.4}
+.side .item.on{background:var(--selected)}
+.main{display:flex;flex-direction:column;min-height:100vh;min-width:0}
+.top{display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 16px}
+.crumb{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 14px;border-radius:16px;background:var(--selected);font-size:14px;max-width:100%;min-width:0}
+.crumb .proj{color:var(--muted);white-space:nowrap}
+.crumb .sl{color:var(--muted)}
+.crumb .ttl{white-space:nowrap;overflow:hidden}
+.iconbtn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--muted);transition:background var(--duration-fast)}
+.iconbtn:hover{background:var(--hover);color:var(--ink)}
+.chat{width:100%;max-width:600px;margin:0 auto;padding:0;flex:1;display:flex;flex-direction:column;min-width:0}
+
+/* The turn */
+.user{display:flex;justify-content:flex-end;margin:16px 0 28px}
+.user p{margin:0;max-width:85%;padding:8px 14px;border-radius:14px;background:var(--selected)}
+
+.fold{display:flex;align-items:center;gap:6px;width:100%;height:32px;border-bottom:1px solid var(--border);color:var(--muted);transition:color var(--duration-fast) var(--ease-standard)}
+.fold:hover,.fold:focus-visible{color:var(--ink)}
+.fold .ft{flex:none}
+.fold .chev{width:14px;height:14px}
+/* Closed, the fold still says what its work hides that needs the user, in the words and colours the Subagents header uses. Open, the rows say it. */
+.fold .sac,.nw .fold .sac{margin-left:4px}
+.fold[aria-expanded="true"] .sac{display:none}
+/* Panels: the one place height changes. Collapsed content stays out of the tab order. */
+.pn{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows var(--duration-standard) var(--ease-standard),visibility 0s linear var(--duration-standard)}
+.pn.open{grid-template-rows:1fr;visibility:visible;transition-delay:0s}
+.pn.nt,.pn.nt.open{transition:none}
+.pn>.pi{min-height:0;overflow:hidden;margin:0 -8px;padding:0 8px}
+.kids>.pi{padding-left:32px}
+
+.log{padding:8px 0 4px}
+
+/* One row style for everything in the work log. */
+.row{display:flex;align-items:flex-start;gap:6px;width:calc(100% + 16px);min-height:24px;margin:0 -8px;padding:2px 8px;border-radius:6px;color:var(--muted);font-size:14px;line-height:20px;transition:background var(--duration-fast) var(--ease-standard)}
+button.row:hover{background:var(--hover)}
+.row:focus-visible,.fold:focus-visible,.iconbtn:focus-visible,.pb:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.fold:focus-visible{outline-offset:2px;border-radius:6px}
+.lit{outline:2px solid var(--focus)!important;outline-offset:-2px}
+.fold.lit{outline-offset:2px;border-radius:6px}
+.ic{flex:none;width:16px;height:20px;margin-right:2px;display:grid;place-items:center}
+.ic svg{display:block}
+.lbl{flex:0 1 auto;min-width:0;height:20px;overflow:hidden;white-space:nowrap}
+.lbl.clip{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent)}
+.lbl code{font-size:13px}
+.meta{flex:none;font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.meta .sep{margin-right:6px}
+.fail{color:var(--status-label-error);font-weight:600}
+.diff{font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;margin-left:4px;white-space:nowrap}
+.diff .a{color:var(--diff-add-text)}
+.diff .d{color:var(--diff-remove-text);margin-left:4px}
+.chev{flex:none;width:14px;height:20px;display:grid;place-items:center;transition:transform var(--duration-standard) var(--ease-standard)}
+[aria-expanded="true"]>.chev{transform:rotate(90deg)}
+.nar[aria-expanded="true"]>.lbl{height:auto;white-space:normal;-webkit-mask-image:none;mask-image:none}
+
+.row.nar{color:var(--narration);margin-top:8px}
+.log>.row.nar:first-child{margin-top:0}
+.row.nar:disabled{cursor:default;pointer-events:none}
+.row.nar .chev{opacity:0}
+.row.nar:hover .chev,.row.nar:focus-visible .chev,.row.nar[aria-expanded="true"] .chev{opacity:1}
+
+/* Ink means running. */
+.row.live .lbl,.row.run .lbl{color:var(--ink)}
+.row.live .lbl code,.row.run .lbl code.d{color:var(--muted)}
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Child rows, tied to their parent by a rail from the parent's icon. */
+.k{position:relative}
+.k::before{content:"";position:absolute;left:-16px;top:0;bottom:0;border-left:1px solid var(--tree)}
+.k::after{content:"";position:absolute;left:-16px;top:12px;width:10px;border-top:1px solid var(--tree)}
+.k:last-child::before{bottom:auto;height:12px;width:10px;border-bottom:1px solid var(--tree);border-bottom-left-radius:5px}
+.k:last-child::after{display:none}
+.k .lbl code.d{color:var(--muted)}
+.k .lbl code.f{color:var(--ink)}
+.k .lbl .in{color:var(--muted)}
+.rc{flex:none;margin-left:auto;padding-left:12px;display:flex;gap:6px;align-items:baseline;font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rc .diff{margin:0}
+/* Provider marks keep ink (Claude its own fill) even inside muted rows, as the app's ProviderIcon does. */
+.pv{display:inline-grid;color:var(--ink)}
+.pv svg{display:block}
+.pvs{display:inline-flex;gap:4px;margin-left:8px;vertical-align:-2px}
+/* Subagents. A header, then one full-width tile per agent; the whole tile opens the agent's thread. Status colours are the thread rows' (index.css --status-label-*, thread-row-presentation.ts). */
+/* The header text sits on the tiles' left edge. The chevron is the last thing on the row, after the time, with its ink on the tiles' time column's right edge: the box is 14px wide with 5.25px of empty space inside its right side, so 8px of padding puts the ink at the tile's 13px. */
+.sah{display:flex;align-items:center;width:100%;height:32px;padding:0 8px 0 0;border-radius:8px;color:var(--muted);transition:color var(--duration-fast) var(--ease-standard)}
+button.sah:hover,button.sah.hov,button.sah:focus-visible,button.sah.kf{color:var(--ink)}
+/* Outset: the header text sits on the tiles' left edge, so an inset ring would cut the first letter. */
+.sah:focus-visible,.sah.kf{outline:2px solid var(--focus);outline-offset:2px}
+.sah .sal{flex:none}
+/* Avatars: each agent's tile avatar, the provider mark with its status badge, as the tile draws it. Collapsed only: open, the tiles below show them. The wrapper is a 1fr to 0fr grid column so the words after it follow the avatars instead of jumping, with its own padding inside the clip so the badges that hang 6px off each mark are not cut. */
+.sah{--ava:24px;--abd:16px;--abg:12px;--aov:4px}
+.hvw{--tb:var(--background);flex:none;display:grid;grid-template-columns:1fr;opacity:1;transition:grid-template-columns var(--avatar-dur) var(--ease-standard),opacity var(--avatar-dur) var(--ease-standard)}
+.sah[aria-expanded="true"] .hvw{grid-template-columns:0fr;opacity:0}
+.hvi{min-width:0;overflow:hidden}
+.hvj{display:flex;align-items:center;width:max-content;padding:6px 6px 6px 10px}
+/* The cutout ring is the header's own background, as the tile badge uses the tile's. The earlier avatar sits on top so its badge stays whole over the next mark. */
+.hav{position:relative;flex:none;display:grid;place-items:center;width:var(--ava);height:var(--ava);border-radius:50%;background:var(--tb);box-shadow:0 0 0 2px var(--tb);color:var(--ink)}
+.hav+.hav{margin-left:var(--aov)}
+.hav>svg{display:block;width:100%;height:100%}
+.hav .bdg{position:absolute;right:-6px;bottom:-6px;display:grid;place-items:center;width:var(--abd);height:var(--abd);border-radius:50%;background:var(--tb)}
+.hav .bdg svg{display:block;width:var(--abg);height:var(--abg)}
+.hn{flex:none;margin-left:10px;font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--muted)}
+/* Words only for what needs the user; the avatars' badges carry the rest. */
+.sac{flex:none;display:flex;align-items:center;gap:10px;margin-left:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.sac:empty{display:none}
+.sah .sal+.sac{margin-left:10px}
+.cc.att{color:var(--label-attention)}.cc.err{color:var(--status-label-error)}
+.sah .tm,.tile .tm{flex:none;width:48px;margin-left:auto;text-align:right;font:400 12px/20px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.sah .chev{margin-left:2px}
+.sat{display:flex;flex-direction:column;gap:6px;margin:2px 0 0}
+.sat.one{margin:0}
+.tile{--tb:var(--background);--pvs:24px;display:grid;grid-template-columns:var(--pvs) minmax(0,1fr) auto;column-gap:10px;row-gap:2px;align-items:center;width:100%;min-width:0;padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:var(--tb);transition:background var(--duration-fast) var(--ease-standard),border-color var(--duration-fast) var(--ease-standard),opacity var(--duration-standard) var(--ease-standard)}
+/* The border is nudged toward ink so it holds 3:1 against the hover fill in light (it was 2.84:1). */
+.tile:hover,.tile.hov{--tb:var(--hover);border-color:color-mix(in oklch,var(--control-border),var(--ink) 12%)}
+.tile:focus-visible,.tile.kf{outline:2px solid var(--focus);outline-offset:-2px}
+/* A finished tile leaves in two beats: it fades over --duration-standard, then its row closes up over --glide-dur, so the tiles below move once and smoothly instead of jumping. Both are CSS animations, because a repaint rebuilds the tiles and a transition would never run on a tile created already leaving. --el is how far into the exit a repaint caught it, so a repaint carries on instead of restarting. The close-up is a one-shot grid-rows collapse, the same technique as .pn; the negative margin takes up the 6px gap between tiles. */
+.tile.leaving{opacity:0;pointer-events:none;animation:tile-fade var(--duration-standard) var(--ease-standard) var(--el,0ms) both}
+.gone{display:grid;grid-template-rows:1fr;animation:row-close var(--glide-dur) var(--ease-standard) calc(var(--duration-standard) + var(--el,0ms)) both}
+.gone>.gi{min-height:0;overflow:hidden}
+/* The last tile takes the label and the 20px above it with it, so the section does not jump when it goes. */
+.still.closing{animation:sec-close var(--glide-dur) var(--ease-standard) calc(var(--duration-standard) + var(--el,0ms)) both}
+@keyframes tile-fade{from{opacity:1}}
+@keyframes row-close{to{grid-template-rows:0fr;margin-bottom:-6px}}
+@keyframes sec-close{to{margin-top:0}}
+/* A static frame on a sheet: the animation is stopped so the frame stays put. */
+.frozen,.frozen .tile.leaving{animation:none}
+.tile .pvb{position:relative;grid-column:1;grid-row:1/3;display:grid;place-items:center;width:var(--pvs);height:var(--pvs);color:var(--ink)}
+.tile .pvb>svg{display:block;width:100%;height:100%}
+.tile .pvb>.cmdi{width:90%;height:90%}
+/* The badge's disk is the tile's own background, so the ring cuts the logo cleanly on hover and on the tinted needs-you tile; the glyph's own empty centre is cut out too. */
+.tile .bdg{position:absolute;right:-6px;bottom:-6px;display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--tb);transition:background var(--duration-fast) var(--ease-standard)}
+.tile .bdg svg{display:block}
+.bdg.run{color:var(--ink)}.bdg.att{color:var(--primary)}.bdg.err{color:var(--error)}.bdg.ok{color:var(--success)}.bdg.mut{color:var(--muted)}
+.tile .l1{margin-left:4px;grid-column:2;grid-row:1;display:flex;align-items:baseline;gap:8px;min-width:0}
+.tile .ti{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;font-weight:500;color:var(--ink)}
+.tile .ti code{font-size:13px;font-weight:500}
+/* The preview card: one element, reused by every agent tile. Values from the app's tooltip and thread preview (components/ui/tooltip.tsx, SidebarThreadPreview.tsx): panel fill, 1px border, 8px radius (rounded-menu), 12px padding, 320px (w-80), 8px from the tile, an arrow toward it, the app's popover shadow in light only, opacity fade over --duration-standard. */
+.pcard{position:absolute;left:0;top:0;z-index:50;display:flex;flex-direction:column;gap:8px;width:320px;max-width:calc(100vw - 16px);padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--ink);box-shadow:var(--elevation-popover);pointer-events:none;opacity:0;visibility:hidden;transition:opacity var(--duration-standard) var(--ease-standard),visibility 0s linear var(--duration-standard)}
+.pcard.on{opacity:1;visibility:visible;transition-delay:0s}
+.pcard.now{transition:none}
+/* Two lines, so a long title is readable here where the tile fades it. Past two lines the end of line 2 fades (a fade, never an ellipsis); line 1 is masked in full. */
+.pcard .pt{flex:none;min-width:0;max-height:40px;overflow:hidden;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
+.pcard .pt.clip{-webkit-mask-image:linear-gradient(#000,#000),linear-gradient(to right,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(#000,#000),linear-gradient(to right,#000 calc(100% - 24px),transparent);-webkit-mask-size:100% 20px,100% 20px;mask-size:100% 20px,100% 20px;-webkit-mask-position:0 0,0 20px;mask-position:0 0,0 20px;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+.pcard .pf{display:grid;gap:6px;font-size:12px;line-height:16px;color:var(--muted)}
+.pcard .pr{display:flex;align-items:center;gap:8px;min-width:0}
+.pcard .pi{display:flex;align-items:center;justify-content:center;flex:none;width:14px;height:14px}
+.pcard .pm .pi svg{opacity:var(--provider-mark-opacity)}
+.pcard .pm .pi{color:var(--ink)}
+.pcard .px{min-width:0;overflow-wrap:anywhere}
+.pcard .ps.run{color:var(--info)}.pcard .ps.att{color:var(--label-attention)}.pcard .ps.err{color:var(--status-label-error)}.pcard .ps.ok{color:var(--label-success)}.pcard .ps.mut{color:var(--muted)}
+.pcard .ptm{margin-left:auto;flex:none;font:400 12px/16px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.pcard .parw{position:absolute;width:10px;height:10px;fill:var(--panel);stroke:var(--border);overflow:visible}
+.pcard[data-side=bottom] .parw{bottom:calc(100% - 1px);transform:rotate(180deg)}
+.pcard[data-side=top] .parw{top:calc(100% - 1px)}
+.tile .cl{grid-column:3;grid-row:1;display:flex;align-items:center;gap:10px}
+.tile .sc{flex:none;font-size:13px;font-weight:500;white-space:nowrap}
+.tile .tm{margin-left:0}
+.sc.run,.sc.mut{color:var(--muted)}.sc.att{color:var(--label-attention)}.sc.err{color:var(--status-label-error)}.sc.ok{color:var(--label-success)}
+.tile .l2{margin-left:4px;grid-column:2/4;grid-row:2;min-width:0;overflow:hidden;white-space:nowrap;font-size:13px;line-height:20px;color:var(--muted)}
+.tile .l2 code{font-size:12px}
+.tile .ti.clip,.tile .l2.clip{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent)}
+/* Needs you is the only strong tile. */
+.tile.nu{--tb:color-mix(in srgb,var(--primary) 7%,var(--background));border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary)}
+.tile.nu:hover,.tile.nu.hov{--tb:color-mix(in srgb,var(--primary) 12%,var(--background));border-color:var(--primary)}
+.tile.more{display:flex;align-items:center;gap:6px;border-style:dashed;padding:6px 12px 6px 13px;color:var(--muted);font-size:13px}
+.tile.more:hover{border-color:var(--control-border)}
+.tile.more .chev{margin-left:auto;transform:rotate(90deg)}
+.tile.more[aria-expanded="true"] .chev{transform:rotate(-90deg)}
+/* Work that outlives the turn sits in the chat after the answer and scrolls with it. */
+.still{margin-top:20px}
+.sth{height:24px;padding:0;font-size:13px;font-weight:500;line-height:24px;color:var(--muted)}
+.toast{position:fixed;left:50%;bottom:calc(var(--bar-h,0px) + 12px);transform:translateX(-50%);z-index:20;padding:6px 12px;border-radius:8px;background:var(--ink);color:var(--background);font-size:13px;line-height:20px;opacity:0;pointer-events:none;transition:opacity var(--duration-fast) var(--ease-standard)}
+.toast.on{opacity:1}
+.k .row.res .lbl{color:var(--muted)}
+.nm{margin:0 0 4px 24px;font:400 13px/20px var(--font-mono);color:var(--muted)}
+.nm .f{color:var(--ink)}
+.out{margin:0 0 4px 8px;padding:2px 0 2px 15px;border-left:1px solid var(--tree);font:400 12px/18px var(--font-mono);color:var(--muted);max-height:calc(18px * 12 + 4px);overflow:auto}
+.out .ol{white-space:pre}
+.out .err{color:var(--ink)}
+.tt{margin:0 0 4px 8px;padding:2px 0 4px 15px;border-left:1px solid var(--tree);font-size:13px;line-height:20px;color:var(--muted);max-height:calc(20px * 12 + 6px);overflow:auto}
+/* The preview is one step quieter than the word "Thought" so the two do not read as one sentence; it hides once the full text is open below. */
+.tt p{margin:0}
+.tt p+p{margin-top:8px}
+.tp{margin-left:4px;color:color-mix(in srgb,var(--muted) 65%,transparent)}
+[aria-expanded="true"] .tp{display:none}
+[hidden]{display:none!important}
+
+.answer{margin-top:20px;font:400 16px/28px var(--font-sans);color:var(--ink)}
+.answer p{margin:0 0 12px}
+.answer ul{margin:0 0 12px;padding-left:24px}
+.answer code{font-size:14px;line-height:20px;background:var(--hover);padding:2px 6px;border-radius:6px}
+.answer strong{font-weight:600}
+
+/* With ?state=<name>-pin, and in play, the composer stays at the bottom edge as in the app, so the composer stays under the chat as in the app. Full-page captures leave it in the flow. */
+.composer{margin-top:auto;padding:32px 0 20px}
+.pin .composer{position:sticky;bottom:0;background:linear-gradient(to bottom,transparent,var(--background) 24px)}
+.cap{display:flex;align-items:center;gap:8px;height:48px;padding:0 8px 0 14px;border-radius:24px;background:var(--field);border:1px solid var(--border);color:var(--muted)}
+.cap .ph{flex:1}
+.cap .model{font-size:13px;margin-right:4px}
+.cap .send{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--selected);color:var(--ink)}
+
+/* A new block (narration, tool row, tile, group header, answer paragraph) glides in once: opacity and 5px of travel, nothing above it moves. A text chunk fades in once, opacity only. The script drops both classes when the animation is done, so nothing animated stays in the DOM. */
+@keyframes glide-in{from{opacity:0;transform:translateY(var(--glide-y))}}
+@keyframes chunk-in{from{opacity:0}}
+.enter{animation:glide-in var(--glide-dur) var(--ease-standard) both}
+.ck{animation:chunk-in var(--chunk-dur) var(--ease-standard) both}
+
+/* Reduced motion: every movement becomes an instant change; every state still reads from text. */
+@media (prefers-reduced-motion:reduce){
+  .spin{animation:none}.chev,.row,.fold{transition:none}.pn,.pn.open{transition:none}.enter,.ck{animation:none}.tile,.sah,.hvw,.toast,.pcard{transition:none}.gone,.tile.leaving,.still.closing{animation:none}.tile .bdg{transition:none}
+}
+.reduce .spin{animation:none}.reduce .chev,.reduce .row,.reduce .fold{transition:none}.reduce .pn,.reduce .pn.open{transition:none}.reduce .enter,.reduce .ck{animation:none}.reduce .tile,.reduce .sah,.reduce .hvw,.reduce .toast,.reduce .pcard{transition:none}.reduce .gone,.reduce .tile.leaving,.reduce .still.closing{animation:none}.reduce .tile .bdg{transition:none}
+
+/* State sheets (?state=sheet-*): page chrome that lays states side by side. Not part of the design. */
+.sheet .side{display:none}.sheet .app{display:block}
+.sheet .top{padding:0 32px}
+.sheet .chat{max-width:none;padding:0 32px 64px}
+.nw.sheet .top{padding:0 16px}.nw.sheet .chat{padding:0 16px 48px}
+.shh{margin:8px 0 24px;font-size:14px;font-weight:600}
+.shh span{font-weight:400;color:var(--muted)}
+.sheetbox{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),600px));gap:32px 16px;align-items:start}
+.cell{margin:0;display:flex;flex-direction:column;gap:10px;min-width:0}
+.cell>figcaption{font:500 12px/16px var(--font-mono);color:var(--muted)}
+.slab{display:flex;flex-direction:column;gap:4px;min-width:0}
+.slab>span{font:400 12px/16px var(--font-mono);color:var(--muted)}
+.cell .still{margin-top:0}
+.nwcol{width:358px;max-width:100%;display:flex;flex-direction:column;gap:12px}
+.vpf{display:flex;flex-direction:column;justify-content:flex-end;height:230px;padding-bottom:12px;border-bottom:2px solid var(--control-border)}
+.pcard.sc{position:relative;left:auto;top:auto;margin-top:8px;opacity:1;visibility:visible}
+.vpf .pcard.sc{margin:0 0 8px}
+.rps{display:flex;gap:8px}
+.rp{align-self:flex-start;height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--border);background:var(--background);font-size:13px}
+.rp:hover{background:var(--hover)}
+.rp:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* Play bar (tooling, not part of the design). */
+body.has-bar{padding-bottom:var(--bar-h,96px)}
+.has-bar .app,.has-bar .main{min-height:calc(100vh - var(--bar-h,96px))}
+.has-bar .composer{bottom:var(--bar-h,96px)}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:10;background:var(--page);border-top:1px solid var(--border);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:13px;line-height:20px}
+.bar .grp2{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pb{height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--border);background:var(--background);color:var(--ink);font-size:13px;white-space:nowrap}
+.pb:hover:not(:disabled){background:var(--hover)}
+.pb:disabled{opacity:.45;cursor:default}
+.pb[aria-pressed="true"],.pb.on{background:var(--selected)}
+.track{display:flex;gap:3px;align-items:center}
+.tk{width:18px;height:18px;border-radius:6px;border:1px solid var(--border);background:var(--background);font:400 12px/16px var(--font-mono);color:var(--muted);text-align:center;padding:0}
+.tk.done{background:var(--selected);color:var(--ink)}
+.tk.now{border-color:var(--ink);color:var(--ink)}
+.stepn{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stepl{color:var(--ink)}
+
+/* Narrow: there is no hover, so no preview card; line 2 is the step alone, on one line with the right-edge fade. The tile's aria-label keeps the model and effort. */
+.nw .tile{column-gap:8px;padding:8px 10px}
+.nw .tile .cl{gap:8px}
+.nw .sah .tm,.nw .tile .tm{width:44px}
+.nw .pcard{display:none}
+.nw .sah{padding:0 6px 0 0}.nw .sac{gap:8px;margin-left:6px}
+@media (max-width:899px){
+  .app{display:block}
+  .side{display:none}
+  .chat{padding:0 16px;width:100%}
+  .top{padding:0 16px}
+}
+
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-hidden="true">
+    <div class="brand"><i></i>Mcode</div>
+    <div class="search"></div>
+    <div class="list">
+      <div class="item"><b></b><b></b></div>
+      <div class="item on"><b style="width:78%"></b><b></b></div>
+      <div class="item"><b style="width:64%"></b><b></b></div>
+      <div class="item"><b style="width:86%"></b><b></b></div>
+    </div>
+  </aside>
+  <div class="main">
+    <div class="top">
+      <span class="crumb"><span class="proj">fixture-repo</span><span class="sl">/</span><span class="ttl">Rate limit the export endpoint</span></span>
+      <button class="iconbtn" id="theme" type="button" aria-label="Toggle theme"></button>
+    </div>
+    <main class="chat" id="chat"></main>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var params = new URLSearchParams(location.search);
+  var STATE = params.get('state') || 'settled';
+  /* ?state=play-<path>-<step> opens a path already at a step, paused, so a frame strip can start from the step after it. */
+  var PLAYARGS = /^play-(\w+)-(\d+)$/.exec(STATE);
+  var IS_PLAY = STATE === 'play' || !!PLAYARGS;
+  var IS_SHEET = /^sheet-/.test(STATE);
+  if (IS_SHEET) document.documentElement.classList.add('sheet');
+  var PIN = /-pin$/.test(STATE);
+  if (PIN) STATE = STATE.replace(/-pin$/, '');
+  /* Names from the earlier rounds still open the matching new state. */
+  STATE = { 'parallel-outlived': 'outlived', 'parallel-needs-you': 'needs-you', 'parallel-many': 'many' }[STATE] || STATE;
+  if (PIN || IS_PLAY) document.documentElement.classList.add('pin');
+
+  /* ---------- icons (Lucide, 14px, stroke 1.75) ---------- */
+  var P = {
+    read: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    list: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    edit: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+    run: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+    thought: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+    bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+    chev: '<path d="m9 18 6-6-6-6"/>',
+    spin: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    msg: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    /* Lucide Layers, CircleAlert, CircleCheck, CirclePause: the icons THREAD_STATUS_LOOK gives these statuses. */
+    layers: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
+    alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+    pause: '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+    wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>'
+  };
+  function svg(name, size, cls, sw) {
+    return '<svg class="' + (cls || '') + '" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (sw || 1.75) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[name] + '</svg>';
+  }
+  function ICON(name, cls) { return '<span class="ic">' + svg(name, 14, cls) + '</span>'; }
+  var SPIN = '<span class="ic">' + svg('spin', 14, 'spin') + '</span>';
+  var CHEV = '<span class="chev">' + svg('chev', 14) + '</span>';
+  var CHEV0 = '<span class="chev"></span>';
+  /* Provider marks, copied from apps/web/src/components/chat/ProviderIcons.tsx. */
+  var PROV = {
+    claude: { vb: '0 0 256 257', fill: '#D97757', d: 'm50.228 170.321 50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758 7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42 0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426 5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157-3.434 4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z' },
+    codex: { vb: '0 0 24 24', fill: 'currentColor', d: 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z' },
+    cursor: { vb: '0 0 24 24', fill: 'currentColor', d: 'M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23' }
+  };
+  function pv(p, size) {
+    var m = PROV[p];
+    return '<svg width="' + size + '" height="' + size + '" viewBox="' + m.vb + '" fill="none" aria-hidden="true"><path fill="' + m.fill + '" d="' + m.d + '"/></svg>';
+  }
+  function PICON(p) { return '<span class="ic"><span class="pv">' + pv(p, 14) + '</span></span>'; }
+  /* The subagent status, as the roster derives it (apps/web/src/features/subagents/subagent-status.ts). */
+  function agentStatus(c) {
+    var s = c.status;
+    if (c.state === 'run') return s === 'setting-up' || s === 'needs-you' ? s : 'running';
+    return s === 'failed' || s === 'stopped' ? s : 'finished';
+  }
+  function modelText(c) { return esc(c.model) + (c.effort ? ' · ' + esc(c.effort) : ''); }
+
+  /* ---------- helpers ---------- */
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function code(s, c) { return '<code' + (c ? ' class="' + c + '"' : '') + '>' + esc(s) + '</code>'; }
+  function base(p) { return p.split('/').pop(); }
+  function dirOf(p) { var i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i + 1); }
+  function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+    /* The app's formatDuration (apps/web/src/lib/time.ts): one time format for the header and every row. */
+  function dur(s) { s = Math.floor(s); if (s < 60) return s + 's'; var m = Math.floor(s / 60), r = s % 60; return r ? m + 'm ' + r + 's' : m + 'm'; }
+  function diff(a, d) {
+    if (!a && !d) return '';
+    return '<span class="diff">' + (a ? '<span class="a">+' + a + '</span>' : '') + (d ? '<span class="d">−' + d + '</span>' : '') + '</span>';
+  }
+
+  /* ---------- the turn (content.md) ---------- */
+  var C = function (k, o, x) { x = x || {}; x.k = k; x.o = o; return x; };
+  var TEST = 'bun test test/rate-limit.test.ts';
+  var STEPS = [
+    { n: 'Reading the export route and the existing middleware before choosing where the limiter goes.', items: [
+      C('read', 'src/routes/export.ts'), C('read', 'src/middleware/auth.ts'),
+      C('search', 'rateLimit', { in: 'src', res: '0 results' }), C('list', 'src/middleware'), C('read', 'package.json')] },
+    { n: 'No limiter exists yet. Adding a small token bucket keyed by API key, in memory, since the service runs as one instance.', items: [
+      C('create', 'src/middleware/rate-limit.ts', { add: 48 }), C('edit', 'src/routes/export.ts', { add: 3, del: 1 })] },
+    { n: 'Adding tests for the 21st request and the Retry-After header.', items: [
+      C('create', 'test/rate-limit.test.ts', { add: 62 })] },
+    { n: 'Running the export tests.', items: [
+      C('run', TEST, { res: 'failed', fail: true, d: 4, out: 'test/rate-limit.test.ts:\n✗ allows 20 requests a minute per key [1.2ms]\n  TypeError: clock.now is not a function\n      at take (src/middleware/rate-limit.ts:14:22)\n✗ returns 429 on the 21st request [0.4ms]\n✗ sets Retry-After to the seconds until refill [0.3ms]\n✗ keys the bucket by API key [0.3ms]\n\n 0 pass\n 4 fail', exit: 1 })] },
+    { n: 'The bucket reads time from an injected clock the test never passes. Defaulting it to Date.now.', items: [
+      C('edit', 'src/middleware/rate-limit.ts', { add: 2, del: 1 }), C('run', TEST, { res: '4 passed', d: 3 })] },
+    { n: 'Running the full suite to check nothing else calls the export route without a key.', items: [
+      C('run', 'bun test', { res: '212 passed', d: 41 })] },
+    { n: 'Checking types and lint.', items: [
+      C('run', 'bun run typecheck', { d: 18 }), C('run', 'bun run lint src/middleware/rate-limit.ts src/routes/export.ts', { d: 6 })] },
+    { n: 'Updating the API docs with the limit and the 429 response.', items: [
+      C('read', 'docs/api/export.md'), C('edit', 'docs/api/export.md', { add: 9 })] },
+    { n: 'Done. Reviewing the diff once before answering.', items: [
+      C('run', 'git diff --stat', { d: 1 })] }
+  ];
+  /* Claude: reasoning entries, as [index to insert before, seconds], per step number (1-based). */
+  var THOUGHTS = { 1: [[0, 3, "The user wants a per-key limit on /export. First see how the route is wired and whether auth runs before it, since the API key is only known after auth.\n\nNo point writing a limiter if one already exists, so search for rateLimit too."]], 2: [[0, 3, "Nothing exists. The service runs as one process, so an in-memory token bucket is enough. Key it by the API key auth puts on the request, refill 20 per minute, and send Retry-After as whole seconds until the next token."]], 4: [[0, 1, "Run only the new test file first; the full suite takes longer."]], 5: [[0, 3, "clock.now is not a function. The bucket takes an injected clock for tests, but the route calls createLimiter() with no options and so does the test. Default the clock to { now: Date.now } instead of making every caller pass one."], [1, 1, "Rerun the same file to confirm."]], 6: [[0, 1, "Now the full suite, in case another test calls /export without a key and starts getting 429s."]], 8: [[0, 1, "The docs live in docs/api/export.md. Add the limit and the 429 response there."]] };
+  function withThoughts(steps) {
+    return steps.map(function (s, i) {
+      var t = THOUGHTS[i + 1];
+      if (!t) return s;
+      var items = s.items.slice();
+      for (var j = t.length - 1; j >= 0; j--) items.splice(t[j][0], 0, { k: 'thought', secs: t[j][1], d: t[j][1], text: t[j][2] });
+      return { n: s.n, items: items };
+    });
+  }
+  /* Long variant: step 1 is a 27-call exploration burst (19 reads, 5 searches, 3 lists). */
+  function burst() {
+    var r = function (p) { return C('read', p); };
+    var s = function (q, d, n) { return C('search', q, { in: d, res: n }); };
+    var l = function (p) { return C('list', p); };
+    return [
+      r('src/routes/export.ts'), r('src/middleware/auth.ts'), s('rateLimit', 'src', '0 results'), l('src/middleware'), r('package.json'),
+      r('src/server.ts'), r('src/routes/index.ts'), s('429', 'src', '0 results'), r('src/config.ts'), r('src/middleware/logger.ts'),
+      l('src/lib'), r('src/lib/api-keys.ts'), r('src/lib/errors.ts'), s('apiKey', 'src', '14 results'), r('src/types/request.ts'),
+      r('src/routes/health.ts'), r('src/middleware/cors.ts'), s('Retry-After', 'src', '0 results'), r('src/db/keys.ts'), r('test/export.test.ts'),
+      r('test/helpers/app.ts'), s('Date.now', 'src', '3 results'), r('tsconfig.json'), l('test'), r('docs/api/export.md'), r('README.md'), r('src/lib/clock.ts')
+    ];
+  }
+  /* Parallel variant (content.md): Claude sends three calls at once, then two subagents, then a background command. */
+  var PSTEPS = [
+    { kind: 'par', n: STEPS[0].n, items: [
+      { k: 'thought', secs: 2, d: 2, text: "Need the route, the auth middleware, and whether a limiter exists. None of these depends on another, so read them together." },
+      C('read', 'src/routes/export.ts', { d: 1, par: 1 }), C('read', 'src/middleware/auth.ts', { d: 1, par: 1 }),
+      C('search', 'rateLimit', { in: 'src', res: '0 results', d: 2, par: 1 })] },
+    { n: STEPS[1].n, items: STEPS[1].items },
+    { kind: 'agents', n: 'Writing the tests with a subagent and delegating the docs update to Codex.', items: [
+      /* Claude's native Agent tool, on Sonnet. */
+      { k: 'agent', provider: 'claude', name: 'Write rate-limit tests', model: 'Sonnet 5.5', effort: 'High', d: 72,
+        step: C('create', 'test/rate-limit.test.ts', { add: 62 }),
+        steps: [C('read', 'test/export.test.ts'), C('read', 'test/helpers/app.ts'), C('list', 'test'), C('create', 'test/rate-limit.test.ts', { add: 62 })],
+        result: 'Wrote 4 tests for the 21st request and the header. All pass.' },
+      /* Delegated to Codex with delegate_task; it outlives the turn. */
+      { k: 'agent', provider: 'codex', name: 'Update API docs', model: 'GPT-5.5', effort: 'Medium', d: 130,
+        step: C('edit', 'docs/api/export.md', { add: 9 }),
+        steps: [C('read', 'docs/api/export.md'), C('read', 'src/routes/export.ts'), C('search', 'Retry-After', { in: 'docs', res: '0 results' }), C('edit', 'docs/api/export.md', { add: 9 })],
+        result: 'Documented the 20 a minute limit and the 429 response.' }] },
+    { n: 'Running the full suite in the background while I check the types.', items: [
+      C('run', 'bun test', { bg: 1, d: 38, res: '212 passed', file: 'test/export.test.ts' }), C('run', 'bun run typecheck', { d: 18 })] }
+  ];
+
+  var ANSWER_CODEX = [
+    ['p', ['Added rate limiting to ', ['c', '/export'], ': 20 requests per minute per API key, in memory. The 21st request gets ', ['b', '429'], ' with ', ['c', 'Retry-After'], ' set to the seconds until the bucket refills.']],
+    ['li', [['c', 'src/middleware/rate-limit.ts'], ': token bucket keyed by API key.']],
+    ['li', [['c', 'src/routes/export.ts'], ': applies the limiter.']],
+    ['li', [['c', 'test/rate-limit.test.ts'], ': 4 tests, including the header.']],
+    ['li', [['c', 'docs/api/export.md'], ': documents the limit.']],
+    ['p', ['Full suite passes (212). The bucket is per process, so a second instance would double the limit.']]
+  ];
+  var ANSWER_PAR = [
+    ANSWER_CODEX[0], ANSWER_CODEX[1], ANSWER_CODEX[2], ANSWER_CODEX[3],
+    ['li', [['c', 'docs/api/export.md'], ': Codex is still writing the docs update.']],
+    ['p', ['Typecheck passes. The full suite is still running in the background, so its result is not in yet.']]
+  ];
+  function answerLen(blocks) {
+    var n = 0;
+    blocks.forEach(function (b) { b[1].forEach(function (p) { n += (typeof p === 'string' ? p : p[1]).length; }); });
+    return n;
+  }
+  function answerHtml(blocks, chars) {
+    var left = chars, html = '', inUl = false;
+    for (var i = 0; i < blocks.length && left > 0; i++) {
+      var inner = '';
+      blocks[i][1].forEach(function (p) {
+        if (left <= 0) return;
+        var txt = typeof p === 'string' ? p : p[1], tag = typeof p === 'string' ? '' : p[0];
+        var cut = txt.slice(0, left); left -= txt.length;
+        inner += tag === 'c' ? '<code>' + esc(cut) + '</code>' : tag === 'b' ? '<strong>' + esc(cut) + '</strong>' : esc(cut);
+      });
+      if (blocks[i][0] === 'li') { if (!inUl) { html += '<ul>'; inUl = true; } html += '<li>' + inner + '</li>'; }
+      else { if (inUl) { html += '</ul>'; inUl = false; } html += '<p>' + inner + '</p>'; }
+    }
+    return html + (inUl ? '</ul>' : '');
+  }
+
+  /* ---------- clocks: one T, in ms. Still states: real time. Play: the playhead, which stops on pause. ---------- */
+  var T = 0, ITEMS = {}, uid = 0, SIG = false;
+  function mk(it) { it.id = 'i' + (++uid); ITEMS[it.id] = it; return it; }
+  function clone(c, state) { var o = {}; for (var k in c) o[k] = c[k]; o.state = state || 'done'; return mk(o); }
+  /* A running item counts up from base at rate (seconds per ms of T), up to cap. */
+  function secsOf(it) {
+    if (it.state !== 'run') return it.d || 0;
+    var s = (it.base || 0) + (T - it.t0) * (it.rate || 0.001);
+    return it.cap != null ? Math.min(s, it.cap) : s;
+  }
+  var HDR = { done: false, base: 0, t0: 0, rate: 0.001, vt: 0 };
+  function hdrSecs() { if (HDR.done) return HDR.vt; var s = HDR.base + (T - HDR.t0) * HDR.rate; return HDR.cap == null ? s : Math.min(s, Math.max(HDR.cap, HDR.base)); }
+  function isRun(it) { return it.state === 'run' && !it.bg; }
+  function hasClock(it) { return it.k === 'run' || it.k === 'agent' || it.par; }
+
+  /* ---------- the model ---------- */
+  var M, OPEN = {}, model = 'GPT-5.5 · High', ANS = ANSWER_CODEX;
+  function freshModel() { return { steps: [], answer: -1, bg: null, working: true }; }
+  function fromData(steps, liveFrom) {
+    return steps.map(function (s, i) {
+      var st = { n: s.n, g: null };
+      if (!s.items || !s.items.length) return st;
+      var kind = s.kind || 'seq';
+      var items = s.items.map(function (c) {
+        var it = clone(c, 'done');
+        if (it.k === 'agent' && it.step) it.step.state = 'done';
+        if (it.bg) it.state = 'done';
+        return it;
+      });
+      st.g = { kind: kind, items: items, userSet: false };
+      return st;
+    });
+  }
+  function runningItem(it, base) { it.state = 'run'; it.t0 = T; it.base = base; it.rate = 0.001; delete it.cap; return it; }
+
+  /* ---------- labels ---------- */
+  var PAST = { read: 'Read', search: 'Searched', list: 'Listed', create: 'Created', edit: 'Edited', run: 'Ran', ask: 'Waiting to run' };
+  var NOW = { read: 'Reading', search: 'Searching', list: 'Listing', create: 'Creating', edit: 'Editing', run: 'Running', ask: 'Waiting to run' };
+  var ICO = { read: 'read', search: 'search', list: 'list', create: 'edit', edit: 'edit', run: 'run', ask: 'run', thought: 'thought', agent: 'bot' };
+
+  /* Top-level and summary rows keep the Work log look: muted mono objects, inline meta. */
+  function meta(res, secs, failed, clk, dif) {
+    var parts = [];
+    if (dif) parts.push(dif);
+    if (res) parts.push(failed ? '<span class="fail">' + esc(res) + '</span>' : '<span>' + esc(res) + '</span>');
+    if (clk) parts.push('<span data-clk="' + clk + '" data-f="m">' + (SIG ? '' : dur(secsOfId(clk))) + '</span>');
+    else if (secs != null) parts.push('<span>' + dur(secs) + '</span>');
+    if (!parts.length) return '';
+    return '<span class="rc">' + parts.join('') + '</span>';
+  }
+  function secsOfId(id) {
+    if (id === 'hdr') return hdrSecs();
+    if (id.slice(0, 2) === 'g:') return groupSecs(id.slice(2).split(',').map(function (i) { return ITEMS[i]; }).filter(Boolean));
+    return ITEMS[id] ? secsOf(ITEMS[id]) : 0;
+  }
+  function callLabel(c) {
+    var lbl = PAST[c.k] + ' ' + code(c.o);
+    if (c.k === 'search') lbl += ' in ' + code(c.in);
+    var dif = c.k === 'create' || c.k === 'edit' ? diff(c.add, c.del) : '';
+    return { icon: ICO[c.k], lbl: lbl, meta: c.k === 'run' || c.k === 'search' ? meta(c.res, c.d, c.fail) : meta('', null, false, null, dif) };
+  }
+  function shortCmd(cmd) {
+    var out = [];
+    cmd.split(' ').some(function (w) { if (/^-|[\/.]/.test(w)) return true; out.push(w); return false; });
+    return out.join(' ');
+  }
+  /* One summary label for a run of calls: look, then edit, then run. */
+  function summarize(items) {
+    var calls = items.filter(function (i) { return i.k !== 'thought'; });
+    var rd = 0, se = 0, li = 0, files = [], add = 0, del = 0, edited = false, runs = [], bgs = [];
+    calls.forEach(function (c) {
+      if (c.bg) bgs.push(c);
+      else if (c.k === 'read') rd++;
+      else if (c.k === 'search') se++;
+      else if (c.k === 'list') li++;
+      else if (c.k === 'run') runs.push(c);
+      else { var b = base(c.o); if (files.indexOf(b) < 0) files.push(b); add += c.add || 0; del += c.del || 0; if (c.k === 'edit') edited = true; }
+    });
+    var parts = [];
+    if (rd) parts.push('read ' + plural(rd, 'file'));
+    if (se) parts.push('searched ' + plural(se, 'pattern'));
+    if (li) parts.push('listed ' + plural(li, 'folder'));
+    if (files.length) {
+      var names = files.length > 3 ? plural(files.length, 'file') : files.map(function (f) { return code(f); }).join(', ');
+      parts.push((edited ? 'edited ' : 'created ') + names);
+    }
+    if (runs.length) parts.push('ran ' + (runs.length === 1 ? code(calls.length === 1 ? runs[0].o : shortCmd(runs[0].o)) : plural(runs.length, 'command')));
+    bgs.forEach(function (b) { parts.push('started ' + code(b.o) + ' in the background'); });
+    var lbl = parts.join(', ');
+    lbl = lbl.charAt(0).toUpperCase() + lbl.slice(1);
+    var secs = null, failed = 0, res = '';
+    if (runs.length) {
+      secs = runs.reduce(function (a, r) { return a + (r.d || 0); }, 0);
+      runs.forEach(function (r) { if (r.fail) failed++; });
+      if (runs.length === 1) res = (calls.length === 1 || failed) ? (runs[0].res || '') : '';
+      else if (failed) res = failed + ' failed';
+    }
+    var icon = files.length ? 'edit' : runs.length || bgs.length ? 'run' : 'read';
+    return { icon: icon, lbl: lbl, meta: meta(res, secs, failed > 0, null, diff(add, del)), calls: calls };
+  }
+
+  /* ---------- child rows (the Ledger's verb, then object) ---------- */
+  function pathObj(p) {
+    var d = dirOf(p), f = base(p);
+    return (d ? code(d, 'd') : '') + code(f, 'f');
+  }
+  function listObj(p) {
+    var i = p.lastIndexOf('/');
+    return i < 0 ? code(p, 'f') : code(p.slice(0, i + 1), 'd') + code(p.slice(i + 1), 'f');
+  }
+  function objOf(c) {
+    if (c.k === 'search') return code(c.o, 'f') + (c.in ? ' <span class="in">in</span> ' + code(c.in, 'd') : '');
+    if (c.k === 'run' || c.k === 'ask') return code(c.o, 'f');
+    if (c.k === 'list') return listObj(c.o);
+    return pathObj(c.o);
+  }
+  function rcol(c) {
+    var s = '';
+    if (c.state === 'run') { if (hasClock(c)) s += '<span data-clk="' + c.id + '" data-f="m">' + (SIG ? '' : dur(secsOf(c))) + '</span>'; }
+    else {
+      if (c.res) s += c.fail ? '<span class="fail">' + esc(c.res) + '</span>' : '<span>' + esc(c.res) + '</span>';
+      if (c.add || c.del) s += diff(c.add, c.del);
+      if (c.d != null && hasClock(c)) s += '<span>' + dur(c.d) + '</span>';
+    }
+    return s ? '<span class="rc">' + s + '</span>' : '<span class="rc"></span>';
+  }
+  function kidRow(c, key, O, wrap) {
+    var running = isRun(c) || (c.bg && c.state === 'run');
+    var icon = running ? SPIN : ICON(ICO[c.k]);
+    var verb = running || c.now ? NOW[c.k] : PAST[c.k];
+    var lbl;
+    if (c.bg) lbl = '<span class="v">' + (running ? 'Running' : 'Ran') + '</span> ' + code(c.o, 'f') + ' <span class="in">in the background</span>';
+    else lbl = '<span class="v">' + verb + '</span> ' + objOf(c);
+    var hasOut = c.k === 'run' && c.out && !running;
+    var inner = icon + '<span class="lbl">' + lbl + '</span>' + (hasOut ? CHEV : '') + rcol(c);
+    var row = hasOut
+      ? '<button type="button" class="row" data-t="' + key + '" aria-expanded="' + (O[key] ? 'true' : 'false') + '">' + inner + '</button>' + panel(key, '', outBlock(c), O)
+      : '<div class="row' + (running ? ' run' : '') + '">' + inner + '</div>';
+    return wrap === false ? row : '<div class="k" data-bk="' + c.id + '">' + row + '</div>';
+  }
+  /* Reasoning reads like the app's ThoughtRow: "Thought", its first line as a preview, the time in the right column; the full text opens on the same rail as command output. */
+  function thoughtText(c) { var t = c.text || ''; return c.shown == null ? t : t.slice(0, c.shown); }
+  function thoughtTail(c) { var t = thoughtText(c).replace(/\s+/g, ' '), p = t.lastIndexOf('. '); return p >= 0 ? t.slice(p + 2) : t; }
+  function thoughtLive(c, chev) {
+    return SPIN + '<span class="lbl"><span>Thinking</span> <span class="tp">' + esc(thoughtTail(c)) + '</span></span>' + (chev ? CHEV : '') +
+      '<span class="rc"><span data-clk="' + c.id + '" data-f="m">' + (SIG ? '' : dur(secsOf(c))) + '</span></span>';
+  }
+  function thoughtKid(c, key, O) {
+    if (c.state === 'run') return '<div class="k" data-bk="' + c.id + '"><div class="row run">' + thoughtLive(c, false) + '</div></div>';
+    var t = c.text || '';
+    var inner = ICON('thought') + '<span class="lbl"><span class="v">Thought</span> <span class="tp">' + esc(t.split('\n')[0]) + '</span></span>' + (t ? CHEV : '') + '<span class="rc"><span>' + dur(c.secs) + '</span></span>';
+    if (!t) return '<div class="k" data-bk="' + c.id + '"><div class="row">' + inner + '</div></div>';
+    var body = '<div class="tt">' + t.split(/\n\n+/).map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') + '</div>';
+    return '<div class="k" data-bk="' + c.id + '"><button type="button" class="row" data-t="' + key + '" aria-expanded="' + (O[key] ? 'true' : 'false') + '">' + inner + '</button>' + panel(key, '', body, O) + '</div>';
+  }
+/* ---------- subagent tiles ---------- */
+  /* Each status borrows its thread state's look: icon, colour role and word (thread-row-presentation.ts). Running keeps the app's spinner. THREAD_STATUS_LOOK gives "Setting up" the same spinner (no icon), which made it identical to Running, most of all under reduced motion, so here it has its own static glyph, Lucide Wrench. [system rule proposed] */
+  var LOOK = {
+    'needs-you': { icon: 'layers', c: 'att' }, 'setting-up': { icon: 'wrench', c: 'run' }, running: { spin: 1, c: 'run' },
+    failed: { icon: 'alert', c: 'err' }, stopped: { icon: 'pause', c: 'mut' }, finished: { icon: 'check', c: 'ok' }
+  };
+  var WORDS = { 'needs-you': 'Needs you', 'setting-up': 'Setting up', running: 'Running', failed: 'Failed', stopped: 'Stopped', finished: 'Finished' };
+  var SPIN12 = '<svg class="spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+  /* The tile's status is a badge on the provider mark, like an avatar presence badge: the same glyph at 12px on a cutout of the tile's own background. The 2.25 stroke keeps a 12px glyph legible. */
+  function badge(st) { var l = LOOK[st]; return '<span class="bdg ' + l.c + '">' + (l.spin ? SPIN12 : svg(l.icon, 12, '', 2.25)) + '</span>'; }
+  /* Only the two states that need the user say so on the right; the badge carries the rest. The tile's aria-label names every state. */
+  var SAYS = { 'needs-you': 1, failed: 1 };
+  function isAgent(it) { return it.k === 'agent'; }
+  var PNAME = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor' };
+  function plain(h) { return String(h).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'); }
+  /* A background command is running, stopped or finished like an agent, so it uses the same tile. */
+  function tstat(it) { return isAgent(it) ? agentStatus(it) : it.state === 'run' ? 'running' : it.res === 'stopped' ? 'stopped' : it.fail ? 'failed' : 'finished'; }
+  function rich(s) { return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>'); }
+  function stepLine(s) { return NOW[s.k] + ' ' + code(s.o) + (s.k === 'search' ? ' in ' + code(s.in) : ''); }
+  /* Line 2 is the latest step while the agent works and the result or failure reason once it settles. */
+  function tileStep(it, st) {
+    if (st === 'setting-up') return 'Preparing its workspace';
+    if (!isAgent(it)) return st === 'running' ? 'Running ' + code(it.file) : st === 'stopped' ? 'Stopped before it finished' : rich(it.res || '');
+    if (it.state === 'run') return it.step ? stepLine(it.step) : 'Getting started';
+    return rich(it.result || (st === 'stopped' ? 'Stopped before it finished' : ''));
+  }
+  /* The tile's accessible name: title, status, provider, model and effort, elapsed time, then the latest step or the result. A tile shows less than it says (no model, no time on a phone, no word for most statuses), so the name is the full record. SIG leaves a running tile's time out, as it leaves out the clock text, so a tick never changes a tile's signature; tick() keeps the time in the name current. */
+  function tileName(it, st) {
+    var cmd = !isAgent(it), live = it.state === 'run';
+    var parts = [cmd ? it.o : it.name, WORDS[st], cmd ? 'background command' : PNAME[it.provider]];
+    if (!cmd) parts.push(it.model + (it.effort ? ', ' + it.effort.toLowerCase() + ' effort' : ''));
+    if (!(live && SIG)) parts.push(dur(live ? secsOf(it) : it.d || 0));
+    var step = plain(tileStep(it, st));
+    if (step) parts.push(step);
+    return parts.join(', ');
+  }
+  var HOV = null;
+  /* leaving: false, or how many ms into its exit a repaint caught the tile. noClose leaves the row to the section, which closes as a whole. */
+  function tileHtml(it, leaving, noClose) {
+    var out = leaving != null && leaving !== false, el = typeof leaving === 'number' ? leaving : 0;
+    var st = tstat(it), look = LOOK[st], cmd = !isAgent(it), live = it.state === 'run';
+    var time = live ? '<span data-clk="' + it.id + '" data-f="m">' + (SIG ? '' : dur(secsOf(it))) + '</span>' : '<span>' + dur(it.d || 0) + '</span>';
+    var html = '<button type="button" class="tile' + (st === 'needs-you' ? ' nu' : '') + (HOV === it.id ? ' hov' : '') + (out ? ' leaving' : '') + '"' + (out ? ' inert' : '') + ' data-open="' + esc(cmd ? 'Opens the ' + it.o + ' output in the Terminal tab' : 'Opens the thread: ' + it.name) + '" data-bk="' + it.id + '" aria-label="' + esc(tileName(it, st)) + '">' +
+      '<span class="pvb">' + (cmd ? svg('run', 20, 'cmdi') : pv(it.provider, 20)) + badge(st) + '</span>' +
+      '<span class="l1"><span class="ti">' + (cmd ? code(it.o) : esc(it.name)) + '</span>' + '</span>' +
+      '<span class="cl">' + (SAYS[st] ? '<span class="sc ' + look.c + '">' + WORDS[st] + '</span>' : '') + '<span class="tm">' + time + '</span></span>' +
+      '<span class="l2">' + tileStep(it, st) + '</span></button>';
+    return out && !noClose ? '<div class="gone" style="--el:-' + (SIG ? 0 : Math.round(el)) + 'ms"><div class="gi">' + html + '</div></div>' : html;
+  }
+  /* Past MAXROWS tiles the first MAXROWS - 1 stay and one quiet tile holds the rest; a hidden agent that needs you, or failed, takes a visible slot. */
+  var MAXROWS = 6, STILLROWS = 4;
+  function attn(it) { var s = tstat(it); return s === 'needs-you' || s === 'failed'; }
+  function capList(items, max) {
+    if (items.length <= max) return { vis: items, hid: [] };
+    var vis = items.slice(0, max - 1), hid = items.slice(max - 1);
+    hid.filter(attn).forEach(function (h) { for (var i = vis.length - 1; i >= 0; i--) { if (!attn(vis[i])) { hid.push(vis[i]); vis[i] = h; break; } } });
+    hid = hid.filter(function (h) { return vis.indexOf(h) < 0; });
+    vis = vis.slice().sort(function (a, b) { return items.indexOf(a) - items.indexOf(b); });
+    return { vis: vis, hid: hid };
+  }
+  /* "+N working, 1 failed" says what the list hides; pressed, the list opens in place with every tile and the same tile reads "Show fewer". mkey names the list so its open state survives a repaint; a specimen passes none and does nothing. */
+  var MORE = {};
+  function moreTile(hid, mkey, open) {
+    var p = [];
+    [['working', function (x) { return x.state === 'run'; }], ['failed', function (x) { return tstat(x) === 'failed'; }], ['stopped', function (x) { return tstat(x) === 'stopped'; }], ['finished', function (x) { return tstat(x) === 'finished'; }]].forEach(function (d) {
+      var n = hid.filter(d[1]).length; if (n) p.push((p.length ? '' : '+') + n + ' ' + d[0]);
+    });
+    return '<button type="button" class="tile more" data-bk="more" data-more="' + (mkey || '') + '" aria-expanded="' + (open ? 'true' : 'false') + '"><span>' + (open ? 'Show fewer' : p.join(', ')) + '</span>' + CHEV + '</button>';
+  }
+  function tileList(items, max, one, leavingOf, noClose, mkey) {
+    var open = !!(mkey && MORE[mkey]) && items.length > max;
+    var c = open ? { vis: items, hid: [] } : capList(items, max);
+    return '<div class="sat' + (one ? ' one' : '') + '">' + c.vis.map(function (it) { return tileHtml(it, leavingOf && leavingOf(it), noClose); }).join('') + (open ? moreTile([], mkey, true) : c.hid.length ? moreTile(c.hid, mkey, false) : '') + '</div>';
+  }
+  /* The header says in words only what needs the user; every other state is an avatar's badge. */
+  function headWords(sts) {
+    var n = { 'needs-you': 0, failed: 0 };
+    sts.forEach(function (st) { if (st in n) n[st]++; });
+    return [['needs-you', 'att', 'needs you'], ['failed', 'err', 'failed']].filter(function (d) { return n[d[0]]; }).map(function (d) {
+      return '<span class="cc ' + d[1] + '">' + n[d[0]] + ' ' + d[2] + '</span>';
+    }).join('');
+  }
+  /* The tile's own count words, for the header's accessible name, since its avatars are pictures. */
+  function headName(sts) {
+    var n = {};
+    sts.forEach(function (st) { n[st] = (n[st] || 0) + 1; });
+    return 'Subagents, ' + sts.length + ': ' + Object.keys(WORDS).filter(function (k) { return n[k]; }).map(function (k) { return n[k] + ' ' + WORDS[k].toLowerCase(); }).join(', ');
+  }
+  /* The group's clock is the wall time since its first subagent started: to now while any agent runs, else to the last one's end. It is longer than every agent's own clock whenever the first agent finished before the others, which the longest agent clock hid. at is when an agent started, in seconds from the turn's start. */
+  function atOf(c) { return c.at || 0; }
+  function groupSecs(list) {
+    if (!list.length) return 0;
+    var live = list.filter(function (c) { return c.state === 'run'; }), pool = live.length ? live : list;
+    var end = Math.max.apply(null, pool.map(function (c) { return atOf(c) + (live.length ? secsOf(c) : c.d || 0); }));
+    return Math.max(0, end - Math.min.apply(null, list.map(atOf)));
+  }
+  function groupTime(list) {
+    if (!list.some(function (c) { return c.state === 'run'; })) return '<span>' + dur(groupSecs(list)) + '</span>';
+    return '<span data-clk="g:' + list.map(function (c) { return c.id; }).join(',') + '" data-f="m">' + (SIG ? '' : dur(groupSecs(list))) + '</span>';
+  }
+  function inStill(it) { return STILL.some(function (e) { return e.it === it; }); }
+  /* One agent is its tile alone. Several get the header; closed it is the whole group, and its avatars still show each agent's live status. After the turn ends the log lists only agents that settled and are not already under "Still running". */
+  /* One tile avatar per counted subagent, in start order. Up to AVMAX are drawn here; fitHeads decides how many show and writes the "+N" for the rest. Background commands are not subagents and get none. */
+  var AVMAX = 5, AVMAX_NARROW = 3;
+  function avatarsHtml(agents) {
+    var shown = agents.slice(0, AVMAX);
+    return '<span class="hvw" aria-hidden="true"><span class="hvi"><span class="hvj">' + shown.map(function (a, i) {
+      return '<span class="hav" style="z-index:' + (shown.length - i) + '">' + pv(a.provider, 20) + badge(tstat(a)) + '</span>';
+    }).join('') + '<span class="hn"' + (agents.length > shown.length ? '>+' + (agents.length - shown.length) : ' hidden>') + '</span></span></span></span>';
+  }
+  function agentsHtml(g, key, O) {
+    var agents = g.items.filter(isAgent);
+    /* After the turn ends, agents still running are listed under "Still running" and a settled one is there for its hold beat. The log counts, stacks and lists only the rest, so no agent is counted twice. */
+    var all = M.working ? agents : agents.filter(function (a) { return a.state !== 'run' && !inStill(a); });
+    if (!all.length) return '';
+    if (all.length === 1) return tileList(all, MAXROWS, true);
+    var sts = all.map(tstat);
+    /* Label, avatars (collapsed only), the words that need the user, then the time and the chevron at the right end: the whole row opens and closes the tiles. */
+    var inner = '<span class="sal">Subagents</span>' + avatarsHtml(all) + '<span class="sac">' + headWords(sts) + '</span><span class="tm">' + groupTime(all) + '</span>' + CHEV;
+    return '<button type="button" class="sah" data-bk="sah" data-t="' + key + '" data-n="' + all.length + '" aria-label="' + headName(sts) + '" aria-expanded="' + (O[key] ? 'true' : 'false') + '">' + inner + '</button>' + panel(key, 'tl', tileList(all, MAXROWS, false, null, false, key), O);
+  }
+    /* Sequential reads, searches and lists of one kind merge into one child row; the names open on click. */
+  function mergedKid(x, sk, j, O) {
+    var list = x.list, key = 'c' + sk + '_' + j;
+    if (list.length === 1) return kidRow(list[0], 'o' + sk + '_' + j, O);
+    var seen = {}, names = [];
+    list.forEach(function (c) { if (!seen[c.o]) { seen[c.o] = 1; names.push(c); } });
+    var many = names.length > 3;
+    var noun = x.k === 'read' ? 'file' : x.k === 'search' ? 'pattern' : 'folder';
+    var obj;
+    if (many) obj = plural(names.length, noun);
+    else if (x.k === 'search') {
+      var dirs = {}; names.forEach(function (c) { dirs[c.in] = 1; });
+      var ds = Object.keys(dirs);
+      obj = names.map(function (c) { return code(c.o, 'f'); }).join(', ') + (ds.length === 1 ? ' <span class="in">in</span> ' + code(ds[0], 'd') : '');
+    } else obj = names.map(function (c) { return code(base(c.o.replace(/\/$/, '')), 'f'); }).join(', ');
+    var inner = ICON(ICO[x.k]) + '<span class="lbl"><span class="v">' + PAST[x.k] + '</span> ' + obj + '</span>' + (many ? CHEV : '') + '<span class="rc"></span>';
+    if (!many) return '<div class="k" data-bk="m' + list[0].id + '"><div class="row">' + inner + '</div></div>';
+    var nm = '<div class="nm">' + names.map(function (c) { return x.k === 'search' ? code(c.o, 'f') : pathObj(c.o); }).join(', ') + '</div>';
+    return '<div class="k" data-bk="m' + list[0].id + '"><button type="button" class="row" data-t="' + key + '" aria-expanded="' + (O[key] ? 'true' : 'false') + '">' + inner + '</button>' + panel(key, '', nm, O) + '</div>';
+  }
+  function kidsSeq(items, sk, O) {
+    var out = [], merged = {};
+    items.forEach(function (c, i) {
+      if (c.k === 'thought') { out.push({ th: c, i: i }); return; }
+      if (!c.bg && (c.k === 'read' || c.k === 'search' || c.k === 'list')) {
+        var m = merged[c.k];
+        if (!m) { m = { k: c.k, list: [] }; merged[c.k] = m; out.push(m); }
+        m.list.push(c);
+      } else out.push({ one: c, i: i });
+    });
+    return out.map(function (x, j) {
+      if (x.th) return thoughtKid(x.th, 't' + sk + '_' + x.i, O);
+      if (x.list) return mergedKid(x, sk, j, O);
+      return kidRow(x.one, 'o' + sk + '_' + x.i, O);
+    }).join('');
+  }
+  function kidsPar(items, sk, O) {
+    return items.map(function (c, i) {
+      if (c.k === 'thought') return thoughtKid(c, 't' + sk + '_' + i, O);
+      return kidRow(c, 'o' + sk + '_' + i, O);
+    }).join('');
+  }
+
+  /* ---------- panels, rows, units ---------- */
+  function panel(key, cls, html, O) {
+    return '<div class="pn ' + cls + (O[key] ? ' open' : '') + '" data-p="' + key + '"><div class="pi">' + html + '</div></div>';
+  }
+  /* Output hangs off the row's icon on the same rail as child rows. The row already states the command and the outcome, so the block is the output alone; error lines are the only ink. */
+  function outBlock(c) {
+    return '<div class="out">' + c.out.split('\n').map(function (l) { return '<div class="ol' + (/^\s*(✗|\w*Error\b|at |\d+ fail)/.test(l) ? ' err' : '') + '">' + (esc(l) || ' ') + '</div>'; }).join('') + '</div>';
+  }
+  function rowBtn(key, cls, inner, O) {
+    return '<button type="button" class="row ' + cls + '" data-t="' + key + '" aria-expanded="' + (O[key] ? 'true' : 'false') + '">' + inner + '</button>';
+  }
+  /* The chevron stays beside the label it opens; numbers sit in one right-hand column so they line up down the log. */
+  function inner(icon, lbl, m, chev) { return ICON(icon) + '<span class="lbl">' + lbl + '</span>' + (chev ? CHEV : '') + (m || ''); }
+
+  /* A top-level single call keeps its own row; a command with output discloses it. */
+  function callRow(c, key, O) {
+    var L = callLabel(c);
+    if (c.k === 'run' && c.out) return rowBtn(key, '', inner(L.icon, L.lbl, L.meta, true), O) + panel(key, '', outBlock(c), O);
+    return '<div class="row">' + inner(L.icon, L.lbl, L.meta, false) + '</div>';
+  }
+  /* Marks the first element of a block's markup with a key, so a repaint can tell a new block from a settled one. */
+  function bk(html, id) { return html.replace(/^<(\w+)/, '<$1 data-bk="' + id + '"'); }
+  function groupHtml(st, i, O) {
+    var sk = String(i + 1), key = 's' + sk, g = st.g;
+    if (!g) return '';
+    var items = g.items, running = items.filter(isRun);
+    /* While the agent only thinks, the live row says so and streams its latest sentence. */
+    if (running.length && running.every(function (x) { return x.k === 'thought'; })) {
+      var th = running[0], rest = items.filter(function (x) { return x !== th; });
+      if (!rest.length) return bk('<div class="row live">' + thoughtLive(th, false) + '</div>', th.id);
+      return bk(rowBtn(key, 'live', thoughtLive(th, true), O) + panel(key, 'kids', g.kind === 'seq' ? kidsSeq(rest, sk, O) : kidsPar(rest, sk, O), O), th.id);
+    }
+    if (g.kind === 'agents') return agentsHtml(g, key, O);
+    if (g.kind === 'par') {
+      var head;
+      if (running.length) {
+        head = rowBtn(key, 'live', SPIN + '<span class="lbl">Running ' + items.filter(function (x) { return x.k !== 'thought'; }).length + ' at once</span>' + CHEV, O);
+      } else {
+        var S = summarize(items);
+        head = rowBtn(key, '', inner(S.icon, S.lbl, S.meta, true), O);
+      }
+      return head + panel(key, 'kids', kidsPar(items, sk, O), O);
+    }
+    if (running.length) {
+      var r = running[0], earlier = items.filter(function (x) { return x !== r; });
+      var l2 = '<span>' + NOW[r.k] + '</span> ' + code(r.o);
+      var m = hasClock(r) ? meta('', null, false, r.id) : '';
+      var h2 = rowBtn(key, 'live', SPIN + '<span class="lbl">' + l2 + '</span>' + m + (earlier.length ? CHEV : ''), O);
+      return bk(earlier.length ? h2 + panel(key, 'kids', kidsSeq(earlier, sk, O), O) : '<div class="row live">' + SPIN + '<span class="lbl">' + l2 + '</span>' + m + '</div>', r.id);
+    }
+    var S2 = summarize(items);
+    if (S2.calls.length === 1 && items.length === 1 && !S2.calls[0].bg) return callRow(S2.calls[0], 'o' + sk, O);
+    return rowBtn(key, '', inner(S2.icon, S2.lbl, S2.meta, true), O) + panel(key, 'kids', kidsSeq(items, sk, O), O);
+  }
+
+  /* What the work hides that needs the user: a failed step, a failed subagent or background command, a subagent that needs you. Shown only while the fold is closed (CSS). */
+  function foldWords() {
+    var sts = [];
+    M.steps.forEach(function (st) { if (st.g) st.g.items.forEach(function (it) { if (it.k !== 'thought') sts.push(tstat(it)); }); });
+    return headWords(sts);
+  }
+  function foldHtml() {
+    return '<span class="ft">' + (M.working ? 'Working for ' : 'Worked for ') + '<span data-clk="hdr" data-f="l">' + (SIG ? '' : dur(hdrSecs())) + '</span></span><span class="sac">' + foldWords() + '</span><span class="chev">' + svg('chev', 14) + '</span>';
+  }
+  function composerHtml() {
+    return '<div class="cap"><span class="ic" style="margin:0">' + svg('plus', 16) + '</span><span class="ph">Do anything</span><span class="model">' + model + '</span><span class="send">' +
+      (M.working ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : svg('up', 16)) + '</span></div>';
+  }
+
+  /* ---------- DOM: one skeleton, then keyed updates so a settled row never repaints ---------- */
+  var RM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var chat = document.getElementById('chat');
+  chat.innerHTML =
+    '<div class="user"><p>Add rate limiting to the export endpoint. 20 requests a minute per API key, return 429 with Retry-After.</p></div>' +
+    '<button type="button" class="fold" data-t="fold" id="foldbtn" aria-expanded="true"></button>' +
+    '<div class="pn open" data-p="fold" id="foldpn"><div class="pi"><div class="log" id="log"></div></div></div>' +
+    '<div class="answer" id="answer" hidden></div>' +
+    '<section class="still" id="still" aria-label="Still running" hidden></section>' +
+    '<div class="composer" id="composer"><div id="cap"></div></div>' +
+    '<div class="toast" id="toast" role="status"></div>';
+  var foldBtn = document.getElementById('foldbtn'), foldPn = document.getElementById('foldpn'),
+    logEl = document.getElementById('log'), ansEl = document.getElementById('answer'), compEl = document.getElementById('cap'),
+    stillEl = document.getElementById('still'), toastEl = document.getElementById('toast');
+
+  function make(html) { var t = document.createElement('template'); t.innerHTML = html.trim(); var el = t.content.firstElementChild; phase(el); return el; }
+  /* Spinners share one phase, so replacing a row never restarts a sibling's rotation. */
+  function phase(el) {
+    var s = el.querySelectorAll('.spin'), d = '-' + (performance.now() % 1000).toFixed(0) + 'ms';
+    for (var i = 0; i < s.length; i++) s[i].style.animationDelay = d;
+  }
+  function narrationHtml(i) {
+    return '<button type="button" class="row nar" data-t="n' + i + '" aria-expanded="false" disabled><span class="lbl">' + esc(M.steps[i].n) + '</span>' + CHEV + '</button>';
+  }
+  function units() {
+    var list = [];
+    M.steps.forEach(function (st, i) {
+      list.push({ key: 'n' + i, sig: 'n', text: st.n, html: function () { return narrationHtml(i); } });
+      if (st.g) {
+        SIG = true; var sig = groupHtml(st, i, {}); SIG = false;
+        list.push({ key: 'g' + i, sig: sig, html: function () { return '<div class="grp">' + groupHtml(st, i, OPEN) + '</div>'; } });
+      }
+    });
+    return list;
+  }
+  /* ---------- streaming reveal ---------- */
+  /* Play only (ANIM). A block glides in once when it starts; text arrives in chunks and each chunk fades in once. Both classes are dropped when their animation ends, so settled content is plain DOM. Keep GLIDE_MS and CHUNK_MS equal to --glide-dur and --chunk-dur. */
+  var ANIM = false, CHUNK = false, GLIDE_MS = 200, CHUNK_MS = 280;
+  function anim() { return ANIM && !RM; }
+  function glide(el, elapsed) {
+    el.classList.add('enter');
+    if (elapsed) el.style.animationDelay = '-' + Math.round(elapsed) + 'ms';
+    setTimeout(function () { el.classList.remove('enter'); el.style.animationDelay = ''; }, Math.max(0, GLIDE_MS - (elapsed || 0)) + 40);
+  }
+  /* Where a block's glide has got to, or null once it has settled. */
+  function inFlight(el) {
+    if (!el.classList.contains('enter')) return null;
+    var a = el.getAnimations().filter(function (x) { return x.animationName === 'glide-in'; })[0];
+    return a ? a.currentTime : null;
+  }
+  /* A repaint rebuilds a unit. Blocks the old one lacked glide in; a block mid-glide carries on from where it was instead of snapping. */
+  function glideDiff(oldRoot, newRoot) {
+    var prev = {};
+    [].forEach.call(oldRoot.querySelectorAll('[data-bk]'), function (b) { prev[b.getAttribute('data-bk')] = b; });
+    [].forEach.call(newRoot.querySelectorAll('[data-bk]'), function (b) {
+      var o = prev[b.getAttribute('data-bk')];
+      if (!o) { if (anim()) glide(b, 0); return; }
+      var t = inFlight(o);
+      if (t != null) glide(b, t);
+    });
+  }
+  /* Merge a settled chunk back into plain text. */
+  function settleChunk(sp) { var p = sp.parentNode; if (!p) return; p.replaceChild(document.createTextNode(sp.textContent), sp); p.normalize(); }
+  function chunkSpan(parent, text) {
+    var sp = document.createElement('span'); sp.className = 'ck'; sp.textContent = text; parent.appendChild(sp);
+    setTimeout(function () { settleChunk(sp); }, CHUNK_MS + 60);
+  }
+  function appendPlain(parent, text) {
+    var l = parent.lastChild;
+    if (l && l.nodeType === 3) l.appendData(text); else parent.appendChild(document.createTextNode(text));
+  }
+  /* Whole sentences, never across a block: word-sized chunks read as typing, which the user rejected. A sentence ends at . ! or ? followed by a space or the block's end, so "Date.now()" and paths stay whole. A one-sentence narration line arrives in one piece with its block's glide. Returns the end offset of each chunk. */
+  function chunkCuts(texts) {
+    var cuts = [], base = 0;
+    texts.forEach(function (t) {
+      var re = /[.!?](?=\s|$)\s*/g, m;
+      while ((m = re.exec(t))) if (re.lastIndex < t.length) cuts.push(base + re.lastIndex);
+      if (t.length) cuts.push(base + t.length);
+      base += t.length;
+    });
+    return cuts;
+  }
+  function answerCuts(blocks) { return chunkCuts(blocks.map(function (b) { return b[1].map(function (p) { return typeof p === 'string' ? p : p[1]; }).join(''); })); }
+  /* The answer grows in place: new text appends to the block it belongs to, and a block that has not started yet is created, so earlier chunks are never repainted. box._h keeps the markup the DOM is equivalent to, so a plain repaint at the same length does nothing. */
+  function answerGrow(box, blocks, to, live) {
+    if (!box._inc || to < box._k) { box.innerHTML = ''; box._inc = true; box._k = 0; box._els = {}; box._ul = null; }
+    var from = box._k, off = 0;
+    blocks.forEach(function (b, bi) {
+      b[1].forEach(function (p, pi) {
+        var txt = typeof p === 'string' ? p : p[1], tag = typeof p === 'string' ? '' : p[0], s = off;
+        off += txt.length;
+        var a = Math.max(from, s), z = Math.min(to, off);
+        if (z <= a) return;
+        var be = box._els[bi];
+        if (!be) {
+          be = document.createElement(b[0] === 'li' ? 'li' : 'p');
+          if (b[0] === 'li') { if (!box._ul) { box._ul = document.createElement('ul'); box.appendChild(box._ul); } box._ul.appendChild(be); }
+          else { box._ul = null; box.appendChild(be); }
+          box._els[bi] = be;
+          if (live) glide(be, 0);
+        }
+        var pe = be;
+        if (tag) {
+          pe = box._els[bi + ':' + pi];
+          if (!pe) { pe = document.createElement(tag === 'c' ? 'code' : 'strong'); be.appendChild(pe); box._els[bi + ':' + pi] = pe; }
+        }
+        if (live) chunkSpan(pe, txt.slice(a - s, z - s)); else appendPlain(pe, txt.slice(a - s, z - s));
+      });
+    });
+    box._k = to; box._h = answerHtml(blocks, to);
+  }
+  function reconcile(box, list, animate) {
+    for (var i = 0; i < list.length; i++) {
+      var u = list[i], el = box.children[i];
+      if (el && el.getAttribute('data-key') !== u.key) { while (box.children.length > i) box.removeChild(box.lastChild); el = null; }
+      if (!el) {
+        el = make(u.html()); el.setAttribute('data-key', u.key); el._sig = u.sig; el._txt = u.text;
+        if (animate) glide(el, 0);
+        box.appendChild(el);
+      } else if (el._sig !== u.sig) {
+        var n = make(u.html()); n.setAttribute('data-key', u.key); n._sig = u.sig; n._txt = u.text;
+        glideDiff(el, n);
+        var fl = inFlight(el); if (fl != null) glide(n, fl);
+        box.replaceChild(n, el);
+      } else if (u.text != null && el._txt !== u.text) {
+        var lbl = el.querySelector('.lbl');
+        if (CHUNK && el._txt != null && u.text.indexOf(el._txt) === 0) chunkSpan(lbl, u.text.slice(el._txt.length)); else lbl.textContent = u.text;
+        el._txt = u.text; measure(el);
+      }
+    }
+    while (box.children.length > list.length) box.removeChild(box.lastChild);
+  }
+  /* Focus survives a repaint. A repaint replaces the tile or row that had it, and focus would fall to the page; a keyboard user would lose their place. */
+  function focusToken() {
+    var a = document.activeElement, t = a && a.closest ? a.closest('[data-more],[data-t],.tile[data-bk]') : null;
+    if (!t) return null;
+    if (t.hasAttribute('data-more')) return '[data-more="' + t.getAttribute('data-more') + '"]';
+    return t.hasAttribute('data-t') ? '[data-t="' + t.getAttribute('data-t') + '"]' : '[data-bk="' + t.getAttribute('data-bk') + '"]';
+  }
+  function focusLost() { var a = document.activeElement; return !a || a === document.body || a === document.documentElement; }
+  function refocus(token) {
+    var el = token && document.querySelector(token);
+    if (el && !el.inert) el.focus({ preventScroll: true });
+  }
+  /* The tile in scope that has focus, with the order of the scope's tiles, or null. */
+  function tileFocusIn(scope) {
+    var a = document.activeElement, t = a && scope.contains(a) && a.closest ? a.closest('.tile[data-bk]:not(.more)') : null;
+    if (!t) return null;
+    var ids = [].map.call(scope.querySelectorAll('.tile[data-bk]:not(.more)'), function (x) { return x.getAttribute('data-bk'); });
+    return { ids: ids, i: ids.indexOf(t.getAttribute('data-bk')) };
+  }
+  /* Where focus goes when its tile is gone or leaving: the same tile if it stays, else the next one that stays, else the previous one, else the fallback (the fold toggle). A leaving tile is inert from the start of its exit, so it can never be picked. */
+  function refocusTile(sf, scope, fallback) {
+    function stays(id) { var el = scope.querySelector('.tile[data-bk="' + id + '"]'); return el && !el.inert ? el : null; }
+    var el = stays(sf.ids[sf.i]), i;
+    for (i = sf.i + 1; i < sf.ids.length && !el; i++) el = stays(sf.ids[i]);
+    for (i = sf.i - 1; i >= 0 && !el; i--) el = stays(sf.ids[i]);
+    (el || fallback).focus({ preventScroll: true });
+  }
+  var FOLLOW = false;
+  function nearBottom() { return document.documentElement.scrollHeight - window.innerHeight - window.scrollY < 180; }
+  function paint(opt) {
+    opt = opt || {};
+    var stick = FOLLOW && opt.follow && nearBottom(), ft = focusToken(), sf = tileFocusIn(stillEl);
+    SIG = true; var fs = foldHtml(), cs = composerHtml(); SIG = false;
+    if (foldBtn._sig !== fs) { foldBtn.innerHTML = foldHtml(); foldBtn._sig = fs; phase(foldBtn); }
+    if (compEl._sig !== cs) { compEl.innerHTML = composerHtml(); compEl._sig = cs; }
+    stillSync();
+    reconcile(logEl, units(), !!opt.animate && !RM);
+    if (M.answer < 0) ansEl.hidden = true;
+    else {
+      ansEl.hidden = false;
+      if (opt.chunk) answerGrow(ansEl, ANS, M.answer, !!opt.live);
+      else { var h = answerHtml(ANS, M.answer); if (ansEl._h !== h) { ansEl.innerHTML = h; ansEl._h = h; ansEl._inc = false; } }
+    }
+    stillPaint();
+    if (focusLost()) { if (sf) refocusTile(sf, stillEl, foldBtn); else refocus(ft); }
+    measure(); tick();
+    if (stick) window.scrollTo(0, document.documentElement.scrollHeight);
+  }
+
+  /* ---------- behaviour ---------- */
+  function setOpen(key, on, instant) {
+    var pn = document.querySelector('[data-p="' + key + '"]'), tr = document.querySelector('[data-t="' + key + '"]');
+    OPEN[key] = on;
+    if (tr) tr.setAttribute('aria-expanded', String(on));
+    if (!pn) { measure(); return; }
+    var nt = instant || RM;
+    if (nt) pn.classList.add('nt');
+    pn.classList.toggle('open', on);
+    if (nt) { void pn.offsetHeight; pn.classList.remove('nt'); }
+    measure();
+  }
+  function toggle(key, instant) {
+    var m = /^s(\d+)$/.exec(key);
+    if (m && M.steps[m[1] - 1] && M.steps[m[1] - 1].g) M.steps[m[1] - 1].g.userSet = true;
+    setOpen(key, !OPEN[key], instant);
+  }
+  /* "+N" opens its list in place. A sheet has no repaint, so it is drawn again from the top (its ids and list keys are deterministic) and the scroll kept. */
+  function toggleMore(key) {
+    if (!key) return;
+    var ft = focusToken(), sy = window.scrollY;
+    MORE[key] = !MORE[key];
+    if (IS_SHEET) { renderSheet(STATE); window.scrollTo(0, sy); refocus(ft); } else paint();
+  }
+  document.addEventListener('click', function (e) {
+    /* A tile opens its thread in the app; the prototype says so. */
+    var mo = e.target.closest('[data-more]');
+    if (mo) { toggleMore(mo.getAttribute('data-more')); return; }
+    var op = e.target.closest('[data-open]');
+    if (op) { toast(op.getAttribute('data-open')); return; }
+    var b = e.target.closest('[data-t]');
+    if (!b || b.disabled) return;
+    toggle(b.getAttribute('data-t'), e.detail === 0);
+  });
+
+  /* ---------- the preview card ---------- */
+  /* One card, reused by every agent tile (the app's one-overlay-per-list rule). Hover opens it after the app's 400ms TooltipProvider delay; moving to a neighbouring tile, or back within 400ms of a close, swaps it at once. Keyboard focus opens it at once. Leave, blur, Escape, a click and a scroll close it. A command tile has no model, so it gets none. At 560px and below there is no hover, so there is no card. */
+  var CARD_DELAY = 400, CARD_GAP = 8, CARD_EDGE = 8;
+  var card = document.createElement('div');
+  card.id = 'pcard'; card.className = 'pcard'; card.setAttribute('role', 'tooltip');
+  card.innerHTML = '<svg class="parw" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0L5 5L10 0Z" stroke="none"/><path d="M0 0L5 5L10 0" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+    '<div class="pt"></div><div class="pf"><div class="pr pm"><span class="pi"></span><span class="px"></span></div>' +
+    '<div class="pr ps"><span class="pi"></span><span class="px"></span><span class="ptm"></span></div></div>';
+  document.body.appendChild(card);
+  var cardTile = null, cardId = null, cardTimer = 0, cardClosedAt = -1e9, cardSig = '', cardForced = false, cardMuted = null;
+  function noCard() { return window.innerWidth <= 560 || (window.matchMedia && window.matchMedia('(hover: none)').matches); }
+  function cardEl(sel) { return card.querySelector(sel); }
+  function cardFill(it) {
+    var st = tstat(it), look = LOOK[st], live = it.state === 'run';
+    var sig = it.id + '|' + st + '|' + live;
+    if (sig === cardSig) return;
+    cardSig = sig;
+    cardEl('.pt').textContent = it.name;
+    cardEl('.pm .pi').innerHTML = pv(it.provider, 14);
+    cardEl('.pm .px').textContent = it.model + (it.effort ? ' · ' + it.effort.toLowerCase() : '');
+    cardEl('.ps').className = 'pr ps ' + look.c;
+    cardEl('.ps .pi').innerHTML = look.spin ? SPIN12.replace('width="12" height="12"', 'width="14" height="14"').replace('stroke-width="2.5"', 'stroke-width="2"') : svg(look.icon, 14);
+    cardEl('.ps .px').textContent = WORDS[st];
+    cardEl('.ptm').innerHTML = live ? '<span data-clk="' + it.id + '" data-f="m">' + dur(secsOf(it)) + '</span>' : '<span>' + dur(it.d || 0) + '</span>';
+  }
+  /* Below the tile, left edges aligned, so the tile's own title stays clear; above when there is no room below; always inside the viewport. The arrow points at the provider mark. */
+  function cardPlace() {
+    var pt = cardEl('.pt'); pt.classList.toggle('clip', pt.scrollHeight > pt.clientHeight + 1);
+    var r = cardTile.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+    var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var left = Math.max(CARD_EDGE, Math.min(r.left, vw - w - CARD_EDGE));
+    var below = r.bottom + CARD_GAP, above = r.top - CARD_GAP - h;
+    var side = below + h <= vh - CARD_EDGE ? 'bottom' : above >= CARD_EDGE ? 'top' : (vh - r.bottom >= r.top ? 'bottom' : 'top');
+    var top = Math.max(CARD_EDGE, Math.min(side === 'bottom' ? below : above, vh - h - CARD_EDGE));
+    var pm = cardTile.querySelector('.pvb').getBoundingClientRect();
+    var ax = Math.max(16, Math.min(pm.left + pm.width / 2 - left, w - 16)) - 5;
+    card.style.left = Math.round(left + window.pageXOffset) + 'px';
+    card.style.top = Math.round(top + window.pageYOffset) + 'px';
+    card.setAttribute('data-side', side);
+    cardEl('.parw').style.left = Math.round(ax) + 'px';
+  }
+  function cardShow(tile) {
+    var it = ITEMS[tile.getAttribute('data-bk')];
+    if (!it || !isAgent(it)) return;
+    clearTimeout(cardTimer); cardTimer = 0;
+    if (cardTile && cardTile !== tile) cardTile.removeAttribute('aria-describedby');
+    cardTile = tile; cardId = it.id;
+    cardFill(it); cardPlace();
+    tile.setAttribute('aria-describedby', 'pcard');
+    card.classList.add('on');
+  }
+  function cardHide() {
+    clearTimeout(cardTimer); cardTimer = 0;
+    if (!cardTile || cardForced) return;
+    cardTile.removeAttribute('aria-describedby');
+    card.classList.remove('on');
+    cardTile = null; cardId = null; cardSig = ''; cardClosedAt = Date.now();
+  }
+  function cardTileOf(e) {
+    var t = e.target && e.target.closest ? e.target.closest('.tile[data-bk]') : null;
+    var it = t && ITEMS[t.getAttribute('data-bk')];
+    return it && isAgent(it) ? t : null;
+  }
+  document.addEventListener('mouseover', function (e) {
+    var t = cardTileOf(e);
+    if (!t || noCard() || t === cardMuted || (e.relatedTarget && t.contains(e.relatedTarget))) return;
+    clearTimeout(cardTimer);
+    if (cardTile || Date.now() - cardClosedAt < CARD_DELAY) cardShow(t);
+    else cardTimer = setTimeout(function () { cardShow(t); }, CARD_DELAY);
+  });
+  document.addEventListener('mouseout', function (e) {
+    var t = cardTileOf(e);
+    if (!t || (e.relatedTarget && t.contains(e.relatedTarget))) return;
+    if (t === cardMuted) cardMuted = null;
+    cardHide();
+  });
+  document.addEventListener('focusin', function (e) {
+    var t = cardTileOf(e);
+    if (t && !noCard() && t !== cardMuted && t.matches(':focus-visible')) cardShow(t);
+  });
+  document.addEventListener('focusout', function (e) {
+    var t = cardTileOf(e);
+    if (!t) return;
+    if (t === cardMuted) cardMuted = null;
+    cardHide();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !cardTile) return;
+    cardMuted = cardTile; cardForced = false; cardHide();
+  });
+  document.addEventListener('click', function () { cardHide(); });
+  window.addEventListener('scroll', function () { cardHide(); }, true);
+  window.addEventListener('resize', function () { if (cardTile) cardPlace(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (cardTile) cardPlace(); });
+  /* A tile can be rebuilt under an open card (play, status changes): follow it by id, or close when it is gone. */
+  setInterval(function () {
+    if (!cardTile) return;
+    var el = document.querySelector('.tile[data-bk="' + cardId + '"]');
+    if (!el) { cardForced = false; cardHide(); return; }
+    if (el !== cardTile) { cardTile = el; el.setAttribute('aria-describedby', 'pcard'); }
+    cardFill(ITEMS[cardId]); cardPlace();
+  }, 200);
+  /* Still states with a card (?state=hover, ?state=hover-failed) show it open, with no fade. */
+  function cardForce(id) {
+    var el = document.querySelector('.tile[data-bk="' + id + '"]');
+    if (!el) return;
+    cardForced = true; card.classList.add('now'); cardShow(el);
+  }
+
+  /* Fade only text that actually overflows, so a short label never loses its last letters. */
+  /* How many avatars the header can hold. It starts at AVMAX (AVMAX_NARROW in a phone column) and drops one at a time, down to 1, until the words, the time and the chevron have 8px between them, so a word is never clipped. This sums widths instead of testing the laid-out row, so it gives the same answer whether the header is open or closed (open, the avatars are 0 wide and would always fit). */
+  function fitHeads(root) {
+    var hs = root.querySelectorAll ? [].slice.call(root.querySelectorAll('button.sah')) : [];
+    hs.forEach(function (b) {
+      var av = [].slice.call(b.querySelectorAll('.hav')), hn = b.querySelector('.hn'), n = +b.getAttribute('data-n');
+      var cs = getComputedStyle(b), inner = b.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      function outer(el) { var m = getComputedStyle(el); return el.offsetWidth + parseFloat(m.marginLeft) + parseFloat(m.marginRight); }
+      function show(c) { av.forEach(function (a, i) { a.hidden = i >= c; }); hn.textContent = n - c > 0 ? '+' + (n - c) : ''; hn.hidden = n - c <= 0; }
+      function free() {
+        var sac = b.querySelector('.sac'), used = b.querySelector('.sal').offsetWidth + b.querySelector('.hvj').offsetWidth + (sac.offsetWidth ? outer(sac) : 0) + b.querySelector('.tm').offsetWidth + outer(b.querySelector('.chev'));
+        return inner - used;
+      }
+      var cap = Math.min(av.length, b.closest('.nw') ? AVMAX_NARROW : AVMAX);
+      show(cap);
+      while (cap > 1 && free() < 8) show(--cap);
+    });
+  }
+  function measure(root) {
+    root = root || document;
+    fitHeads(root);
+    var labels = root.querySelectorAll ? root.querySelectorAll('.lbl') : [];
+    var all = [].slice.call(labels);
+    if (root.matches && root.matches('.row.nar')) all.push(root.querySelector('.lbl'));
+    all.forEach(function (el) {
+      var p = el.parentNode;
+      if (p.getAttribute('aria-expanded') === 'true' && p.classList.contains('nar')) { el.classList.remove('clip'); return; }
+      el.classList.toggle('clip', el.scrollWidth > el.clientWidth + 1);
+    });
+    if (root.querySelectorAll) [].forEach.call(root.querySelectorAll('.pcard .pt'), function (pt) { pt.classList.toggle('clip', pt.scrollHeight > pt.clientHeight + 1); });
+    var tl = root.querySelectorAll ? [].slice.call(root.querySelectorAll('.tile .ti,.tile .l2')) : [];
+    tl.forEach(function (el) { el.classList.toggle('clip', el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1); });
+    var nars = root.querySelectorAll ? [].slice.call(root.querySelectorAll('.row.nar')) : [];
+    if (root.matches && root.matches('.row.nar')) nars.push(root);
+    nars.forEach(function (n) {
+      n.disabled = !(n.querySelector('.lbl').classList.contains('clip') || n.getAttribute('aria-expanded') === 'true');
+    });
+  }
+  window.addEventListener('resize', function () { measure(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { measure(); });
+
+  /* Clocks: text nodes only, written when the text changes. */
+  function tick() {
+    if (stillSweep()) { paint(); return; }
+    var nodes = document.querySelectorAll('[data-clk]');
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i], s = secsOfId(n.getAttribute('data-clk'));
+      var t = dur(s);
+      if (n.textContent !== t) n.textContent = t;
+    }
+    var tiles = document.querySelectorAll('.tile[data-bk]:not(.more)');
+    for (var j = 0; j < tiles.length; j++) {
+      var it = ITEMS[tiles[j].getAttribute('data-bk')];
+      if (!it || it.state !== 'run') continue;
+      var nm = tileName(it, tstat(it));
+      if (tiles[j].getAttribute('aria-label') !== nm) tiles[j].setAttribute('aria-label', nm);
+    }
+  }
+
+  /* ---------- Still running: work that outlives the turn ---------- */
+  /* One entry per live subagent or background command once the turn has ended. A finished entry shows its Finished tile for a beat, then leaves. */
+  var STILL = [], STILL_BEAT = 1500, STILL_FADE = 180, STILL_CLOSE = 200, STILL_OUT = STILL_FADE + STILL_CLOSE, tt;
+  function liveWork() {
+    var out = [];
+    M.steps.forEach(function (st) { if (st.g) st.g.items.forEach(function (it) { if (it.state === 'run' && (isAgent(it) || it.bg)) out.push(it); }); });
+    return out;
+  }
+  function stillSync() {
+    if (M.working) { STILL = []; return; }
+    liveWork().forEach(function (it) { if (!inStill(it)) STILL.push({ it: it, doneAt: null }); });
+    STILL.forEach(function (e) { if (e.doneAt == null && e.it.state !== 'run') e.doneAt = T; });
+  }
+  function stillPaint() {
+    var show = STILL.length > 0;
+    stillEl.hidden = !show;
+    if (!show) { stillEl._sig = null; stillEl.innerHTML = ''; stillEl.classList.remove('closing'); return; }
+    var items = STILL.map(function (e) { return e.it; });
+    /* Ms into the exit for a leaving tile, else null. */
+    var leave = function (it) { for (var i = 0; i < STILL.length; i++) if (STILL[i].it === it && STILL[i].leaving) return Math.max(0, T - STILL[i].leaveAt); return null; };
+    /* When the last tile leaves, the label and the gap above go with it, as one close-up. */
+    var closing = STILL.every(function (e) { return e.leaving; });
+    var body = function () { return '<div class="sth" data-bk="sth">Still running</div>' + tileList(items, STILLROWS, false, leave, closing, 'still'); };
+    SIG = true; var sig = (closing ? 'c' : '') + body(); SIG = false;
+    if (stillEl._sig === sig) return;
+    var wrap = function (h) { return closing ? '<div class="gone" style="--el:-' + Math.round(Math.max.apply(null, STILL.map(function (e) { return T - e.leaveAt; }).concat(0))) + 'ms"><div class="gi">' + h + '</div></div>' : h; };
+    var next = document.createElement('div'); next.innerHTML = wrap(body());
+    stillEl.classList.toggle('closing', closing);
+    stillEl.style.setProperty('--el', closing ? '-' + Math.round(Math.max.apply(null, STILL.map(function (e) { return T - e.leaveAt; }).concat(0))) + 'ms' : '0ms');
+    glideDiff(stillEl, next);
+    stillEl.replaceChildren.apply(stillEl, [].slice.call(next.childNodes)); stillEl._sig = sig; phase(stillEl); measure(stillEl);
+  }
+  function stillSweep() {
+    var changed = false;
+    for (var i = STILL.length - 1; i >= 0; i--) {
+      var e = STILL[i];
+      if (e.doneAt == null) continue;
+      if (!e.leaving && T - e.doneAt >= STILL_BEAT) { e.leaving = true; e.leaveAt = T; changed = true; if (RM) STILL.splice(i, 1); }
+      else if (e.leaving && T - e.leaveAt >= STILL_OUT) { STILL.splice(i, 1); changed = true; }
+    }
+    return changed;
+  }
+  /* Jumps (instant) skip the beat. */
+  function stillFlush() { STILL = STILL.filter(function (e) { return e.doneAt == null; }); paint({ follow: true }); }
+  function toast(msg) { toastEl.textContent = msg; toastEl.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { toastEl.classList.remove('on'); }, 1800); }
+
+  /* Theme toggle */
+  var tb = document.getElementById('theme');
+  function paintTheme() { tb.innerHTML = svg(document.documentElement.classList.contains('dark') ? 'sun' : 'moon', 16); }
+  tb.addEventListener('click', function () { document.documentElement.classList.toggle('dark'); paintTheme(); });
+  paintTheme();
+
+/* ---------- subagent scenes (?state=<name>) ---------- */
+  /* Each agent is a factory so a scene never shares or mutates another's data. */
+  var AGD = {
+    tests: function () { return { k: 'agent', provider: 'claude', name: 'Write rate-limit tests', model: 'Sonnet 5.5', effort: 'High', step: C('create', 'test/rate-limit.test.ts', { add: 62 }), result: 'Wrote 4 tests for the 21st request and the header. All pass.' }; },
+    docs: function () { return { k: 'agent', provider: 'codex', name: 'Update API docs', model: 'GPT-5.5', effort: 'Medium', step: C('edit', 'docs/api/export.md', { add: 9 }), result: 'Documented the 20 a minute limit and the 429 response.' }; },
+    scaf: function () { return { k: 'agent', provider: 'claude', name: 'Scaffold the fixtures', model: 'Sonnet 5.5', effort: 'High' }; },
+    audit: function () { return { k: 'agent', provider: 'cursor', name: 'Audit the key lookup', model: 'Auto', step: C('read', 'src/keys/lookup.ts'), result: 'Tests would not start: the test database is locked.' }; },
+    review: function () { return { k: 'agent', provider: 'codex', name: 'Review the diff', model: 'GPT-5.5', effort: 'Medium', step: C('read', 'src/routes/export.ts'), result: 'No blocking issues. Two naming nits in `rate-limit.ts`.' }; },
+    tidy: function () { return { k: 'agent', provider: 'claude', name: 'Tidy the fixtures', model: 'Sonnet 5.5', effort: 'High', step: C('edit', 'test/fixtures/index.ts'), result: 'Moved 6 fixtures into `test/fixtures`.' }; },
+    mig: function () { return { k: 'agent', provider: 'claude', name: 'Migrate the session store', model: 'Sonnet 5.5', effort: 'High', step: C('edit', 'src/session/store.ts', { add: 14 }), result: 'Moved the store to the new session API.' }; },
+    port: function () { return { k: 'agent', provider: 'codex', name: 'Port the export tests', model: 'GPT-5.5', effort: 'High', step: C('read', 'test/export.test.ts'), result: 'Ported 12 tests.' }; }
+  };
+  /* [agent, state, seconds]: states are done, run, setup (setting up), need (needs you), fail and stop. */
+  /* [agent, state, seconds, start]: start is when the agent started, in seconds from the turn's start, so a group's clock can run from its first agent's start. */
+  var MANY = [['mig', 'run', 124, 7], ['docs', 'run', 110, 21], ['tests', 'run', 72, 59], ['audit', 'run', 41, 90], ['port', 'run', 33, 98], ['review', 'done', 58, 5], ['tidy', 'done', 83, 0]];
+  var SCENES = {
+    'parallel-live': { full: 1, agents: [['tests', 'run', 31], ['docs', 'run', 29]], hdr: 81 },
+    'parallel': { full: 1, bg: 1, agents: [['tests', 'done', 72, 0], ['docs', 'run', 110, 18]], hdr: 142 },
+    'parallel-closed': { full: 1, bg: 1, closed: 1, agents: [['tests', 'done', 72, 0], ['docs', 'run', 110, 18]], hdr: 142 },
+    'hover': { full: 1, bg: 1, hov: 'docs', card: 1, agents: [['tests', 'done', 72, 0], ['docs', 'run', 110, 18]], hdr: 142 },
+    'hover-failed': { full: 1, bg: 1, hov: 'audit', card: 1, agents: [['tests', 'done', 72, 0], ['audit', 'fail', 41, 20]], hdr: 142 },
+    'single': { full: 1, n: 'Delegating the docs update to Codex.', agents: [['docs', 'run', 110]], hdr: 76 },
+    'needs-you': { full: 1, bg: 1, agents: [['tests', 'done', 72, 0], ['docs', 'need', 110, 18]], hdr: 142 },
+    'statuses': { n: 'Starting six subagents so every status shows at once.', agents: [['scaf', 'setup', 4, 114], ['tests', 'run', 72, 46], ['docs', 'need', 110, 8], ['audit', 'fail', 41, 10], ['review', 'stop', 58, 20], ['tidy', 'done', 83, 0]], hdr: 118 },
+    'statuses-folded': { foldClosed: 1, n: 'Starting six subagents so every status shows at once.', agents: [['scaf', 'setup', 4, 114], ['tests', 'run', 72, 46], ['docs', 'need', 110, 8], ['audit', 'fail', 41, 10], ['review', 'stop', 58, 20], ['tidy', 'done', 83, 0]], hdr: 118 },
+    'statuses-closed': { closed: 1, n: 'Starting six subagents so every status shows at once.', agents: [['scaf', 'setup', 4, 114], ['tests', 'run', 72, 46], ['docs', 'need', 110, 8], ['audit', 'fail', 41, 10], ['review', 'stop', 58, 20], ['tidy', 'done', 83, 0]], hdr: 118 },
+    'many': { n: 'Splitting the work across seven subagents.', agents: MANY, hdr: 131 },
+    'outlived': { full: 1, bg: 1, ended: 1, closed: 1, agents: [['tests', 'done', 72], ['docs', 'run', 110]] },
+    'outlived-many': { ended: 1, closed: 1, n: 'Splitting the work across seven subagents.', agents: MANY }
+  };
+  function settle(it, st, secs, at) {
+    it.at = at || 0;
+    if (st === 'run' || st === 'setup' || st === 'need') {
+      runningItem(it, secs);
+      if (st === 'setup') { it.status = 'setting-up'; it.step = null; }
+      if (st === 'need') { it.status = 'needs-you'; it.step = C('ask', 'bun run docs:build'); }
+    } else { it.d = secs; if (st === 'fail') it.status = 'failed'; if (st === 'stop') { it.status = 'stopped'; it.result = 'Stopped before it finished'; } }
+  }
+  function buildScene(sc) {
+    ANS = ANSWER_PAR; model = 'Opus 5.5 · High'; HDR = sc.ended ? { done: true, base: 0, t0: 0, rate: 0.001, vt: 151 } : { done: false, base: sc.hdr, t0: 0, rate: 0.001, vt: 0 };
+    var steps = sc.full ? [PSTEPS[0], PSTEPS[1]] : [], ai = steps.length;
+    steps.push({ kind: 'agents', n: sc.n || PSTEPS[2].n, items: sc.agents.map(function (a) { return AGD[a[0]](); }) });
+    if (sc.bg) steps.push(PSTEPS[3]);
+    M.steps = fromData(steps);
+    var items = M.steps[ai].g.items;
+    sc.agents.forEach(function (a, k) { settle(items[k], a[1], a[2], a[3]); if (sc.hov === a[0]) HOV = items[k].id; });
+    if (sc.bg) runningItem(M.steps[ai + 1].g.items[0], 26);
+    OPEN = { fold: !sc.foldClosed }; OPEN['s' + (ai + 1)] = !sc.closed;
+    M.working = !sc.ended; M.answer = sc.ended ? answerLen(ANS) : -1;
+  }
+
+  /* ---------- state sheets (?state=sheet-<component>) ---------- */
+  /* Each sheet lays one component's states side by side with the page's own render functions, so a sheet cannot drift from the page. Clocks are fixed (T stays 0). */
+  var LONG = 'Audit the key lookup and every caller of it across the export, billing and webhook routes';
+  var LONGR = 'Tests would not start: the test database is locked by a run that was left open from earlier today.';
+  var TWOLINE = 'Audit the key lookup and every caller of it across the export routes';
+  var TWO = [['tests', 'done', 72, 0], ['docs', 'run', 110, 18]];
+  var SIX = [['scaf', 'setup', 4, 114], ['tests', 'run', 72, 46], ['docs', 'need', 110, 8], ['audit', 'fail', 41, 10], ['review', 'stop', 58, 20], ['tidy', 'done', 83, 0]];
+  var hk = 0;
+  function sAgent(a, st, secs, over) {
+    var it = mk(AGD[a]()); it.state = 'done'; if (it.step) it.step.state = 'done';
+    settle(it, st, secs);
+    for (var k in (over || {})) it[k] = over[k];
+    return it;
+  }
+  function sCmd(st) {
+    var it = mk(C('run', 'bun test', { bg: 1, d: 38, res: '212 passed', file: 'test/export.test.ts' })); it.state = 'done';
+    if (st === 'run') runningItem(it, 26);
+    if (st === 'fail') { it.fail = 1; it.res = '3 failed'; }
+    return it;
+  }
+  /* A forced hover or focus specimen is a picture of a state, so it stays out of the tab order. */
+  function sTile(it, mode) { var h = tileHtml(it); return mode ? h.replace('class="tile', 'tabindex="-1" class="tile ' + mode) : h; }
+  function sMore(mode) {
+    var h = moreTile([sAgent('mig', 'run', 124), sAgent('docs', 'run', 110), sAgent('review', 'done', 58)]);
+    return mode ? h.replace('class="tile', 'tabindex="-1" class="tile ' + mode) : h;
+  }
+  function lab(t, html) { return '<div class="slab"><span>' + t + '</span>' + html + '</div>'; }
+  function cell(cap, html, cls) { return '<figure class="cell' + (cls ? ' ' + cls : '') + '"><figcaption>' + cap + '</figcaption>' + html + '</figure>'; }
+  function trio(make) { return lab('rest', sTile(make())) + lab('hover', sTile(make(), 'hov')) + lab('keyboard focus', sTile(make(), 'kf')); }
+  function sGroup(list, opt) {
+    opt = opt || {}; M = freshModel(); M.working = !opt.ended;
+    var items = list.map(function (a) { return sAgent(a[0], a[1], a[2], a[3] != null ? { at: a[3] } : null); }), key = 'h' + (++hk);
+    OPEN[key] = !opt.closed;
+    if (opt.more && MORE[key] === undefined) MORE[key] = true;
+    var h = agentsHtml({ kind: 'agents', items: items }, key, OPEN);
+    return opt.mode ? h.replace('class="sah', 'tabindex="-1" class="sah ' + opt.mode) : h;
+  }
+  /* A static copy of the one preview card, below its tile (arrow up) or above it (arrow down). */
+  function sCard(it, side) {
+    var saved = card, c = saved.cloneNode(true);
+    c.removeAttribute('id'); c.className = 'pcard on now sc'; c.setAttribute('data-side', side);
+    card = c; cardSig = ''; cardFill(it); card = saved; cardSig = '';
+    c.querySelector('.parw').style.left = '20px';
+    return c.outerHTML;
+  }
+
+  function sheetTile() {
+    var ST = [['Setting up', 'scaf', 'setup', 4], ['Running', 'tests', 'run', 72], ['Needs you', 'docs', 'need', 110], ['Failed', 'audit', 'fail', 41], ['Stopped', 'review', 'stop', 58], ['Finished', 'tidy', 'done', 83]];
+    var c = ST.map(function (s) { return cell(s[0], trio(function () { return sAgent(s[1], s[2], s[3]); })); });
+    c.push(cell('Running, long title: the title fades at the right edge', trio(function () { return sAgent('tests', 'run', 72, { name: LONG, step: C('edit', 'src/middleware/rate-limit-token-bucket/implementation.ts', { add: 14 }) }); })));
+    c.push(cell('Needs you, long title', trio(function () { return sAgent('docs', 'need', 110, { name: LONG }); })));
+    c.push(cell('Failed, long title and long reason', trio(function () { return sAgent('audit', 'fail', 41, { name: LONG, result: LONGR }); })));
+    c.push(cell('Background command: running, finished, failed', lab('running', sTile(sCmd('run'))) + lab('finished', sTile(sCmd())) + lab('failed', sTile(sCmd('fail')))));
+    c.push(cell('"+N" tile, and the same tile opened', lab('rest', sMore()) + lab('hover', sMore('hov')) + lab('keyboard focus', sMore('kf')) + lab('opened', moreTile([], '', true))));
+    c.push(cell('At 390: the phone column, 358px, no hover card', '<div class="nwcol nw">' + [sAgent('tests', 'run', 72), sAgent('docs', 'need', 110), sAgent('audit', 'fail', 41), sAgent('tidy', 'done', 83), sAgent('tests', 'run', 72, { name: LONG })].map(function (i) { return sTile(i); }).join('') + sMore() + '</div>'));
+    return { title: 'Subagent tile', sub: 'every status at rest, hover and keyboard focus; long text; at 390', cells: c };
+  }
+  function sheetHeader() {
+    var NEED = [['tests', 'done', 72, 0], ['docs', 'need', 110, 18]];
+    var OUT = [['tests', 'done', 72, 0], ['review', 'done', 58, 5], ['audit', 'fail', 41, 12]];
+    var c = [
+      cell('1 agent: the tile alone, no header', sGroup([['docs', 'run', 110]])),
+      cell('2 agents: collapsed (rest, hover, keyboard focus), then expanded, where the avatars are gone and the tiles show them', lab('collapsed', sGroup(TWO, { closed: 1 })) + lab('hover', sGroup(TWO, { closed: 1, mode: 'hov' })) + lab('keyboard focus', sGroup(TWO, { closed: 1, mode: 'kf' })) + lab('expanded', sGroup(TWO))),
+      cell('6 statuses, collapsed: five avatars, "+1", needs you and failed in words', sGroup(SIX, { closed: 1 })),
+      cell('6 statuses, expanded: the same row without the avatars', sGroup(SIX)),
+      cell('7 agents, collapsed: five avatars and "+2"', sGroup(MANY, { closed: 1 })),
+      cell('7 agents, expanded: five tiles, then the "+N" tile', sGroup(MANY)),
+      cell('7 agents, "+2" opened in place: every tile, then "Show fewer"', sGroup(MANY, { more: 1 })),
+      cell('Outlived: the log counts only the 3 settled agents, the running ones are under "Still running"', lab('collapsed', sGroup(OUT, { ended: 1, closed: 1 })) + lab('expanded', sGroup(OUT, { ended: 1 }))),
+      cell('Turn ended, 7 agents: the log counts only the 2 settled', lab('collapsed', sGroup(MANY, { ended: 1, closed: 1 })) + lab('expanded', sGroup(MANY, { ended: 1 }))),
+      cell('Turn ended, 2 agents: the one settled is a tile alone', sGroup(TWO, { ended: 1 })),
+      cell('At 390: 2 agents with one needing you (both avatars), 6 statuses (words push it down to 1 avatar), 7 agents (3 avatars and "+4"), 2 agents expanded', '<div class="nwcol nw">' + lab('2 agents, one needs you', sGroup(NEED, { closed: 1 })) + lab('6 statuses', sGroup(SIX, { closed: 1 })) + lab('7 agents', sGroup(MANY, { closed: 1 })) + lab('2 agents, expanded', sGroup(TWO)) + '</div>')
+    ];
+    return { title: 'Group header', sub: 'avatars, words for what needs you, time and chevron at the right; collapsed and expanded; at 390', cells: c };
+  }
+  function sheetCard() {
+    function one(cap, a, st, secs, over) { var it = sAgent(a, st, secs, over); return cell(cap, sTile(it, 'hov') + sCard(it, 'bottom')); }
+    var c = [
+      one('Running', 'docs', 'run', 110), one('Needs you', 'docs', 'need', 110), one('Failed', 'audit', 'fail', 41),
+      one('Finished', 'tidy', 'done', 83), one('Stopped', 'review', 'stop', 58), one('Setting up', 'scaf', 'setup', 4),
+      one('Two-line title: wraps, no fade', 'tests', 'run', 72, { name: TWOLINE }),
+      one('Longer than two lines: the end of line 2 fades', 'tests', 'run', 72, { name: LONG })
+    ];
+    var fl = sAgent('docs', 'run', 110);
+    c.push(cell('Flipped above: the tile is at the bottom of the viewport', '<div class="vpf">' + sCard(fl, 'top') + sTile(sAgent('docs', 'run', 110), 'hov') + '</div>'));
+    c.push(cell('At 390: no card, so no hover; the tile keeps the model in its accessible name', '<div class="nwcol nw">' + sTile(sAgent('docs', 'run', 110)) + '</div>'));
+    return { title: 'Hover preview card', sub: 'one card, shown here once per status; light and dark', cells: c };
+  }
+  /* The finish in real time. last: the finishing tile is the only one, so the label goes with it. mode 'idle' draws the running tiles and waits for Replay, so a capture is the same every time; 'exit' starts at the exit, which is what a frame strip needs. */
+  function sFinish(box, last, mode) {
+    var a = sAgent('docs', 'run', 110), b = sAgent('review', 'run', 58), items = last ? [a] : [a, b], leaving = null;
+    function draw() {
+      var sf = tileFocusIn(box);
+      var all = last && leaving, h = '<div class="sth">Still running</div>' + tileList(items, STILLROWS, false, function (it) { return it === leaving; }, all);
+      box.innerHTML = all ? '<div class="gone"><div class="gi">' + h + '</div></div>' : h; phase(box); measure(box);
+      if (sf && focusLost()) refocusTile(sf, box, box.parentNode.querySelector('[data-replay="exit"]'));
+    }
+    function exit() {
+      leaving = a; draw();
+      setTimeout(function () { items = last ? [] : [b]; leaving = null; if (last) box.innerHTML = ''; else draw(); }, RM ? 0 : STILL_OUT);
+    }
+    if (box._t) clearTimeout(box._t);
+    draw();
+    if (mode === 'idle') return;
+    if (mode === 'exit') { a.state = 'done'; a.d = 134; exit(); return; }
+    box._t = setTimeout(function () {
+      a.state = 'done'; a.d = 134; draw();
+      box._t = setTimeout(exit, STILL_BEAT);
+    }, 1000);
+  }
+  function sStillBox(items, mode) { return '<div class="still"><div class="sth">Still running</div>' + tileList(items, STILLROWS, false, null, false, 'sb' + (++hk)) + '</div>'; }
+  function sheetStill() {
+    function many(n) { var l = [sAgent('docs', 'need', 110), sCmd('run')]; var more = ['mig', 'tests', 'audit', 'port', 'review']; for (var i = 0; l.length < n; i++) l.push(sAgent(more[i], 'run', 40 + i * 11)); return l; }
+    var fin = sAgent('docs', 'run', 110), fin2 = sAgent('docs', 'done', 134), fin3 = sAgent('docs', 'done', 134);
+    var c = [
+      cell('1 tile', sStillBox([sAgent('docs', 'run', 110)])),
+      cell('2 tiles: the outlived turn, an agent and a command', sStillBox([sAgent('docs', 'run', 110), sCmd('run')])),
+      cell('4 tiles: the cap, all shown', sStillBox(many(4))),
+      cell('6 working: three tiles, then "+N"; the one that needs you stays visible', sStillBox(many(6))),
+      cell('A tile finishing, in three frames', lab('1 running', sStillBox([fin, sAgent('review', 'run', 58)])) + lab('2 finished: the tile holds for 1.5s', sStillBox([fin2, sAgent('review', 'run', 58)])) +
+        lab('3 leaving: fades over 180ms, then its row closes up over 200ms (shown mid-fade)', '<div class="still"><div class="sth">Still running</div>' + tileList([fin3, sAgent('review', 'run', 58)], STILLROWS, false, function (it) { return it === fin3; }).replace('class="gone"', 'class="gone frozen"').replace('class="tile leaving', 'style="opacity:.35" class="tile leaving') + '</div>')),
+      cell('The same, live', '<div class="rps"><button type="button" class="rp" data-replay="1">Replay</button><button type="button" class="rp" data-replay="exit">Exit only</button></div><div class="still" id="finlive"></div>'),
+      cell('The last one leaving, live: the label and the gap go with it', '<div class="rps"><button type="button" class="rp" data-replay="1">Replay</button><button type="button" class="rp" data-replay="exit">Exit only</button></div><div class="still" id="finlast"></div>'),
+      cell('At 390: 2 tiles, then 6 working', '<div class="nwcol nw">' + lab('2 tiles', sStillBox([sAgent('docs', 'run', 110), sCmd('run')])) + lab('6 working', sStillBox(many(6))) + '</div>')
+    ];
+    return { title: 'Still running', sub: 'work that outlives the turn, after the answer', cells: c, after: function (box) {
+      [['#finlive', false], ['#finlast', true]].forEach(function (d) {
+        var host = box.querySelector(d[0]);
+        sFinish(host, d[1], 'idle');
+        [].forEach.call(host.parentNode.querySelectorAll('[data-replay]'), function (b) { b.addEventListener('click', function () { sFinish(host, d[1], b.getAttribute('data-replay') === 'exit' ? 'exit' : null); }); });
+      });
+    } };
+  }
+  var sheetBox = null;
+  function renderSheet(name) {
+    hk = 0;
+    if (sheetBox) sheetBox.remove();
+    var S = { 'sheet-tile': sheetTile, 'sheet-header': sheetHeader, 'sheet-card': sheetCard, 'sheet-still-running': sheetStill };
+    var sh = (S[name] || sheetTile)();
+    [].forEach.call(chat.children, function (e) { if (e !== toastEl) e.hidden = true; });
+    var box = sheetBox = document.createElement('div');
+    box.innerHTML = '<h1 class="shh">' + sh.title + ' <span>' + sh.sub + '</span></h1><div class="sheetbox">' + sh.cells.join('') + '</div>';
+    chat.insertBefore(box, toastEl);
+    document.title = sh.title + ' sheet · chat stream grouping';
+    phase(box); measure(box);
+    if (sh.after) sh.after(box);
+  }
+
+  /* ---------- still states ---------- */
+  function setStill() {
+    M = freshModel(); OPEN = { fold: true };
+    var data = STEPS, live = false;
+    if (IS_SHEET) { renderSheet(STATE); return; }
+    if (SCENES[STATE]) { buildScene(SCENES[STATE]); paint(); closeFoldIfSet(); if (SCENES[STATE].card) cardForce(HOV); return; }
+    HDR = { done: true, base: 0, t0: 0, rate: 0.001, vt: 252 };
+    if (STATE === 'collapsed') OPEN.fold = false;
+    if (STATE === 'claude') { data = withThoughts(STEPS); OPEN.s1 = OPEN.s5 = OPEN.t5_0 = true; model = 'Opus 5.5 · High'; }
+    if (STATE === 'long') { data = STEPS.slice(); data[0] = { n: STEPS[0].n, items: burst() }; OPEN.s1 = OPEN.c1_0 = true; }
+    if (STATE === 'expanded') { OPEN.s1 = OPEN.s5 = OPEN.s7 = OPEN.o4 = true; }
+    M.steps = fromData(data);
+    if (STATE === 'live') {
+      live = true; M.steps = M.steps.slice(0, 5);
+      var g = M.steps[4].g; g.items[1].state = 'run'; g.items[1].t0 = 0; g.items[1].base = 2; g.items[1].rate = 0.001; g.items[1].cap = undefined;
+      HDR = { done: false, base: 108, t0: 0, rate: 0.001, vt: 0 };
+    }
+    M.working = live; M.answer = live ? -1 : answerLen(ANS);
+    paint(); closeFoldIfSet();
+  }
+  /* The page skeleton starts with the fold open; a still state that wants it closed (OPEN.fold false) closes it without motion. ?state=collapsed never closed it before this. */
+  function closeFoldIfSet() { if (!OPEN.fold) setOpen('fold', false, true); }
+
+  /* performance.now, not Date.now: it cannot jump when the system clock is set, and a test harness that fakes the date does not move it. */
+  var t0 = performance.now();
+  if (!IS_PLAY) {
+    setStill();
+    if (!IS_SHEET) setInterval(function () { T = performance.now() - t0; tick(); }, 200);
+  }
+
+  /* ---------- play (only at ?state=play) ---------- */
+  if (IS_PLAY) (function () {
+    var CANCEL = { cancel: true }, BEAT = 700, LIT = 450;
+    var PL = { path: null, step: 0, playing: false, ended: false, tok: 0, waiters: [], gates: [], pauseAfter: false, listeners: [] };
+    var last = performance.now();
+
+    function status() { return { path: PL.path, step: PL.step, total: PL.path ? pathById(PL.path).steps.length : 0, playing: PL.playing, ended: PL.ended, reduced: RM }; }
+    function notify() { var s = status(); PL.listeners.forEach(function (f) { f(s); }); }
+
+    /* The playhead: T advances only while playing, so a pause freezes every clock and every wait. */
+    setInterval(function () {
+      var now = performance.now(), dt = now - last; last = now;
+      if (PL.playing) T += dt;
+      var due = PL.waiters.filter(function (w) { return T >= w.at; });
+      if (due.length) { PL.waiters = PL.waiters.filter(function (w) { return T < w.at; }); due.forEach(function (w) { w.res(); }); }
+      tick();
+    }, 50);
+
+    function cancelAll() {
+      PL.tok++;
+      var w = PL.waiters; PL.waiters = []; w.forEach(function (x) { x.rej(CANCEL); });
+      var g = PL.gates; PL.gates = []; g.forEach(function (x) { x(); });
+    }
+    function gate(tok) {
+      return new Promise(function (res, rej) {
+        function check() { if (tok !== PL.tok) return rej(CANCEL); if (PL.playing) return res(); PL.gates.push(check); }
+        check();
+      });
+    }
+    function wake() { var g = PL.gates; PL.gates = []; g.forEach(function (x) { x(); }); }
+
+    function Ctx(tok, instant) {
+      var c = {
+        instant: instant,
+        chk: function () { if (tok !== PL.tok) throw CANCEL; },
+        wait: function (ms) {
+          c.chk();
+          if (instant || ms <= 0) return Promise.resolve();
+          return new Promise(function (res, rej) { PL.waiters.push({ at: T + ms, res: res, rej: rej }); });
+        },
+        /* The provider streams text; play only paces it. Text arrives in chunks of 1 to 4 words (cuts are their end offsets) at about cps characters a second; each chunk fades in once. Reduced motion keeps the chunks and drops the fade. A jump shows the whole text at once. */
+        stream: async function (setter, cuts, cps) {
+          if (instant) { setter(cuts[cuts.length - 1], false); return; }
+          var live = !RM, budget = 0, ci = 0;
+          while (ci < cuts.length) {
+            await c.wait(50); budget += cps * 0.05;
+            if (cuts[ci] <= budget) setter(cuts[ci++], live);
+          }
+        },
+        /* Light the real control, then press it. */
+        press: async function (sel) {
+          var el = document.querySelector(sel);
+          if (!el) return;
+          if (!instant) {
+            el.scrollIntoView({ block: 'nearest' });
+            el.classList.add('lit'); await c.wait(LIT);
+            el = document.querySelector(sel); if (!el) return;
+            el.classList.remove('lit');
+          }
+          toggle(el.getAttribute('data-t'), instant);
+        }
+      };
+      return c;
+    }
+
+    /* ----- model operations ----- */
+    function fresh(d) { var o = {}; for (var k in d) o[k] = d[k]; if (o.step) o.step = { k: o.step.k, o: o.step.o }; if (o.steps) o.steps = []; return o; }
+    function resetTurn(o) {
+      ITEMS = {}; M = freshModel(); OPEN = { fold: true }; ANS = o.answer || ANSWER_CODEX; model = o.model || 'GPT-5.5 · High';
+      HDR = { done: false, base: o.vt || 0, t0: T, rate: 0.001, vt: 0 };
+      logEl.innerHTML = ''; foldBtn._sig = compEl._sig = ansEl._h = null; ansEl._inc = false; STILL = []; HOV = null;
+      setOpen('fold', true, true);
+      document.documentElement.scrollTop = 0;
+      paint();
+    }
+    /* Play compresses time unevenly per step, so cap each segment at the next step's start and never let the clock run backwards. */
+    /* Play compresses each step by a different amount: cap a segment at the next step's start, and never run the clock backwards within a path (base 0 starts a path). */
+    function hdrAnchor(base, rate, cap) { var now = HDR.done ? 0 : hdrSecs(); HDR.done = false; HDR.base = base === 0 ? 0 : Math.max(base, now || 0); HDR.t0 = T; HDR.rate = rate; HDR.cap = cap; }
+    function hdrDone(vt) { HDR.done = true; HDR.vt = vt; M.working = false; paint({ follow: true }); }
+    function addStep(c, text) {
+      var st = { n: '', g: null }; M.steps.push(st);
+      var i = M.steps.length - 1;
+      paint({ animate: !c.instant, follow: true });
+      return c.stream(function (n, live) { st.n = text.slice(0, n); CHUNK = live; paint({ follow: true }); CHUNK = false; }, chunkCuts([text]), 120).then(function () { return i; });
+    }
+    function addItem(i, kind, def, runMs, quiet, c) {
+      var st = M.steps[i], it = mk(fresh(def));
+      if (!st.g) { st.g = { kind: kind || 'seq', items: [], userSet: false }; if (st.g.kind !== 'seq') OPEN['s' + (i + 1)] = true; }
+      if (runMs != null) {
+        it.state = 'run'; it.t0 = T; it.base = 0;
+        if (it.d != null) { it.rate = it.d / runMs; it.cap = it.d; } else it.rate = 0.001;
+      } else it.state = 'done';
+      if (it.k === 'agent') it.at = Math.max(0, hdrSecs() - (runMs != null ? 0 : it.d || 0));
+      if (it.k === 'agent' && it.step) it.step.state = 'run';
+      st.g.items.push(it);
+      if (!quiet) paint({ animate: !(c && c.instant), follow: true });
+      return it;
+    }
+    function endItem(it) { it.state = 'done'; if (it.k === 'agent' && it.step) it.step.state = 'done'; paint({ follow: true }); }
+    /* The agent's latest step replaces the one before; the detail keeps the history. */
+    function agentStep(it, def) { it.step = def; (it.steps = it.steps || []).push(def); paint({ follow: true }); }
+    /* Move an item's clock to a target over ms of play time, never backwards. Jumps set it outright. */
+    function seg(it, to, ms, c) {
+      var now = secsOf(it);
+      if (c && c.instant) { it.base = Math.max(now, to); it.t0 = T; it.rate = 0; it.cap = it.base; return; }
+      it.base = now; it.t0 = T; it.rate = Math.max(0, to - now) / ms; it.cap = Math.max(to, now);
+    }
+    /* A settled parallel group folds after a beat, unless the reader has touched it. */
+    async function foldWhenSettled(c, i) {
+      await c.wait(1200);
+      var g = M.steps[i].g;
+      if (!g.userSet) setOpen('s' + (i + 1), false, c.instant);
+    }
+    /* ----- path 1: watch a run finish (the Codex turn from empty) ----- */
+    function codexStep(idx, vt0, vt1, wall, body) {
+      return async function (c) {
+        if (idx === 0) resetTurn({ vt: 0 });
+        hdrAnchor(vt0, (vt1 - vt0) / wall, vt1);
+        var i = await addStep(c, STEPS[idx].n);
+        await body(c, i, STEPS[idx].items);
+      };
+    }
+    async function runCalls(c, i, items, ms, runMsFor) {
+      for (var j = 0; j < items.length; j++) {
+        var d = items[j], run = d.k === 'run';
+        var it = addItem(i, 'seq', d, run ? runMsFor[j] : ms[j] || 450, false, c);
+        await c.wait(run ? runMsFor[j] : ms[j] || 450);
+        endItem(it);
+      }
+    }
+    var P1 = [
+      { l: 'Reads the route and the middleware', run: codexStep(0, 0, 28, 3300, function (c, i, it) { return runCalls(c, i, it, [450, 450, 500, 450, 450], {}); }) },
+      { l: 'Writes the limiter', run: codexStep(1, 28, 78, 3000, function (c, i, it) { return runCalls(c, i, it, [900, 500], {}); }) },
+      { l: 'Adds the tests', run: codexStep(2, 78, 100, 1300, function (c, i, it) { return runCalls(c, i, it, [800], {}); }) },
+      { l: 'Runs them, one fails', run: codexStep(3, 100, 118, 2000, function (c, i, it) { return runCalls(c, i, it, [], { 0: 1800 }); }) },
+      { l: 'Fixes the clock, tests pass', run: codexStep(4, 118, 140, 2700, function (c, i, it) { return runCalls(c, i, it, [500], { 1: 1400 }); }) },
+      { l: 'Runs the full suite', run: codexStep(5, 140, 195, 6200, function (c, i, it) { return runCalls(c, i, it, [], { 0: 5500 }); }) },
+      { l: 'Checks types and lint', run: codexStep(6, 195, 222, 3600, function (c, i, it) { return runCalls(c, i, it, [], { 0: 2400, 1: 1000 }); }) },
+      { l: 'Updates the docs', run: codexStep(7, 222, 240, 1600, function (c, i, it) { return runCalls(c, i, it, [500, 600], {}); }) },
+      { l: 'Reviews the diff', run: codexStep(8, 240, 252, 1100, function (c, i, it) { return runCalls(c, i, it, [], { 0: 700 }); }) },
+      { l: 'The answer streams', run: async function (c) {
+          hdrAnchor(252, 0);
+          M.answer = 0; paint({ follow: true });
+          var n = answerLen(ANS);
+          await c.stream(function (k, live) { M.answer = k; paint({ follow: true, chunk: true, live: live }); }, answerCuts(ANS), 110);
+          await c.wait(300);
+        } },
+      { l: 'The work folds', run: async function (c) {
+          hdrDone(252); await c.wait(500); setOpen('fold', false, c.instant);
+        } }
+    ];
+
+    /* ----- path 2: a command fails and the agent fixes it (steps 4 and 5, close up) ----- */
+    var P2 = [
+      { l: 'Runs the export tests', run: async function (c) {
+          resetTurn({ vt: 100 });
+          hdrAnchor(100, 18 / 2400, 118);
+          var i = await addStep(c, STEPS[3].n);
+          var it = addItem(i, 'seq', STEPS[3].items[0], 2200, false, c);
+          await c.wait(2200); endItem(it);
+        } },
+      { l: 'Opens the failed output', run: async function (c) { await c.wait(300); await c.press('[data-t="o1"]'); await c.wait(1400); } },
+      { l: 'Reads the error and writes the fix', run: async function (c) {
+          hdrAnchor(118, 4 / 1000);
+          var i = await addStep(c, STEPS[4].n);
+          var it = addItem(i, 'seq', STEPS[4].items[0], 500, false, c);
+          await c.wait(500); endItem(it);
+        } },
+      { l: 'Runs the tests again', run: async function (c) {
+          var it = addItem(1, 'seq', STEPS[4].items[1], 1400, false, c);
+          await c.wait(1400); endItem(it); await c.wait(300);
+        } },
+      { l: 'Opens the step', run: async function (c) { await c.press('[data-t="s2"]'); await c.wait(1200); } }
+    ];
+
+    /* ----- path 3: parallel reads, a Claude and a Codex subagent, and work that outlives the turn ----- */
+    var AG = PSTEPS[2].items, BG3 = PSTEPS[3].items[0], TC3 = PSTEPS[3].items[1];
+    var P3 = [
+      { l: 'Three reads at once', run: async function (c) {
+          resetTurn({ vt: 0, answer: ANSWER_PAR, model: 'Opus 5.5 · High' });
+          hdrAnchor(0, 28 / 6000, 28);
+          var i = await addStep(c, PSTEPS[0].n);
+          var d = PSTEPS[0].items;
+          var th = addItem(i, 'par', d[0], 2000, false, c);
+          th.shown = 0;
+          await c.stream(function (k) { th.shown = k; paint({ follow: true }); }, d[0].text.length, 80);
+          await c.wait(300); delete th.shown; endItem(th);
+          var a = addItem(i, 'par', d[1], 1500, true, c), b = addItem(i, 'par', d[2], 1800, true, c), s = addItem(i, 'par', d[3], 3000, true, c);
+          paint({ animate: !c.instant, follow: true });
+          await c.wait(1500); endItem(a);
+          await c.wait(300); endItem(b);
+          await c.wait(1200); endItem(s);
+          await foldWhenSettled(c, i);
+        } },
+      { l: 'It writes the limiter', run: async function (c) {
+          hdrAnchor(28, 22 / 3200, 50);
+          var i = await addStep(c, PSTEPS[1].n);
+          var it = addItem(i, 'seq', PSTEPS[1].items[0], 900, false, c); await c.wait(900); endItem(it);
+          it = addItem(i, 'seq', PSTEPS[1].items[1], 500, false, c); await c.wait(500); endItem(it);
+        } },
+      { l: 'A Claude agent and a Codex agent start together', run: async function (c) {
+          hdrAnchor(50, 6 / 5000, 56);
+          var i = await addStep(c, PSTEPS[2].n);
+          var ta = addItem(i, 'agents', AG[0], 5000, true, c), tb = addItem(i, 'agents', AG[1], 5000, true, c);
+          ta.step = tb.step = null; tb.status = 'setting-up';
+          seg(ta, 6, 5000, c); seg(tb, 1, 1400, c);
+          M.steps[i].g.ta = ta; M.steps[i].g.tb = tb;
+          paint({ animate: !c.instant, follow: true });
+          await Promise.all([
+            (async function () { await c.wait(700); agentStep(ta, C('read', 'test/export.test.ts')); await c.wait(1900); agentStep(ta, C('read', 'test/helpers/app.ts')); })(),
+            (async function () { await c.wait(1400); tb.status = 'running'; seg(tb, 6, 3600, c); agentStep(tb, C('read', 'docs/api/export.md')); await c.wait(1600); agentStep(tb, C('read', 'src/routes/export.ts')); })()
+          ]);
+          await c.wait(2000);
+        } },
+      { l: 'The Claude agent finishes the tests', run: async function (c) {
+          var g = M.steps[2].g, ta = g.ta, tb = g.tb;
+          hdrAnchor(56, 66 / 9000, 122);
+          seg(ta, 72, 9000, c); seg(tb, 72, 9000, c);
+          await Promise.all([
+            (async function () { await c.wait(2200); agentStep(tb, C('search', 'Retry-After', { in: 'docs', res: '0 results' })); })(),
+            (async function () { await c.wait(1800); agentStep(ta, C('list', 'test')); await c.wait(4800); agentStep(ta, C('create', 'test/rate-limit.test.ts', { add: 62 })); await c.wait(2400); endItem(ta); })()
+          ]);
+        } },
+      { l: 'The main agent starts bun test in the background', run: async function (c) {
+          var tb = M.steps[2].g.tb;
+          hdrAnchor(122, 12 / 900, 134);
+          seg(tb, 101, 3300, c);
+          var i = await addStep(c, PSTEPS[3].n);
+          agentStep(tb, C('edit', 'docs/api/export.md', { add: 9 }));
+          hdrAnchor(134, 17 / 2400, 151);
+          var bg = addItem(i, 'seq', BG3, 2400, true, c);
+          seg(bg, 17, 2400, c);
+          M.steps[i].g.bg = bg;
+          var tc = addItem(i, 'seq', TC3, 2400, false, c);
+          await c.wait(2400); endItem(tc);
+        } },
+      { l: 'The answer streams and the turn ends: the group closes and Still running appears', run: async function (c) {
+          var tb = M.steps[2].g.tb, bg = M.steps[3].g.bg;
+          await c.press('[data-t="s4"]');
+          hdrAnchor(151, 0);
+          seg(tb, 108, 4000, c); seg(bg, 24, 4000, c);
+          M.answer = 0; paint({ follow: true });
+          await c.stream(function (k, live) { M.answer = k; paint({ follow: true, chunk: true, live: live }); }, answerCuts(ANS), 110);
+          hdrDone(151);
+          /* At turn end the log's group closes; its running agents move under "Still running". */
+          if (!M.steps[2].g.userSet) setOpen('s3', false, c.instant);
+          await c.wait(700);
+        } },
+      { l: 'bun test finishes and leaves Still running', run: async function (c) {
+          var tb = M.steps[2].g.tb, bg = M.steps[3].g.bg;
+          seg(tb, 122, 2600, c); seg(bg, 38, 2600, c);
+          await c.wait(2600); endItem(bg);
+          if (c.instant) stillFlush();
+          await c.wait(STILL_BEAT + STILL_OUT + 300);
+        } },
+      { l: 'The Codex agent finishes and leaves Still running', run: async function (c) {
+          var tb = M.steps[2].g.tb;
+          seg(tb, 130, 1600, c);
+          await c.wait(1600); endItem(tb);
+          if (c.instant) stillFlush();
+          await c.wait(STILL_BEAT + STILL_OUT + 300);
+        } },
+      { l: 'The work folds', run: async function (c) { await c.wait(300); setOpen('fold', false, c.instant); await c.wait(500); } },
+      { l: 'Opens the work again', run: async function (c) { await c.press('[data-t="fold"]'); await c.wait(600); } },
+      { l: 'Opens the Subagents group: both agents are listed, settled', run: async function (c) {
+          await c.press('[data-t="s3"]'); await c.wait(1400);
+        } }
+    ];
+
+    var PATHS = [
+      { id: 'watch', name: 'Watch a run finish', steps: P1 },
+      { id: 'fix', name: 'A command fails and the agent fixes it', steps: P2 },
+      { id: 'parallel', name: 'Parallel reads and subagents', steps: P3 }
+    ];
+    function pathById(id) { return PATHS.filter(function (p) { return p.id === id; })[0]; }
+
+    /* ----- the controller ----- */
+    async function runLoop(tok, from) {
+      var p = pathById(PL.path), c = Ctx(tok, false);
+      ANIM = true;
+      try {
+        for (var n = from; n < p.steps.length; n++) {
+          await gate(tok);
+          PL.step = n + 1; notify();
+          await p.steps[n].run(c);
+          c.chk();
+          await c.wait(BEAT);
+          if (PL.pauseAfter) { PL.pauseAfter = false; PL.playing = false; notify(); }
+        }
+        PL.ended = true; PL.playing = false; notify();
+      } catch (e) { if (e !== CANCEL) throw e; }
+    }
+    function begin(id) {
+      cancelAll();
+      PL.path = id; PL.step = 0; PL.ended = false; PL.pauseAfter = false; PL.playing = true;
+      notify();
+      runLoop(PL.tok, 0);
+    }
+    window.craftPlay = {
+      paths: PATHS.map(function (p) { return { id: p.id, name: p.name, steps: p.steps.map(function (s) { return s.l; }) }; }),
+      start: function (id) { if (pathById(id)) begin(id); },
+      pause: function () { if (!PL.path || PL.ended) return; PL.playing = false; notify(); },
+      resume: function () { if (!PL.path || PL.ended) return; PL.playing = true; wake(); notify(); },
+      next: function () { if (!PL.path || PL.ended) return; PL.pauseAfter = true; PL.playing = true; wake(); notify(); },
+      jump: async function (n) {
+        if (!PL.path) return;
+        var p = pathById(PL.path);
+        n = Math.max(1, Math.min(p.steps.length, n));
+        cancelAll();
+        ANIM = false;
+        var tok = PL.tok, c = Ctx(tok, true);
+        PL.playing = false; PL.pauseAfter = false; PL.ended = false;
+        try { for (var i = 0; i < n; i++) await p.steps[i].run(c); } catch (e) { if (e !== CANCEL) throw e; return; }
+        PL.step = n; PL.ended = n >= p.steps.length;
+        notify();
+        if (!PL.ended) runLoop(tok, n);
+      },
+      restart: function () { if (PL.path) begin(PL.path); },
+      reduced: function (on) {
+        RM = !!on;
+        document.documentElement.classList.toggle('reduce', RM);
+        notify();
+      },
+      listen: function (fn) { PL.listeners.push(fn); fn(status()); }
+    };
+
+    /* A real click inside the design pauses a playing path. Programmatic presses are not trusted events. */
+    document.querySelector('.app').addEventListener('pointerdown', function (e) { if (e.isTrusted && PL.playing) window.craftPlay.pause(); });
+
+    /* ----- the bar ----- */
+    var bar = document.createElement('div');
+    bar.className = 'bar'; bar.setAttribute('data-craft-play', '');
+    bar.innerHTML =
+      '<div class="grp2" id="pb-paths"></div>' +
+      '<div class="grp2"><button type="button" class="pb" id="pb-restart">Start again</button><button type="button" class="pb" id="pb-pause">Pause</button><button type="button" class="pb" id="pb-next">Next step</button></div>' +
+      '<div class="grp2"><div class="track" id="pb-track"></div><span class="stepn" id="pb-n">Step 0 of 0</span><span class="stepl" id="pb-l"></span></div>' +
+      '<div class="grp2" style="margin-left:auto"><button type="button" class="pb" id="pb-rm" aria-pressed="false">Reduced motion</button></div>';
+    document.body.appendChild(bar); document.body.classList.add('has-bar');
+    /* The composer sticks above the bar, so the bar's height is a variable, not a guess. */
+    function sizeBar() { document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px'); }
+    sizeBar(); window.addEventListener('resize', sizeBar);
+    var cp = window.craftPlay;
+    var pathsBox = bar.querySelector('#pb-paths');
+    cp.paths.forEach(function (p) {
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'pb'; b.setAttribute('data-path', p.id); b.textContent = p.name;
+      b.addEventListener('click', function () { window.scrollTo(0, 0); cp.start(p.id); });
+      pathsBox.appendChild(b);
+    });
+    bar.querySelector('#pb-restart').addEventListener('click', function () { window.scrollTo(0, 0); cp.restart(); });
+    var bp = bar.querySelector('#pb-pause');
+    bp.addEventListener('click', function () { if (bp.getAttribute('data-mode') === 'resume') cp.resume(); else cp.pause(); });
+    bar.querySelector('#pb-next').addEventListener('click', function () { cp.next(); });
+    var rm = bar.querySelector('#pb-rm');
+    rm.addEventListener('click', function () { var on = rm.getAttribute('aria-pressed') !== 'true'; rm.setAttribute('aria-pressed', String(on)); cp.reduced(on); });
+    cp.listen(function (s) {
+      var p = s.path ? pathById(s.path) : null;
+      [].forEach.call(pathsBox.children, function (b) { b.classList.toggle('on', b.getAttribute('data-path') === s.path); });
+      bar.querySelector('#pb-restart').disabled = !p;
+      bp.disabled = !p || s.ended;
+      bp.textContent = s.playing ? 'Pause' : 'Carry on'; bp.setAttribute('data-mode', s.playing ? 'pause' : 'resume');
+      bar.querySelector('#pb-next').disabled = !p || s.ended;
+      var tr = bar.querySelector('#pb-track');
+      if (tr._p !== s.path) {
+        tr.innerHTML = ''; tr._p = s.path;
+        if (p) p.steps.forEach(function (st, i) {
+          var t = document.createElement('button'); t.type = 'button'; t.className = 'tk'; t.textContent = String(i + 1); t.setAttribute('aria-label', 'Step ' + (i + 1) + ': ' + st.l);
+          t.addEventListener('click', function () { cp.jump(i + 1); });
+          tr.appendChild(t);
+        });
+      }
+      [].forEach.call(tr.children, function (t, i) { t.classList.toggle('done', i + 1 < s.step || (s.ended && i + 1 === s.step)); t.classList.toggle('now', i + 1 === s.step && !s.ended); });
+      bar.querySelector('#pb-n').textContent = p ? 'Step ' + s.step + ' of ' + s.total : 'Pick a path';
+      bar.querySelector('#pb-l').textContent = p && s.step ? p.steps[s.step - 1].l : '';
+      sizeBar();
+    });
+
+    /* Before a path is chosen the page shows the settled turn. */
+    FOLLOW = true;
+    setStill();
+    if (PLAYARGS && pathById(PLAYARGS[1])) { cp.start(PLAYARGS[1]); cp.jump(+PLAYARGS[2]); }
+  })();
+})();
+</script>
+</body>
+</html>
