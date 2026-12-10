@@ -114,8 +114,8 @@ export function SubagentGroupHeader({ entries, open, now, instant, panelId, onTo
         "focus-visible:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
       )}
     >
-      <span data-fixed className="shrink-0">Subagents</span>
       <Avatars entries={entries} shown={shown} open={open} instant={instant} />
+      <span data-fixed className="shrink-0">Subagents</span>
       <AttentionWords needsYou={needsYou} failed={failed} />
       <span data-fixed className="ml-auto w-12 shrink-0 text-right font-mono text-xs tabular-nums whitespace-nowrap">{time}</span>
       <span data-fixed className="flex shrink-0 pl-0.5">
