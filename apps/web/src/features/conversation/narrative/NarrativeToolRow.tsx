@@ -43,7 +43,7 @@ interface NarrativeToolRowProps {
   child?: boolean;
 }
 
-const ROW_CLASS = "flex h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
+const ROW_CLASS = "-mx-2 flex h-6 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-sm px-2 text-left";
 const SUMMARY_ROW_CLASS = `${ROW_CLASS} w-fit`;
 const CHILD_ROW_CLASS = `${ROW_CLASS} w-full`;
 

@@ -160,7 +160,7 @@ export function rendersAsSingleCallRow(group: ToolGroup): boolean {
 /** Renders one tool call as a child row of a step, inside a semantic list. */
 export function ToolCallDetailRow({ toolCall, expansion }: { toolCall: ToolCall; expansion?: RowExpansion }) {
   return (
-    <li className={`relative min-w-0 max-w-full after:h-3 last:before:hidden ${TREE_LINE_CLASS}`}>
+    <li className={`relative min-w-0 max-w-full pl-2 after:h-3 last:before:hidden ${TREE_LINE_CLASS}`}>
       <ToolCallRow toolCall={toolCall} expansion={expansion} child />
     </li>
   );
@@ -211,7 +211,7 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
           : <span className="whitespace-nowrap text-sm text-ink">{`${names.length} ${noun[1]}`}</span>}
       </NarrativeToolRow>
       <AnimatedCollapsible open={open} instant={instant}>
-        <ul id={panelId} className="ml-6 min-w-0 max-w-full pb-1">
+        <ul id={panelId} className="ml-4 min-w-0 max-w-full pb-1">
           {calls.map((call) => <ToolCallDetailRow key={call.id} toolCall={call} />)}
         </ul>
       </AnimatedCollapsible>
@@ -236,9 +236,9 @@ function stepChildKey(child: StepChild, index: number): string {
 
 function StepChildList({ group }: { group: ToolGroup }) {
   return (
-    <ul className="ml-6 min-w-0 max-w-full pb-2">
+    <ul className="ml-4 min-w-0 max-w-full pb-2">
       {stepChildren(group).map((child, index) => (
-        <li key={stepChildKey(child, index)} className={`relative min-w-0 max-w-full after:h-3 last:before:hidden ${TREE_LINE_CLASS}`}>
+        <li key={stepChildKey(child, index)} className={`relative min-w-0 max-w-full pl-2 after:h-3 last:before:hidden ${TREE_LINE_CLASS}`}>
           <StepChildRow child={child} />
         </li>
       ))}
