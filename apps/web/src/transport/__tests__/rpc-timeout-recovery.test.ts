@@ -1,4 +1,6 @@
 import { createMockApproval } from "@mcode/contracts/testing";
+import { createAgentModelState } from "@mcode/contracts/compat/agent-model";
+import type { ReplayStatus } from "@mcode/contracts/models/replay";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTerminalStore } from "@/features/terminal/state/terminalStore";
@@ -130,6 +132,41 @@ describe("interactive RPC timeout recovery", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("rejects an old subscription recovery after a seek and accepts the replacement", async () => {
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    const status: ReplayStatus = {
+      fixtureId: "recovery-order", title: "Recording", rootThreadId: "replay-root", threadIds: ["replay-root"],
+      generation: 1, cursor: 1, eventCount: 10, offsetMs: 1_000, durationMs: 60_000, playing: false,
+      speed: 1, loop: null, replayTime: "2000-01-01T00:00:01.000Z", error: null,
+    };
+    socket.respond(latestRequest(socket, "replay.list"), [status]);
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = transport.setThreadSubscriptions!({ threadIds: status.threadIds });
+    const outcome = pending.then(() => "applied", () => "rejected");
+    await vi.advanceTimersByTimeAsync(0);
+    const request = latestRequest(socket, "push.setThreadSubscriptions");
+    socket.onmessage?.({ data: JSON.stringify({ type: "push", channel: "replay.status", data: { ...status, generation: 2 } }) });
+    await vi.advanceTimersByTimeAsync(0);
+    const recovery = (generation: number) => ({ phase: "recovery", threadId: "replay-root",
+      replay: { fixtureId: status.fixtureId, generation }, epoch: `replay:${generation}`,
+      acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none",
+      durable: { mode: "snapshot", threadId: "replay-root", snapshot: {
+        revision: { conversationRevision: 1, rosterRevision: 0 }, state: createAgentModelState(),
+      } },
+    });
+    socket.respond(request, { canonicalRecoveries: [recovery(1)] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await outcome).toBe("rejected");
+
+    const replacement = transport.setThreadSubscriptions!({ threadIds: status.threadIds });
+    await vi.advanceTimersByTimeAsync(0);
+    const result = { canonicalRecoveries: [recovery(2)] };
+    socket.respond(latestRequest(socket, "push.setThreadSubscriptions"), result);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await replacement).toEqual(result);
   });
 
   it("reconciles the server workspace list on reconnect without listing twice on first connect", async () => {

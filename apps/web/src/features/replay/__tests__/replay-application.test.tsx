@@ -2,7 +2,7 @@
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
+import { createMockMessage, createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import type { ReplayStatus } from "@mcode/contracts/models/replay";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useThreadStore } from "@/stores/threadStore";
@@ -33,14 +33,22 @@ const status: ReplayStatus = {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it("restores the running turn after successive seeks without reconnecting", async () => {
+  const actualTransport = await vi.importActual<typeof import("@/transport")>("@/transport");
+  const transport = vi.spyOn(actualTransport, "getTransport").mockReturnValue(mockTransport);
   const workspace = createMockWorkspace({ id: "project", name: "Replays" });
   useWorkspaceStore.setState({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeThreadId: "root",
     threads: [createMockThread({ id: "root", workspace_id: workspace.id })] });
   resetThreadStoreForTests({ currentThreadId: "root" });
   useConnectionStore.setState({ status: "connected" });
   let running = true;
+  let recoveryGate = Promise.resolve();
+  const answer = createMockMessage({ id: "answer", thread_id: "root", role: "assistant", content: "Inspection in progress" });
+  const page = vi.mocked(mockTransport.loadConversationPage);
+  const previousPage = page.getMockImplementation();
+  page.mockResolvedValue({ messages: [answer], hasMore: false, narrativeByMessage: {} });
   const subscribe = vi.mocked(mockTransport.setThreadSubscriptions!);
   subscribe.mockImplementation(async () => {
+    await recoveryGate;
     const state = createAgentModelState();
     state.turns.turn = {
       id: "turn", threadId: "root", executionId: "00000000-0000-4000-8000-000000000042", status: running ? "Running" : "Completed",
@@ -64,8 +72,15 @@ it("restores the running turn after successive seeks without reconnecting", asyn
   try {
     await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
     for (const generation of [2, 3]) {
+      let releaseRecovery = () => {};
+      recoveryGate = new Promise<void>((resolve) => { releaseRecovery = resolve; });
       act(() => { client.handlePush("replay.status", { ...status, generation }); });
+      await act(async () => {});
+      // History must not make a running answer look settled while its replacement runtime is still in flight.
+      expect(view.result.current.messages.map((message) => message.id)).toEqual([]);
+      await act(async () => { releaseRecovery(); });
       await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
+      await waitFor(() => expect(view.result.current.messages.map((message) => message.id)).toEqual(["answer"]));
       expect(useThreadStore.getState().runningThreadIds.has("root")).toBe(true);
     }
     running = false;
@@ -76,6 +91,9 @@ it("restores the running turn after successive seeks without reconnecting", asyn
     cleanup();
     dispose();
     subscribe.mockReset();
+    page.mockReset();
+    if (previousPage) page.mockImplementation(previousPage);
+    transport.mockRestore();
   }
 });
 
