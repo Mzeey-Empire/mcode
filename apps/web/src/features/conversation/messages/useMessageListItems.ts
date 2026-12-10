@@ -148,7 +148,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
   const outlivedByMessageId = useOutlivedWork({
     threadId: renderedThreadId,
     messages,
-    runningTurnMessageId: isAgentDisplayActive(agentDisplayState) ? currentTurnMessageId || undefined : undefined,
+    runningTurnMessageId: isAgentDisplayActive(agentDisplayState) || holdingSignals.descendants !== undefined
+      ? currentTurnMessageId || undefined : undefined,
     persistedNarrativeByMessage,
     currentTurn: currentTurnMessageId ? { messageId: currentTurnMessageId, toolCalls } : undefined,
   });
