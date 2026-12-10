@@ -177,12 +177,17 @@ function ShowOutputToggle({ open, onToggle }: { readonly open: boolean; readonly
   );
 }
 
-/** While a fix runs the only action is Stop fix: the server rejects Continue without setup and Retry setup until a later change. */
-function StopFixAction({ threadId }: { readonly threadId: string }) {
+/**
+ * While a fix runs the thread can still go on without Setup, which stops the fix first so two agents never edit one
+ * worktree, or stop the fix. Retry setup stays hidden: Setup scripts must not run under a live fix agent.
+ */
+function FixingActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
   const stop = useStopFix(threadId);
+  const decision = useStartupSetupDecision(threadId, view.pending);
   return (
     <div className="-ml-[9px] flex flex-wrap items-center gap-1">
-      <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} loading={stop.pending} onClick={stop.run}>Stop fix</Button>
+      <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={stop.pending} loading={decision.pending === "skip"} onClick={() => decision.run("skip")}>Continue without setup</Button>
+      <Button type="button" variant="ghost" size="compact" className={TEXT_ACTION_CLASS} disabled={decision.pending !== null} loading={stop.pending} onClick={stop.run}>Stop fix</Button>
     </div>
   );
 }
@@ -207,7 +212,7 @@ function SetupFailedChoices({ threadId, view }: { readonly threadId: string; rea
 
 function SetupFailedActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {
   const fixing = useRunningSetupFix(threadId);
-  return fixing ? <StopFixAction threadId={threadId} /> : <SetupFailedChoices threadId={threadId} view={view} />;
+  return fixing ? <FixingActions threadId={threadId} view={view} /> : <SetupFailedChoices threadId={threadId} view={view} />;
 }
 
 function SetupApprovalActions({ threadId, view }: { readonly threadId: string; readonly view: StartupSetupView }) {

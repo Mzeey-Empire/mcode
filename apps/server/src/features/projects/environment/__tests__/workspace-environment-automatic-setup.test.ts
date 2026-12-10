@@ -123,13 +123,13 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function setupFix(f: Awaited<ReturnType<typeof harness>>) {
+async function setupFix(f: Awaited<ReturnType<typeof harness>>, runtimeReleaseTimeoutMs = 10_000) {
   const threads = new ThreadRepo(f.reader, f.owned.writer);
   const store = new StartupFixStore(f.reader, f.owned.writer);
   let phase: TurnRuntimePhase | undefined;
   const deps: StartupFixDeps = {
     store, threads, startups: f.startups, environment: f.service, actions: f.projectActions,
-    canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => phase,
+    canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => phase, runtimeReleaseTimeoutMs,
     commands: { createAndSend: async (command) => {
       const thread = await threads.create(ACTION_TEST_WORKSPACE, command.title!, "worktree", "main", false, "claude");
       await threads.updateWorktreePath(thread.id, command.existingWorktreePath!);
@@ -149,8 +149,9 @@ async function setupFix(f: Awaited<ReturnType<typeof harness>>) {
     },
   };
   const service = new StartupFixService(deps);
+  f.service.bindSetupRecoveryGuard((threadId) => service.requireInactive(threadId), (threadId) => service.stopForContinue(threadId));
   const fix = await service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } });
-  return { service, store, fix, deps, release: () => { phase = undefined; }, finalizing: () => { phase = "finalizing"; },
+  return { service, store, fix, deps, release: () => { phase = undefined; }, running: () => { phase = "running"; }, finalizing: () => { phase = "finalizing"; },
     attempts: () => f.owned.db.query("SELECT id FROM workspace_environment_automatic_setup_attempts WHERE thread_id = ? ORDER BY created_at, id").all(ACTION_TEST_THREAD),
     reopen: () => {
       const reader = openReadOnlyDatabase(f.owned.db.filename);
@@ -168,6 +169,94 @@ describe("Setup follow-up after a fix", () => {
     await eventually(() => expect(f.gate().attempt?.state).toBe("failed"));
     return f;
   }
+
+  it("stops a running fix before dispatching the held Turn and never reruns Setup", async () => {
+    const f = await failedSetup();
+    const failedRun = f.projectActions.get(slot);
+    const h = await setupFix(f);
+    h.running();
+    const stopped: string[] = [];
+    h.deps.cancellation.agentService.stopSession = async (threadId) => {
+      expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
+      expect(f.dispatched).toEqual([]);
+      stopped.push(threadId);
+      h.release();
+    };
+    await f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD });
+    const lateCompletion = await h.store.settle(h.fix.fixId, "completed");
+    await h.service.runFollowUp(lateCompletion.fix);
+    await h.service.onRuntimeReleased(h.fix.fixThreadId!);
+    expect(stopped).toEqual([h.fix.fixThreadId]);
+    expect(f.dispatched).toEqual(["first-message"]);
+    expect(f.gate()).toMatchObject({ gate: "released-by-continue", queuedTurns: [{ state: "dispatched" }] });
+    expect(f.startups.get(f.startupId)?.steps.find((step) => step.phase === "setup")).toMatchObject({
+      state: "skipped", detail: { skipReason: "user-skipped" },
+    });
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued", followUp: null });
+    expect(h.attempts()).toHaveLength(1);
+    expect(f.projectActions.get(slot)).toEqual(failedRun);
+  });
+
+  it("keeps the parent held until the stopped fix finishes finalizing", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    h.finalizing();
+    const stopRequested = deferred();
+    h.deps.cancellation.agentService.stopSession = async () => { stopRequested.resolve(); };
+    const continuing = f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD });
+    await stopRequested.promise;
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    expect(f.gate()).toMatchObject({ gate: "blocked", queuedTurns: [{ state: "queued" }] });
+    expect(f.dispatched).toEqual([]);
+    h.release();
+    await continuing;
+    expect(f.gate().gate).toBe("released-by-continue");
+    expect(f.dispatched).toEqual(["first-message"]);
+    expect(h.attempts()).toHaveLength(1);
+  });
+
+  it("leaves the parent held when the fix runtime does not release before the timeout", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f, 1);
+    h.finalizing();
+    await expect(f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD })).rejects.toMatchObject({ code: "STARTUP_FIX_UNAVAILABLE" });
+    expect(f.gate()).toMatchObject({ gate: "blocked", queuedTurns: [{ state: "queued" }] });
+    expect(f.dispatched).toEqual([]);
+    expect(h.attempts()).toHaveLength(1);
+  });
+
+  it("leaves the parent held when stopping the fix runtime fails", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    h.running();
+    h.deps.cancellation.agentService.stopSession = async () => { throw new Error("Runtime stop failed"); };
+    await expect(f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD })).rejects.toThrow();
+    expect(f.gate()).toMatchObject({ gate: "blocked", queuedTurns: [{ state: "queued" }] });
+    expect(f.dispatched).toEqual([]);
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "stopped", stopCause: "continued" });
+    expect(h.attempts()).toHaveLength(1);
+  });
+
+  it("skips Setup when completion wins and consumes its queued follow-up without a rerun", async () => {
+    const f = await failedSetup();
+    const failedRun = f.projectActions.get(slot);
+    const h = await setupFix(f);
+    h.finalizing();
+    const { fix } = await h.store.settle(h.fix.fixId, "completed");
+    const stop = vi.spyOn(h.service, "stopForContinue");
+    const continuing = f.service.continueAutomaticSetup({ threadId: ACTION_TEST_THREAD });
+    await eventually(() => expect(stop).toHaveBeenCalledOnce());
+    expect(f.dispatched).toEqual([]);
+    h.release();
+    const followUp = h.service.onRuntimeReleased(fix.fixThreadId!);
+    await Promise.all([continuing, followUp]);
+    await h.service.reconcileAtStartup();
+    expect(f.gate().gate).toBe("released-by-continue");
+    expect(f.dispatched).toEqual(["first-message"]);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "completed", stopCause: null, followUp: "done" });
+    expect(h.attempts()).toHaveLength(1);
+    expect(f.projectActions.get(slot)).toEqual(failedRun);
+  });
 
   it("accepts exactly one successor for duplicate committed completions", async () => {
     const f = await failedSetup();

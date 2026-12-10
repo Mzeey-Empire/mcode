@@ -31,6 +31,7 @@ export interface StartupFixDeps {
   startups: Pick<ThreadStartupService, "get" | "findByThreadId">;
   environment: Pick<WorkspaceEnvironmentService, "getAutomaticSetup" | "retryAutomaticSetup">;
   runtimePhase: (threadId: string) => TurnRuntimePhase | undefined;
+  runtimeReleaseTimeoutMs?: number;
   actions: Pick<ProjectActionService, "get">;
   canonical: Pick<CanonicalAgentBoundary, "loadLatestTurn">;
   commands: { createAndSend(command: CreateAndSendCommand, options: CreateAndSendOptions): Promise<Pick<Thread, "id">> };
@@ -113,6 +114,21 @@ export class StartupFixService {
   /** Hold manual Setup recovery while its repair agent owns the checkout. */
   requireInactive(parentThreadId: string): void {
     if (this.deps.store.findActive(parentThreadId)) throw active();
+  }
+
+  /** Contain the repair before Setup releases the parent's held first Turn. */
+  async stopForContinue(parentThreadId: string): Promise<void> {
+    const fix = await this.stop(parentThreadId, "continued");
+    if (!fix) return;
+    const deadline = Date.now() + (this.deps.runtimeReleaseTimeoutMs ?? 10_000);
+    let threadId = this.fixThreadId(fix);
+    // A launch can still be binding its thread when Stop commits.
+    while (!threadId || this.isRuntimeBusy(threadId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw unavailable();
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
+      threadId = this.fixThreadId(this.deps.store.get(fix.fixId) ?? fix);
+    }
   }
 
   /** Start once per request and exclude any other running fix for the parent. */
