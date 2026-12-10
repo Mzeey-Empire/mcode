@@ -82,11 +82,11 @@ describe("WorkFold attention", () => {
 });
 
 describe("LiveWorkFold", () => {
-  it("shows one live sentence above the step toggle, and paints feedback before mounting steps", () => {
+  it("puts the count and live sentence in one toggle and paints feedback before mounting steps", () => {
     const onToggle = vi.fn();
     const { getByRole, getAllByTestId, getByTestId } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
     expect(getAllByTestId("live-work-block")).toHaveLength(1);
-    const button = getByRole("button", { name: "25 steps" });
+    const button = getByRole("button", { name: "25 steps Checking the tests" });
     expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
     expect(button).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(button);
@@ -100,6 +100,24 @@ describe("LiveWorkFold", () => {
 
   it.each([false, true])("keeps the failure count visible with expanded=%s", (expanded) => {
     const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={expanded} onToggle={vi.fn()} attention={{ failed: 1, needsYou: 0 }} />);
-    expect(getByRole("button", { name: "25 steps 1 failed" })).toBeInTheDocument();
+    expect(getByRole("button", { name: "25 steps · 1 failed Running tests" })).toBeInTheDocument();
+  });
+
+  it("shows only live activity with no count or chevron when no steps have finished", () => {
+    const { getByTestId, queryByRole, queryByText } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={0} expanded={false} onToggle={vi.fn()} />);
+    const row = getByTestId("live-work-block");
+    expect(row).toHaveTextContent("Thinking");
+    expect(queryByText(/steps?/)).not.toBeInTheDocument();
+    expect(queryByRole("button")).not.toBeInTheDocument();
+    expect(row.querySelector("svg.lucide-chevron-right")).toBeNull();
+    expect(row.querySelector("svg")).not.toBeNull();
+  });
+
+  it("places the chevron after the live label and retains the activity icon", () => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Thinking", icon: "layers" }} stepCount={3} expanded={false} onToggle={vi.fn()} />);
+    const button = getByRole("button", { name: "3 steps Thinking" });
+    expect(button.lastElementChild?.matches("svg.lucide-chevron-right")).toBe(true);
+    expect(button.children[1]?.tagName.toLowerCase()).toBe("svg");
+    expect(button.lastElementChild?.previousElementSibling).toHaveTextContent("Thinking");
   });
 });

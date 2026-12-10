@@ -561,7 +561,7 @@ describe("live work fold expansion", () => {
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
     expect(rows.map((row) => row.type)).toEqual(["live-work-fold"]);
-    expect(rows[0]).toMatchObject({ stepCount: count, status: { label } });
+    expect(rows[0]).toMatchObject({ stepCount: 1, status: { label } });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -576,15 +576,42 @@ describe("live work fold expansion", () => {
     expect(isWorkFoldOpen(fold, new Set())).toBe(false);
   });
 
-  it("opens the steps below one merged block at the bottom of the turn", () => {
+  it("keeps the finished chunk above a new assistant reply and leaves the live row empty", () => {
     const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 1, status: { label: "Checking tests", icon: "layers" } };
     const items = [fold, flow, { key: "answer", type: "message" as const, message: message("answer", "Reply") }, indicator];
     const open = new Set([fold.key]);
     const rows = expandTranscriptNarrative(items, {}, open);
-    expect(rows.map((row) => row.type)).toEqual(["message", "live-work-fold", "narrative-row"]);
-    expect(rows[1]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 1 });
-    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["message", "live-work-fold"]);
+    expect(rows.map((row) => row.type)).toEqual(["narrative-row", "message", "live-work-fold"]);
+    expect(rows[2]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 0 });
+    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["narrative-row", "message", "live-work-fold"]);
     expect(isWorkFoldOpen(fold, open)).toBe(true);
+  });
+
+  it("keeps earlier chunks in normal groups and opens only the current chunk below the live row", () => {
+    const indicator: ChatVirtualItem = { type: "narrative-indicator", key: "narrative-indicator", stepCount: 3, status: { label: "Thinking", icon: "layers" } };
+    const chunked: ChatVirtualItem = {
+      ...flow,
+      thoughtSegments: [{ text: "I found the files", startedAt: 1400, endedAt: 1500, isExplicitNonFinal: true }],
+      toolCalls: [
+        { id: "before", toolName: "Read", toolInput: {}, output: "old", isError: false, isComplete: true, startedAt: 1200 },
+        { id: "after", toolName: "Bash", toolInput: {}, output: "new", isError: true, isComplete: true, startedAt: 1600 },
+        { id: "running", toolName: "Bash", toolInput: {}, output: "", isError: false, isComplete: false, startedAt: 1700 },
+      ],
+    };
+    const items = [fold, chunked, indicator];
+    const closed = expandTranscriptNarrative(items, {}, new Set());
+    expect(closed.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold"]);
+    const currentFold = closed[2]!;
+    expect(currentFold).toMatchObject({ stepCount: 1, attentionCalls: [{ id: "after", failed: true, needsYou: false }] });
+    const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
+    expect(opened.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold", "tool-group"]);
+    expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
+    expect(opened[3]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
+    const withText: ChatVirtualItem = { ...chunked, thoughtSegments: [...chunked.thoughtSegments, { text: "Now checking the result", startedAt: 1800, endedAt: 1900, isExplicitNonFinal: true }] };
+    const advanced = expandTranscriptNarrative([fold, withText, indicator], {}, new Set([currentFold.key]));
+    expect(advanced.map(rowLabel)).toEqual(["tool-group", "thought", "tool-group", "thought", "active-tool", "live-work-fold"]);
+    expect(advanced.at(-1)).toMatchObject({ stepCount: 0 });
+    expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
   });
 
   it("shows a just-started turn as a header with no rows", () => {

@@ -143,9 +143,9 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
 }
 
 /** Renders the running turn's work fold, whose clock is the turn's only one. */
-function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId, currentTurnMessageIdByThread }: TranscriptItemRendererProps) {
+function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: TranscriptItemRendererProps) {
   const fold = item as Extract<ChatVirtualItem, { type: "live-work-fold" }>;
-  const attention = useFoldAttention(fold.attentionCalls, threadId, threadId ? currentTurnMessageIdByThread[threadId] : undefined);
+  const attention = turnAttention(fold.attentionCalls ?? NO_CALLS);
   return (
     <LiveWorkFold
       status={fold.status ?? { label: "Thinking", icon: "layers" }}

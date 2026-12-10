@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
+import { TREE_LINE_CLASS } from "@/components/ui/tree-line";
 import { useThreadStore } from "@/stores/threadStore";
 import { useThreadRecord } from "@/stores/thread-selectors";
 import { BrowserActivityCall, isBrowserNarrativeCall } from "../narrative/BrowserActivityRow";
@@ -93,7 +94,16 @@ function disclosureItemRow(
 }
 
 /** Renders group summaries and children as peers in the transcript viewport. */
-export function TranscriptNarrativeRow({ row, threadId, expanded, callExpanded = false, entering, onToggle, onSubagentSelect, onOpenSubagents }: TranscriptNarrativeRowProps) {
+export function TranscriptNarrativeRow(props: TranscriptNarrativeRowProps) {
+  const content = <TranscriptNarrativeRowContent {...props} />;
+  return props.row.inLiveWork ? (
+    <div className="pl-6">
+      <div className={`relative ${TREE_LINE_CLASS} after:h-3`}>{content}</div>
+    </div>
+  ) : content;
+}
+
+function TranscriptNarrativeRowContent({ row, threadId, expanded, callExpanded = false, entering, onToggle, onSubagentSelect, onOpenSubagents }: TranscriptNarrativeRowProps) {
   const loader = row.messageId && threadId
     ? <VisibleNarrativeLoader threadId={threadId} messageId={row.messageId} />
     : null;

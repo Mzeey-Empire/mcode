@@ -4,6 +4,7 @@ import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { RunStatusIcon } from "../narrative/NarrativeIndicator";
 import type { TurnAttention } from "./turn-attention";
 
 const ENDED_LABELS: Record<Exclude<TurnOutcome, "completed">, string> = {
@@ -76,12 +77,27 @@ export function WorkFold({ label, expanded, onToggle, attention, alwaysShowAtten
 export interface LiveWorkFoldProps extends Omit<WorkFoldProps, "label"> {
   /** One sentence describing the current work. */
   status: RunStatus;
-  /** Number of top-level calls in this turn. */
+  /** Finished steps in the current chunk. */
   stepCount: number;
 }
 
-/** One live sentence above the disclosure for this turn's work. */
-export function LiveWorkFold({ status, stepCount, expanded, onToggle, ...fold }: LiveWorkFoldProps) {
+function LiveWorkContent({ status, stepCount, expanded, attention }: Pick<LiveWorkFoldProps, "status" | "stepCount" | "expanded" | "attention">) {
+  return <>
+    {stepCount > 0 && <>
+      <span className="shrink-0 text-muted">{stepCount} {stepCount === 1 ? "step" : "steps"}</span>{" "}
+      {attention && attention.failed > 0 && <><span className="shrink-0 text-error">· {attention.failed} failed</span>{" "}</>}
+    </>}
+    <RunStatusIcon icon={status.icon} />
+    <span className="relative min-w-0 text-fade whitespace-nowrap">
+      <span className="text-muted">{status.label}</span>
+      {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
+    </span>
+    {stepCount > 0 && <ChevronRight size={14} aria-hidden="true" className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")} />}
+  </>;
+}
+
+/** Current work and its chunk's disclosure share one row. */
+export function LiveWorkFold({ status, stepCount, expanded, onToggle, attention }: LiveWorkFoldProps) {
   const [pending, setPending] = useState<boolean>();
   const feedback = pending ?? expanded;
   const frame = useRef(0);
@@ -98,16 +114,12 @@ export function LiveWorkFold({ status, stepCount, expanded, onToggle, ...fold }:
       });
     });
   };
-  return (
-    <div data-testid="live-work-block" className="min-w-0">
-      <div className="flex h-6 min-w-0 items-center text-body-small text-ink">
-        <span className="relative min-w-0 text-fade whitespace-nowrap">
-          <span className="text-muted">{status.label}</span>
-          {status.icon !== "dot" && <span aria-hidden="true" className="startup-activity-shimmer absolute inset-0">{status.label}</span>}
-        </span>
-      </div>
-      <WorkFold {...fold} label={`${stepCount} ${stepCount === 1 ? "step" : "steps"}`} expanded={feedback} onToggle={toggle} alwaysShowAttention />
-    </div>
+  const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} attention={attention} />;
+  const className = "flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary";
+  return stepCount > 0 ? (
+    <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>
+  ) : (
+    <div data-testid="live-work-block" className={className}>{content}</div>
   );
 }
 

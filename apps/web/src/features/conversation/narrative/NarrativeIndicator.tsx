@@ -11,7 +11,8 @@ interface NarrativeIndicatorProps {
   status: RunStatus;
 }
 
-function RunStatusIcon({ icon }: { icon: RunStatus["icon"] }) {
+/** Shared activity glyph for live narrative rows. */
+export function RunStatusIcon({ icon }: { icon: RunStatus["icon"] }) {
   if (icon === "dot") {
     return <span className="size-1.5 shrink-0 rounded-full bg-primary" data-run-status-icon="dot" />;
   }

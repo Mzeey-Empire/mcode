@@ -3,6 +3,7 @@ import { buildNarrativeItems } from "../narrative/build-narrative";
 import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narrative";
 import type { NarrativeItem } from "../narrative/types";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
+import { attentionCallsOf, liveCallAttention } from "../turn/turn-attention";
 import type { ToolCallTransition } from "./useToolCallTransitions";
 import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
@@ -20,6 +21,8 @@ export interface TranscriptNarrativeItem {
   readonly item: NarrativeItem;
   readonly index: number;
   readonly transition?: "entering" | "exiting";
+  /** The row is a child of the current live disclosure. */
+  readonly inLiveWork?: boolean;
 }
 
 /** An expanded group child measured and mounted independently of its summary. */
@@ -34,6 +37,7 @@ export interface TranscriptToolItem {
   readonly toolCall: ToolCall;
   readonly index: number;
   readonly count: number;
+  readonly inLiveWork?: boolean;
 }
 
 /** The approval-review sentence that opens an expanded work fold. */
@@ -89,6 +93,7 @@ export function expandTranscriptToolGroups(
     return [row, ...calls.map((toolCall, index): TranscriptToolItem => ({
       type: "tool-row", key: `${row.key}:call:${toolCall.id}`, groupKey: row.key, groupCallKeys, toolCall, index, count: calls.length,
       messageId: row.messageId,
+      inLiveWork: row.inLiveWork,
     }))];
   });
 }
@@ -174,11 +179,28 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVir
   const indicator = items.find((item) => item.type === "narrative-indicator");
   if (!fold || !indicator) return items;
   const flow = items[items.indexOf(fold) + 1];
-  const workRows = flow?.type === "narrative-flow" ? [flow] : [];
+  if (flow?.type !== "narrative-flow") return items;
+  const boundary = flow.thoughtSegments.filter((segment) => segment.kind !== "reasoning" && segment.text.trim().length > 0).at(-1);
+  const hasReply = items.slice(items.indexOf(flow) + 1, items.indexOf(indicator)).some((item) => item.type === "message" && item.message.role === "assistant");
+  const beforeBoundary = (startedAt: number | undefined) => hasReply || (boundary !== undefined && (startedAt ?? Infinity) <= boundary.startedAt);
+  const callsById = new Map(flow.toolCalls.map((call) => [call.id, call]));
+  const belongsToEarlierChunk = (call: ToolCall): boolean => {
+    const parent = call.parentToolCallId ? callsById.get(call.parentToolCallId) : undefined;
+    return parent ? belongsToEarlierChunk(parent) : beforeBoundary(call.startedAt);
+  };
+  const chunk = (earlier: boolean): NarrativeFlowVirtualItem => ({
+    ...flow,
+    toolCalls: flow.toolCalls.filter((call) => belongsToEarlierChunk(call) === earlier),
+    thoughtSegments: flow.thoughtSegments.filter((segment) => beforeBoundary(segment.startedAt) === earlier),
+    notices: flow.notices?.filter((notice) => beforeBoundary(notice.at) === earlier),
+    approvals: flow.approvals?.filter((receipt) => beforeBoundary(receipt.decidedAt) === earlier),
+    streamingText: "",
+  });
   return items.flatMap((item): ChatVirtualItem[] => {
-    if (item === fold || item === workRows[0]) return [];
+    if (item === fold) return [];
+    if (item === flow) return [chunk(true)];
     if (item !== indicator) return [item];
-    return [{ ...fold, status: indicator.status, stepCount: indicator.stepCount }, ...workRows];
+    return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
   });
 }
 
@@ -236,8 +258,17 @@ function expandItem(
 ): ExpandedTranscriptItem[] {
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
   if (item.type === "live-work-fold") {
-    const rows = live ? liveNarrativeRows(live, context.livePrefix, context.transitions) : [];
-    return isWorkFoldOpen(item, context.expandedFolds) ? [item, ...rows] : [item];
+    if (!live) return [item];
+    const rows = liveNarrativeRows(live, context.livePrefix, context.transitions).filter((row) =>
+      row.item.type !== "active-tool" && !(row.item.type === "reasoning" && row.item.isActive));
+    const stepCount = rows.reduce((count, row) => {
+      if (row.item.type === "tool-group") return count + row.item.group.calls.length;
+      if (row.item.type === "reasoning") return count + 1;
+      if (row.item.type === "subagent") return count + (row.item.activities?.length ?? 1);
+      return count;
+    }, 0);
+    const fold = { ...item, stepCount, attentionCalls: attentionCallsOf(live.toolCalls, liveCallAttention) };
+    return isWorkFoldOpen(fold, context.expandedFolds) ? [fold, ...rows.map((row) => ({ ...row, inLiveWork: true }))] : [fold];
   }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];
