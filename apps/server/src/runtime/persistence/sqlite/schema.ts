@@ -623,6 +623,7 @@ export const projectActionRuns = sqliteTable(
     runId: text("run_id").notNull(),
     revision: integer("revision").notNull().default(0),
     terminalSessionId: text("terminal_session_id"),
+    runSeq: integer("run_seq"),
     trigger: text("trigger").notNull().default("manual"),
     portJson: text("port_json"),
     actionName: text("action_name").notNull(),

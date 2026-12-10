@@ -1,0 +1,1 @@
+ALTER TABLE `project_action_runs` ADD `run_seq` integer;
