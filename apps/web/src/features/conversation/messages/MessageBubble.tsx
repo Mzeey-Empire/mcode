@@ -562,12 +562,12 @@ function UserMessageFooter({
   userGoal: { condition: string } | null;
 }) {
   return (
-    <div className="flex flex-col items-end gap-0.5 pr-1">
+    <div className="flex items-center justify-end gap-2 pr-1">
       <UserMessageActions
         displayText={displayText}
         interactive={interactive}
       />
-      <div className="flex items-center gap-2 font-mono text-xs tabular-nums text-muted/55">
+      <div className="flex items-center gap-2 font-mono text-xs tabular-nums text-muted">
         {userGoal && <GoalReceipt label="Sent as goal" tone="muted" />}
         <span>{formattedTime}</span>
       </div>
@@ -581,7 +581,7 @@ function UserMessageText({ message, displayText, userGoal }: { message: Message;
   const hasMentions = !userGoal && Boolean(message.mentions?.length);
   return (
     <div
-      className="overflow-hidden break-words rounded-lg rounded-br-md bg-selected px-3 py-1.5 text-body text-ink"
+      className="overflow-hidden break-words rounded-xl bg-selected px-4 py-2.5 text-body text-ink [&_p]:leading-[inherit] [&_li]:leading-[inherit]"
       data-selected-text-content
       data-selected-text-eligible="true"
     >
