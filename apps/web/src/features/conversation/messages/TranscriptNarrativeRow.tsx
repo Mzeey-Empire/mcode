@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
+import { TREE_LINE_CLASS } from "@/components/ui/tree-line";
 import { useThreadStore } from "@/stores/threadStore";
 import { useThreadRecord } from "@/stores/thread-selectors";
 import { NarrativeRow } from "../narrative/NarrativeRow";
@@ -56,10 +57,10 @@ function ToolChildRow({ row, open, callExpanded, entering, expansion, onToggle }
     // An opening step's children fade in at full height so the row below moves once. The rail is continuous across stacked children.
     <AnimatedCollapsible open={open} className={entering ? "transition-[grid-template-rows,opacity] starting:opacity-0" : undefined}>
       <ul
-        className={`ml-3.5 min-w-0 max-w-full border-l border-tree pl-2 ${row.index === row.count - 1 ? "pb-2" : ""}`}
+        className={`ml-6 min-w-0 max-w-full ${row.index === row.count - 1 ? "pb-2" : ""}`}
         aria-label={`Tool call ${row.index + 1} of ${row.count}`}
       >
-        <li className="min-w-0 max-w-full">
+        <li className={`relative min-w-0 max-w-full after:h-3 ${TREE_LINE_CLASS} ${row.index === row.count - 1 ? "before:hidden" : ""}`}>
           {child.kind === "thought"
             ? <TranscriptThoughtRow rowKey={row.key} segment={child.segment} isActive={child.isActive} expanded={callExpanded} onToggle={onToggle} />
             : <StepChildRow child={child} expansion={expansion} />}
