@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ReplayStatus } from "@mcode/contracts/models/replay";
 import { useDevThreadTools, type DevThreadTools } from "@/stores/dev-thread-tools";
 import { useThreadStore } from "@/stores/threadStore";
+import { patchThreadRecord } from "@/stores/thread-record";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { getConversationResidency } from "@/features/conversation/residency/conversation-residency";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
@@ -26,7 +27,16 @@ function ReplayThreadBar({ threadId }: { threadId: string }) {
 function reloadFamily(threadIds: string[]): void {
   const selected = useThreadStore.getState().currentThreadId;
   for (const id of threadIds) useThreadStore.getState().clearThreadState(id);
-  useThreadStore.setState({ currentThreadId: selected });
+  useThreadStore.setState((state) => {
+    let records = state.records;
+    for (const id of threadIds) {
+      // The subscription set survives a seek, so history refresh alone cannot restore its canonical runtime.
+      records = patchThreadRecord(records, id, (record) => ({
+        canonicalAgent: { ...record.canonicalAgent, recoveryRequired: true },
+      }));
+    }
+    return { records, currentThreadId: selected };
+  });
   useSubagentRosterStore.getState().invalidate(threadIds);
   const residency = getConversationResidency();
   for (const id of threadIds) {

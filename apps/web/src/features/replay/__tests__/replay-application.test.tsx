@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { mockTransport } from "@/__tests__/mocks/transport";
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMockThread, createMockWorkspace } from "@mcode/contracts/testing";
 import type { ReplayStatus } from "@mcode/contracts/models/replay";
@@ -12,6 +12,13 @@ import { installReplayClient } from "../replay-application";
 import { createReplayClient } from "../replay-client";
 import { useSidebarModel } from "@/features/projects/sidebar/use-sidebar-model";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { createAgentModelState, type AgentTurn } from "@mcode/contracts/compat/agent-model";
+import { CanonicalAgentProgressRecoverySchema } from "@mcode/contracts/models/canonical-agent-progress";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { resetThreadStoreForTests } from "@/stores/thread-store-test-utils";
+import { useChatViewState } from "@/features/conversation/messages/chat-view/useChatViewState";
+import { useThreadSubscriptionReconciler } from "@/features/conversation/subscriptions/useThreadSubscriptionReconciler";
+import { useMessageListData } from "@/features/conversation/messages/useMessageListData";
 
 vi.mock("@/transport", async (original) => ({
   ...await original<typeof import("@/transport")>(), getTransport: () => mockTransport,
@@ -24,6 +31,53 @@ const status: ReplayStatus = {
 };
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("restores the running turn after successive seeks without reconnecting", async () => {
+  const workspace = createMockWorkspace({ id: "project", name: "Replays" });
+  useWorkspaceStore.setState({ workspaces: [workspace], activeWorkspaceId: workspace.id, activeThreadId: "root",
+    threads: [createMockThread({ id: "root", workspace_id: workspace.id })] });
+  resetThreadStoreForTests({ currentThreadId: "root" });
+  useConnectionStore.setState({ status: "connected" });
+  let running = true;
+  const subscribe = vi.mocked(mockTransport.setThreadSubscriptions!);
+  subscribe.mockImplementation(async () => {
+    const state = createAgentModelState();
+    state.turns.turn = {
+      id: "turn", threadId: "root", executionId: "00000000-0000-4000-8000-000000000042", status: running ? "Running" : "Completed",
+      trigger: { kind: "user" }, permissionMode: "full", approvalReviewMode: "manual", approvalReviewReason: "manual-requested",
+      attemptOf: null, providerIdentities: [], startedAt: status.replayTime, providerStartedAt: null,
+      ending: null, endedAt: running ? null : status.replayTime, createdAt: status.replayTime, updatedAt: status.replayTime,
+    } satisfies AgentTurn;
+    return { canonicalRecoveries: [CanonicalAgentProgressRecoverySchema().parse({ phase: "recovery", threadId: "root", epoch: "replay",
+      acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none",
+      durable: { mode: "snapshot", threadId: "root", snapshot: { revision: { conversationRevision: 1, rosterRevision: 0 }, state } },
+    })] };
+  });
+  const client = createReplayClient(async () => [status]);
+  const dispose = installReplayClient(client);
+  await client.connect();
+  const view = renderHook(() => {
+    const chat = useChatViewState();
+    useThreadSubscriptionReconciler(chat);
+    return useMessageListData("root");
+  });
+  try {
+    await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
+    for (const generation of [2, 3]) {
+      act(() => { client.handlePush("replay.status", { ...status, generation }); });
+      await waitFor(() => expect(view.result.current.isAgentRunning).toBe(true));
+      expect(useThreadStore.getState().runningThreadIds.has("root")).toBe(true);
+    }
+    running = false;
+    act(() => { client.handlePush("replay.status", { ...status, generation: 4 }); });
+    await waitFor(() => expect(view.result.current.agentDisplayState).toEqual({ phase: "completed" }));
+    expect(useThreadStore.getState().runningThreadIds.has("root")).toBe(false);
+  } finally {
+    cleanup();
+    dispose();
+    subscribe.mockReset();
+  }
+});
 
 it("keeps one fixture root in the active sidebar and leaves children in the conversation", async () => {
   const workspace = createMockWorkspace({ id: "project", name: "Replays" });
