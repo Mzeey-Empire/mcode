@@ -3,8 +3,8 @@
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { discoverSources, relativeFile } from "./server-blocking/discover.mjs";
-import { inspectFile } from "./server-blocking/inspect.mjs";
+import { createInspectionProgram, discoverSources, relativeFile } from "./server-blocking/discover.mjs";
+import { inspectFile, registerHelpers } from "./server-blocking/inspect.mjs";
 import { loadPolicy, comparePolicy } from "./server-blocking/policy.mjs";
 import { AUDIT_LIMITATION, buildReport, formatReport } from "./server-blocking/report.mjs";
 
@@ -27,16 +27,17 @@ root = ts.sys.realpath(root);
 const discovery = discoverSources(ts, root);
 const files = discovery.files.map((file) => relativeFile(root, file));
 const findings = [];
-const diagnostics = [...cliDiagnostics, ...discovery.diagnostics];
+const policy = loadPolicy(root);
+const registry = registerHelpers(ts, root, discovery.sources, policy.helpers);
+const checker = createInspectionProgram(ts, discovery).getTypeChecker();
+const diagnostics = [...cliDiagnostics, ...discovery.diagnostics, ...policy.diagnostics, ...registry.diagnostics];
 for (let index = 0; index < files.length; index += 1) {
   const source = discovery.sources.get(discovery.files[index]);
   if (!source || source.parseDiagnostics.length > 0) continue;
-  const result = inspectFile(ts, source, files[index], discovery.options);
+  const result = inspectFile(ts, source, files[index], checker, registry.helpers);
   findings.push(...result.findings);
   diagnostics.push(...result.diagnostics);
 }
-const policy = loadPolicy(root);
-diagnostics.push(...policy.diagnostics);
 const violations = comparePolicy(files, findings, policy.entries);
 console.log(formatReport(buildReport(files, findings, violations, diagnostics), json));
 process.exitCode = diagnostics.length > 0 ? 2 : violations.length > 0 ? 1 : 0;
