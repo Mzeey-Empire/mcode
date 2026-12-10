@@ -83,8 +83,8 @@ function StoppedNote({ message, marker }: { readonly message: Message; readonly 
         <span className="min-w-0 flex-1 font-medium text-ink"><span className="font-mono">{marker.actionName}</span> stopped</span>
         <DismissButton pending={dismiss.pending} onDismiss={dismiss.run} />
       </div>
-      <p className="whitespace-pre-wrap break-words pb-0.5 pl-6 pt-0.5 font-mono text-code-small font-normal text-muted">{marker.causeLine}</p>
-      <p className="pl-6 font-mono text-caption text-muted">{stopMeta(marker)}</p>
+      <p className="ml-6 max-w-[56rem] whitespace-pre-wrap break-words rounded-md border border-border bg-panel px-2.5 py-1.5 font-mono text-code-small font-normal text-ink">{marker.causeLine}</p>
+      <p className="pl-6 text-caption tabular-nums text-muted">{stopMeta(marker)}</p>
       <StopNoteActions threadId={message.thread_id} marker={marker} dismissPending={dismiss.pending} />
     </div>
   );
