@@ -102,6 +102,7 @@ describe("SubagentRow authoritative roster", () => {
   it("tints only a Needs you tile", () => {
     seed([entry("one", { title: "Waiting", status: "needs-you" }), entry("two", { title: "Busy" }), entry("three", { title: "Broke", status: "failed" })]);
     mountParallel([agent("one"), agent("two")]);
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     expect(tile("Waiting").className).toContain("border-primary");
     expect(tile("Busy").className).not.toContain("border-primary");
     expect(tile("Waiting")).toHaveTextContent("Needs you");
@@ -110,6 +111,7 @@ describe("SubagentRow authoritative roster", () => {
   it("ticks a running tile's time and freezes a settled tile's time", () => {
     seed([entry("run", { title: "Live" }), entry("done", { title: "Done", status: "finished", endedAt: "2026-10-10T10:01:12.000Z" })]);
     mountParallel([agent("run"), agent("done")]);
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     expect(tile("Live")).toHaveTextContent("48s");
     expect(tile("Done")).toHaveTextContent("1m 12s");
     act(() => { vi.advanceTimersByTime(5_000); });
@@ -163,6 +165,7 @@ describe("SubagentRow authoritative roster", () => {
   it("shows each subagent under its own provider after the thread switched providers", () => {
     seed([entry("one", { title: "Claude task", provider: "claude" }), entry("two", { title: "Codex task", provider: "codex" })]);
     mountParallel([agent("one"), agent("two")]);
+    fireEvent.click(screen.getByRole("button", { name: /^Subagents,/ }));
     expect(tile("Claude task").querySelector("[data-provider-icon]")).toHaveAttribute("data-provider-icon", "claude");
     expect(tile("Codex task").querySelector("[data-provider-icon]")).toHaveAttribute("data-provider-icon", "codex");
   });
@@ -261,6 +264,9 @@ describe("SubagentRow authoritative roster", () => {
     it("heads two or more agents with one row that is the group's toggle", () => {
       seedMany(2);
       mountMany(2);
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: /^Agent 1/ })).not.toBeInTheDocument();
+      fireEvent.click(header());
       expect(header()).toHaveAttribute("aria-expanded", "true");
       expect(header()).toHaveTextContent("Subagents");
       expect(tileTitles()).toEqual(["Agent 1", "Agent 2"]);
@@ -277,6 +283,7 @@ describe("SubagentRow authoritative roster", () => {
       ]);
       mountParallel([agent("late"), agent("middle"), agent("first")]);
       expect(avatarProviders()).toEqual(["claude", "codex", "cursor"]);
+      fireEvent.click(header());
       const order = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label")?.split(",")[0]);
       expect(order).toEqual(["Subagents", "First", "Middle", "Late"]);
     });
@@ -306,23 +313,23 @@ describe("SubagentRow authoritative roster", () => {
       expect(header()).toHaveTextContent("45s");
     });
 
-    it("opens while any agent runs or needs you, and shuts once all have settled", () => {
+    it("stays collapsed while agents run, need you, or settle until the user opens it", () => {
       seedMany(2, { two: { status: "needs-you" }, one: settled });
       mountMany(2);
-      expect(header()).toHaveAttribute("aria-expanded", "true");
+      expect(header()).toHaveAttribute("aria-expanded", "false");
       act(() => seedMany(2, { one: settled, two: settled }));
       expect(header()).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("keeps the user's choice when the default changes after it", () => {
+    it("keeps the user's choice when agent status changes", () => {
       seedMany(2);
       mountMany(2);
       fireEvent.click(header());
       act(() => seedMany(2, { one: settled, two: settled }));
-      expect(header()).toHaveAttribute("aria-expanded", "false");
+      expect(header()).toHaveAttribute("aria-expanded", "true");
       fireEvent.click(header());
       act(() => seed([entry("one", { title: "Agent 1", ...settled }), entry("two", { title: "Agent 2", ...settled })], 3));
-      expect(header()).toHaveAttribute("aria-expanded", "true");
+      expect(header()).toHaveAttribute("aria-expanded", "false");
     });
 
     it("hands its open state to the row's owner, so it survives the row unmounting", () => {
@@ -347,6 +354,7 @@ describe("SubagentRow authoritative roster", () => {
     it("shows five tiles and a plus tile that counts the other two when seven agents ran", () => {
       seedMany(7);
       mountMany(7);
+      fireEvent.click(header());
       expect(tileTitles()).toEqual(["Agent 1", "Agent 2", "Agent 3", "Agent 4", "Agent 5"]);
       expect(screen.getByRole("button", { name: "+2 working" })).toBeInTheDocument();
     });
@@ -354,6 +362,7 @@ describe("SubagentRow authoritative roster", () => {
     it("shows all six tiles with no plus tile at the cap", () => {
       seedMany(6);
       mountMany(6);
+      fireEvent.click(header());
       expect(tileTitles()).toHaveLength(6);
       expect(screen.queryByRole("button", { name: /^\+\d/ })).not.toBeInTheDocument();
     });
@@ -361,6 +370,7 @@ describe("SubagentRow authoritative roster", () => {
     it("promotes a hidden failed agent into view in place of the latest ordinary tile", () => {
       seedMany(7, { seven: { status: "failed", endedAt: stamp(30) } });
       mountMany(7);
+      fireEvent.click(header());
       expect(tileTitles()).toEqual(["Agent 1", "Agent 2", "Agent 3", "Agent 4", "Agent 7"]);
       expect(screen.getByRole("button", { name: "+2 working" })).toBeInTheDocument();
     });
@@ -368,6 +378,7 @@ describe("SubagentRow authoritative roster", () => {
     it("expands the plus tile in place into every tile and a Show fewer tile, and folds back", () => {
       seedMany(7, { six: settled, seven: { status: "stopped", endedAt: stamp(30) } });
       mountMany(7);
+      fireEvent.click(header());
       fireEvent.click(screen.getByRole("button", { name: "+1 stopped, 1 finished" }));
       expect(tileTitles()).toHaveLength(7);
       expect(screen.getAllByRole("button").at(-1)).toHaveAccessibleName("Show fewer");
@@ -378,7 +389,7 @@ describe("SubagentRow authoritative roster", () => {
 
     it("keeps the plus tile open in the owner's state", () => {
       seedMany(7);
-      const disclosure = { groupOpen: undefined, moreOpen: true, onGroupChange: vi.fn(), onMoreToggle: vi.fn() } satisfies SubagentDisclosure;
+      const disclosure = { groupOpen: true, moreOpen: true, onGroupChange: vi.fn(), onMoreToggle: vi.fn() } satisfies SubagentDisclosure;
       mountMany(7, disclosure);
       expect(tileTitles()).toHaveLength(7);
       fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));

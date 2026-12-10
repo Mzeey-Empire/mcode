@@ -65,11 +65,6 @@ function tilesOf(slots: readonly SubagentSlot[], now: number, onSelect: Subagent
   return slots.map((slot) => <SubagentTile key={slot.key} view={slot.view} now={now} onSelect={onSelect} />);
 }
 
-/** A group is open while any agent works or waits on the user, and shut once all have settled, unless the user chose. */
-function defaultGroupOpen(entries: readonly SubagentRosterEntry[]): boolean {
-  return entries.length === 0 || entries.some((entry) => isLiveSubagentStatus(entry.status));
-}
-
 function SubagentGroup({ slots, now, disclosure, onSelect }: {
   readonly slots: readonly SubagentSlot[];
   readonly now: number;
@@ -80,7 +75,7 @@ function SubagentGroup({ slots, now, disclosure, onSelect }: {
   // A keyboard toggle skips the motion; the flag stays until the next toggle, as on the other disclosure rows.
   const [instant, setInstant] = useState(false);
   const entries = resolvedEntries(sortByStart(slots));
-  const open = disclosure.groupOpen ?? defaultGroupOpen(entries);
+  const open = disclosure.groupOpen ?? false;
   const { visible, hidden } = layoutSubagentSlots(slots);
   const expanded = disclosure.moreOpen && hidden.length > 0;
   return (
