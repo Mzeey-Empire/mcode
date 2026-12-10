@@ -107,7 +107,7 @@ function SubagentPreviewBody({ entry }: { readonly entry: SubagentRosterEntry })
   const run = subagentRunSummary(entry);
   const time = elapsed(entry, now);
   return (
-    <div data-testid={`subagent-preview-${entry.id}`} className="flex min-w-0 flex-col gap-2 text-ink">
+    <div data-testid={`subagent-preview-${entry.id}`} className="flex w-full min-w-0 flex-col gap-2 text-ink">
       <div className="text-fade-lines-2 min-w-0 shrink-0 text-label font-semibold [overflow-wrap:anywhere]">{entry.title}</div>
       <div className="grid gap-1.5 text-xs text-muted">
         {run && (
