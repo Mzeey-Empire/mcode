@@ -7,6 +7,8 @@
 import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import { Effect } from "effect";
+import { runBoundary } from "@mcode/shared/effect";
 import { v4 as uuid } from "uuid";
 import { logger } from "@mcode/shared";
 import { HOME_TERMINAL_SCOPE_ID, TERMINAL_MAX_PER_SCOPE, type TerminalProfileReference, type TerminalResolvedProfile, type TerminalScope } from "@mcode/contracts/models/terminal";
@@ -368,22 +370,20 @@ export class TerminalService {
     if (currentProcess(session) !== process) return;
     const afterExit = process.afterExit;
     process.afterExit = replacing ? "replace" : "shell";
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (session.phase.kind !== "command") {
         await this.closeProcess(session, process, "user");
         return;
       }
       await this.interruptProcess(session, process);
-      const exited = await Promise.race([
-        process.exited.then(() => true),
-        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 5_000); }),
-      ]);
+      const exited = await runBoundary(Effect.raceFirst(
+        Effect.promise(() => process.exited).pipe(Effect.as(true)),
+        Effect.sleep(5_000).pipe(Effect.as(false)),
+      ));
       if (!exited) await this.closeProcess(session, process, "user");
       await process.exited;
       await session.transition;
     } finally {
-      clearTimeout(timer);
       if (currentProcess(session) === process) process.afterExit = afterExit;
     }
   }

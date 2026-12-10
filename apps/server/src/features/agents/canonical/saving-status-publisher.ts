@@ -8,13 +8,6 @@ export interface SavingStatusTimer {
 
 const TRAILING_PUBLISH_MS = 250;
 
-const defaultTimer: SavingStatusTimer = {
-  schedule(callback, delayMs) {
-    const timer = setTimeout(callback, delayMs);
-    return () => clearTimeout(timer);
-  },
-};
-
 interface PendingStatus {
   status: TurnSavingStatus;
   targets: readonly string[];
@@ -32,7 +25,7 @@ export class SavingStatusPublisher {
   private closed = false;
 
   constructor(private readonly broadcast: (status: TurnSavingStatus) => void,
-    private readonly timer: SavingStatusTimer = defaultTimer,
+    private readonly timer?: SavingStatusTimer,
     private readonly persistence: PersistenceScope = new PersistenceScope()) {}
 
   /** Capture the latest status and family targets without retaining a live owner lookup. */

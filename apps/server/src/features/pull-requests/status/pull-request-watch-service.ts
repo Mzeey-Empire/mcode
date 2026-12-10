@@ -8,6 +8,7 @@ import { activeWatch, watchWriteOperations } from "./pull-request-watch-store.js
 import type { WatchEntry } from "./ci-watcher.js";
 import { watchBaselineSchema, type WatchObservation } from "./pull-request-watch-state.js";
 import { observationChanges, type WatchChange } from "./pull-request-changes.js";
+import { runPullRequestQuery } from "../queries/pull-request-query-scope.js";
 
 /** Durable watch lifecycle; polling is driven exclusively by CiWatcherService. */
 export class PullRequestWatchService {
@@ -50,7 +51,8 @@ export class PullRequestWatchService {
   }
 
   /** Capture instance and baseline before the read, then compare them again on the writer. */
-  async poll(entries: readonly WatchEntry[], signal: AbortSignal = new AbortController().signal): Promise<void> {
+  async poll(entries: readonly WatchEntry[], signal?: AbortSignal): Promise<void> {
+    if (!signal) return runPullRequestQuery(undefined, (ownedSignal) => this.poll(entries, ownedSignal));
     let index = 0;
     const changes: WatchChange[] = [];
     const worker = async () => {

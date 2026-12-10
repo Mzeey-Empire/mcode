@@ -8,6 +8,7 @@ import { GithubPullRequestClient } from "../github/github-pull-request-client.js
 import { PullRequestLinkFunnel } from "./pull-request-link-funnel.js";
 import { parsePullRequestUrl } from "./pull-request-link-identity.js";
 import { PullRequestWatchService } from "../status/pull-request-watch-service.js";
+import { runPullRequestQuery } from "../queries/pull-request-query-scope.js";
 
 /** Validates intentional links for both RPC and session-scoped tools. */
 export class PullRequestLinkService {
@@ -89,8 +90,8 @@ export class PullRequestLinkService {
     const [owner, name] = identity.repository.split("/");
     if (!owner || !name) throw new Error("Invalid repository");
     try {
-      const target = await this.github.getExactPullRequestTarget({ owner, name, query: String(identity.number),
-        states: ["open", "closed", "merged"], limit: 1, signal: signal ?? new AbortController().signal });
+      const target = await runPullRequestQuery(undefined, (ownedSignal) => this.github.getExactPullRequestTarget({ owner, name, query: String(identity.number),
+        states: ["open", "closed", "merged"], limit: 1, signal: signal ?? ownedSignal }));
       return target ? { ok: true, target } : { ok: false, reason: "GitHub could not read this pull request." };
     } catch (error) {
       signal?.throwIfAborted();

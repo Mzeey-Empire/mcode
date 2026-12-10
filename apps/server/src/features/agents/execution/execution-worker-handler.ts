@@ -1,5 +1,6 @@
 import { ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
 import { canDeliverLive } from "../canonical/accepted-live-delivery.js";
+import { startTimeout } from "@mcode/shared/effect";
 import { type AgentEvent } from "@mcode/contracts/events/agent-event";
 import { resolveBrowserNarrativeTool } from "@mcode/contracts/models/browser-narrative";
 import { type AgentProgressPosition } from "@mcode/contracts/compat/agent-model";
@@ -290,12 +291,12 @@ export class ExecutionWorkerHandler {
 
   private async collectFiles(state: ExecutionState): Promise<ExecutionWorkerResult> {
     if (state.phase !== "finalized") return { kind: "rejected", reason: "invalid-transition" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimeout: (() => void) | undefined;
     try {
       const fileEvidence = await Promise.race([state.fileCollection ?? Promise.resolve(null),
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); })]);
+        new Promise<null>((resolve) => { cancelTimeout = startTimeout(10_000, () => resolve(null)); })]);
       return { kind: "files-collected", fileEvidence };
-    } finally { clearTimeout(timer); }
+    } finally { cancelTimeout?.(); }
   }
 
   private isOptionalEvent(command: WorkerCommand, state: ExecutionState): boolean {

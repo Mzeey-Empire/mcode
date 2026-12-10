@@ -1,5 +1,5 @@
 import type * as NodeHTTP from "node:http";
-import { Data, Effect, Result } from "effect";
+import { Data, Effect, Exit, Result } from "effect";
 import { runBoundary, type AbortableBoundaryRunner } from "@mcode/shared/effect";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -264,52 +264,59 @@ export class McodeMcpServer {
     res: NodeHTTP.ServerResponse,
     admitted: AdmittedRequest,
   ): Promise<void> {
-    const abort = new AbortController();
-    const lifetime = new AbortController();
     const callId = toolCallRequestId(admitted.body);
     const callKey = callId === undefined ? undefined : requestKey(admitted.session.sessionId, callId);
     const program = Effect.scoped(Effect.gen({ self: this }, function* () {
-      const request = yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const server = this.createRequestServer(admitted.session, abort.signal);
-          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-          const request: ActiveRequest = { sessionId: admitted.session.sessionId, res, abort, lifetime, server, transport };
-          this.active.add(request);
-          if (callKey !== undefined) this.inFlightCalls.set(callKey, abort);
-          return request;
-        }),
-        (request) => Effect.promise(() => {
-          abort.abort();
-          this.active.delete(request);
-          if (callKey !== undefined && this.inFlightCalls.get(callKey) === abort) this.inFlightCalls.delete(callKey);
-          return this.closeQuietly(request);
-        }),
+      const abort = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
       );
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const close = () => lifetime.abort();
-          res.once("close", close);
-          if (res.destroyed || req.aborted) close();
-          return close;
-        }),
-        (close) => Effect.sync(() => { res.removeListener("close", close); }),
+      const lifetime = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()),
       );
-      return yield* Effect.result(Effect.tryPromise({
-        try: async () => {
-          await request.server.connect(request.transport);
-          await request.transport.handleRequest(req, res, admitted.body);
-        },
-        catch: (cause) => new McodeMcpTransportError({ cause }),
+      const requestProgram = Effect.scoped(Effect.gen({ self: this }, function* () {
+        const request = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const server = this.createRequestServer(admitted.session, abort.signal);
+            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+            const request: ActiveRequest = { sessionId: admitted.session.sessionId, res, abort, lifetime, server, transport };
+            this.active.add(request);
+            if (callKey !== undefined) this.inFlightCalls.set(callKey, abort);
+            return request;
+          }),
+          (request) => Effect.promise(() => {
+            abort.abort();
+            this.active.delete(request);
+            if (callKey !== undefined && this.inFlightCalls.get(callKey) === abort) this.inFlightCalls.delete(callKey);
+            return this.closeQuietly(request);
+          }),
+        );
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const close = () => lifetime.abort();
+            res.once("close", close);
+            if (res.destroyed || req.aborted) close();
+            return close;
+          }),
+          (close) => Effect.sync(() => { res.removeListener("close", close); }),
+        );
+        return yield* Effect.result(Effect.tryPromise({
+          try: async () => {
+            await request.server.connect(request.transport);
+            await request.transport.handleRequest(req, res, admitted.body);
+          },
+          catch: (cause) => new McodeMcpTransportError({ cause }),
+        }));
       }));
+      const exit = yield* Effect.exit(Effect.raceFirst(requestProgram, awaitAbort(lifetime.signal)));
+      if (Exit.isFailure(exit)) {
+        if (!lifetime.signal.aborted) yield* Effect.failCause(exit.cause);
+        return;
+      }
+      if (Result.isFailure(exit.value) && !lifetime.signal.aborted) throw exit.value.failure.cause;
     }));
-    try {
-      const result = await (this.effectRunner
-        ? this.effectRunner.runWithSignal(program, lifetime.signal)
-        : runBoundary(Effect.raceFirst(program, awaitAbort(lifetime.signal))));
-      if (Result.isFailure(result)) throw result.failure.cause;
-    } catch (error) {
-      if (!lifetime.signal.aborted) throw error;
-    }
+    await (this.effectRunner ? this.effectRunner.run(program) : runBoundary(program));
   }
 
   private async closeQuietly(request: ActiveRequest): Promise<void> {

@@ -1,5 +1,5 @@
 import * as NodeEvents from "node:events";
-import { Effect, Exit, Result, Scope } from "effect";
+import { Cause, Effect, Exit, Fiber, Result, Scope } from "effect";
 import { expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
@@ -154,6 +154,31 @@ it("interrupts native admission, releasing its browser lease and scoped callback
     await approval;
   } finally {
     release(); blocked.resolve({ cliPath: "codex" }); await run(f.provider.shutdown());
+  }
+});
+
+it("interrupting turn-controller acquisition aborts the request before it starts a native process", async () => {
+  const f = fixture();
+  const NativeAbortController = globalThis.AbortController;
+  let controller: AbortController | undefined;
+  const before = native.servers.length;
+  try {
+    const exit = await runBoundary(Effect.withFiber((fiber) => {
+      vi.stubGlobal("AbortController", class extends NativeAbortController {
+        constructor() {
+          super();
+          controller = this;
+          fiber.interruptUnsafe();
+        }
+      });
+      return f.provider.sendTurn(request);
+    }).pipe(Effect.forkChild, Effect.flatMap(Fiber.await)));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(controller?.signal.aborted).toBe(true);
+    expect(native.servers.length).toBe(before);
+  } finally {
+    vi.unstubAllGlobals();
+    await run(f.provider.shutdown());
   }
 });
 

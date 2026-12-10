@@ -6,6 +6,7 @@
  */
 
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { Effect } from "effect";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -141,7 +142,7 @@ export class SkillWatcherService {
 
   private acquireWatcher(dir: string, recursive: boolean, onChange: () => void): void {
     let cancel = () => {};
-    cancel = this.resources.hold(this.runner, () => {
+    cancel = this.resources.hold(this.runner, Effect.acquireRelease(Effect.sync(() => {
       let watcher: NodeFS.FSWatcher;
       try {
         if (recursive) {
@@ -175,7 +176,7 @@ export class SkillWatcherService {
         if (index !== -1) this.watchers.splice(index, 1);
         this.watchedDirs.delete(dir);
       };
-    });
+    }), (release) => Effect.sync(() => release?.())));
   }
 
   /** Tear down every watcher (called from shutdown / tests). */

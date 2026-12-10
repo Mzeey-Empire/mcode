@@ -1,5 +1,7 @@
 import * as NodeBuffer from "node:buffer";
 import * as NodeModule from "node:module";
+import { Effect, Exit, Scope } from "effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import type { IPty } from "node-pty";
 import type { TerminalPlatform } from "@mcode/contracts/models/terminal";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
@@ -58,11 +60,11 @@ interface HostSession {
   outputSeq: bigint;
   pendingOutput: NodeBuffer.Buffer[];
   pendingOutputBytes: number;
-  flushTimer: ReturnType<typeof setTimeout> | null;
+  flushTimer: Scope.Closeable | null;
   pausedForPressure: boolean;
-  pressureRetryTimer: ReturnType<typeof setTimeout> | null;
+  pressureRetryTimer: Scope.Closeable | null;
   exited: { readonly code: number; readonly signal: number | null } | null;
-  exitDeadline: ReturnType<typeof setTimeout> | null;
+  exitDeadline: Scope.Closeable | null;
   closeReason:
     | "natural"
     | "user-close"
@@ -75,9 +77,9 @@ interface HostSession {
 
 /** Runs native PTYs behind the strict version 1 private host protocol. */
 export class PtyHostProcessRuntime {
+  private readonly timerScope = Scope.makeUnsafe();
   private readonly sessions = new Map<string, HostSession>();
   private generation: string | null = null;
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
   constructor(private readonly options: PtyHostProcessRuntimeOptions) {}
@@ -152,12 +154,8 @@ export class PtyHostProcessRuntime {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = null;
+    await runBoundary(Scope.close(this.timerScope, Exit.void));
     for (const session of this.sessions.values()) {
-      if (session.flushTimer !== null) clearTimeout(session.flushTimer);
-      if (session.pressureRetryTimer !== null) clearTimeout(session.pressureRetryTimer);
-      if (session.exitDeadline !== null) clearTimeout(session.exitDeadline);
       session.pendingOutput = [];
       session.pendingOutputBytes = 0;
       session.dataDisposable.dispose();
@@ -188,10 +186,10 @@ export class PtyHostProcessRuntime {
         protocolVersion: 1,
       },
     });
-    this.heartbeatTimer = setInterval(
-      () => this.publishHeartbeat(),
-      PTY_HOST_HEARTBEAT_INTERVAL_MS,
-    );
+    startBoundary(Effect.acquireRelease(
+      Effect.sync(() => setInterval(() => this.publishHeartbeat(), PTY_HOST_HEARTBEAT_INTERVAL_MS)),
+      (timer) => Effect.sync(() => clearInterval(timer)),
+    ).pipe(Scope.provide(this.timerScope)));
   }
 
   private async create(
@@ -348,7 +346,7 @@ export class PtyHostProcessRuntime {
       session.pressureRetryTimer !== null ||
       session.pendingOutputBytes === 0
     ) return;
-    session.flushTimer = setTimeout(() => {
+    session.flushTimer = this.schedule(() => {
       session.flushTimer = null;
       if (this.sessions.get(session.sessionId) === session) this.flushOutput(session);
       if (session.pendingOutputBytes > 0) this.scheduleFlush(session);
@@ -408,7 +406,7 @@ export class PtyHostProcessRuntime {
       session.pty.pause();
     }
     if (session.pressureRetryTimer !== null) return;
-    session.pressureRetryTimer = setTimeout(() => {
+    session.pressureRetryTimer = this.schedule(() => {
       session.pressureRetryTimer = null;
       if (this.sessions.get(session.sessionId) !== session) return;
       if ((this.options.queueBytes?.() ?? 0) > OUTPUT_RESUME_QUEUE_BYTES) {
@@ -425,11 +423,11 @@ export class PtyHostProcessRuntime {
   private maybePublishExit(session: HostSession): void {
     if (!session.exited || session.pendingOutputBytes > 0) return;
     if (session.pressureRetryTimer !== null) {
-      clearTimeout(session.pressureRetryTimer);
+      this.cancelTimer(session.pressureRetryTimer);
       session.pressureRetryTimer = null;
     }
     if (session.exitDeadline !== null) {
-      clearTimeout(session.exitDeadline);
+      this.cancelTimer(session.exitDeadline);
       session.exitDeadline = null;
     }
     this.options.publish({
@@ -485,13 +483,29 @@ export class PtyHostProcessRuntime {
     // bounds that wait so a stalled IPC queue cannot wedge the serial close path.
     this.flushOutput(session);
     if (session.pendingOutputBytes > 0 && session.exitDeadline === null) {
-      session.exitDeadline = setTimeout(() => {
+      session.exitDeadline = this.schedule(() => {
         session.exitDeadline = null;
         session.pendingOutput = [];
         session.pendingOutputBytes = 0;
         this.maybePublishExit(session);
       }, EXIT_OUTPUT_DEADLINE_MS);
     }
+  }
+
+  private schedule(callback: () => void, delayMs: number): Scope.Closeable {
+    const scope = Scope.forkUnsafe(this.timerScope);
+    startBoundary(Effect.acquireRelease(
+      Effect.sync(() => setTimeout(() => {
+        this.cancelTimer(scope);
+        callback();
+      }, delayMs)),
+      (timer) => Effect.sync(() => clearTimeout(timer)),
+    ).pipe(Scope.provide(scope)));
+    return scope;
+  }
+
+  private cancelTimer(scope: Scope.Closeable): void {
+    startBoundary(Scope.close(scope, Exit.void));
   }
 
   private publishHeartbeat(): void {

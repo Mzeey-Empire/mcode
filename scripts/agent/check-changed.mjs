@@ -39,6 +39,8 @@ const MAX_LINT_ARGUMENT_CHARS = 24_000;
 const MAX_UNOWNED_IMPORTERS = 3;
 const OXLINT_PLUGIN_DIR = "packages/oxlint-plugin";
 const VITEST_FLAGS = ["--passWithNoTests", "--reporter=dot", "--silent=passed-only"];
+const EFFECT_COVERAGE_SOURCE = /^(?:apps\/(?:server|web)|apps\/desktop\/src|packages\/(?:providers|shared|agent-model|browser-conformance))\/.*\.(?:tsx?|[cm]?js)$/;
+const EFFECT_COVERAGE_POLICY = new Set(["scripts/agent/check-effect-coverage.mjs", "scripts/agent/effect-coverage-allowlist.json"]);
 
 /** Reads `--since <ref>`, `--full`, and `--plan` in any order. */
 export function parseCheckArgs(argv) {
@@ -69,7 +71,7 @@ function gitLines(root, args) {
 
 /** Changed repository-relative paths, including deleted ones, which can still break a dependent's types. */
 export function gitChangedFiles(root, since) {
-  // Both sides of a move can require different surface checks.
+  // Keep both paths when a move crosses a scanner or workspace boundary.
   const committed = since ? gitLines(root, ["diff", "--no-renames", "--name-only", `${since}...HEAD`]) : [];
   const staged = gitLines(root, ["diff", "--cached", "--no-renames", "--name-only"]);
   const unstaged = gitLines(root, ["ls-files", "--other", "--modified", "--exclude-standard"]);
@@ -293,7 +295,10 @@ export function lintJobs(lintFiles) {
 /** Selects matching agent script tests and the full suite for any Electron harness change. */
 export function agentTestFiles(files, exists, listFiles = (dir) => listWorkspaceFiles(process.cwd(), dir)) {
   const tests = new Set();
-  for (const file of files) {
+  const scripts = files.map((file) => file === "scripts/agent/effect-coverage-allowlist.json"
+    ? "scripts/agent/check-effect-coverage.mjs"
+    : file);
+  for (const file of scripts) {
     if (!file.endsWith(".mjs")) continue;
     const testName = `${NodePath.basename(file, ".mjs")}.test.mjs`;
     if (file.startsWith(AGENT_SCRIPTS_DIR)) {
@@ -422,6 +427,13 @@ function serverBlockingJobs(files) {
   return [{ label: "server blocking-call budget", cwd: ".", args: ["run", "check:server-blocking"] }];
 }
 
+function effectCoverageJobs(files) {
+  // A caller edit or deletion can invalidate ownership in an unchanged helper, so rescan every area.
+  return files.some((file) => EFFECT_COVERAGE_SOURCE.test(file) || EFFECT_COVERAGE_POLICY.has(file))
+    ? [{ label: "Effect coverage", cwd: ".", args: ["run", "check:effect-coverage"] }]
+    : [];
+}
+
 /**
  * The checks the changed files call for. `exists` reports whether a repository-relative path is on disk, so deleted
  * files still select their workspace but never reach the linter. `listFiles` and `readFile` use repository-relative paths.
@@ -456,6 +468,7 @@ export function planChecks({
   ];
   const lintFiles = files.filter((file) => LINTABLE_FILE.test(file) && exists(file));
   jobs.push(...lintJobs(lintFiles));
+  jobs.push(...effectCoverageJobs(files));
   const agentTests = agentTestFiles(files, exists, listFiles);
   if (agentTests.length > 0) {
     jobs.push({ label: `agent script tests (${agentTests.length})`, cwd: ".", args: ["scripts/agent/test-scripts.mjs", ...agentTests] });

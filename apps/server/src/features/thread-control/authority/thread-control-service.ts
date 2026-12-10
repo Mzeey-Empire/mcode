@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import { startTimeout } from "@mcode/shared/effect";
 import { logger } from "@mcode/shared";
 import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ApprovalResponse, type ApprovalRespondResult, type ApprovalRequest } from "@mcode/contracts/models/approval";
@@ -235,12 +236,12 @@ export class ThreadControlService {
     const timeoutAt = Date.now() + validated.timeoutSeconds * 1000;
     let observed: ObservedNotice[] = [];
     const result = await new Promise<ThreadWaitResult>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancelTimeout: (() => void) | undefined;
       let settled = false;
       const finish = (timedOut: boolean): void => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        cancelTimeout?.();
         signal?.removeEventListener("abort", onAbort);
         const results = readCurrent();
         if (authority.type === "internal") {
@@ -260,7 +261,7 @@ export class ThreadControlService {
           finish(true);
           return;
         }
-        timer = setTimeout(check, Math.min(THREAD_WAIT_POLL_INTERVAL_MS, remaining));
+        cancelTimeout = startTimeout(Math.min(THREAD_WAIT_POLL_INTERVAL_MS, remaining), check);
       };
       if (signal?.aborted) {
         finish(true);

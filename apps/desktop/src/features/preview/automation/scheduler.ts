@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Data, Effect, Exit } from "effect";
 import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 
 /** Error raised when queued browser work is cancelled before or during execution. */
@@ -19,7 +19,7 @@ export class BrowserAutomationQueueFullError extends Data.TaggedError("BrowserAu
 
 interface QueueItem<T> {
   run: (signal: AbortSignal) => Promise<T>;
-  controller: AbortController;
+  controller?: AbortController;
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (reason?: unknown) => void;
   stop: () => void;
@@ -56,10 +56,9 @@ export class BrowserAutomationScheduler {
         cancel: () => undefined,
       };
     }
-    const controller = new AbortController();
     let item!: QueueItem<T>;
     const promise = new Promise<T>((resolve, reject) => {
-      item = { run, controller, resolve, reject, stop: () => undefined, mapCancellation };
+      item = { run, resolve, reject, stop: () => undefined, mapCancellation };
     });
     queue.push(item as QueueItem<unknown>);
     this.queues.set(targetKey, queue);
@@ -67,9 +66,9 @@ export class BrowserAutomationScheduler {
     return {
       promise,
       cancel: () => {
-        if (controller.signal.aborted) return;
+        if (item.controller?.signal.aborted) return;
         const cancellation = new BrowserAutomationCancelledError();
-        controller.abort(cancellation);
+        item.controller?.abort(cancellation);
         item.stop();
         const current = this.queues.get(targetKey);
         if (!current || !current.includes(item as QueueItem<unknown>)) return;
@@ -86,14 +85,14 @@ export class BrowserAutomationScheduler {
     const queue = this.queues.get(targetKey);
     if (queue) {
       for (const item of queue) {
-        item.controller.abort(reason);
+        item.controller?.abort(reason);
         item.reject(reason);
       }
       queue.length = 0;
       if (!this.runningTargets.has(targetKey)) this.queues.delete(targetKey);
     }
     if (active) {
-      active.controller.abort(reason);
+      active.controller?.abort(reason);
       active.stop();
     }
   }
@@ -122,29 +121,30 @@ export class BrowserAutomationScheduler {
         this.queues.delete(targetKey);
         continue;
       }
-      if (item.controller.signal.aborted) {
-        item.reject(new BrowserAutomationCancelledError());
-        continue;
-      }
       this.runningTargets.add(targetKey);
       this.activeItems.set(targetKey, item);
       this.activeCount += 1;
-      item.stop = this.runner.start(Effect.callback<unknown, unknown>((resume) => {
-        item.run(item.controller.signal).then(
-          (value) => resume(Effect.succeed(value)),
-          (error: unknown) => resume(Effect.fail(error)),
+      item.stop = this.runner.start(Effect.scoped(Effect.gen({ self: this }, function* () {
+        const controller = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller, exit) => Effect.sync(() => {
+            if (Exit.hasInterrupts(exit) && !controller.signal.aborted) {
+              controller.abort(new BrowserAutomationCancelledError());
+              this.dispose();
+            }
+          }),
         );
-        return Effect.sync(() => {
-          // Only runtime disposal interrupts a job without aborting it first; queued jobs must be rejected then, or they would start on a disposed runtime.
-          if (!item.controller.signal.aborted) {
-            item.controller.abort(new BrowserAutomationCancelledError());
-            this.dispose();
-          }
+        item.controller = controller;
+        return yield* Effect.callback<unknown, unknown>((resume) => {
+          item.run(controller.signal).then(
+            (value) => resume(Effect.succeed(value)),
+            (error: unknown) => resume(Effect.fail(error)),
+          );
         });
-      }).pipe(
+      })).pipe(
         Effect.match({ onSuccess: item.resolve, onFailure: item.reject }),
         Effect.onInterrupt(() => Effect.sync(() => {
-          item.reject(item.mapCancellation(item.controller.signal.reason ?? new BrowserAutomationCancelledError()));
+          item.reject(item.mapCancellation(item.controller?.signal.reason ?? new BrowserAutomationCancelledError()));
         })),
         Effect.ensuring(Effect.sync(() => {
           this.runningTargets.delete(targetKey);

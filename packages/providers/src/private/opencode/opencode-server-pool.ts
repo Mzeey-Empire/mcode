@@ -50,7 +50,8 @@ export interface OpenCodeProcessScope {
 }
 
 export interface OpenCodePoolDeps {
-  spawn(binaryPath: string, args: string[], cwd: string, env: Record<string, string>): OpenCodePoolProcess;
+  spawn?(binaryPath: string, args: string[], cwd: string, env: Record<string, string>): OpenCodePoolProcess;
+  platform?: string;
   waitForHealth(baseUrl: string, timeoutMs: number, signal: AbortSignal): Promise<void>;
   terminateTree(pid: number): Promise<void>;
   findFreePort(hostname: string, signal?: AbortSignal): Promise<number>;
@@ -202,22 +203,13 @@ export class OpenCodeServerPool {
   }
 
   static withDefaults(deps: Pick<OpenCodePoolDeps, "terminateTree"> & { platform: string } & Partial<Omit<OpenCodePoolDeps, "terminateTree">>): OpenCodeServerPool {
-    const { platform, ...rest } = deps;
     return new OpenCodeServerPool({
-      spawn: (binaryPath, args, cwd, env) => NodeChildProcess.spawn(binaryPath, args, {
-        cwd,
-        env: { ...env },
-        stdio: "ignore",
-        windowsHide: true,
-        // On Windows the executable is a `.cmd` shim; only a shell resolves it.
-        ...(platform === "win32" ? { shell: true } : {}),
-      }),
       waitForHealth: defaultWaitForHealth,
       findFreePort: defaultFindFreePort,
       waitForPortClosed: defaultWaitForPortClosed,
       now: () => Date.now(),
       env: () => ({ ...process.env }) as Record<string, string>,
-      ...rest,
+      ...deps,
     });
   }
 
@@ -366,7 +358,23 @@ export class OpenCodeServerPool {
       const server = yield* Effect.acquireRelease(Effect.try({ try: () => {
         if (this.stopping) throw new Error("OpenCode serve pool is shutting down");
         const scope = this.createScope();
-        const child = this.spawnChild(key, port, scope);
+        let child: OpenCodePoolProcess;
+        try {
+          const args = ["serve", "--port", String(port), "--hostname", key.hostname];
+          const env = this.deps.env();
+          child = this.deps.spawn ? this.deps.spawn(key.binaryPath, args, key.cwd, env)
+            : NodeChildProcess.spawn(key.binaryPath, args, {
+              cwd: key.cwd,
+              env: { ...env },
+              stdio: "ignore",
+              windowsHide: true,
+              // On Windows the executable is a `.cmd` shim; only a shell resolves it.
+              ...(this.deps.platform === "win32" ? { shell: true } : {}),
+            });
+        } catch (error) {
+          scope?.close();
+          throw error;
+        }
         const entry: OpenCodePoolEntry = {
           key, port, baseUrl, pid: child.pid ?? null, refs: 0, lastUsedAt: this.deps.now(), ready: false,
         };
@@ -408,15 +416,6 @@ export class OpenCodeServerPool {
       throw new Error("OpenCode serve process scope unavailable");
     }
     return scope;
-  }
-
-  private spawnChild(key: OpenCodePoolKey, port: number, scope: OpenCodeProcessScope | null): OpenCodePoolProcess {
-    try {
-      return this.deps.spawn(key.binaryPath, ["serve", "--port", String(port), "--hostname", key.hostname], key.cwd, this.deps.env());
-    } catch (error) {
-      scope?.close();
-      throw error;
-    }
   }
 
   private async establishScope({ entry, scope }: OwnedServer): Promise<void> {

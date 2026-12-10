@@ -1,4 +1,5 @@
 import { BROWSER_TAB_INFO_STRING_MAX } from "@mcode/contracts/models/browser-tab";
+import { startTimeout } from "@mcode/shared/effect";
 import { BrowserSurfaceScope } from "@/transport/browserSurfaceHostLayer";
 import { normalizeBrowserSurfaceAddress } from "./browserSurfaceAddress";
 import { closePreviewNavigationSessions } from "../navigation/previewNavigationSession";
@@ -195,7 +196,7 @@ function defaultScheduling(): BrowserSurfaceScheduling {
   const cancelAnimationFrame = typeof globalThis.cancelAnimationFrame === "function"
     ? globalThis.cancelAnimationFrame.bind(globalThis)
     : (handle: number) => globalThis.clearTimeout(handle);
-  return { requestAnimationFrame, cancelAnimationFrame, queueTask: (callback) => { globalThis.setTimeout(callback, 0); } };
+  return { requestAnimationFrame, cancelAnimationFrame, queueTask: (callback) => { startTimeout(0, callback); } };
 }
 
 function defaultVisibility(): BrowserSurfaceVisibility {

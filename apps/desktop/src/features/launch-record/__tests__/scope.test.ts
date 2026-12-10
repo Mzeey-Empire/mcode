@@ -15,7 +15,7 @@ function setup(fetchTelemetry: (usableAt: number | undefined, signal: AbortSigna
   const fetches: Promise<Response>[] = [];
   const record = createLaunchRecord({
     launchId: "d98138cd-a571-49b8-ae76-8ec6507c3201", appVersion: "1.0", t0: 900, bootAt: 0, mainModuleStart: 1000,
-    now: () => 1000, setTimeout, clearTimeout,
+    now: () => 1000,
     scheduleDeadline: (finish) => runner.start(Effect.flatMap(LaunchRecord, (service) => service.deadline(finish))),
     fetch: (usableAt) => {
       const pending = runner.run(Effect.flatMap(LaunchRecord, (service) => service.fetchTelemetry(usableAt)).pipe(

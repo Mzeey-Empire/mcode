@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import {
   SERVER_SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_DATABASE_CLOSE_RESERVE_MS,
@@ -25,10 +26,7 @@ export interface ShutdownPhases {
  */
 export async function runShutdownPhases(phases: ShutdownPhases, timing = {
   now: Date.now,
-  schedule: (callback: () => void, delayMs: number): (() => void) => {
-    const timer = setTimeout(callback, delayMs);
-    return () => clearTimeout(timer);
-  },
+  schedule: (callback: () => void, delayMs: number): (() => void) => startTimeout(delayMs, callback),
 }): Promise<void> {
   const saveAttemptsUntil = timing.now() + SERVER_SHUTDOWN_DEADLINE_MS - SHUTDOWN_DATABASE_CLOSE_RESERVE_MS;
   let cancelTimer: (() => void) | undefined;

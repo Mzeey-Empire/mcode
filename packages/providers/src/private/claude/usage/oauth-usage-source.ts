@@ -54,7 +54,11 @@ export class AnthropicOAuthUsageSource implements IUsageSource {
     return await this.run(Effect.gen(function* () {
       const token = yield* self.getToken();
       if (!token) return null;
-      const controller = new AbortController();
+      const controller = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        // The same signal covers headers and the body, including an owner closing mid-read.
+        (controller) => Effect.sync(() => controller.abort()),
+      );
       return yield* Effect.gen(function* () {
         const response = yield* Effect.tryPromise({
           try: () => globalThis.fetch(ENDPOINT, {
@@ -84,10 +88,8 @@ export class AnthropicOAuthUsageSource implements IUsageSource {
       }).pipe(
         Effect.catch(() => Effect.succeed(null)),
         Effect.timeoutOrElse({ duration: 5_000, orElse: () => Effect.succeed(null) }),
-        // The same signal covers headers and the body, including an owner closing mid-read.
-        Effect.ensuring(Effect.sync(() => controller.abort())),
       );
-    }));
+    }).pipe(Effect.scoped));
   }
 
   private async run<A>(program: Effect.Effect<A, ClaudeCredentialReadFailed>, runner = this.runner): Promise<A> {

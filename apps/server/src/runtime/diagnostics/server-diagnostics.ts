@@ -15,7 +15,7 @@ import { getMcodeDir } from "@mcode/shared/paths";
 import { diag, type EventPayload } from "@mcode/shared/diagnostics";
 import { serverOperationTimeline } from "./server-operation-timeline.js";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import { runBoundary } from "@mcode/shared/effect";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { launchTelemetry } from "./launch-telemetry.js";
 
 /** Dedicated crash log, beside the rotated server-stderr logs under the data dir. */
@@ -98,6 +98,7 @@ export function recordFatalError(
 /**
  * Warn-log event-loop stalls so synchronous work blocking Bun's single
  * thread becomes visible in the daily log with a duration attached.
+ * Returns lifecycle controls with idempotent cancellation owned by an Effect fiber.
  */
 export function startEventLoopLagWatch() {
   serverOperationTimeline.reset();
@@ -137,39 +138,42 @@ export function startEventLoopLagWatch() {
   let lastOnTimeAt = Date.now();
   let lastMonotonic = performance.now();
   const totals = { stalls: 0, over2s: 0, unresolved: 0, servingStalls: 0, servingOver2s: 0 };
-  const timer = setInterval(() => {
-    const now = Date.now();
-    const monotonic = performance.now();
-    const intervalMs = monotonic - lastMonotonic;
-    const lateMs = intervalMs - LAG_CHECK_MS;
-    if (lateMs >= LAG_WARN_MS) {
-      const attribution = serverOperationTimeline.consume(lastMonotonic + LAG_CHECK_MS, monotonic);
-      const over2s = lateMs > 2000;
-      totals.stalls++;
-      totals.unresolved++;
-      if (over2s) totals.over2s++;
-      if (phase === "serving") {
-        totals.servingStalls++;
-        if (over2s) totals.servingOver2s++;
-      }
-      const observation: EventPayload<"app.stall"> = {
-        lastOnTimeAt, lateCallbackAt: now, intervalMs, lateMs, phase, over2s,
-        // No independent suspension signal reaches the server today, including in web-only mode.
-        // Duration alone cannot distinguish suspension from a blocked event loop.
-        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
-        attribution,
-        totals: { ...totals },
-      };
-      diag.emit("app.stall", {}, () => observation);
-      // The complete diagnostics no-blocking claim still requires the blocking-call
-      // removal spec's shared sink repair; this queue covers only normal-log warnings.
-      enqueueWarning(observation);
-    } else serverOperationTimeline.reset();
-    lastOnTimeAt = now;
-    lastMonotonic = monotonic;
-  }, LAG_CHECK_MS);
-  // Never let a diagnostics timer keep a shutdown process alive.
-  timer.unref();
+  const stopTimer = startBoundary(Effect.callback<never>(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const monotonic = performance.now();
+      const intervalMs = monotonic - lastMonotonic;
+      const lateMs = intervalMs - LAG_CHECK_MS;
+      if (lateMs >= LAG_WARN_MS) {
+        const attribution = serverOperationTimeline.consume(lastMonotonic + LAG_CHECK_MS, monotonic);
+        const over2s = lateMs > 2000;
+        totals.stalls++;
+        totals.unresolved++;
+        if (over2s) totals.over2s++;
+        if (phase === "serving") {
+          totals.servingStalls++;
+          if (over2s) totals.servingOver2s++;
+        }
+        const observation: EventPayload<"app.stall"> = {
+          lastOnTimeAt, lateCallbackAt: now, intervalMs, lateMs, phase, over2s,
+          // No independent suspension signal reaches the server today, including in web-only mode.
+          // Duration alone cannot distinguish suspension from a blocked event loop.
+          gap: { classification: "unresolved", reason: "no-independent-suspension-signal" },
+          attribution,
+          totals: { ...totals },
+        };
+        diag.emit("app.stall", {}, () => observation);
+        // The complete diagnostics no-blocking claim still requires the blocking-call
+        // removal spec's shared sink repair; this queue covers only normal-log warnings.
+        enqueueWarning(observation);
+      } else serverOperationTimeline.reset();
+      lastOnTimeAt = now;
+      lastMonotonic = monotonic;
+    }, LAG_CHECK_MS);
+    // Never let a diagnostics timer keep a shutdown process alive.
+    timer.unref();
+    return Effect.sync(() => clearInterval(timer));
+  }));
   return {
     setPhase(next: EventPayload<"app.stall">["phase"]): void {
       if (next === phase) return;
@@ -178,7 +182,7 @@ export function startEventLoopLagWatch() {
       lastOnTimeAt = Date.now();
       lastMonotonic = performance.now();
     },
-    dispose(): void { clearInterval(timer); serverOperationTimeline.reset(); },
+    dispose(): void { stopTimer(); serverOperationTimeline.reset(); },
     /** Waits for already queued warnings without a synchronous shutdown flush. */
     drainWarnings(): Promise<void> { return warningWrites; },
     /** At process exit, pending writes are undelivered as well as failed/dropped writes. */

@@ -1,5 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
+import { Effect } from "effect";
+import { runBoundary, startBoundary, startTimeout } from "@mcode/shared/effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { killProcessTree } from "./containment/process-kill.js";
 /** Buffered UTF-8 output from a short-lived process. */
@@ -62,64 +64,79 @@ export type ProcessStartOpener = (
 
 /** Hosts a session on the calling thread, including process-tree termination. */
 export const openProcessStart: ProcessStartOpener = (request, observer) => {
-  let resolveExit!: () => void;
-  const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
-  let ended = false;
-  let stopping = false;
-  let timer: ReturnType<typeof setTimeout>;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const finish = () => {
-    if (ended) return;
-    ended = true;
-    clearTimeout(timer);
-    clearTimeout(killTimer);
-    resolveExit();
-  };
-  let child: NodeChildProcess.ChildProcessWithoutNullStreams;
-  const stop = (graceful = false) => {
-    if (ended || stopping) return;
-    stopping = true;
-    // EOF can let a Windows shell exit before taskkill enumerates its descendants,
-    // leaving inherited output pipes open. Keep stdin open until the tree is killed.
-    if (hostRuntime.platform === "win32" && child.pid !== undefined) {
-      terminateProcessStartTree(child.pid, () => {
-        if (!ended) {
-          stopping = false;
-          child.kill("SIGKILL");
-        }
+  let session!: ProcessStartSession;
+  const dispose = startBoundary(Effect.callback<void>((resume) => {
+    let resolveExit!: () => void;
+    const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
+    let ended = false;
+    let stopping = false;
+    let cancelTimer: (() => void) | undefined;
+    let cancelKillTimer: (() => void) | undefined;
+    let termination: Promise<void> | undefined;
+    const finish = () => {
+      if (ended) return;
+      ended = true;
+      cancelTimer?.();
+      cancelKillTimer?.();
+      void (termination ?? Promise.resolve()).then(() => {
+        resolveExit();
+        resume(Effect.void);
       });
-    } else if (graceful) {
-      child.stdin.end();
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => { if (!ended) child.kill("SIGKILL"); }, 3_000);
-    } else {
-      child.stdin.end();
-      child.kill("SIGKILL");
+    };
+    let child: NodeChildProcess.ChildProcessWithoutNullStreams;
+    const stop = (graceful = false) => {
+      if (ended || stopping) return;
+      stopping = true;
+      // EOF can let a Windows shell exit before taskkill enumerates its descendants,
+      // leaving inherited output pipes open. Keep stdin open until the tree is killed.
+      if (hostRuntime.platform === "win32" && child.pid !== undefined) {
+        termination = terminateProcessStartTree(child.pid, () => {
+          if (!ended) {
+            stopping = false;
+            child.kill("SIGKILL");
+          }
+        });
+      } else if (graceful) {
+        child.stdin.end();
+        child.kill("SIGTERM");
+        cancelKillTimer = startTimeout(3_000, () => { if (!ended) child.kill("SIGKILL"); });
+      } else {
+        child.stdin.end();
+        child.kill("SIGKILL");
+      }
+    };
+    session = {
+      write: (text) => { if (!ended && !stopping) child.stdin.write(text); },
+      stop: (graceful = false) => graceful ? stop(true) : dispose(),
+      exited,
+    };
+    try {
+      child = NodeChildProcess.spawn(request.command, [...request.args], {
+        windowsHide: true, shell: request.shell, env: request.env, cwd: request.cwd,
+      });
+    } catch (error) {
+      observer.onStartError?.(error instanceof Error ? error.message : String(error));
+      finish();
+      return Effect.void;
     }
-  };
-  const session: ProcessStartSession = {
-    write: (text) => { if (!ended && !stopping) child.stdin.write(text); },
-    stop,
-    exited,
-  };
-  try {
-    child = NodeChildProcess.spawn(request.command, [...request.args], {
-      windowsHide: true, shell: request.shell, env: request.env, cwd: request.cwd,
+    child.stdin.on("error", (error: Error) => observer.onStdinError?.(error.message));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => observer.onStdout?.(chunk));
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => observer.onStderr?.(chunk));
+    child.once("spawn", () => { if (child.pid !== undefined) observer.onSpawn?.(child.pid); });
+    child.once("error", (error) => { observer.onStartError?.(error.message); finish(); });
+    child.once("close", (code, signal) => { observer.onExit?.(code, signal); finish(); });
+    if (request.timeout > 0) cancelTimer = startTimeout(request.timeout, stop);
+    return Effect.sync(() => {
+      cancelTimer?.();
+      cancelKillTimer?.();
+      if (!ended) {
+        stopping = false;
+        stop();
+      }
     });
-  } catch (error) {
-    observer.onStartError?.(error instanceof Error ? error.message : String(error));
-    finish();
-    return session;
-  }
-  child.stdin.on("error", (error: Error) => observer.onStdinError?.(error.message));
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => observer.onStdout?.(chunk));
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => observer.onStderr?.(chunk));
-  child.once("spawn", () => { if (child.pid !== undefined) observer.onSpawn?.(child.pid); });
-  child.once("error", (error) => { observer.onStartError?.(error.message); finish(); });
-  child.once("close", (code, signal) => { observer.onExit?.(code, signal); finish(); });
-  if (request.timeout > 0) timer = setTimeout(stop, request.timeout);
+  }));
   return session;
 };
 
@@ -149,7 +166,8 @@ export const runProcessStart: ProcessStartRunner = (request, observer) =>
 async function runBufferedProcessStart(request: ProcessStartRequest): Promise<ProcessStartResult> {
   request.signal?.throwIfAborted();
   const pending = execFile(request.command, [...request.args], bufferedExecOptions(request));
-  const abort = () => cancelProcessStart(pending.child, request.shell);
+  let termination: Promise<void> | undefined;
+  const abort = () => { termination = cancelProcessStart(pending.child, request.shell); };
   request.signal?.addEventListener("abort", abort, { once: true });
   try {
     const result = await pending;
@@ -162,6 +180,7 @@ async function runBufferedProcessStart(request: ProcessStartRequest): Promise<Pr
     throw error;
   } finally {
     request.signal?.removeEventListener("abort", abort);
+    await termination;
   }
 }
 
@@ -178,40 +197,56 @@ function bufferedExecOptions(request: ProcessStartRequest): NodeChildProcess.Exe
   };
 }
 
-function cancelProcessStart(child: NodeChildProcess.ChildProcess, shell: boolean | undefined): void {
+function cancelProcessStart(child: NodeChildProcess.ChildProcess, shell: boolean | undefined): Promise<void> {
   if ((hostRuntime.platform === "win32" || shell) && child.pid !== undefined) {
-    terminateProcessStartTree(child.pid, () => child.kill("SIGKILL"));
+    return terminateProcessStartTree(child.pid, () => child.kill("SIGKILL"));
   } else {
     child.kill("SIGKILL");
+    return Promise.resolve();
   }
 }
 
-function terminateProcessStartTree(pid: number, onFailure: () => void): void {
+function terminateProcessStartTree(pid: number, onFailure: () => void): Promise<void> {
   if (hostRuntime.platform === "win32") {
-    NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: PROCESS_START_STOP_TIMEOUT_MS }, (error) => {
-      if (error) onFailure();
-    });
+    let complete!: () => void;
+    const completed = new Promise<void>((resolve) => { complete = resolve; });
+    return runBoundary(Effect.acquireUseRelease(
+      Effect.sync(() => NodeChildProcess.execFile("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: PROCESS_START_STOP_TIMEOUT_MS }, (error) => {
+        if (error) onFailure();
+        complete();
+      })),
+      () => Effect.promise(() => completed),
+      (child) => Effect.sync(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }),
+    ));
   } else {
-    void killProcessTree(pid, { platform: hostRuntime.platform }).catch(onFailure);
+    return killProcessTree(pid, { platform: hostRuntime.platform }).catch(onFailure);
   }
 }
 
 function runObservedProcessStart(request: ProcessStartRequest, observer: ProcessOutputObserver): Promise<ProcessStartResult> {
   request.signal?.throwIfAborted();
   const { timeout } = request;
-  return new Promise<ProcessStartResult>((resolve, reject) => {
+  return runBoundary(Effect.callback<ProcessStartResult>((resume) => {
+    const resolve = (value: ProcessStartResult) => resume(Effect.succeed(value));
+    const reject = (error: unknown) => resume(Effect.die(error));
     const child = NodeChildProcess.spawn(request.command, [...request.args], {
       windowsHide: true,
       ...(request.shell !== undefined ? { shell: request.shell } : {}),
       ...(request.env ? { env: request.env } : {}),
       ...(request.cwd ? { cwd: request.cwd } : {}),
     });
+    const closed = new Promise<void>((resolve) => { child.once("close", () => resolve()); });
     let stdout = "";
     let stderr = "";
     const stdoutDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
     let settled = false;
     let timedOut = false;
-    const abort = () => cancelProcessStart(child, request.shell);
+    let termination: Promise<void> | undefined;
+    const abort = () => {
+      termination = Promise.all([cancelProcessStart(child, request.shell), closed]).then(() => {});
+    };
     request.signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -222,7 +257,7 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
       settled = true;
       clearTimeout(timer);
       request.signal?.removeEventListener("abort", abort);
-      result();
+      void (termination ?? Promise.resolve()).then(result);
     };
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -238,7 +273,10 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
     if (request.input !== undefined) {
       // The process may exit before reading all of its input. Its exit code reports that; the broken pipe is not a second failure.
       child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EPIPE") finish(() => reject(error));
+        if (error.code !== "EPIPE") {
+          abort();
+          finish(() => reject(error));
+        }
       });
       child.stdin.end(request.input);
     }
@@ -268,7 +306,12 @@ function runObservedProcessStart(request: ProcessStartRequest, observer: Process
       }
       resolve({ stdout, stderr });
     }));
-  });
+    return Effect.promise(async () => {
+      clearTimeout(timer);
+      request.signal?.removeEventListener("abort", abort);
+      if (child.exitCode === null && child.signalCode === null) await cancelProcessStart(child, request.shell);
+    });
+  }));
 }
 
 /** Copies the fields of an execFile rejection that survive a worker boundary. */

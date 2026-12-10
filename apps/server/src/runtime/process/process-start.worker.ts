@@ -92,19 +92,28 @@ async function startWorker(): Promise<void> {
       });
       return;
     }
-    const controller = new AbortController();
-    const program = Effect.tryPromise({
-      try: () => runProcessStart({ ...request, signal: controller.signal }, observe ? forwardOutput(id, observe) : undefined),
-      catch: (error) => new ProcessStartFailed({ failure: describeProcessStartFailure(error) }),
-    }).pipe(
+    let resolveSettled!: () => void;
+    let rejectSettled!: (cause: unknown) => void;
+    const settled = new Promise<void>((resolve, reject) => { resolveSettled = resolve; rejectSettled = reject; });
+    const program = Effect.scoped(Effect.gen(function* () {
+      const controller = yield* Effect.acquireRelease(
+        Effect.sync(() => new AbortController()),
+        (owned) => Effect.sync(() => owned.abort()),
+      );
+      runs.set(id, { controller, settled });
+      return yield* Effect.tryPromise({
+        try: () => runProcessStart({ ...request, signal: controller.signal }, observe ? forwardOutput(id, observe) : undefined),
+        catch: (error) => new ProcessStartFailed({ failure: describeProcessStartFailure(error) }),
+      });
+    })).pipe(
       Effect.map((result): ProcessStartWorkerOutbound => ({ id, ok: true, result })),
       Effect.catchTag("ProcessStartFailed", ({ failure }) => Effect.succeed<ProcessStartWorkerOutbound>({ id, ok: false, failure })),
     );
-    const settled = boundary.run(program).then((reply) => {
+    void boundary.run(program).then((reply) => {
       runs.delete(id);
       post(reply);
-    });
-    runs.set(id, { controller, settled });
+      resolveSettled();
+    }, rejectSettled);
   }
 }
 

@@ -1,4 +1,4 @@
-import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { runBoundary, startBoundary, startTimeout, type BoundaryRunner } from "@mcode/shared/effect";
 import { Context, Data, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import type { PlanSaveVersion, PlanVersion } from "@mcode/contracts/models/plan";
 import type { PlanSaveScheduler, PlanSaveSchedulerDeps } from "@/components/panels/plan/plan-save-scheduler";
@@ -28,12 +28,12 @@ export interface PlanDraftSessionsControl {
 /** Owns plan-save timers, retries and response delivery for one renderer. */
 export class PlanDraftSessions extends Context.Service<PlanDraftSessions, PlanDraftSessionsControl>()("mcode/web/PlanDraftSessions") {}
 
-function timerWait(deps: Pick<PlanSaveSchedulerDeps, "setTimeout" | "clearTimeout">, milliseconds: number) {
+function timerWait(deps: Pick<PlanSaveSchedulerDeps, "startTimeout">, milliseconds: number) {
   return Effect.scoped(Effect.gen(function* () {
     let finish = () => {};
     yield* Effect.acquireRelease(
-      Effect.sync(() => deps.setTimeout(() => finish(), milliseconds)),
-      (timer) => Effect.sync(() => deps.clearTimeout(timer)),
+      Effect.sync(() => deps.startTimeout(milliseconds, () => finish())),
+      (cancel) => Effect.sync(cancel),
     );
     yield* Effect.callback<void>((resume) => { finish = () => resume(Effect.void); });
   }));
@@ -108,7 +108,7 @@ function makeControl(
     get closed() { return closed; },
     implement(program) {
       if (closed) return Promise.resolve();
-      const replayWait = wait ?? ((milliseconds: number) => timerWait({ setTimeout, clearTimeout }, milliseconds));
+      const replayWait = wait ?? ((milliseconds: number) => timerWait({ startTimeout }, milliseconds));
       return runner.run(fork(program(replayWait)).pipe(Effect.flatMap(Fiber.join)));
     },
     subscribe(install) {

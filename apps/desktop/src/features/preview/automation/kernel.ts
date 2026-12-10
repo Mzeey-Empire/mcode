@@ -4,7 +4,7 @@
 import { BrowserWindow, nativeImage, type IpcMainInvokeEvent, type WebContents } from "electron";
 import * as NodeCrypto from "node:crypto";
 import { Effect } from "effect";
-import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
+import { startBoundary, startTimeout, type BoundaryRunner } from "@mcode/shared/effect";
 import { createBrowserThreadControl, reduceBrowserControl, type BrowserThreadControl, type BrowserControlEvent } from "@mcode/shared/browser-control";
 import { BROWSER_AUTOMATION_CONTRACT_VERSION, BROWSER_AUTOMATION_MAX_AX_NODES, BROWSER_AUTOMATION_MAX_DIAGNOSTIC_ENTRIES, BROWSER_AUTOMATION_MAX_ELEMENTS, BROWSER_AUTOMATION_MAX_EXPRESSION_BYTES, BROWSER_AUTOMATION_MAX_PENDING_REQUESTS, BROWSER_AUTOMATION_MAX_RESULT_BYTES, BROWSER_AUTOMATION_MAX_VISIBLE_TEXT_CHARS, BrowserAutomationResponseSchema, BrowserAutomationHostDispatchSchema, type BrowserAutomationRequestOperation, type BrowserAutomationErrorCode, type BrowserAutomationRequest, type BrowserAutomationResponse, type BrowserAutomationResult, type BrowserAutomationTarget, type BrowserAutomationHostDispatchTarget, type BrowserAutomationHostDispatch, type BrowserAutomationControllerState, type BrowserAutomationPointerEvent } from "@mcode/contracts/models/browser-automation";
 import { findAdoptedWebContentsForWindow } from "../surfaces/registry.js";
@@ -167,20 +167,20 @@ function createAbortPromise(signal: AbortSignal): Promise<never> {
 async function boundedRace<T>(promise: Promise<T>, signal: AbortSignal, deadline: number): Promise<T> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new KernelError("DEADLINE_EXCEEDED", "Browser operation deadline elapsed", true);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelTimeout: (() => void) | undefined;
   try {
     return await Promise.race([
       promise,
       createAbortPromise(signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new KernelError("TIMEOUT", "Browser operation timed out", true)),
+        cancelTimeout = startTimeout(
           remaining,
+          () => reject(new KernelError("TIMEOUT", "Browser operation timed out", true)),
         );
       }),
     ]);
   } finally {
-    if (timer) clearTimeout(timer);
+    cancelTimeout?.();
   }
 }
 
@@ -1406,13 +1406,17 @@ export class BrowserAutomationKernel {
 
   private async releaseSyntheticInput(state: TargetState): Promise<void> {
     if (state.syntheticInputDepth > 0 && state.debuggerOwned) {
-      await Promise.race([
-        this.releaseInput(state.webContents, state.heldKeys),
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 500);
-          timer.unref?.();
-        }),
-      ]);
+      let cancelTimeout: (() => void) | undefined;
+      try {
+        await Promise.race([
+          this.releaseInput(state.webContents, state.heldKeys),
+          new Promise<void>((resolve) => {
+            cancelTimeout = startTimeout(500, resolve);
+          }),
+        ]);
+      } finally {
+        cancelTimeout?.();
+      }
     }
     state.syntheticInputDepth = 0;
   }
@@ -1845,18 +1849,17 @@ export class BrowserAutomationKernel {
     request: OperationRequest<"wait">,
     signal: AbortSignal,
   ): Promise<unknown> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimeout: (() => void) | undefined;
     try {
       await boundedRace(
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, request.args.durationMs);
-          timer.unref?.();
+          cancelTimeout = startTimeout(request.args.durationMs, resolve);
         }),
         signal,
         Math.min(request.deadline, Date.now() + request.args.durationMs),
       );
     } finally {
-      if (timer) clearTimeout(timer);
+      cancelTimeout?.();
     }
     return { operation: "wait", ...this.operationBase(resolved) };
   }
@@ -1935,10 +1938,17 @@ export class BrowserAutomationKernel {
 
   private async resetEvaluation(state: TargetState): Promise<void> {
     if (state.webContents.debugger.isAttached()) {
-      await Promise.race([
-        state.webContents.debugger.sendCommand("Runtime.terminateExecution"),
-        new Promise((resolve) => setTimeout(resolve, 250)),
-      ]).catch(() => undefined);
+      let cancelTimeout: (() => void) | undefined;
+      try {
+        await Promise.race([
+          state.webContents.debugger.sendCommand("Runtime.terminateExecution"),
+          new Promise<void>((resolve) => {
+            cancelTimeout = startTimeout(250, resolve);
+          }),
+        ]).catch(() => undefined);
+      } finally {
+        cancelTimeout?.();
+      }
     }
     state.isolatedContextId = null;
   }
@@ -2102,7 +2112,14 @@ export class BrowserAutomationKernel {
     while (Date.now() < deadline) {
       if (signal.aborted) throw new BrowserAutomationCancelledError();
       if (await this.waitConditionMatches(resolved, args)) return;
-      await boundedRace(new Promise((resolve) => setTimeout(resolve, 50)), signal, deadline);
+      let cancelTimeout: (() => void) | undefined;
+      try {
+        await boundedRace(new Promise<void>((resolve) => {
+          cancelTimeout = startTimeout(50, resolve);
+        }), signal, deadline);
+      } finally {
+        cancelTimeout?.();
+      }
     }
     throw new KernelError("TIMEOUT", "waitFor timed out", true);
   }

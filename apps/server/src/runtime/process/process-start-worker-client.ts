@@ -11,6 +11,7 @@ import { serverModuleUrl } from "../environment/server-module-url.js";
 import { logger } from "@mcode/shared";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { Context, Effect, Layer } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { killProcessTree } from "./containment/process-kill.js";
 import {
   PROCESS_START_WORKER_SHUTDOWN_TIMEOUT_MS,
@@ -304,5 +305,27 @@ export function createProcessStartWorker(): Worker {
   const moduleUrl = serverModuleUrl(import.meta.url);
   const filename = moduleUrl.endsWith(".cjs") ? "./process-start.worker.cjs" : "./process-start.worker.ts";
   const options = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-  return new Worker(new URL(filename, moduleUrl), options);
+  let worker: Worker | undefined;
+  let failure: { cause: unknown } | undefined;
+  // This factory must return the handle synchronously; the callback owns it until close.
+  const dispose = startBoundary(Effect.callback<void>((resume) => {
+    try {
+      worker = new Worker(new URL(filename, moduleUrl), options);
+    } catch (cause) {
+      failure = { cause };
+      resume(Effect.void);
+      return Effect.void;
+    }
+    const owned = worker;
+    const terminate = owned.terminate.bind(owned);
+    const closed = () => resume(Effect.void);
+    owned.addEventListener("close", closed, { once: true });
+    return Effect.sync(() => {
+      owned.removeEventListener("close", closed);
+      terminate();
+    });
+  }));
+  if (failure) throw failure.cause;
+  worker!.terminate = dispose;
+  return worker!;
 }

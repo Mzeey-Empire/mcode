@@ -1,5 +1,6 @@
 import { BrowserAutomationHostDispatchSchema, BrowserAutomationRequestSchema, type BrowserAutomationHostDispatch, type BrowserAutomationHostDispatchTarget, type BrowserAutomationRequest } from "@mcode/contracts/models/browser-automation";
-import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
+import { Effect, Exit, Scope } from "effect";
 import { getTransport } from "@/transport";
 import { useDiffStore } from "@/stores/diffStore";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
@@ -544,7 +545,27 @@ function startBootstrap(
   lease: BrowserAutomationHostLease,
   dependencies: BrowserAutomationBootstrapLifecycleDependencies,
 ): void {
-  const controller = new AbortController();
+  const scope = Scope.makeUnsafe();
+  startBoundary(Effect.acquireRelease(
+    Effect.sync(() => new AbortController()),
+    (controller) => Effect.sync(() => controller.abort(new Error("Browser bootstrap scope closed"))),
+  ).pipe(
+    Effect.tap((controller) => Effect.sync(() => startBootstrapWithController(
+      request, key, lease, dependencies, controller,
+      () => { startBoundary(Scope.close(scope, Exit.void)); },
+    ))),
+    Effect.provideService(Scope.Scope, scope),
+  ));
+}
+
+function startBootstrapWithController(
+  request: Extract<BrowserAutomationRequest, { readonly operation: "open" }>,
+  key: string,
+  lease: BrowserAutomationHostLease,
+  dependencies: BrowserAutomationBootstrapLifecycleDependencies,
+  controller: AbortController,
+  releaseController: () => void,
+): void {
   const run: BootstrapRun = {
     request,
     key,
@@ -589,7 +610,7 @@ function startBootstrap(
     }),
     (effect) => Effect.raceFirst(effect, cancelled),
     Effect.ensuring(Effect.promise(async () => {
-      controller.abort(new Error("Browser bootstrap scope closed"));
+      releaseController();
       // Cancellation adapters synchronously read the correlation after aborting it.
       await Promise.resolve();
       await finalizeBootstrap(run, restoreBackgroundContext);
@@ -597,6 +618,7 @@ function startBootstrap(
     })),
   );
   if (!work || !supervisor?.startRequest(lease, key, controller, () => work, () => {})) {
+    releaseController();
     void finalizeBootstrap(run, restoreBackgroundContext).finally(() => bootstrapDependencies.delete(run));
   }
 }

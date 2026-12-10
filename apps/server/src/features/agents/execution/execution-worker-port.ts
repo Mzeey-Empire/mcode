@@ -1,4 +1,4 @@
-import { Effect, Exit, Scope } from "effect";
+import { Cause, Effect, Exit, Scope } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { sameExecution, sameLease } from "./execution-mailbox-protocol.js";
 import type {
@@ -68,24 +68,28 @@ export class ExecutionThreadWorkerPort implements ExecutionWorkerPort<Command, E
   private start(): void {
     if (this.worker) return;
     const workerOptions = { type: "module", smol: true } satisfies WorkerOptions & { smol: boolean };
-    try {
-      this.worker = new Worker(this.workerUrl, workerOptions);
-    } catch (cause) {
-      this.terminate();
-      throw cause;
-    }
     const onClose = () => this.closed();
-    this.runner.start(Effect.provideService(Effect.gen({ self: this }, function* () {
-      yield* Effect.acquireRelease(Effect.sync(() => this.worker), (worker) => Effect.sync(() => {
-        worker.onmessage = worker.onerror = worker.onmessageerror = null;
-        worker.removeEventListener("close", onClose);
-        worker.terminate();
-      }));
-      this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
-      this.worker.onerror = (event) => this.fail(event);
-      this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
-      this.worker.addEventListener("close", onClose);
-    }), Scope.Scope, this.scope));
+    let result: Exit.Exit<void> | undefined;
+    this.runner.start(Effect.gen({ self: this }, function* () {
+      result = yield* Effect.exit(Effect.provideService(Effect.gen({ self: this }, function* () {
+        this.worker = yield* Effect.acquireRelease(Effect.sync(() => new Worker(this.workerUrl, workerOptions)), (worker) => Effect.sync(() => {
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.removeEventListener("close", onClose);
+          worker.terminate();
+        }));
+        this.worker.onmessage = (event: MessageEvent<ExecutionWorkerOutbound>) => this.receive(event.data);
+        this.worker.onerror = (event) => this.fail(event);
+        this.worker.onmessageerror = () => this.fail(new ErrorEvent("error"));
+        this.worker.addEventListener("close", onClose);
+      }), Scope.Scope, this.scope));
+    }));
+    if (!result) throw new Error("Execution worker acquisition did not run synchronously");
+    if (Exit.isFailure(result)) {
+      this.state = "closed";
+      this.resolveReady(false);
+      this.runner.start(Scope.close(this.scope, result));
+      throw Cause.squash(result.cause);
+    }
   }
 
   /** Startup resolves false if the Worker exits before it can accept commands. */

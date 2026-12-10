@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Check, CircleAlert, CircleArrowDown, CircleArrowUp, RefreshCw } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
@@ -43,19 +44,19 @@ function DesktopUpdateButton({ app }: { app: DesktopAppBridge }) {
   const pendingVersion = useUpdateStore((s) => s.pendingVersion);
   const [upToDateFlash, setUpToDateFlash] = useState(false);
   const { install, installing, dialog } = useInstallUpdate(app);
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelFlashTimer = useRef<(() => void) | null>(null);
 
   useEffect(() => () => {
-    if (flashTimer.current) clearTimeout(flashTimer.current);
+    cancelFlashTimer.current?.();
   }, []);
 
   // Only a check the user started may flash "Up to date"; background checks resolve silently.
   const check = async () => {
     const result = await app.checkForUpdates();
     if (result.state !== "not-available") return;
-    if (flashTimer.current) clearTimeout(flashTimer.current);
+    cancelFlashTimer.current?.();
     setUpToDateFlash(true);
-    flashTimer.current = setTimeout(() => setUpToDateFlash(false), UP_TO_DATE_FLASH_MS);
+    cancelFlashTimer.current = startTimeout(UP_TO_DATE_FLASH_MS, () => setUpToDateFlash(false));
   };
 
   const retry = (operation: FailedUpdateOperation) => {

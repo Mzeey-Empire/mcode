@@ -12,7 +12,7 @@ import { codexCollaborationExtension } from "@mcode/contracts/events/provider-ru
  */
 
 import * as NodeEvents from "node:events";
-import { Effect, Result, Scope } from "effect";
+import { Effect, Exit, Fiber, Result, Scope } from "effect";
 import type { NativeApprovalReviewCapable, NativeGoalCapable, NativeProviderEvents, NativeSessionEvictable } from "../../native-provider.js";
 import { ProviderOperationFailed } from "../../provider-errors.js";
 import type { BoundaryRunner } from "@mcode/shared/effect";
@@ -202,10 +202,13 @@ type CodexMcodeStartupOutcome =
   | { status: "timeout"; error: string }
   | { status: "cancelled" };
 
-function observeCodexMcodeStartup(server: CodexAppServer): {
+type CodexMcodeStartup = {
   promise: Promise<CodexMcodeStartupOutcome>;
   cancel: () => void;
-} {
+};
+
+function observeCodexMcodeStartup(server: CodexAppServer): Effect.Effect<CodexMcodeStartup, never, Scope.Scope> {
+  return Effect.acquireRelease(Effect.sync(() => {
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resolvePromise!: (outcome: CodexMcodeStartupOutcome) => void;
@@ -229,6 +232,7 @@ function observeCodexMcodeStartup(server: CodexAppServer): {
     CODEX_MCP_STARTUP_TIMEOUT_MS,
   );
   return { promise, cancel: () => finish({ status: "cancelled" }) };
+  }), (startup) => Effect.sync(startup.cancel));
 }
 
 function codexMcodeStartupOutcome(notification: unknown): CodexMcodeStartupOutcome | undefined {
@@ -803,7 +807,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   /** Owns the session pool, idle eviction (with busy guard), and JobObject/kill. */
   private readonly runtime: SessionRuntime<CodexSessionState>;
   private sdkSessionIds = new Map<string, string>();
-  private readonly pendingTurnRequests = new Map<string, { executionId: string; controller: AbortController }>();
+  private readonly pendingTurnRequests = new Map<string, { executionId: string; controller: AbortController; scope: Scope.Closeable }>();
+  private readonly pendingRequestScopes = new WeakMap<AbortSignal, Scope.Closeable>();
   private liveSessionIds = new Set<string>();
   /** Pending host-side permission approvals keyed by requestId. */
   private pendingPermissions = new Map<string, PendingPermissionEntry>();
@@ -851,6 +856,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }>();
 
   private readonly effectRunner: BoundaryRunner<never>;
+  private readonly effectScope: Scope.Closeable;
 
   constructor(
     private readonly host: ProviderHostPorts,
@@ -859,6 +865,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     private readonly stopDrainReuseTimeoutMs: number = STOP_DRAIN_REUSE_TIMEOUT_MS,
   ) {
     this.effectRunner = host.effect.codexLifecycle?.runner ?? host.effect.runner;
+    this.effectScope = host.effect.codexLifecycle ? Scope.forkUnsafe(host.effect.codexLifecycle.scope) : Scope.makeUnsafe();
     this.canonicalEventPublisher = new CodexCanonicalEventPublisher(host.events, this.effectRunner);
     this.canonicalEventPublisher.setBackpressureHandler((threadId, paused) => {
       // Active servers include one still in its handshake, which the session pool does not list yet.
@@ -1275,11 +1282,15 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
    * The method returns immediately; events stream via the `event` EventEmitter channel.
    */
   sendTurn(req: TurnRequest<"codex">): Effect.Effect<void, ProviderOperationFailed> {
-    return Effect.gen({ self: this }, function* () {
+    return Effect.uninterruptibleMask((restore) => Effect.gen({ self: this }, function* () {
       this.supersedeWaitingCodexRequest(req);
-      const pending = { executionId: req.turnExecutionId, controller: new AbortController() };
+      const scope = Scope.forkUnsafe(this.effectScope);
+      const pending = yield* Effect.acquireRelease(Effect.sync(() => ({
+        executionId: req.turnExecutionId, controller: new AbortController(), scope,
+      })), (request) => Effect.sync(() => request.controller.abort())).pipe(Scope.provide(scope));
       this.pendingTurnRequests.set(req.sessionId, pending);
       const signal = pending.controller.signal;
+      this.pendingRequestScopes.set(signal, scope);
       let dispatched = false;
       const dispatch = Effect.gen({ self: this }, function* () {
         yield* Effect.tryPromise({ try: () => this.prepareCanonicalCodexRequest(req), catch: (cause) => cause });
@@ -1296,7 +1307,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         if (!state) return;
         dispatched = this.finishAcquiredCodexTurn(turn, state, existing, reusable);
       });
-      yield* dispatch.pipe(Effect.catch((cause) => Effect.suspend(() => {
+      yield* restore(dispatch).pipe(Effect.catch((cause) => Effect.suspend(() => {
         if (!signal.aborted) return Effect.fail(new ProviderOperationFailed({ cause, provider: this.id, operation: "sendTurn" }));
         this.releaseStagedCodexTurn(req.sessionId, signal);
         this.emitCancelledCodexRequest(req);
@@ -1308,7 +1319,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       })), Effect.ensuring(Effect.sync(() => {
         if (!dispatched) this.releasePendingCodexRequest(req.sessionId, signal);
       })));
-    });
+    }));
   }
 
   /**
@@ -1546,7 +1557,12 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   private releasePendingCodexRequest(sessionId: string, signal: AbortSignal): void {
-    if (this.pendingTurnRequests.get(sessionId)?.controller.signal === signal) this.pendingTurnRequests.delete(sessionId);
+    const pending = this.pendingTurnRequests.get(sessionId);
+    if (pending?.controller.signal === signal) this.pendingTurnRequests.delete(sessionId);
+    const scope = this.pendingRequestScopes.get(signal);
+    if (!scope) return;
+    this.pendingRequestScopes.delete(signal);
+    void this.effectRunner.run(Scope.close(scope, Exit.void));
   }
 
   private runReusedCodexTurn(turn: PreparedCodexTurn, state: CodexSessionState): void {
@@ -1633,9 +1649,10 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     this.activeCodexServers.set(context.sessionId, server);
     // The pause belongs to the thread, so a server replacing one paused mid-backlog starts paused.
     if (this.canonicalEventPublisher.isStreamPaused(threadId)) server.pauseOutput();
+    const startupScope = Scope.forkUnsafe(this.effectScope);
     try {
       this.attachCodexServerEvents(context, server, mapper);
-      const mcodeStartup = mcode ? observeCodexMcodeStartup(server) : undefined;
+      const mcodeStartup = mcode ? await this.effectRunner.run(observeCodexMcodeStartup(server).pipe(Scope.provide(startupScope))) : undefined;
       const mcodeStartupOutcome = await this.startCodexAppServer(context, server, mcodeStartup);
       this.reportCodexMcodeSetupFailure(context, server, mcodeStartupOutcome);
       await this.verifyCodexMcodeMcpSetup(context, server, mcodeStartup, mcodeStartupOutcome);
@@ -1650,6 +1667,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     } catch (error) {
       if (this.activeCodexServers.get(context.sessionId) === server) this.activeCodexServers.delete(context.sessionId);
       throw error;
+    } finally {
+      await this.effectRunner.run(Scope.close(startupScope, Exit.void));
     }
   }
 
@@ -1979,7 +1998,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   private async startCodexAppServer(
     context: CodexSpawnContext,
     server: CodexAppServer,
-    startup: ReturnType<typeof observeCodexMcodeStartup> | undefined,
+    startup: CodexMcodeStartup | undefined,
   ): Promise<CodexMcodeStartupOutcome | undefined> {
     try {
       return await this.startCodexAppServerWithMcp(server, startup);
@@ -1997,7 +2016,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
 
   private async startCodexAppServerWithMcp(
     server: CodexAppServer,
-    startup: ReturnType<typeof observeCodexMcodeStartup> | undefined,
+    startup: CodexMcodeStartup | undefined,
   ): Promise<CodexMcodeStartupOutcome | undefined> {
     if (!startup) {
       await server.start();
@@ -2024,7 +2043,7 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   private async verifyCodexMcodeMcpSetup(
     context: CodexSpawnContext,
     server: CodexAppServer,
-    startup: ReturnType<typeof observeCodexMcodeStartup> | undefined,
+    startup: CodexMcodeStartup | undefined,
     outcome: CodexMcodeStartupOutcome | undefined,
   ): Promise<void> {
     if (!context.mcode || outcome?.status !== "ready") return;
@@ -2078,7 +2097,15 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     const staged = this.pendingSpawnTurns.get(context.sessionId);
     if (!staged || staged.signal.aborted) return;
     this.pendingSpawnTurns.delete(context.sessionId);
-    setImmediate(() => this.startStagedCodexTurn(context, server, staged));
+    const pending = this.pendingTurnRequests.get(context.sessionId);
+    if (!pending || pending.controller.signal !== staged.signal) return;
+    this.effectRunner.start(Effect.callback<void>((resume) => {
+      const timer = setImmediate(() => {
+        this.startStagedCodexTurn(context, server, staged);
+        resume(Effect.void);
+      });
+      return Effect.sync(() => clearImmediate(timer));
+    }).pipe(Effect.forkIn(pending.scope, { startImmediately: true }), Effect.flatMap(Fiber.join)));
   }
 
   private startStagedCodexTurn(
@@ -3490,6 +3517,8 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
         Effect.result(Effect.tryPromise({ try: () => this.codexPorts.catalog.shutdown(), catch: (cause) => cause })),
       ], { concurrency: "unbounded" }));
       results.push(yield* Effect.result(Effect.tryPromise({ try: () => this.canonicalEventPublisher.stopAdmissionAndDrain(), catch: (cause) => cause })));
+      yield* Scope.close(this.effectScope, Exit.void);
+      this.pendingTurnRequests.clear();
       this.sdkSessionIds.clear();
       this.pendingSpawnTurns.clear();
       this.pendingBrowserAccess.clear();

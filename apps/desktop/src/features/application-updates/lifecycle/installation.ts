@@ -344,7 +344,7 @@ export function createInstallationLifecycle(
       active = true;
       scope = lifetime ? Scope.forkUnsafe(lifetime) : undefined;
       const owner = scope;
-      if (scope) Effect.runSync(Scope.addFinalizer(scope, Effect.sync(() => {
+      if (scope) runner.start(Scope.addFinalizer(scope, Effect.sync(() => {
         if (scope !== owner) return;
         // Native quit observation outlives managed work until the final quit event.
         active = false;

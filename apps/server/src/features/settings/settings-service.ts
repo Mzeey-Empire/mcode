@@ -5,6 +5,7 @@
  */
 
 import { Context, Data, Effect, Layer } from "effect";
+import { startBoundary, startTimeout } from "@mcode/shared/effect";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -212,8 +213,9 @@ function getSettingsDefaults(): Settings {
 class SettingsState {
   private readonly filePath: string;
   private watcher: NodeFS.FSWatcher | null = null;
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private selfWriteTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopWatcher: (() => void) | null = null;
+  private debounceTimer: (() => void) | null = null;
+  private selfWriteTimer: (() => void) | null = null;
   private watching = false;
 
   /** Whether the last write originated from this process (used to skip self-triggered watch events). */
@@ -512,8 +514,8 @@ class SettingsState {
       NodeFS.writeFileSync(tmpPath, JSON.stringify(document, null, 2), "utf-8");
       NodeFS.renameSync(tmpPath, this.filePath);
       // Safety: clear selfWrite after a window in case fs.watch never fires.
-      if (this.selfWriteTimer) clearTimeout(this.selfWriteTimer);
-      this.selfWriteTimer = setTimeout(() => { this.selfWrite = false; this.selfWriteTimer = null; }, 500);
+      this.selfWriteTimer?.();
+      this.selfWriteTimer = startTimeout(500, () => { this.selfWrite = false; this.selfWriteTimer = null; });
     } catch (err) {
       // Ensure selfWrite is always cleared and temp file cleaned up on failure.
       this.selfWrite = false;
@@ -558,7 +560,7 @@ class SettingsState {
     this.watching = false;
     this.changeListeners = [];
     if (this.selfWriteTimer) {
-      clearTimeout(this.selfWriteTimer);
+      this.selfWriteTimer();
       this.selfWriteTimer = null;
     }
     this.stopWatching();
@@ -566,11 +568,12 @@ class SettingsState {
 
   private stopWatching(): void {
     if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
+      this.debounceTimer();
       this.debounceTimer = null;
     }
     if (this.watcher) {
-      this.watcher.close();
+      this.stopWatcher?.();
+      this.stopWatcher = null;
       this.watcher = null;
     }
   }
@@ -585,59 +588,64 @@ class SettingsState {
       ? this.filePath
       : NodePath.dirname(this.filePath);
 
-    try {
-      this.watcher = NodeFS.watch(watchTarget, (_eventType, filename) => {
-        if (!this.watching) return;
-        // When watching the directory, only react to the settings file.
-        // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
-        // treat null as "unknown file" and let it through rather than silently dropping.
-        if (
-          watchTarget !== this.filePath &&
-          filename !== null &&
-          filename !== "settings.json"
-        ) {
-          return;
-        }
-
-        if (this.debounceTimer) {
-          clearTimeout(this.debounceTimer);
-        }
-
-        this.debounceTimer = setTimeout(() => {
-          // Skip events triggered by our own writes
-          if (this.selfWrite) {
-            this.selfWrite = false;
+    this.stopWatcher = startBoundary(Effect.callback<void>((resume) => {
+      try {
+        const watcher = NodeFS.watch(watchTarget, (_eventType, filename) => {
+          if (!this.watching) return;
+          // When watching the directory, only react to the settings file.
+          // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
+          // treat null as "unknown file" and let it through rather than silently dropping.
+          if (
+            watchTarget !== this.filePath &&
+            filename !== null &&
+            filename !== "settings.json"
+          ) {
             return;
           }
 
-          // If we were watching the file directly but it no longer exists
-          // (e.g. the user deleted or replaced it), fall back to watching
-          // the parent directory so we can recover when it reappears.
-          if (watchTarget === this.filePath && !NodeFS.existsSync(this.filePath)) {
-            this.stopWatching();
-            this.startWatching();
-            return;
+          if (this.debounceTimer) {
+            this.debounceTimer();
           }
 
-          // Invalidate cache so the next get() re-reads from disk
-          this.cache = null;
-          const settings = this.get();
-          broadcast("settings.changed", settings);
-          this.emitChange(settings);
+          this.debounceTimer = startTimeout(100, () => {
+            // Skip events triggered by our own writes
+            if (this.selfWrite) {
+              this.selfWrite = false;
+              return;
+            }
 
-          // If we started watching the directory and the file now exists,
-          // switch to watching the file directly for more precise events.
-          if (watchTarget !== this.filePath && NodeFS.existsSync(this.filePath)) {
-            this.stopWatching();
-            this.startWatching();
-          }
-        }, 100);
-      });
-    } catch (err) {
-      logger.warn("Failed to watch settings file", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+            // If we were watching the file directly but it no longer exists
+            // (e.g. the user deleted or replaced it), fall back to watching
+            // the parent directory so we can recover when it reappears.
+            if (watchTarget === this.filePath && !NodeFS.existsSync(this.filePath)) {
+              this.stopWatching();
+              this.startWatching();
+              return;
+            }
+
+            // Invalidate cache so the next get() re-reads from disk
+            this.cache = null;
+            const settings = this.get();
+            broadcast("settings.changed", settings);
+            this.emitChange(settings);
+
+            // If we started watching the directory and the file now exists,
+            // switch to watching the file directly for more precise events.
+            if (watchTarget !== this.filePath && NodeFS.existsSync(this.filePath)) {
+              this.stopWatching();
+              this.startWatching();
+            }
+          });
+        });
+        this.watcher = watcher;
+        return Effect.sync(() => watcher.close());
+      } catch (err) {
+        logger.warn("Failed to watch settings file", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        resume(Effect.void);
+      }
+    }));
   }
 }
 

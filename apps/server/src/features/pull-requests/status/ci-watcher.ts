@@ -180,7 +180,7 @@ export class CiWatcherService {
     const timers = new Set<Scope.Closeable>();
     this.bumpTimers.set(threadId, timers);
     for (const delay of POST_PUSH_BUMP_DELAYS_MS) {
-      const timerScope = this.ownTimer(() => {
+      const timerScope = this.ownTimer(Effect.acquireRelease(Effect.sync(() => {
         const timer = setTimeout(() => {
           timers.delete(timerScope);
           if (timers.size === 0) this.bumpTimers.delete(threadId);
@@ -189,7 +189,7 @@ export class CiWatcherService {
         }, delay);
         timer.unref?.();
         return timer;
-      }, clearTimeout);
+      }), (timer) => Effect.sync(() => clearTimeout(timer))));
       timers.add(timerScope);
     }
   }
@@ -251,11 +251,11 @@ export class CiWatcherService {
 
   private startActiveTimer(): void {
     if (this.activeTimer) return;
-    this.activeTimer = this.ownTimer(() => setInterval(async () => {
+    this.activeTimer = this.ownTimer(Effect.acquireRelease(Effect.sync(() => setInterval(async () => {
       if (this.activeTicking) return;
       this.activeTicking = true;
       try { await launchTelemetry.trackLaunchTask("CI active poll", this.poll([...this.active.values()])); } finally { this.activeTicking = false; }
-    }, ACTIVE_INTERVAL_MS), clearInterval);
+    }, ACTIVE_INTERVAL_MS)), (timer) => Effect.sync(() => clearInterval(timer))));
   }
 
   private stopActiveTimer(): void {
@@ -265,11 +265,11 @@ export class CiWatcherService {
 
   private startPassiveTimer(): void {
     if (this.passiveTimer) return;
-    this.passiveTimer = this.ownTimer(() => setInterval(async () => {
+    this.passiveTimer = this.ownTimer(Effect.acquireRelease(Effect.sync(() => setInterval(async () => {
       if (this.passiveTicking) return;
       this.passiveTicking = true;
       try { await launchTelemetry.trackLaunchTask("CI passive poll", this.poll([...this.passive.values()])); } finally { this.passiveTicking = false; }
-    }, PASSIVE_INTERVAL_MS), clearInterval);
+    }, PASSIVE_INTERVAL_MS)), (timer) => Effect.sync(() => clearInterval(timer))));
   }
 
   private stopPassiveTimer(): void {
@@ -284,11 +284,10 @@ export class CiWatcherService {
     this.bumpTimers.delete(threadId);
   }
 
-  private ownTimer<T>(acquire: () => T, release: (timer: T) => void): Scope.Closeable {
+  private ownTimer(acquisition: Effect.Effect<unknown, never, Scope.Scope>): Scope.Closeable {
     const timerScope = Scope.forkUnsafe(this.scope);
     // Existing watcher tests advance Node's fake clock; Effect owns every timer's release.
-    this.effectRunner.start(Effect.acquireRelease(Effect.sync(acquire),
-      (timer) => Effect.sync(() => release(timer))).pipe(Scope.provide(timerScope)));
+    this.effectRunner.start(acquisition.pipe(Scope.provide(timerScope)));
     return timerScope;
   }
 

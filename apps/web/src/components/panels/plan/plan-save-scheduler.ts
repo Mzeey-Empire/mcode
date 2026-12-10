@@ -51,16 +51,13 @@ export type ImplementOutcome =
   | { readonly kind: "conflict"; readonly latest: PlanVersion }
   | { readonly kind: "failed"; readonly latest: PlanVersion | null };
 
-type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
-
 /** Side effects a {@link PlanSaveScheduler} needs, injected so tests control time and the wire. */
 export interface PlanSaveSchedulerDeps {
   readonly save: (payload: PlanSaveVersion) => Promise<PlanVersion>;
   /** Receives every version the server returns, saved or conflicting. */
   readonly onVersion: (version: PlanVersion) => void;
   readonly newId: () => string;
-  readonly setTimeout: (callback: () => void, ms: number) => TimerHandle;
-  readonly clearTimeout: (handle: TimerHandle) => void;
+  readonly startTimeout: (ms: number, callback: () => void) => () => void;
 }
 
 /** How a failed save is handled: resend, retry later, hold for the user, or stop. */

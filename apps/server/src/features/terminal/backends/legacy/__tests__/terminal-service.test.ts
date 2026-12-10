@@ -863,6 +863,33 @@ it("delivers a fast rerun's output before its exit when both arrive before the r
     await service.shutdown();
   });
 
+  it.each(["exit", "deadline"] as const)("releases the stop timer after %s", async (completion) => {
+    const { service, host, launch } = createService();
+    const action = await openAction(service, launch, "thread");
+    const commandId = host.creates[0].sessionId;
+    vi.useFakeTimers();
+    try {
+      const stopped = action.stopCommand("replace");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      if (completion === "exit") {
+        host.emit(exit(commandId, 0));
+      } else {
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(host.closes).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await stopped;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(host.closes.map(({ sessionId, reason }) => ({ sessionId, reason }))).toEqual(
+        completion === "exit" ? [] : [{ sessionId: commandId, reason: "user" }],
+      );
+    } finally {
+      vi.useRealTimers();
+      await service.shutdown();
+    }
+  });
+
   it("still opens the shell on natural exit after a rerun fails to stop its command", async () => {
     const { service, host, launch } = createService();
     const action = await openAction(service, launch, "thread");

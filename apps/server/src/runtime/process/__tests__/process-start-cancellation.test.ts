@@ -1,9 +1,21 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeChildProcess from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { ProcessStartWorkerClient } from "../process-start-worker-client.js";
 import { runProcessStart } from "../process-start.js";
+
+vi.mock("@mcode/shared/node/host-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mcode/shared/node/host-runtime")>();
+  return { ...actual, hostRuntime: { ...actual.hostRuntime, get platform() { return actual.hostRuntime.platform; } } };
+});
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeChildProcess>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 describe("process worker cancellation replies", () => {
   it("cancels an unfinished request and ignores its late reply", async () => {
@@ -52,6 +64,40 @@ describe("process worker cancellation replies", () => {
 });
 
 describe("buffered process cancellation", () => {
+  it("waits for a directly killed child to close before rejecting its stdin failure", async () => {
+    const platform = vi.spyOn(hostRuntime, "platform", "get").mockReturnValue("linux");
+    const spawned = vi.mocked(NodeChildProcess.spawn);
+    spawned.mockClear();
+    let child: NodeChildProcess.ChildProcess | undefined;
+    let closed = false;
+    let pid = 0;
+    try {
+      const pending = runProcessStart({
+        command: "node",
+        args: ["-e", "process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)"],
+        input: "ready",
+        timeout: 30_000,
+      }, { onStdout: (text) => { pid = Number(text); } });
+      const outcome = pending.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(pid).toBeGreaterThan(0), { timeout: 5_000 });
+      const started = spawned.mock.results[0];
+      if (started?.type !== "return" || !started.value.stdin) throw new Error("Child stdin was not opened");
+      child = started.value;
+      child.once("close", () => { closed = true; });
+      const failure = Object.assign(new Error("stdin failed"), { code: "EIO" });
+
+      started.value.stdin.emit("error", failure);
+
+      expect(await outcome).toBe(failure);
+      expect(closed).toBe(true);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    } finally {
+      child?.kill("SIGKILL");
+      spawned.mockRestore();
+      platform.mockRestore();
+    }
+  }, 15_000);
+
   it.each([
     ["calling thread", runProcessStart],
     ["process worker", new ProcessStartWorkerClient().run],

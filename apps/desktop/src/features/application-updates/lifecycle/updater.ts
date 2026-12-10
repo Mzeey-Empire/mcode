@@ -258,8 +258,9 @@ export function createUpdaterLifecycle(
     scope = lifetime ? Scope.forkUnsafe(lifetime) : Scope.makeUnsafe();
     const owner = scope;
     const operationGeneration = generation;
-    const acquire = <A>(get: () => A, release: (resource: A) => void): A =>
-      Effect.runSync(Effect.acquireRelease(Effect.sync(get), (resource) => Effect.sync(() => release(resource))).pipe(Scope.provide(owner)));
+    const acquire = <A>(get: () => A, release: (resource: A) => void): void => {
+      runner.start(Effect.acquireRelease(Effect.sync(get), (resource) => Effect.sync(() => release(resource))).pipe(Scope.provide(owner)));
+    };
     const listen = (event: string, listener: (...args: unknown[]) => void): void => {
       const guarded = (...args: unknown[]) => {
         if (initialized && operationGeneration === generation) listener(...args);
@@ -373,7 +374,7 @@ export function createUpdaterLifecycle(
     generation += 1;
     inFlightCheck = null;
     inFlightReleaseLineSwitch = null;
-    if (scope) Effect.runSync(Scope.close(scope, Exit.void));
+    if (scope) runner.start(Scope.close(scope, Exit.void));
     scope = undefined;
     // The legacy injected facade predates individual listener removal.
     if (!lifetime) updater.removeAllListeners();

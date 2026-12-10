@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import type { BoundaryRunner } from "@mcode/shared/effect";
-import { runPullRequestQuery, type PullRequestQueryScope } from "./pull-request-query-scope.js";
+import { acquirePullRequestQueryController, runPullRequestQuery, type PullRequestQueryScope } from "./pull-request-query-scope.js";
 import { z } from "zod";
 import type { PullRequestCommitsRequest, PullRequestCommitsResult, PullRequestViewedFilesRequest, PullRequestViewedFilesResult, PullRequestBoundedDataMarker, PullRequestCapabilities, PullRequestCapabilitiesRequest, PullRequestCapabilitiesResult, PullRequestCancelResult, PullRequestCheck, PullRequestDetail, PullRequestError, PullRequestFile, PullRequestFilesRequest, PullRequestFilesResult, PullRequestGetRequest, PullRequestGetResult, PullRequestIdentity, PullRequestListRequest, PullRequestListResult, PullRequestPatchRequest, PullRequestPatchResult, PullRequestRelationship, PullRequestResolveRequest, PullRequestResolveResult, PullRequestReviewThread, PullRequestSummary, PullRequestTimelineRequest, PullRequestTimelineResult, PullRequestStacksRequest, PullRequestStacksResult, PullRequestSinceReviewRequest, PullRequestSinceReviewResult } from "@mcode/contracts/pull-requests";
 import { PULL_REQUEST_CURSOR_COMPONENT_MAX_LENGTH, PULL_REQUEST_CURSOR_MAX_LENGTH, PULL_REQUEST_FILE_MAX_COUNT } from "@mcode/contracts/pull-requests";
@@ -937,52 +937,45 @@ export class PullRequestService {
   async loadReviewTaskSource(
     identity: PullRequestIdentity,
   ): Promise<PullRequestReviewTaskSource> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
-    controller.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
-    return runPullRequestQuery(controller, async () => {
-      try {
-        const viewer = await this.getViewer(controller.signal);
-        const [detail, checks, comments] = await Promise.all([
-          this.client.getDetail({ viewer, identity, signal: controller.signal }),
-          this.client.listChecks({
-            viewer,
-            identity,
-            limit: 50,
-            signal: controller.signal,
-          }),
-          this.client.listComments({
-            viewer,
-            identity,
-            limit: 50,
-            cursors: {},
-            signal: controller.signal,
-          }),
-        ]);
-        if (!detail.headRepositoryNodeId) {
-          throw new GithubPullRequestClientError(
-            "head_missing",
-            "The pull request head repository is unavailable.",
-          );
-        }
-        return {
-          detail: detail.item,
-          headRepositoryNodeId: detail.headRepositoryNodeId,
-          checks: checks.items,
-          unresolvedReviewThreads: comments.items.flatMap((item) =>
-            item.kind === "review_thread" && !item.isResolved ? [item] : [],
-          ),
-          bounds: {
-            checksHasNextPage: checks.hasNextPage,
-            checksBoundedData: checks.boundedData,
-            commentsHasNextPage: comments.hasNextPage,
-            commentsBoundedData: comments.boundedData,
-          },
-        };
-      } finally {
-        clearTimeout(timeout);
+    return runPullRequestQuery(undefined, async (signal) => {
+      const viewer = await this.getViewer(signal);
+      const [detail, checks, comments] = await Promise.all([
+        this.client.getDetail({ viewer, identity, signal }),
+        this.client.listChecks({
+          viewer,
+          identity,
+          limit: 50,
+          signal,
+        }),
+        this.client.listComments({
+          viewer,
+          identity,
+          limit: 50,
+          cursors: {},
+          signal,
+        }),
+      ]);
+      if (!detail.headRepositoryNodeId) {
+        throw new GithubPullRequestClientError(
+          "head_missing",
+          "The pull request head repository is unavailable.",
+        );
       }
-    }, this.options.runner);
+      return {
+        detail: detail.item,
+        headRepositoryNodeId: detail.headRepositoryNodeId,
+        checks: checks.items,
+        unresolvedReviewThreads: comments.items.flatMap((item) =>
+          item.kind === "review_thread" && !item.isResolved ? [item] : [],
+        ),
+        bounds: {
+          checksHasNextPage: checks.hasNextPage,
+          checksBoundedData: checks.boundedData,
+          commentsHasNextPage: comments.hasNextPage,
+          commentsBoundedData: comments.boundedData,
+        },
+      };
+    }, this.options.runner, 30_000);
   }
 
   /** Resolve pull request capabilities for the active viewer. */
@@ -1651,12 +1644,12 @@ export class PullRequestService {
       return this.viewerCache.viewer;
     }
     if (!this.viewerInFlight) {
-      const sharedController = new AbortController();
-      const lookup = runPullRequestQuery(sharedController, (signal) => this.client.getViewer(signal), this.options.runner).then((viewer) => {
-        if (sharedController.signal.aborted) return viewer;
+      const lookup = runPullRequestQuery(undefined, async (signal) => {
+        const viewer = await this.client.getViewer(signal);
+        if (signal.aborted) return viewer;
         this.viewerCache = { viewer, staleAtMs: this.now() + CACHE_TTL_MS };
         return viewer;
-      });
+      }, this.options.runner);
       this.viewerInFlight = lookup;
       void lookup.then(
         () => {
@@ -1781,13 +1774,15 @@ export class PullRequestService {
           1,
         );
       }
-      const controller = new AbortController();
+      const ownership = acquirePullRequestQueryController();
+      const { controller } = ownership;
       let resolve!: (result: PullRequestRemotePatchResult) => void;
       let reject!: (error: unknown) => void;
       const promise = new Promise<PullRequestRemotePatchResult>((promiseResolve, promiseReject) => {
         resolve = promiseResolve;
         reject = promiseReject;
       });
+      void promise.then(ownership.complete, ownership.complete);
       shared = {
         key,
         controller,
@@ -2060,12 +2055,14 @@ export class PullRequestService {
       this.operations.set(connection, connectionOperations);
     }
     connectionOperations.get(operationId)?.abort();
-    const controller = new AbortController();
+    const ownership = acquirePullRequestQueryController();
+    const { controller } = ownership;
     this.readRevisions.set(controller.signal, this.cacheRevision);
     connectionOperations.set(operationId, controller);
     try {
       return await runPullRequestQuery(controller, run, this.options.runner);
     } finally {
+      ownership.complete();
       if (connectionOperations.get(operationId) === controller) {
         connectionOperations.delete(operationId);
       }

@@ -1,5 +1,7 @@
 import type { ScheduledTurnResume, TurnResumeScheduleParams } from "@mcode/contracts/models/turn-recovery";
 import { logger } from "@mcode/shared";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import type { TurnRecoveryService } from "./turn-recovery-service.js";
 import { TurnRecoveryError } from "./turn-recovery-error.js";
 import type { TurnResumeScheduleRow, TurnResumeScheduleStore } from "./turn-resume-schedule-store.js";
@@ -7,7 +9,7 @@ import type { TurnResumeScheduleRow, TurnResumeScheduleStore } from "./turn-resu
 const MAX_DELAY_MS = 2_147_483_647;
 const MAX_SCHEDULE_MS = 31 * 24 * 60 * 60 * 1_000;
 const BOOT_GRACE_MS = 15 * 60 * 1_000;
-type ResumeTimer = ReturnType<typeof setTimeout> | number;
+type ResumeTimer = ReturnType<typeof setTimeout> | number | (() => void);
 
 /** Clock and timers are supplied together so deadlines can be tested without wall-clock waits. */
 export interface TurnResumeSchedulerClock {
@@ -26,8 +28,11 @@ type ArmedResume = { row: TurnResumeScheduleRow; timer?: ResumeTimer; firing?: b
 
 const systemClock: TurnResumeSchedulerClock = {
   now: () => Date.now(),
-  setTimeout: (callback, delay) => setTimeout(() => { void callback(); }, delay).unref(),
-  clearTimeout: (timer) => clearTimeout(timer),
+  setTimeout: (callback, delay) => startBoundary(Effect.callback<void>((resume) => {
+    const timer = setTimeout(() => { void callback(); resume(Effect.void); }, delay).unref();
+    return Effect.sync(() => clearTimeout(timer));
+  })),
+  clearTimeout: (timer) => { if (typeof timer === "function") timer(); else clearTimeout(timer); },
 };
 
 /** Restores and executes explicit resume intents for usage-limited turns, using the same admission path as Resume. */

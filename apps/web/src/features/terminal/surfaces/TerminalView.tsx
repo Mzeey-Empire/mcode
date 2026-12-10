@@ -1,3 +1,4 @@
+import { startTimeout } from "@mcode/shared/effect";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Terminal, IDisposable } from "@xterm/xterm";
 import type { SerializeAddon } from "@xterm/addon-serialize";
@@ -171,7 +172,7 @@ function awaitTerminalFont(fontSpec: string): Promise<unknown> {
   if (typeof document.fonts?.load !== "function") return Promise.resolve();
   return Promise.race([
     document.fonts.load(fontSpec),
-    new Promise((resolve) => setTimeout(resolve, TERMINAL_FONT_WAIT_MS)),
+    new Promise<void>((resolve) => { startTimeout(TERMINAL_FONT_WAIT_MS, resolve); }),
   ]).catch(() => {});
 }
 

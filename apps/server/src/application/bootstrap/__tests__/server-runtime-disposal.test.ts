@@ -106,18 +106,35 @@ describe("server runtime disposal", () => {
   it.each([50, 6 * 60 * 60 * 1000])("stops the %i ms startup interval and refuses a late startup callback", async (intervalMs) => {
     vi.useFakeTimers();
     const owner = createStartupInterval();
+    const scope = Scope.makeUnsafe();
     const callback = vi.fn();
-    owner.start(callback, intervalMs);
+    await runBoundary(owner.start(callback, intervalMs).pipe(Effect.provideService(Scope.Scope, scope)));
     await vi.advanceTimersByTimeAsync(intervalMs);
     expect(callback).toHaveBeenCalledTimes(1);
     owner.stop();
-    owner.start(callback, intervalMs);
+    await runBoundary(owner.start(callback, intervalMs).pipe(Effect.provideService(Scope.Scope, scope)));
     await vi.advanceTimersByTimeAsync(intervalMs * 2);
     expect(callback).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
     const closedBeforeStart = createStartupInterval();
     closedBeforeStart.stop();
-    closedBeforeStart.start(callback, intervalMs);
+    await runBoundary(closedBeforeStart.start(callback, intervalMs).pipe(Effect.provideService(Scope.Scope, scope)));
+    expect(vi.getTimerCount()).toBe(0);
+    await runBoundary(Scope.close(scope, Exit.void));
+  });
+
+  it("releases the startup interval when its owning scope closes", async () => {
+    vi.useFakeTimers();
+    const owner = createStartupInterval();
+    const scope = Scope.makeUnsafe();
+    const callback = vi.fn();
+    await runBoundary(owner.start(callback, 50).pipe(Effect.provideService(Scope.Scope, scope)));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(callback).toHaveBeenCalledTimes(1);
+
+    await runBoundary(Scope.close(scope, Exit.void));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(callback).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

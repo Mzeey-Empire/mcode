@@ -1,6 +1,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { startBoundary } from "@mcode/shared/effect";
 import { type Settings } from "@mcode/contracts/models/settings";
 import { type TerminalProfileReference, type TerminalResolvedProfile, type TerminalScope } from "@mcode/contracts/models/terminal";
 import { killProcessTree } from "../../../runtime/process/containment/process-kill.js";
@@ -34,6 +36,8 @@ export interface TerminalCommandProfileResolver {
 
 /** Minimal child-process surface used by the noninteractive Terminal command seam. */
 export interface TerminalCommandProcess {
+  /** Releases the process owner after natural exit or successful containment. */
+  dispose?(): void;
   readonly pid?: number;
   readonly stdout: NodeJS.ReadableStream | null;
   readonly stderr: NodeJS.ReadableStream | null;
@@ -223,6 +227,7 @@ export class TerminalCommandService {
     const release = (): void => {
       if (released) return;
       released = true;
+      child?.dispose?.();
       releaseResolve();
     };
     const deregister = (): void => {
@@ -417,7 +422,25 @@ function spawnTerminalCommand(
     readonly detached: boolean;
   },
 ): TerminalCommandProcess {
-  return NodeChildProcess.spawn(executable, [...arguments_], { ...options, stdio: [...options.stdio] }) as NodeChildProcess.ChildProcess;
+  let child!: NodeChildProcess.ChildProcess;
+  let failure: { cause: unknown } | undefined;
+  const dispose = startBoundary(Effect.callback<void>((resume) => {
+    try {
+      child = NodeChildProcess.spawn(executable, [...arguments_], { ...options, stdio: [...options.stdio] });
+    } catch (cause) {
+      failure = { cause };
+      resume(Effect.void);
+      return Effect.void;
+    }
+    const closed = () => resume(Effect.void);
+    child.once("close", closed);
+    return Effect.sync(() => {
+      child.off("close", closed);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    });
+  }));
+  if (failure) throw failure.cause;
+  return Object.assign(child, { dispose });
 }
 
 class TerminalOutputCapture {

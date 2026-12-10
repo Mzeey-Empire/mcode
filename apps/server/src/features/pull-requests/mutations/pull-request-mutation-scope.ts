@@ -17,7 +17,7 @@ class PullRequestMutationFailure extends Data.TaggedError("PullRequestMutationFa
 
 /** Keep an accepted write alive independently of its caller and preserve its original failure. */
 export async function runPullRequestMutation<A>(
-  write: () => Promise<A>,
+  write: (signal: AbortSignal) => Promise<A>,
   runner: Pick<BoundaryRunner<never>, "start"> = { start: startBoundary },
 ): Promise<A> {
   return new Promise<A>((resolve, reject) => {

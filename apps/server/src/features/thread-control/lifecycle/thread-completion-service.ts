@@ -310,7 +310,7 @@ export class ThreadCompletionService {
     if (generation !== this.retentionRecalculationGeneration) return;
     if (records.length < RETENTION_RECALCULATION_BATCH_SIZE) return;
     const nextAfterId = records.at(-1)!.id;
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await this.effectRunner.run(Effect.sleep(0));
     await this.recalculateDeadlineBatch(previousRetentionDays, nextRetentionDays, nextAfterId, generation);
   }
 }

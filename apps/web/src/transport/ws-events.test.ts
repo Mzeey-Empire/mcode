@@ -614,6 +614,39 @@ describe("ws-events thread.checksUpdated", () => {
   });
 });
 
+describe("ws-events timer ownership", () => {
+  afterEach(() => {
+    stopPushListeners();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("releases pending checkout and catalog timers before removing listeners", () => {
+    vi.useFakeTimers();
+    const invalidate = vi.spyOn(useProviderCatalogStore.getState(), "invalidate");
+    const checkoutEpoch = useDiffStore.getState().checkoutEpoch;
+    startPushListeners();
+    const timersBeforePushes = vi.getTimerCount();
+
+    pushEmitter.emit("thread.checkoutChanged", {
+      threadId: "thread-1",
+      workspaceId: "ws-1",
+      branch: "main",
+      checkoutState: "named",
+      baseBranch: "main",
+      headSha: "3f9a1c2",
+    });
+    pushEmitter.emit("skills.changed", { providerIds: ["claude"] });
+    expect(vi.getTimerCount()).toBe(timersBeforePushes + 2);
+    stopPushListeners();
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(useDiffStore.getState().checkoutEpoch).toBe(checkoutEpoch);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
 describe("ws-events skills.changed", () => {
   afterEach(() => {
     stopPushListeners();

@@ -26,7 +26,7 @@ async function clockFixture() {
   return { runner, clock, dispose: () => runBoundary(Scope.close(scope, Exit.void)) };
 }
 
-async function fixture(options: { runner?: BoundaryRunner<never> } = {}) {
+async function fixture(options: { runner?: BoundaryRunner<never>; completePrompts?: boolean } = {}) {
   const child = new NodeChildProcess.ChildProcess();
   const input = new NodeStream.PassThrough();
   const output = new NodeStream.PassThrough();
@@ -48,7 +48,10 @@ async function fixture(options: { runner?: BoundaryRunner<never> } = {}) {
       } });
     }
     if (request.method === "session/new") write({ jsonrpc: "2.0", id: request.id, result: { sessionId: "native" } });
-    if (request.method === "session/prompt") promptReceived.resolve();
+    if (request.method === "session/prompt") {
+      promptReceived.resolve();
+      if (options.completePrompts) write({ jsonrpc: "2.0", id: request.id, result: { stopReason: "end_turn" } });
+    }
     if (request.method === "session/load") loadReceived.resolve();
   });
   const runtime = await AcpSessionRuntime.start({
@@ -73,6 +76,21 @@ async function fixture(options: { runner?: BoundaryRunner<never> } = {}) {
 }
 
 describe("ACP session scope ownership", () => {
+  it("dispatches cancellation before a prompt submitted without awaiting cancellation", async () => {
+    const f = await fixture({ completePrompts: true });
+    try {
+      await f.runtime.initialize();
+      await f.runtime.openSession({ cwd: ".", mcpServers: [] });
+      expect(await f.runtime.prompt({ prompt: [] })).toEqual({ stopReason: "end_turn" });
+      const cancelling = f.runtime.cancel();
+      const nextPrompt = f.runtime.prompt({ prompt: [] });
+      expect(await Promise.all([cancelling, nextPrompt])).toEqual([undefined, { stopReason: "end_turn" }]);
+      expect(f.methods).toEqual([
+        "initialize", "session/new", "session/prompt", "session/cancel", "session/prompt",
+      ]);
+    } finally { f.output.end(); await f.runtime.close(); }
+  });
+
   it.each(["EOF", "close"])("settles active and queued SDK prompts on %s and removes transport listeners", async (end) => {
     const f = await fixture();
     await f.runtime.initialize();

@@ -266,6 +266,21 @@ describe("diagnostics recorder", () => {
     expect(runStates(processRecords())).toEqual(["on", "off", "on"]);
   });
 
+  it("cancels a pending flush timer when recording is disabled", async () => {
+    vi.useFakeTimers();
+    recorder.configure({ dir, enabled: true });
+    recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "pending" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+
+    recorder.configure({ enabled: false });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(threadEvents("a").map((record) => record.d)).toEqual([{ operation: "pending" }]);
+    expect(runStates(processRecords())).toEqual(["on", "off"]);
+  });
+
   describe("after a write failure", () => {
     function blockThreadFolder(): void {
       NodeFS.writeFileSync(NodePath.join(dir, "t"), "");

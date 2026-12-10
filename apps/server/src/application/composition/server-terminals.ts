@@ -20,7 +20,7 @@ export function createServerTerminals(inputs: Parameters<typeof createTerminalPr
     if (!inputs.dataChannel) throw new Error("Terminal host construction requires its data channel configuration");
     host = createTerminalHost({
       runtime: inputs.hostRuntime, cleanupLedger: inputs.cleanupLedger, scope: inputs.scope,
-      io: new TerminalIoWorker(inputs.dataChannel),
+      io: new TerminalIoWorker(inputs.dataChannel, undefined, inputs.scope),
     });
   }
   const services = createLegacyTerminalServices({ ...inputs, profiles: preferences.profiles, host });

@@ -136,7 +136,7 @@ interface OpenCodeTurnState {
   upstreamSessionId: string;
   /** Last lease this session ran on; stop aborts through it. */
   lease: OpenCodeServeLease | null;
-  abortController: AbortController;
+  abortController: AbortController | null;
   active: boolean;
   aborted: boolean;
   chain: Promise<void>;
@@ -573,7 +573,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
       if (!state) return;
       state.aborted = true;
       this.drainPendingForSession(sessionId);
-      state.abortController.abort();
+      state.abortController?.abort();
       const scope = state.scope;
       const abort = state.upstreamSessionId && state.lease
         ? this.http.abortSession(state.lease.endpoint, state.upstreamSessionId).pipe(Effect.catchTag("OpenCodeHttpFailed", ({ cause: error }) => Effect.sync(() => {
@@ -609,7 +609,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
       for (const [sessionId, state] of this.turns) {
         state.aborted = true;
         this.drainPendingForSession(sessionId);
-        state.abortController.abort();
+        state.abortController?.abort();
       }
       this.drainAllPending();
       const results = yield* Effect.promise(() => Promise.allSettled([this.pool.shutdown()]));
@@ -715,7 +715,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
   private invalidateReplySession(entry: OpenCodePendingAsk): void {
     if (!this.ownsPendingAsk(entry)) return;
     const state = this.turns.get(entry.sessionId);
-    if (!state || state.abortController.signal !== entry.signal) return;
+    if (!state?.abortController || state.abortController.signal !== entry.signal) return;
     const goneId = state.upstreamSessionId;
     forgetUpstreamSession(state);
     this.emitSessionInvalidatedNotice(
@@ -797,7 +797,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
       receiptRequestIds: new Set(),
       upstreamSessionId: "",
       lease: null,
-      abortController: new AbortController(),
+      abortController: null,
       active: false,
       aborted: false,
       chain: Promise.resolve(),
@@ -856,15 +856,21 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
       };
       state.aborted = this.closing;
       state.nativePlanPath = null;
-      state.abortController = new AbortController();
       const scope = Scope.forkUnsafe(this.effectScope);
-      const controller = state.abortController;
-      state.scope = scope;
       const run = Effect.gen({ self: this }, function* () {
-        yield* Scope.addFinalizer(scope, Effect.sync(() => {
-          controller.abort();
-          if (state.scope === scope) state.scope = null;
-        }));
+        // Install turn cleanup before acquisition can observe cancellation.
+        const controller = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => {
+            controller.abort();
+            if (state.scope === scope) {
+              state.scope = null;
+              state.abortController = null;
+            }
+          }),
+        ).pipe(Scope.provide(scope));
+        state.abortController = controller;
+        state.scope = scope;
         state.messageRoles.clear();
         state.childSessionCalls.clear();
         state.forwardedText.clear();
@@ -956,10 +962,11 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
     settler: OpenCodeTurnSettler,
     retried: boolean,
   ): Effect.Effect<void, OpenCodeFailure> {
+    const signal = state.abortController?.signal;
+    if (!signal) return Effect.void;
     return Effect.gen({ self: this }, function* () {
       const threadId = this.threadIdFor(req.sessionId);
       const scope = state.scope;
-      const signal = state.abortController.signal;
       const emit = (event: AgentEvent): void => {
         if (state.scope !== scope || signal.aborted) return;
         this.publishTurnEvent(
@@ -1005,8 +1012,8 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
   ): Effect.Effect<void, OpenCodeHttpFailed> {
     return Effect.scoped(Effect.gen({ self: this }, function* () {
       const scope = state.scope;
-      const signal = state.abortController.signal;
-      if (!scope || signal.aborted) return;
+      const signal = state.abortController?.signal;
+      if (!scope || !signal || signal.aborted) return;
       const subscribe = yield* this.http.subscribeEvents(endpoint, signal, (envelope) => {
         if (state.scope !== scope || signal.aborted) return;
         this.handleTurnEnvelope(envelope, req, state, endpoint, upstreamId, settler);
@@ -1044,7 +1051,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
       if (resumed) {
         const result = yield* Effect.result(this.http.listSessionMessages(endpoint, resumed, {
           limit: 1,
-          signal: state.abortController.signal,
+          signal: state.abortController?.signal,
         }));
         if (Result.isSuccess(result)) {
           state.upstreamSessionId = resumed;
@@ -1213,6 +1220,8 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
     upstreamId: string,
     settler: OpenCodeTurnSettler,
   ): Effect.Effect<void> {
+    const signal = state.abortController?.signal;
+    if (!signal) return Effect.void;
     return Effect.gen(function* (this: OpenCodeProvider) {
       const confirm: IdleConfirmProgress = {
         startedActivity: settler.activityCount,
@@ -1229,7 +1238,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
         const poll = yield* this.pollIdleStep(
           endpoint,
           upstreamId,
-          state.abortController.signal,
+          signal,
           remaining,
         );
         const now = yield* Clock.currentTimeMillis;
@@ -1368,7 +1377,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
     if (!normalized) return;
     const threadId = this.threadIdFor(req.sessionId);
     const state = this.turns.get(req.sessionId);
-    if (!state?.scope || state.abortController.signal.aborted) return;
+    if (!state?.scope || !state.abortController || state.abortController.signal.aborted) return;
     const routing: CanonicalLiveEventRouting = {
       threadId: req.threadId,
       turnId: req.turnId,
@@ -1406,7 +1415,7 @@ export class OpenCodeProvider implements NativeSessionEvictable<OpenCodeFailure>
     state: OpenCodeTurnState,
     routing: CanonicalLiveEventRouting,
   ): void {
-    if (!state.scope) return;
+    if (!state.scope || !state.abortController) return;
     const threadId = this.threadIdFor(req.sessionId);
     const request = synthesizeOpenCodeApprovalRequest({ threadId, properties: normalized.properties, origin: source.origin });
     if (!request) {
@@ -1578,6 +1587,6 @@ class OpenCodeTurnSettler {
       } satisfies AgentEvent);
     }
     this.emit({ type: AgentEventType.Ended, threadId: this.threadId, turnExecutionId: this.turnExecutionId, outcome } satisfies AgentEvent);
-    this.state.abortController.abort();
+    this.state.abortController?.abort();
   }
 }

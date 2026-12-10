@@ -651,7 +651,7 @@ export async function performInitialize(args: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<void> {
   const { rpc, timeoutMs, attempts, backoffMs, getLastStderr } = args;
-  const sleep = args.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = args.sleep ?? ((ms: number) => runBoundary(Effect.sleep(ms)));
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -841,20 +841,21 @@ export interface CodexAppServerWarmupResult {
 async function resolveWarmupCli(cliPath: string, budgetMs: number, signal?: AbortSignal): Promise<string | null> {
   if (NodePath.isAbsolute(cliPath)) return cliPath;
   if (budgetMs <= 0) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abort = () => {};
-  const discovery = Promise.resolve().then(() => which(cliPath)).catch(() => null);
-  const cancelled = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), budgetMs);
-    abort = () => resolve(null);
-    signal?.addEventListener("abort", abort, { once: true });
-  });
-  try {
-    return await Promise.race([discovery, cancelled]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    signal?.removeEventListener("abort", abort);
-  }
+  return runBoundary(Effect.scoped(Effect.gen(function* () {
+    const discovery = Promise.resolve().then(() => which(cliPath)).catch(() => null);
+    let cancel!: () => void;
+    const cancelled = new Promise<null>((resolve) => { cancel = () => resolve(null); });
+    yield* Effect.acquireRelease(Effect.sync(() => {
+      const timer = setTimeout(cancel, budgetMs);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      return timer;
+    }), (timer) => Effect.sync(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }));
+    return yield* Effect.promise(() => Promise.race([discovery, cancelled]));
+  })));
 }
 
 /** Starts a throwaway app-server process and reads an initial account limit snapshot. */
@@ -875,17 +876,23 @@ export async function warmCodexAppServer(
   const needsShell =
     platform === "win32" && resolvedCliPath.toLowerCase().endsWith(".cmd");
 
-  return await new Promise<CodexAppServerWarmupResult>((resolve) => {
+  return runBoundary(Effect.callback<CodexAppServerWarmupResult>((resume) => {
     let settled = false;
     let initialized = false;
     let latestRateLimitsPayload: unknown;
-    const finish = (result: CodexAppServerWarmupResult) => {
-      if (settled) return;
-      settled = true;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", abortWarmup);
       session.stop();
-      resolve(result);
+    };
+    const finish = (result: CodexAppServerWarmupResult) => {
+      if (settled) return;
+      settled = true;
+      release();
+      resume(Effect.succeed(result));
     };
 
     const abortWarmup = () => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload });
@@ -947,13 +954,13 @@ export async function warmCodexAppServer(
       });
     } catch {
       clearTimeout(timer);
-      resolve({ initialized: false });
+      resume(Effect.succeed({ initialized: false }));
       return;
     }
     void session.exited.then(() => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload }));
     signal?.addEventListener("abort", abortWarmup, { once: true });
-    if (signal?.aborted) { abortWarmup(); return; }
-    session.write(
+    if (signal?.aborted) abortWarmup();
+    else session.write(
       JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -964,7 +971,8 @@ export async function warmCodexAppServer(
         },
       }) + "\n",
     );
-  });
+    return Effect.sync(release);
+  }));
 }
 
 /**
@@ -1069,7 +1077,17 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       const child = yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
-            this.child = this.spawnAppServer(command);
+            const configArgs = (this.options.configOverrides ?? []).flatMap((override) => ["-c", override]);
+            const options = {
+              shell: command.needsShell,
+              cwd: this.options.workingDirectory,
+              env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
+            };
+            this.child = this.options.processLauncher
+              ? this.options.processLauncher(command.cliPath, ["app-server", ...configArgs], options)
+              : NodeChildProcess.spawn(command.cliPath, ["app-server", ...configArgs], {
+                ...options, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+              });
             return this.child;
           },
           catch: (cause) => new AppServerStartFailed({ cause }),
@@ -1113,24 +1131,6 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       await this.kill();
       throw result.failure.cause;
     }
-  }
-
-  private spawnAppServer(command: CodexAppServerCommand): CodexAppServerProcess {
-    const configArgs = (this.options.configOverrides ?? []).flatMap((override) => ["-c", override]);
-    if (this.options.processLauncher) {
-      return this.options.processLauncher(command.cliPath, ["app-server", ...configArgs], {
-        shell: command.needsShell,
-        cwd: this.options.workingDirectory,
-        env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
-      });
-    }
-    return NodeChildProcess.spawn(command.cliPath, ["app-server", ...configArgs], {
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: command.needsShell,
-      cwd: this.options.workingDirectory,
-      env: this.options.getSpawnEnv ? this.options.getSpawnEnv() : flattenProcessEnvironment(process.env),
-      windowsHide: true,
-    });
   }
 
   private wireRpc(): void {
@@ -1360,22 +1360,21 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   async startCompaction(): Promise<string> {
     const threadId = this.threadId;
     if (!threadId) throw new Error("startCompaction called before thread was established");
-    const stopWaiting = new AbortController();
-    try {
+    return this.runScoped(Effect.scoped(Effect.gen({ self: this }, function* () {
+      const stopWaiting = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()),
+        (controller) => Effect.sync(() => controller.abort()));
       // Subscribe before sending because the response and `turn/started` race on the wire.
-      const [turnId] = await Promise.all([
-        this.nextMainTurnStartedId(threadId, stopWaiting.signal),
+      const [turnId] = yield* Effect.tryPromise({ try: () => Promise.all([
+        this.runScoped(this.nextMainTurnStartedId(threadId, stopWaiting.signal)),
         this.rpc.sendRequest<ThreadCompactStartParams, ThreadCompactStartResult>("thread/compact/start", { threadId }, 60000),
-      ]);
+      ]), catch: (cause) => new AppServerStartFailed({ cause }) });
       logger.debug("Codex thread/compact/start acknowledged", { threadId, turnId: boundProtocolIdentifier(turnId) });
       return turnId;
-    } finally {
-      stopWaiting.abort();
-    }
+    })));
   }
 
-  private nextMainTurnStartedId(threadId: string, signal: AbortSignal): Promise<string> {
-    return new Promise((resolve, reject) => {
+  private nextMainTurnStartedId(threadId: string, signal: AbortSignal): Effect.Effect<string, AppServerStartFailed> {
+    return Effect.callback((resume) => {
       const finish = (): void => {
         clearTimeout(timeout);
         this.removeListener("notification", onNotification);
@@ -1386,19 +1385,30 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
         const turnId = (notification.params.turn as { id?: unknown } | undefined)?.id;
         if (typeof turnId !== "string" || turnId.length === 0) return;
         finish();
-        resolve(turnId);
+        resume(Effect.succeed(turnId));
       };
       const onAbort = (): void => {
         finish();
-        reject(new Error("Codex compaction wait stopped"));
+        resume(Effect.fail(new AppServerStartFailed({ cause: new Error("Codex compaction wait stopped") })));
       };
       const timeout = setTimeout(() => {
         finish();
-        reject(new Error("Codex compaction turn did not start"));
+        resume(Effect.fail(new AppServerStartFailed({ cause: new Error("Codex compaction turn did not start") })));
       }, 60000);
       this.on("notification", onNotification);
       signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      return Effect.sync(finish);
     });
+  }
+
+  private async runScoped<A>(program: Effect.Effect<A, AppServerStartFailed>): Promise<A> {
+    const owned = this.processScope
+      ? program.pipe(Effect.forkIn(this.processScope, { startImmediately: true }), Effect.flatMap(Fiber.join))
+      : program;
+    const result = await runBoundary(Effect.result(owned));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   private recordStartedTurn(threadId: string, turnId: string | null): void {
@@ -1817,6 +1827,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       attempts: INITIALIZE_HANDSHAKE.attempts,
       backoffMs: INITIALIZE_HANDSHAKE.backoffMs,
       getLastStderr: () => this.stderrTail.latest(),
+      sleep: (ms) => this.runScoped(Effect.sleep(ms)),
     });
     this.rpc.sendNotification("initialized", {});
     if (this.options.catalogOnly) return;
@@ -1858,23 +1869,20 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   private async startCodexThread(): Promise<void> {
-    const tracker = this.trackStartedCodexThread();
-    let startResult: ThreadStartResult | null = null;
-    try {
-      startResult = await this.rpc.sendRequest<ThreadStartParams, ThreadStartResult>(
+    await this.runScoped(Effect.scoped(Effect.gen({ self: this }, function* () {
+      const tracker = yield* this.trackStartedCodexThread();
+      const startResult = yield* Effect.tryPromise({ try: () => this.rpc.sendRequest<ThreadStartParams, ThreadStartResult>(
         "thread/start",
         this.startThreadParams(),
         THREAD_HANDSHAKE_TIMEOUT_MS,
-      );
+      ), catch: (cause) => new AppServerStartFailed({ cause }) });
       logger.debug("Codex thread/start response", { result: startResult });
-      this._threadId = codexThreadIdFromResponse(startResult) || await tracker.threadStarted;
+      this._threadId = codexThreadIdFromResponse(startResult) || (yield* Effect.promise(() => tracker.threadStarted));
       if (!this._threadId) {
-        throw new Error("thread/start completed but no threadId received (response: " + JSON.stringify(startResult) + ")");
+        return yield* Effect.fail(new AppServerStartFailed({ cause: new Error("thread/start completed but no threadId received (response: " + JSON.stringify(startResult) + ")") }));
       }
       logger.info("Started Codex thread", { threadId: this.threadId });
-    } finally {
-      tracker.stop();
-    }
+    })));
   }
 
   private startThreadParams(): ThreadStartParams {
@@ -1886,7 +1894,8 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     return params;
   }
 
-  private trackStartedCodexThread(): { threadStarted: Promise<string | null>; stop: () => void } {
+  private trackStartedCodexThread(): Effect.Effect<{ threadStarted: Promise<string | null>; stop: () => void }, never, Scope.Scope> {
+    return Effect.acquireRelease(Effect.sync(() => {
     let resolveThreadStarted!: (threadId: string | null) => void;
     const threadStarted = new Promise<string | null>((resolve) => { resolveThreadStarted = resolve; });
     const timeout = setTimeout(() => resolveThreadStarted(null), 3000);
@@ -1904,6 +1913,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
         this.rpc.off("notification", capture);
       },
     };
+    }), (tracker) => Effect.sync(tracker.stop));
   }
 
 }
