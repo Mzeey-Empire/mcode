@@ -77,11 +77,12 @@ function MarkSlot({ children }: { readonly children: ReactNode }) {
 const META_CLASS = "text-fade min-w-0 font-mono text-caption text-muted";
 
 /** A mono meta segment; a shortened argument reveals its full value, such as the worktree path, on hover. */
-function MetaText({ children, fullValue }: { readonly children: ReactNode; readonly fullValue?: string }) {
-  if (!fullValue) return <span className={META_CLASS}>{children}</span>;
+function MetaText({ children, fullValue, wrap = false }: { readonly children: ReactNode; readonly fullValue?: string; readonly wrap?: boolean }) {
+  const className = wrap ? "min-w-0 whitespace-pre-wrap wrap-anywhere font-mono text-caption text-muted sm:text-fade" : META_CLASS;
+  if (!fullValue) return <span className={className}>{children}</span>;
   return (
     <Tooltip>
-      <TooltipTrigger render={<span className={META_CLASS}>{children}</span>} />
+      <TooltipTrigger render={<span className={className}>{children}</span>} />
       <TooltipContent side="top" className="font-mono text-caption">{fullValue}</TooltipContent>
     </Tooltip>
   );
@@ -92,11 +93,12 @@ function TrailRow({ row, expanded, onToggle }: {
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }) {
+  const wrapCommand = row.phase === "setup" && row.tone === "live";
   return (
-    <div data-testid={`startup-step-${row.phase}`} data-tone={row.tone} className={cn("flex h-6 items-center gap-2 text-caption", row.tone === "pending" && "opacity-86")}>
+    <div data-testid={`startup-step-${row.phase}`} data-tone={row.tone} className={cn("flex h-6 items-center gap-2 text-caption", wrapCommand && "max-sm:h-auto max-sm:min-h-6", row.tone === "pending" && "opacity-86")}>
       <MarkSlot><StatusMark tone={row.tone} /></MarkSlot>
       <span className={cn("shrink-0", LABEL_CLASS[row.tone])}>{row.label}</span>
-      {row.meta.map((part, index) => <MetaText key={index} fullValue={index === 0 ? row.title : undefined}>{part}</MetaText>)}
+      {row.meta.map((part, index) => <MetaText key={index} fullValue={index === 0 ? row.title : undefined} wrap={wrapCommand}>{part}</MetaText>)}
       {row.metrics ? <span className="shrink-0 whitespace-nowrap font-mono text-caption tabular-nums text-muted">{row.tone === "failed" && row.meta.length > 0 ? " · " : null}{row.metrics}</span> : null}
       {row.expandable ? (
         <button
