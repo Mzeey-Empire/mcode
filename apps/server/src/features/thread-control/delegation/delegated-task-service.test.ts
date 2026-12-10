@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { Effect } from "effect";
+import { nativeProviderFixture } from "../../agents/orchestration/__tests__/native-provider-fixture.js";
 import { createMockPullRequestObservation } from "@mcode/contracts/testing";
 import { PullRequestLinkFunnel, readLinks } from "../../pull-requests/links/pull-request-link-funnel.js";
 import { PullRequestWakeService } from "../../pull-requests/status/pull-request-wake-service.js";
@@ -22,7 +24,8 @@ import type { ApprovalRequestEnvelope } from "@mcode/contracts/models/approval";
 import type { DelegateTaskResult, TaskStatusResult } from "@mcode/contracts/thread-control";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
-import type { IAgentProvider, IProviderRegistry, TurnRequest, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../agents/orchestration/__tests__/scripted-provider.js";
 import type { TurnStopCause } from "@mcode/contracts/compat/agent-model";
 import type { InternalThreadControlAuthority } from "@mcode/thread-orchestration";
 import { createOriginFixture, git } from "../../projects/git/__tests__/start-from-origin-fixture.js";
@@ -46,7 +49,7 @@ import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupa
 import { ModelCacheService } from "../../providers/models/model-cache-service.js";
 import { ModelCacheRepo } from "../../providers/models/persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../providers/status/model-sightings-repo.js";
-import { ProviderRegistry } from "../../providers/composition/provider-registry.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { ProviderAvailabilityService } from "../../providers/availability/provider-availability-service.js";
 import { AgentService } from "../../agents/orchestration/agent-service.js";
 import { AgentRuntimeCommandPort, AgentTurnCommandPort } from "../../agents/orchestration/agent-turn-command-port.js";
@@ -119,7 +122,7 @@ async function harness(
   const settings = new SettingsService();
   const pendingApprovals: ApprovalRequestEnvelope[] = [];
   disposables.push(() => settings.dispose());
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [{ name: "child-cancellation" as const, support: "supported" as const }] }, subagentReporting: null,
     supportsCompletion: false, sessionForkOnResume: "unsupported" as const, maxInputCharactersPerTurn: 100_000,
     forker: { fork: async () => { throw new Error("Delegation starts a new session"); } },
@@ -128,17 +131,24 @@ async function harness(
     listModels: async () => catalog,
     listPendingApprovals: (threadId?: string) => pendingApprovals.filter((request) => !threadId || request.threadId === threadId),
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
-  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), providers,
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const nativeProvider = {
+    ...nativeProviderFixture(providers).resolve("codex"),
+    id: "codex" as const, subagentReporting: provider.subagentReporting,
+    supportsCompletion: false, maxInputCharactersPerTurn: provider.maxInputCharactersPerTurn,
+    shutdown: () => Effect.void, discardSession: () => Effect.void, on: () => () => {},
+  };
+  const nativeProviders = { resolve: () => nativeProvider, resolveAll: () => [nativeProvider] };
+  const models = new ModelCacheService(new ModelCacheRepo(runtime.reader, runtime.writer), nativeProviders,
     new ModelSightingsRepo(runtime.reader, runtime.writer));
   disposables.push(() => models.close());
-  const targets = new DelegationTargetResolver(providers, models, settings);
+  const targets = new DelegationTargetResolver(nativeProviderFixture(providers), models, settings);
   const approvals = new ThreadControlApprovalRepo(runtime.reader, runtime.writer);
   const canonical = new CanonicalAgentBoundary(runtime.reader, runtime.writer, new CanonicalAgentWriterClient(runtime.writer), notifyCommittedCanonicalEvents);
   const canonicalStore = new CanonicalAgentStore(runtime.database, notifyCommittedCanonicalEvents);
   const attachments = new AttachmentService();
   const commands = new AgentRuntimeCommandPort();
-  const plans = new PlanTurnService(threads, providers, new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
+  const plans = new PlanTurnService(threads, nativeProviderFixture(providers), new PlanQuestionService(messages, new PlanQuestionAnswersRepo(runtime.reader, runtime.writer)),
     new PlanRepo(runtime.reader, runtime.writer), new AgentTurnCommandPort(commands));
   const environment = startupEnvironmentFixture({
     mcodeDir: fixture.root, database: runtime.reader, databaseWriter: runtime.writer, threads, workspaces,
@@ -152,8 +162,8 @@ async function harness(
   if (setup) await environment.save({ workspaceId: workspace.id, sourceRevision: null,
     document: { version: "0.1.0", actions: [{ id: "setup", name: "Setup", command: { default: "setup" }, runOnStartup: true }] } });
   const admission = new TurnAdmissionDispatchCoordinator(threads, workspaces, messages, new TurnRevertStore(runtime.reader), worktrees,
-    attachments, providers, new ProviderAvailabilityService(settings, providers), canonical, settings, plans,
-    new GoalLifecycleService(threads, providers, runtime.writer, commands, canonical), environment,
+    attachments, nativeProviderFixture(providers), new ProviderAvailabilityService(settings, nativeProviders), canonical, settings, plans,
+    new GoalLifecycleService(threads, nativeProviderFixture(providers), runtime.writer, commands, canonical), environment,
     new FileService(workspaces, threads, worktrees, executor, host), host.platform, models,
     createTestParentStartOwner(runtime.database, notifyCommittedCanonicalEvents));
   const projects = new ProjectWorktreeService(threads, workspaces, runtime.writer, worktrees,
@@ -194,10 +204,10 @@ async function harness(
   child.registerInstance(GitRepositoryService, repository);
   child.registerInstance(ProjectWorktreeService, projects);
   child.registerInstance(SettingsService, settings);
-  child.registerInstance< IProviderRegistry >(ProviderRegistry, providers);
+  child.registerInstance(NativeProviderRegistry.key, nativeProviderFixture(providers));
   child.registerInstance(ModelCacheService, models);
   child.registerInstance(DelegationTargetResolver, targets);
-  const approvalService = new ApprovalService(providers);
+  const approvalService = new ApprovalService(nativeProviderFixture(providers));
   approvalService.start({ publishApprovalRequest: () => {}, publishApprovalResolved: () => {}, stopSession });
   child.registerInstance(ApprovalService, approvalService);
   child.registerInstance(ThreadControlApprovalRepo, approvals);
@@ -240,7 +250,7 @@ async function harness(
   const input = { clientRequestId: "review-1", title: "Review", prompt: "Find bugs", providerId: "codex", modelId: "gpt-test", isolation: "worktree" as const };
   const narrative = new NarrativeStore(messages, new ToolCallRecordRepo(runtime.reader, runtime.writer),
     new ThoughtSegmentRepo(runtime.reader, runtime.writer), new HookExecutionRepo(runtime.reader, runtime.writer), runtime.reader);
-  const roster = new SubagentRosterService(canonical, providers, narrative, runtime.reader);
+  const roster = new SubagentRosterService(canonical, nativeProviderFixture(providers), narrative, runtime.reader);
   disposables.push(roster.bindDelegatedTasks(service));
   disposables.push(startups.subscribe((startup) => service.taskChanged(startup.startupId)));
   disposables.push(roster.observeCommittedEvents());
@@ -300,7 +310,7 @@ async function wakeHarness(f: Fixture) {
     const turn = f.canonical.loadLatestTurn(threadId);
     if (!turn?.executionId) return null;
     return { turnExecutionId: turn.executionId, workspaceId: f.workspace.id, providerId: "codex",
-      holdsDelegationLease: state.leased, steer: state.steerable ? async () => state.response : null };
+      holdsDelegationLease: state.leased, steer: state.steerable ? () => Effect.sync(() => state.response) : null };
   };
   const runtime: TurnSteerRuntime = { runningTurn, recordDelivered: async (message) => {
     await f.messages.create(message.threadId, "user", message.content, 3, undefined, undefined, undefined,

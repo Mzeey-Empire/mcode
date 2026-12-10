@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { type ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -117,7 +118,7 @@ async function send(
   events: readonly ProviderRuntimeEvent[],
   resumeFrom?: string,
 ): Promise<void> {
-  await provider.sendTurn({
+  await runClaudeCommand(provider.sendTurn({
     turnExecutionId: "execution",
     sessionId,
     threadId: sessionId.slice(6),
@@ -128,7 +129,7 @@ async function send(
     interactionMode: "build",
     providerOptions: {},
     ...(resumeFrom ? { resumeFrom } : {}),
-  });
+  }));
   await vi.waitFor(() =>
     expect(events.filter(({ event }) => event.type === AgentEventType.Ended)).toHaveLength(1),
   );
@@ -159,7 +160,7 @@ describe("ClaudeProvider stream mapping", () => {
   let recordingDir: string | undefined;
 
   afterEach(async () => {
-    await provider?.shutdown();
+    await runClaudeCommand(provider?.shutdown());
     if (recordingDir) {
       diag.configure({ enabled: false });
       diag.flushSync();
@@ -296,8 +297,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "accepted" });
@@ -341,8 +342,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-skills", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Run /to-spec and /to-tickets" });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-skills", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Run /to-spec and /to-tickets" }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "accepted" });
@@ -366,7 +367,7 @@ describe("ClaudeProvider stream mapping", () => {
     provider.on("event", (event: ProviderRuntimeEvent) => events.push(event));
     const ended = send(provider, "mcode-stop", events);
     await stream.awaitingSteer;
-    await provider.stopSession("mcode-stop");
+    await runClaudeCommand(provider.stopSession("mcode-stop"));
     await ended;
     diag.flushSync();
     const rows = readThreadRecording(recordingDir, "stop");
@@ -392,8 +393,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-completed", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-completed", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "accepted" });
@@ -417,8 +418,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    await provider.steerTurn({ sessionId, threadId: "steer-joined", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-joined", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(events.filter(({ event }) => event.type === AgentEventType.TurnComplete)).toHaveLength(1);
@@ -440,8 +441,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-singular", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-singular", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "accepted" });
@@ -464,8 +465,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-idle", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-idle", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "unknown", detail: "Claude read the message but the turn ended before it answered." });
@@ -485,8 +486,8 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-closed", turnExecutionId: "execution",
-      steerId: STEER_ID, message: "Reply with PINEAPPLE." });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-closed", turnExecutionId: "execution",
+      steerId: STEER_ID, message: "Reply with PINEAPPLE." }));
     await ended;
 
     expect(outcome).toEqual({ outcome: "unknown", detail: "Claude read the message but the turn ended before it answered." });
@@ -521,15 +522,15 @@ describe("ClaudeProvider stream mapping", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let outcome: unknown;
     try {
-      const steering = provider.steerTurn({ sessionId, threadId: "steer-unread", turnExecutionId: "execution",
-        steerId: STEER_ID, message: "late" });
+      const steering = runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-unread", turnExecutionId: "execution",
+        steerId: STEER_ID, message: "late" }));
       await vi.advanceTimersByTimeAsync(10_000);
       outcome = await steering;
     } finally {
       vi.useRealTimers();
     }
     release();
-    void provider.stopSession(sessionId);
+    void runClaudeCommand(provider.stopSession(sessionId));
 
     expect(outcome).toEqual({ outcome: "rejected", reason: "provider", detail: "Claude did not read the message in time." });
     // The queue closed with nothing on it: the refused steer can no longer reach Claude.
@@ -547,11 +548,11 @@ describe("ClaudeProvider stream mapping", () => {
 
     const ended = send(provider, sessionId, events);
     await stream.awaitingSteer;
-    const outcome = await provider.steerTurn({ sessionId, threadId: "steer-stale", turnExecutionId: "earlier",
-      steerId: STEER_ID, message: "late" });
+    const outcome = await runClaudeCommand(provider.steerTurn({ sessionId, threadId: "steer-stale", turnExecutionId: "earlier",
+      steerId: STEER_ID, message: "late" }));
 
     expect(outcome).toEqual({ outcome: "rejected", reason: "turn_not_running", detail: "Claude is not running this turn." });
-    await provider.stopSession(sessionId);
+    await runClaudeCommand(provider.stopSession(sessionId));
     await ended;
   });
 

@@ -30,7 +30,8 @@ it("joins OpenCode teardown after Copilot and closes its scope before ingress", 
   });
   await opencodeLifecycle.runner.run(Scope.addFinalizer(opencodeLifecycle.scope, Effect.sync(() => { events.push("OpenCode scope closed"); })));
   const shutdown = shutdownProviderResources({
-    providers: { shutdown: async () => { events.push("providers stopped"); } },
+    providers: { shutdown: () => Effect.sync(() => { events.push("providers stopped"); }) },
+    runner,
     codexLifecycle, copilotLifecycle, opencodeLifecycle,
     ingress: { stopAdmissionAndDrain: async () => { events.push("ingress closed"); } },
     setPhase: (phase) => { events.push(phase); },
@@ -65,7 +66,8 @@ it("closes OpenCode resources and drains ingress when provider teardown fails", 
   await opencodeLifecycle.runner.run(Scope.addFinalizer(opencodeLifecycle.scope, Effect.sync(() => { events.push("OpenCode scope closed"); })));
   try {
     await shutdownProviderResources({
-      providers: { shutdown: async () => {} },
+      providers: { shutdown: () => Effect.void },
+      runner,
       codexLifecycle, opencodeLifecycle,
       ingress: { stopAdmissionAndDrain: async () => { events.push("ingress closed"); } },
       setPhase: () => {},

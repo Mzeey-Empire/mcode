@@ -22,7 +22,8 @@ it("closes ACP after Claude and before ingress stops accepting provider output",
   await acpLifecycle.runner.run(Scope.addFinalizer(acpLifecycle.scope, Effect.sync(() => { events.push("ACP scope closed"); })));
   try {
     await shutdownProviderResources({
-      providers: { shutdown: async () => { events.push("providers stopped"); } },
+      providers: { shutdown: () => Effect.sync(() => { events.push("providers stopped"); }) },
+      runner,
       codexLifecycle,
       claudeLifecycle,
       acpLifecycle,

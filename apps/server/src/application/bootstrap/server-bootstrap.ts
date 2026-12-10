@@ -117,7 +117,7 @@ import {
 import { AgentEventPublicationRegistry } from "../../features/agents/orchestration/agent-event-publication-registry.js";
 import { AgentResources } from "../../features/agents/composition/agent-resources.js";
 import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
-import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "../../features/providers/composition/provider-resources.js";
 import { createProviderBackgroundTasks } from "../../features/providers/composition/provider-background-tasks.js";
 import { WorkerOwnedTurnRuntime } from "../../features/agents/execution/worker-owned-turn-runtime.js";
 import { ExecutionMailbox } from "../../features/agents/execution/execution-mailbox.js";
@@ -212,7 +212,6 @@ import {
   ProviderStatusService,
   recheckAfterAuthFailure,
 } from "../../features/providers/status/provider-status-service.js";
-import { ProviderRegistry } from "../../features/providers/composition/provider-registry.js";
 import { ProviderEventIngress } from "../../features/providers/composition/provider-event-ingress.js";
 import type { CursorProviderBoundary } from "@mcode/providers";
 import { ModelCacheService } from "../../features/providers/models/model-cache-service.js";
@@ -607,7 +606,7 @@ const workspaceTerminalPreferencesService = container.resolve(WorkspaceTerminalP
 const terminalDiagnosticsService = container.resolve(TerminalDiagnosticsService);
 const messageRepo = container.resolve(MessageRepo);
 const threadRepo = container.resolve(ThreadRepo);
-const providerRegistry = container.resolve(ProviderRegistry);
+const providerRegistry = container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key);
 const sessionOccupancy = container.resolve(SessionOccupancyRegistry);
 const providerEventIngress = container.resolve(ProviderEventIngress);
 const workerOwnedTurnRuntime = container.resolve(WorkerOwnedTurnRuntime);
@@ -716,7 +715,7 @@ invalidateAttentionOnSettledTurns(threadAttentionService, subscribeCommittedCano
 const stopObservingSubagentAttention = subagentRosterService.onChanged((parentId) => threadAttentionService.invalidate(parentId));
 const planPersistence = container.resolve<typeof AgentFeatureResources.Service>(AgentFeatureResources.key).persistence(persistenceScope);
 const planService = createPlanService(databaseWriter, workerOwnedTurnRuntime, planRepo, planTurnService, {
-  threads: threadRepo, providers: providerRegistry, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
+  threads: threadRepo, providers: container.resolve(NativeProviderRegistry.key), commands: container.resolve(AGENT_TURN_COMMAND_PORT),
   startups: threadStartupService, messages: messageRepo, threadService,
   reservations: container.resolve(ThreadControlMutationReservationService),
   grants: container.resolve(ScopedPreGrantService),
@@ -1082,9 +1081,9 @@ seedCiWatcher(allWorkspaces);
 function registerProviderPlanListeners(): void {
   planTurnService.bindNativeQuestions(event => canonicalSink.recordSynthesizedPublications(event.threadId, [event]));
   for (const provider of providerRegistry.resolveAll()) {
-    provider.on("plan_captured", (data) => {
+    container.resolve<typeof ProviderResources.Service>(ProviderResources.key).subscribe(effectRunner, () => provider.on("plan_captured", (data) => {
       planTurnService.handlePlanCaptured(data);
-    });
+    }));
   }
 }
 
@@ -1105,7 +1104,7 @@ const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = create
   stopBackgroundCommand: (threadId, toolCallId) => {
     const providerId = threadRepo.findById(threadId)?.provider;
     const provider = providerId && sessionOccupancy.stamp({ threadId, providerId })
-      ? providerRegistry.resolveAll().find(({ id }) => id === providerId) : undefined;
+      ? container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key).resolveAll().find(({ id }) => id === providerId) : undefined;
     return container.resolve(BackgroundToolSettlementEffect)
       .stopCommand(backgroundCommands, threadId, toolCallId, provider?.stopBackgroundTask?.bind(provider));
   },
@@ -1177,7 +1176,8 @@ const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = create
   taskRepo,
   planQuestionAnswersRepo,
   planService,
-  providerRegistry,
+  providerRegistry: container.resolve(NativeProviderRegistry.key),
+  nativeProviderRegistry: container.resolve(NativeProviderRegistry.key),
   providerAvailability,
   providerStatus,
   modelCacheService,
@@ -1496,7 +1496,8 @@ async function shutdown(): Promise<void> {
       // 2. Shutdown provider registry
       providerBackgroundTasks?.stop();
       await shutdownProviderResources({
-        providers: providerRegistry,
+        providers: container.resolve(NativeProviderRegistry.key),
+        runner: effectRunner,
         codexLifecycle,
         claudeLifecycle,
         acpLifecycle,

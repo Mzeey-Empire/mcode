@@ -33,7 +33,8 @@ it("joins Copilot teardown after ACP and closes its scope before ingress", async
   });
   await copilotLifecycle.runner.run(Scope.addFinalizer(copilotLifecycle.scope, Effect.sync(() => { events.push("Copilot scope closed"); })));
   const shutdown = shutdownProviderResources({
-    providers: { shutdown: async () => { events.push("providers stopped"); } },
+    providers: { shutdown: () => Effect.sync(() => { events.push("providers stopped"); }) },
+    runner,
     codexLifecycle, claudeLifecycle, acpLifecycle, copilotLifecycle,
     ingress: { stopAdmissionAndDrain: async () => { events.push("ingress closed"); } },
     setPhase: (phase) => { events.push(phase); },
@@ -69,7 +70,8 @@ it("closes Copilot resources and drains ingress when provider teardown fails", a
   await copilotLifecycle.runner.run(Scope.addFinalizer(copilotLifecycle.scope, Effect.sync(() => { events.push("Copilot scope closed"); })));
   try {
     await shutdownProviderResources({
-      providers: { shutdown: async () => {} },
+      providers: { shutdown: () => Effect.void },
+      runner,
       codexLifecycle, copilotLifecycle,
       ingress: { stopAdmissionAndDrain: async () => { events.push("ingress closed"); } },
       setPhase: () => {},

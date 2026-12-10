@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
 import type { Settings } from "@mcode/contracts/models/settings";
 import type { ProviderFactoryInput, ProviderHostPorts } from "@mcode/providers";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
@@ -27,7 +27,7 @@ function inertHost(platform: NodeJS.Platform) {
   return { host, io };
 }
 
-type Register = (registry: { registerInstance: (token: string, provider: IAgentProvider) => unknown }, input: ProviderFactoryInput) => IAgentProvider;
+type Register = (registry: { registerInstance: (token: string, provider: NativeAgentProvider) => unknown }, input: ProviderFactoryInput) => NativeAgentProvider;
 
 const cases: ReadonlyArray<{
   id: string;
@@ -45,7 +45,7 @@ const cases: ReadonlyArray<{
       host,
       claude: { skills: { list: async () => [] } },
     }),
-    tokens: ["IAgentProvider", "ClaudeProvider"],
+    tokens: ["NativeAgentProvider", "ClaudeProvider"],
   },
   {
     id: "codex",
@@ -66,7 +66,7 @@ const cases: ReadonlyArray<{
         },
       },
     }) as unknown as ProviderFactoryInput,
-    tokens: ["IAgentProvider"],
+    tokens: ["NativeAgentProvider"],
   },
   {
     id: "cursor",
@@ -80,7 +80,7 @@ const cases: ReadonlyArray<{
         skills: { list: async () => [] },
       },
     }),
-    tokens: ["IAgentProvider"],
+    tokens: ["NativeAgentProvider"],
   },
 ];
 
@@ -89,7 +89,7 @@ describe("provider registration", () => {
     const { host, io } = inertHost(platform);
     const registerInstance = vi.fn();
 
-    const provider = register({ registerInstance }, input(host));
+    const provider = register({ registerInstance, resolve: () => host.effect.runner }, input(host));
 
     expect(registerInstance.mock.calls).toEqual(tokens.map((token) => [token, provider]));
     expect(provider.id).toBe(id);

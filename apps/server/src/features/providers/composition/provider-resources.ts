@@ -1,27 +1,54 @@
 import "reflect-metadata";
 import { Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Scope } from "effect";
+import type { createClaudeProvider, createCodexProvider, createCopilotProvider, createCursorProvider, createDevinProvider, createOpenCodeProvider, NativeProviderEvents } from "@mcode/providers";
 import type { BoundaryRunner } from "@mcode/shared/effect";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import { ConfigService } from "../configuration/config-service.js";
-import { ProviderRegistry } from "./provider-registry.js";
+
+type RegisteredNativeProvider = ReturnType<typeof createClaudeProvider | typeof createCodexProvider | typeof createCopilotProvider | typeof createCursorProvider | typeof createDevinProvider | typeof createOpenCodeProvider>;
+type NativeShutdownFailure = Effect.Error<ReturnType<RegisteredNativeProvider["shutdown"]>>;
 
 class ProviderResourceScope {
   readonly configuration = new ConfigService();
-  private readonly providers: IAgentProvider[] = [];
-  private providerRegistry: ProviderRegistry | undefined;
+  private readonly nativeProviders = new Map<ProviderId, RegisteredNativeProvider>();
+
+  readonly nativeRegistry = {
+    resolve: (id: ProviderId): RegisteredNativeProvider => {
+      const provider = this.nativeProviders.get(id);
+      if (!provider) throw new Error(`No provider registered with id: ${id}`);
+      return provider;
+    },
+    resolveAll: (): RegisteredNativeProvider[] => [...this.nativeProviders.values()],
+    shutdown: (): Effect.Effect<void, NativeShutdownFailure> => Effect.gen({ self: this }, function* () {
+      const results = yield* Effect.forEach(this.nativeProviders.values(), (provider) => {
+        const shutdown: Effect.Effect<void, NativeShutdownFailure> = provider.shutdown();
+        return Effect.exit(shutdown);
+      }, { concurrency: "unbounded" });
+      let failure: Cause.Cause<NativeShutdownFailure> = Cause.empty;
+      for (const result of results) {
+        if (Exit.isFailure(result)) failure = Cause.combine(failure, result.cause);
+      }
+      if (failure.reasons.length > 0) return yield* Effect.failCause(failure);
+    }),
+    subscribe: <Event extends keyof NativeProviderEvents>(id: ProviderId, event: Event, handler: (payload: NativeProviderEvents[Event]) => void): Effect.Effect<void, never, Scope.Scope> =>
+      Effect.acquireRelease(
+        Effect.sync(() => this.nativeRegistry.resolve(id).on(event, handler)),
+        (release) => Effect.sync(release),
+      ).pipe(Effect.asVoid),
+  };
 
   constructor(private readonly scope: Scope.Scope, private readonly clock: Clock.Clock, private readonly nodeTimers = false) {}
 
-  /** Construct each adapter once while retaining its existing container aliases. */
-  register<A extends IAgentProvider>(create: () => A): A {
+  /** Construct and retain a native adapter in the provider lifetime. */
+  register<Provider extends RegisteredNativeProvider>(create: () => Provider): Provider {
     const provider = create();
-    this.providers.push(provider);
+    this.registerNative(provider);
     return provider;
   }
 
-  /** Keep synchronous registry resolution and explicitly injected provider instances. */
-  registry(providers: IAgentProvider[] = this.providers): ProviderRegistry {
-    return this.providerRegistry ??= new ProviderRegistry(providers);
+  /** Register the single native adapter owned by the provider lifetime. */
+  registerNative(provider: RegisteredNativeProvider): void {
+    this.nativeProviders.set(provider.id, provider);
   }
 
   /** Prevent completed caches from admitting requests after their owner closes. */
@@ -48,7 +75,7 @@ class ProviderResourceScope {
     runner.start(Effect.acquireRelease(Effect.sync(acquire), (release) => Effect.sync(release)).pipe(Scope.provide(this.scope)));
   }
 
-  /** Release facade state when the provider layer closes. */
+  /** Release provider state when the provider layer closes. */
   onDispose(runner: BoundaryRunner<never>, release: () => void): void {
     runner.start(Scope.addFinalizer(this.scope, Effect.sync(release)));
   }
@@ -134,8 +161,16 @@ export class ProviderResources extends Context.Service<ProviderResources, Provid
     }));
   }
 
-  /** Preserve isolated construction for existing Promise facade callers. */
+  /** Preserve isolated construction for direct callers and tests. */
   static make(): ProviderResourceScope {
     return new ProviderResourceScope(Scope.makeUnsafe(), Context.get(Context.empty(), Clock.Clock), true);
+  }
+}
+
+/** Native adapter lookup and scoped notifications on the existing provider lifetime. */
+export class NativeProviderRegistry extends Context.Service<NativeProviderRegistry, ProviderResourceScope["nativeRegistry"]>()("@mcode/server/NativeProviderRegistry") {
+  /** Share the adapters acquired by ProviderResources without constructing another runtime. */
+  static layer() {
+    return Layer.effect(NativeProviderRegistry)(Effect.map(ProviderResources, (resources) => resources.nativeRegistry));
   }
 }

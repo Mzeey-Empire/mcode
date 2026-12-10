@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { TurnRevertStore } from "../../turns/persistence/turn-revert-store.js";
 import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";
@@ -8,7 +9,7 @@ import * as NodeEvents from "node:events";
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@mcode/shared";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import type { ScheduledTurnResume } from "@mcode/contracts/models/turn-recovery";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { TurnAdmissionError } from "@mcode/shared/turn-admission";
@@ -123,21 +124,21 @@ describe("TurnResumeScheduler", () => {
     const writer = agentStorageTestWriter(db);
     const workspaces = new WorkspaceRepo(db, writer);
     const messageRepo = new MessageRepo(db, writer);
-    const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+    const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] }, supportsCompletion: false,
       subagentReporting: null,
        maxInputCharactersPerTurn: 100_000,
 
       sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, listModels: testModelCatalog.listModels,
     });
-    const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+    const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
     const settings = new SettingsService();
     const commands = new AgentRuntimeCommandPort();
-    const plans = new PlanTurnService(threads, providers,
+    const plans = new PlanTurnService(threads, nativeProviderFixture(providers),
       new PlanQuestionService(messageRepo, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
     const parentOwner = createTestParentStartOwner(db);
     const admission = new TurnAdmissionDispatchCoordinator(threads, workspaces, messageRepo, new TurnRevertStore(db),
-      new GitWorktreeService(workspaces, new FakeGitExecutor(), hostRuntime), new AttachmentService(), providers,
+      new GitWorktreeService(workspaces, new FakeGitExecutor(), hostRuntime), new AttachmentService(), nativeProviderFixture(providers),
       new ProviderAvailabilityService(settings, providers), boundary, settings, plans,
       new GoalLifecycleService(threads, providers, writer, commands, boundary), undefined, undefined, hostRuntime.platform, testModelCatalog,
       { start: async (start) => {

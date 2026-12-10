@@ -5,7 +5,9 @@ import { AgentFeatureResources } from "../composition/agent-feature-effects.js";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { SubagentRosterSchema, compareRosterEntries, isDelegateTaskToolName, isLiveSubagentStatus, type SubagentRoster, type SubagentRosterEntry, type SubagentDetail, type SubagentDetailRequest, type SubagentRosterRequest, type SubagentStatus } from "@mcode/contracts/models/subagent-roster";
 import { ProviderIdSchema } from "@mcode/contracts/models/settings";
-import { SUBAGENT_REPORTING, isChildTurnCancellable, type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { SUBAGENT_REPORTING, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { isNativeChildTurnCancellable } from "@mcode/providers";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { type CanonicalSubagentStopRequest, type CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { logger } from "@mcode/shared";
@@ -35,6 +37,8 @@ type AcceptedSubagentProgress = Pick<import("../canonical/canonical-accepted-pro
   | "loadSubagentStopTarget" | "loadActiveSubagentStopTargets" | "finishSubagentTurn" | "interruptSubagentTurns" | "onSubagentRosterChange">;
 type DelegatedRoster = Pick<DelegatedTaskService, "rosterEntries" | "liveRosterStatuses" | "stopForUser" | "coordinatorsWithUnfinishedTasks">;
 type DelegatedStopTarget = { tasks: Pick<DelegatedTaskService, "stopForUser">; entry: SubagentRosterEntry };
+type RosterProvider = ReturnType<typeof NativeProviderRegistry.Service.resolve>;
+type RosterProviderFailure = Effect.Error<ReturnType<RosterProvider["sendTurn"] | NonNullable<RosterProvider["stopBackgroundTask"]>>>;
 
 class RosterOperationError extends Error {
   readonly _tag = "RosterOperationError";
@@ -68,7 +72,7 @@ export class SubagentRosterService {
   constructor(
     @inject(SUBAGENT_LIFECYCLE_DURABILITY)
     private readonly durability: SubagentLifecycleDurability,
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve">,
     @inject(NarrativeStore) private readonly narrative: NarrativeStore,
     @inject("Database") private readonly db: Database,
     @inject("SubagentReporting", { isOptional: true }) private readonly reporting = SUBAGENT_REPORTING,
@@ -390,7 +394,7 @@ export class SubagentRosterService {
     });
     if (!this.canAddress(target)) return row;
     try {
-      return isChildTurnCancellable(this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId)))
+      return isNativeChildTurnCancellable<RosterProviderFailure>(this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId)))
         ? { ...row, canStop: true }
         : row;
     } catch {
@@ -435,14 +439,14 @@ export class SubagentRosterService {
         return { childThreadId: request.childThreadId, status: "unsupported", message: "The active sub-agent has no exact provider identity." };
       }
       const provider = this.resolveProvider(target, request.childThreadId);
-      if (!provider || !isChildTurnCancellable(provider)) {
+      if (!provider || !isNativeChildTurnCancellable<RosterProviderFailure>(provider)) {
         return { childThreadId: request.childThreadId, status: "unsupported", message: "The sub-agent provider cannot cancel this turn independently." };
       }
-      const interrupted = yield* Effect.result(rosterOperation(() => provider.interruptChildTurn(
+      const interrupted = yield* Effect.result(provider.interruptChildTurn(
         `mcode-${request.owningParentThreadId}`,
         target.nativeThreadId,
         target.nativeTurnId,
-      )));
+      ));
       if (interrupted._tag === "Failure") {
         logger.warn("Sub-agent interruption failed", {
           category: "provider-interrupt-failed",
@@ -484,7 +488,7 @@ export class SubagentRosterService {
     return target !== null && target.nativeThreadId !== null && target.nativeTurnId !== null;
   }
 
-  private resolveProvider(target: SubagentStopTarget, childThreadId: string): IAgentProvider | null {
+  private resolveProvider(target: SubagentStopTarget, childThreadId: string): RosterProvider | null {
     try {
       return this.providers.resolve(ProviderIdSchema.parse(target.childThread.providerId));
     } catch {

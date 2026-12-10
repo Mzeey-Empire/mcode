@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { Effect } from "effect";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Database } from "bun:sqlite";
 import * as NodeFS from "node:fs";
@@ -17,7 +18,7 @@ import { AttachmentService } from "../../../attachments/storage/attachment-servi
 import { CleanupWorker } from "../../../thread-control/cleanup/cleanup-worker.js";
 import { HandoffStorage } from "../../../handoff/index.js";
 import type { ThreadDeletionTeardownService } from "../../../thread-control/lifecycle/thread-deletion-teardown-service.js";
-import type { ClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
 import type { GitExecutor } from "../../git/execution/index.js";
 
 let persistenceRuntime: ReturnType<typeof createThreadPersistenceTestRuntime>;
@@ -400,7 +401,7 @@ describe("CleanupWorker - attachment cleanup and workspace finalization", () => 
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
     mockClaudeProvider = {
-      waitForSessionExit: vi.fn().mockResolvedValue(undefined),
+      waitForSessionExit: vi.fn(() => Effect.void),
     } as unknown as ClaudeProvider;
 
     mockGitWorktrees = createCleanupGitWorktreeServiceMock();
@@ -523,7 +524,7 @@ describe("CleanupWorker - startup reconciliation", () => {
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
     mockClaudeProvider = {
-      waitForSessionExit: vi.fn().mockResolvedValue(undefined),
+      waitForSessionExit: vi.fn(() => Effect.void),
     } as unknown as ClaudeProvider;
 
     mockGitWorktrees = createCleanupGitWorktreeServiceMock();
@@ -616,7 +617,7 @@ describe("CleanupWorker - shared branch protection", () => {
     threadRepo = new ThreadRepo(persistenceRuntime.reader, persistenceRuntime.writer);
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
-    mockClaudeProvider = { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider;
+    mockClaudeProvider = { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider;
     mockGitWorktrees = createCleanupGitWorktreeServiceMock();
     mockAttachmentService = { removeForThread: vi.fn() } as unknown as AttachmentService;
     mockHandoffStorage = { deleteThreadFiles: vi.fn().mockResolvedValue(undefined) } as unknown as HandoffStorage;
@@ -818,7 +819,7 @@ describe("CleanupWorker - exhausted retries", () => {
     worker = new CleanupWorker(
       cleanupJobRepo,
       threadRepo,
-      { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+      { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
       { removeWorktree: vi.fn().mockResolvedValue(true), isRegisteredWorktreePath: vi.fn().mockReturnValue(true) } as unknown as GitWorktreeService,
       createSandboxWorktreeCleanupPolicyMock(),
       new RepositoryGitMutationLock(TEST_HOST_RUNTIME),
@@ -879,7 +880,7 @@ describe("CleanupWorker - missing directory handling", () => {
     threadRepo = new ThreadRepo(persistenceRuntime.reader, persistenceRuntime.writer);
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
-    mockClaudeProvider = { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider;
+    mockClaudeProvider = { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider;
     mockGitWorktrees = createCleanupGitWorktreeServiceMock();
     mockAttachmentService = { removeForThread: vi.fn() } as unknown as AttachmentService;
     mockHandoffStorage = { deleteThreadFiles: vi.fn().mockResolvedValue(undefined) } as unknown as HandoffStorage;
@@ -964,7 +965,7 @@ describe("CleanupWorker - idempotent retry", () => {
     threadRepo = new ThreadRepo(persistenceRuntime.reader, persistenceRuntime.writer);
     workspaceRepo = new WorkspaceRepo(persistenceRuntime.reader, persistenceRuntime.writer);
 
-    mockClaudeProvider = { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider;
+    mockClaudeProvider = { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider;
     mockGitWorktrees = createCleanupGitWorktreeServiceMock();
     mockAttachmentService = { removeForThread: vi.fn() } as unknown as AttachmentService;
     mockHandoffStorage = { deleteThreadFiles: vi.fn().mockResolvedValue(undefined) } as unknown as HandoffStorage;

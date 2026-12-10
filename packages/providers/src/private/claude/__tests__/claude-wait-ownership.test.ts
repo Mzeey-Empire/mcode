@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -51,10 +52,10 @@ async function fixture(idle = false) {
   const lifecycle = { scope: owner, runner, own: () => {}, close: () => runner.run(Scope.close(owner, Exit.void)) };
   const provider = new ClaudeProvider(fixtureHost({ effect: { runner, claudeLifecycle: lifecycle } }),
     { cliPath: process.execPath, idleSessionTtlMs: 600_000 }, { skills: { list: async () => [] } });
-  cleanups.push(async () => { await provider.shutdown(); await lifecycle.close(); });
-  await provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
+  cleanups.push(async () => { await runClaudeCommand(provider.shutdown()); await lifecycle.close(); });
+  await runClaudeCommand(provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
     workspaceId: "workspace", cwd: process.cwd(), message: "hello", model: "claude-sonnet-4-6",
-    permissionMode: "supervised", interactionMode: "build", providerOptions: {} });
+    permissionMode: "supervised", interactionMode: "build", providerOptions: {} }));
   await ready.promise;
   const runtime: { get: (id: string) => { query: object; queryResource?: { scope: Scope.Closeable } } | undefined } = Reflect.get(provider, "runtime");
   const session = runtime.get("mcode-thread");
@@ -82,10 +83,10 @@ describe("Claude wait ownership", () => {
     const pending = f.canUseTool("Bash", { command: "date" }, { signal: abort.signal, toolUseID: "tool" });
     const request = await requested.promise;
     if (action === "close") await f.close();
-    else await f.provider.resolveApproval(request.requestId, { choiceId: "allow" });
+    else await runClaudeCommand(f.provider.resolveApproval(request.requestId, { choiceId: "allow" }));
     expect(await pending).toMatchObject(action === "close" ? { behavior: "deny", message: "Session stopped by user" } : { behavior: "allow" });
     expect(f.provider.listPendingApprovals()).toEqual([]);
-    expect(await f.provider.resolveApproval(request.requestId, { choiceId: "deny" })).toEqual({ status: "not_pending" });
+    expect(await runClaudeCommand(f.provider.resolveApproval(request.requestId, { choiceId: "deny" }))).toEqual({ status: "not_pending" });
     expect(remove.mock.calls.map(([name]) => name)).toEqual(["abort"]);
     abort.abort();
     expect(decisions).toHaveLength(1);
@@ -93,7 +94,7 @@ describe("Claude wait ownership", () => {
 
   it("expires a native goal at 20 seconds and removes its result listener on session close", async () => {
     const f = await fixture(true);
-    const pending = f.provider.runNativeGoalCommand("mcode-thread", "/goal");
+    const pending = runClaudeCommand(f.provider.runNativeGoalCommand("mcode-thread", "/goal"));
     let settled = false;
     void pending.then(() => { settled = true; });
     await f.advance(19_999);
@@ -102,7 +103,7 @@ describe("Claude wait ownership", () => {
     await f.advance(1);
     expect(await pending).toBeNull();
     expect(f.provider.listenerCount("_nativeGoalCommandResult:mcode-thread")).toBe(0);
-    const cancelled = f.provider.runNativeGoalCommand("mcode-thread", "/goal");
+    const cancelled = runClaudeCommand(f.provider.runNativeGoalCommand("mcode-thread", "/goal"));
     expect(f.provider.listenerCount("_nativeGoalCommandResult:mcode-thread")).toBe(1);
     await f.close();
     expect(await cancelled).toBeNull();
@@ -117,13 +118,13 @@ describe("Claude wait ownership", () => {
     const spawns: Map<string, unknown> = Reflect.get(f.provider, "pendingSpawnTurns");
     const stops: Set<string> = Reflect.get(f.provider, "pendingStops");
     spawns.set("pending", {});
-    await f.provider.stopSession("pending");
+    await runClaudeCommand(f.provider.stopSession("pending"));
     await f.advance(9_999);
     expect([...stops]).toEqual(["pending"]);
     await f.advance(1);
     expect([...stops]).toEqual([]);
-    await f.provider.stopSession("pending");
-    await f.provider.shutdown();
+    await runClaudeCommand(f.provider.stopSession("pending"));
+    await runClaudeCommand(f.provider.shutdown());
     expect([...stops]).toEqual([]);
     await f.advance(10_000);
     expect([...stops]).toEqual([]);

@@ -12,7 +12,7 @@ import { WindowsProcessScopeFactory } from "../../runtime/process/containment/wi
 import { ActionPortMonitorsLive } from "../../features/projects/environment/action-port-monitor.js";
 import { PtyHostSupervisorsLive } from "../../features/terminal/host/pty-host-supervisor.js";
 import { SessionOccupancyLive } from "../../features/session-occupancy/session-occupancy-registry.js";
-import { ProviderResources } from "../../features/providers/composition/provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "../../features/providers/composition/provider-resources.js";
 import { AgentFeatureResources } from "../../features/agents/composition/agent-feature-effects.js";
 
 /** Builds the bootstrap's shared resource owners, with a late diagnostics scope. */
@@ -24,7 +24,7 @@ export function makeServerServices(options: {
 }) {
   const serverServices = Layer.mergeAll(
     AgentFeatureResources.layer(),
-    ProviderResources.layer(),
+    NativeProviderRegistry.layer().pipe(Layer.provideMerge(ProviderResources.layer())),
     DatabaseWriterLive,
     SettingsLive,
     SessionOccupancyLive,

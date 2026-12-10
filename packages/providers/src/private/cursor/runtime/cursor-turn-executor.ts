@@ -1,6 +1,5 @@
 import type { ClientSideConnection } from "@agentclientprotocol/sdk";
-import { startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { Cause, Effect, Exit, Fiber, Result, Scope } from "effect";
+import { Effect, Result } from "effect";
 import { logger } from "@mcode/shared";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
@@ -41,7 +40,6 @@ import type { CanonicalLiveEventRouting as CursorCanonicalEventRouting } from ".
 
 /** Supplies provider-owned session operations to the turn executor. */
 export interface CursorTurnExecutorDeps {
-  effect?: { runner: BoundaryRunner<never>; scope: Scope.Scope };
   settings: CursorProviderPorts["settings"];
   skills: CursorProviderPorts["skills"];
   publishEvent: (entry: CursorSessionState, event: AgentEvent) => void;
@@ -104,58 +102,50 @@ export class CursorTurnExecutor {
   constructor(private readonly deps: CursorTurnExecutorDeps) {}
 
   /** Runs a turn and emits its terminal events. */
-  async run(entry: CursorSessionState, opts: CursorTurnExecutorOptions): Promise<void> {
-    const { model, resume, attachments, turnId, turnExecutionId, deliveryAttempt } = opts;
-    const message = rewriteCursorCommandMentionsAsLinks(opts.message, opts.mentions);
-    const cursorCfg = this.deps.settings.get().provider.cursor;
-    const execution: CursorTurnExecutionState = {
-      currentEntry: entry,
-      promptMessage: message,
-      promptAttachments: attachments,
-      originalUserMessage: message,
-      originalAttachments: attachments,
-      isContinueRetry: false,
-      instructionMarkdown: undefined,
-      instructionMarkdownReady: false,
-      pendingRetry: undefined,
-    };
-    const emitTurnEvent = (event: AgentEvent): void => {
-      this.deps.publishEvent(execution.currentEntry, { ...event, turnExecutionId });
-    };
-    const turn = Effect.suspend(() => {
-      this.incrementCursorPromptOrdinal(execution.currentEntry, cursorCfg);
-      return this.promptWithTransientRetry(
-        execution,
-        cursorCfg,
-        model,
-        resume,
-        turnId,
-        turnExecutionId,
-        deliveryAttempt,
-      ).pipe(
-        // A throw while emitting success still reports a failed turn, as the try/catch did.
-        Effect.flatMap((response) => Effect.try({
-          try: () => this.emitSuccessfulTurn(execution.currentEntry, response, turnExecutionId, emitTurnEvent),
-          catch: (error) => error,
-        })),
-        Effect.catch((error) => Effect.sync(() => this.emitFailedTurn(error, execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent))),
+  run(entry: CursorSessionState, opts: CursorTurnExecutorOptions): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const { model, resume, attachments, turnId, turnExecutionId, deliveryAttempt } = opts;
+      const message = rewriteCursorCommandMentionsAsLinks(opts.message, opts.mentions);
+      const cursorCfg = this.deps.settings.get().provider.cursor;
+      const execution: CursorTurnExecutionState = {
+        currentEntry: entry,
+        promptMessage: message,
+        promptAttachments: attachments,
+        originalUserMessage: message,
+        originalAttachments: attachments,
+        isContinueRetry: false,
+        instructionMarkdown: undefined,
+        instructionMarkdownReady: false,
+        pendingRetry: undefined,
+      };
+      const emitTurnEvent = (event: AgentEvent): void => {
+        this.deps.publishEvent(execution.currentEntry, { ...event, turnExecutionId });
+      };
+      return Effect.suspend(() => {
+        this.incrementCursorPromptOrdinal(execution.currentEntry, cursorCfg);
+        return this.promptWithTransientRetry(
+          execution,
+          cursorCfg,
+          model,
+          resume,
+          turnId,
+          turnExecutionId,
+          deliveryAttempt,
+        ).pipe(
+          // A throw while emitting success still reports a failed turn, as the try/catch did.
+          Effect.flatMap((response) => Effect.try({
+            try: () => this.emitSuccessfulTurn(execution.currentEntry, response, turnExecutionId, emitTurnEvent),
+            catch: (error) => error,
+          })),
+          Effect.catch((error) => Effect.sync(() => this.emitFailedTurn(error, execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent))),
+        );
+      }).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => this.emitFailedTurn(
+          new Error(ACP_CONNECTION_CLOSED_MESSAGE), execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent,
+        ))),
+        Effect.ensuring(Effect.sync(() => this.resetTurnState(execution.currentEntry))),
+        Effect.scoped,
       );
-    }).pipe(
-      Effect.onInterrupt(() => Effect.sync(() => this.emitFailedTurn(
-        new Error(ACP_CONNECTION_CLOSED_MESSAGE), execution.currentEntry, cursorCfg, turnExecutionId, emitTurnEvent,
-      ))),
-      Effect.ensuring(Effect.sync(() => this.resetTurnState(execution.currentEntry))),
-      Effect.scoped,
-    );
-    // The facade settled closed ACP turns normally before cancellation became scoped.
-    await new Promise<void>((resolve, reject) => {
-      (this.deps.effect?.runner.start ?? startBoundary)(Effect.withFiber((fiber) => {
-        if (this.deps.effect) Fiber.runIn(fiber, this.deps.effect.scope);
-        return turn;
-      }).pipe(Effect.onExit((exit) => Effect.sync(() => {
-        if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) resolve();
-        else reject(Cause.squash(exit.cause));
-      }))));
     });
   }
 

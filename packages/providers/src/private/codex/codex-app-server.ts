@@ -838,6 +838,25 @@ export interface CodexAppServerWarmupResult {
   rateLimitsPayload?: unknown;
 }
 
+async function resolveWarmupCli(cliPath: string, budgetMs: number, signal?: AbortSignal): Promise<string | null> {
+  if (NodePath.isAbsolute(cliPath)) return cliPath;
+  if (budgetMs <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort = () => {};
+  const discovery = Promise.resolve().then(() => which(cliPath)).catch(() => null);
+  const cancelled = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), budgetMs);
+    abort = () => resolve(null);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([discovery, cancelled]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
 /** Starts a throwaway app-server process and reads an initial account limit snapshot. */
 export async function warmCodexAppServer(
   cliPath: string,
@@ -845,32 +864,14 @@ export async function warmCodexAppServer(
   open: ProviderProcessOpener,
   timeoutMs = 20_000,
   getSpawnEnv?: () => Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<CodexAppServerWarmupResult> {
+  if (signal?.aborted) return { initialized: false };
   const deadline = performance.now() + Math.max(0, timeoutMs);
   const remainingBudgetMs = (): number => Math.max(0, deadline - performance.now());
-  let resolvedCliPath = cliPath;
-  if (!NodePath.isAbsolute(cliPath)) {
-    const discoveryBudgetMs = remainingBudgetMs();
-    if (discoveryBudgetMs <= 0) return { initialized: false };
-
-    let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
-    const discovery = Promise.resolve()
-      .then(() => which(cliPath))
-      .catch(() => null);
-    const discoveryTimeout = new Promise<null>((resolve) => {
-      discoveryTimer = setTimeout(() => resolve(null), discoveryBudgetMs);
-    });
-
-    let discoveredCliPath: string | null;
-    try {
-      discoveredCliPath = await Promise.race([discovery, discoveryTimeout]);
-    } finally {
-      if (discoveryTimer !== undefined) clearTimeout(discoveryTimer);
-    }
-    if (discoveredCliPath === null || remainingBudgetMs() <= 0) return { initialized: false };
-    resolvedCliPath = discoveredCliPath;
-  }
-  if (remainingBudgetMs() <= 0) return { initialized: false };
+  const resolvedCliPath = await resolveWarmupCli(cliPath, remainingBudgetMs(), signal);
+  if (resolvedCliPath === null) return { initialized: false };
+  if (signal?.aborted || remainingBudgetMs() <= 0) return { initialized: false };
   const needsShell =
     platform === "win32" && resolvedCliPath.toLowerCase().endsWith(".cmd");
 
@@ -882,10 +883,12 @@ export async function warmCodexAppServer(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abortWarmup);
       session.stop();
       resolve(result);
     };
 
+    const abortWarmup = () => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload });
     const timer = setTimeout(
       () => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload }),
       remainingBudgetMs(),
@@ -948,6 +951,8 @@ export async function warmCodexAppServer(
       return;
     }
     void session.exited.then(() => finish({ initialized, rateLimitsPayload: latestRateLimitsPayload }));
+    signal?.addEventListener("abort", abortWarmup, { once: true });
+    if (signal?.aborted) { abortWarmup(); return; }
     session.write(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -1649,12 +1654,14 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
   }
 
   /** Interrupt one exact native child turn without changing this app-server session. */
-  async interruptChildTurn(nativeThreadId: string, nativeTurnId: string): Promise<void> {
+  async interruptChildTurn(nativeThreadId: string, nativeTurnId: string, signal?: AbortSignal): Promise<void> {
     if (!this.rpc) throw new Error("Child interruption requested before codex app-server was ready");
     await this.interruptExactTurnAndDrain(
       nativeThreadId,
       nativeTurnId,
       CHILD_INTERRUPT_DRAIN_TIMEOUT_ERROR,
+      false,
+      signal,
     );
   }
 
@@ -1663,6 +1670,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     nativeTurnId: string,
     timeoutError: string,
     acceptMissingThreadId = false,
+    signal?: AbortSignal,
   ): Promise<void> {
     const rpc = this.rpc;
     if (!rpc) throw new Error("Codex interruption requested before app-server was ready");
@@ -1698,9 +1706,16 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       }));
     }));
     const owned = this.processScope
-      ? program.pipe(Effect.forkIn(this.processScope, { startImmediately: true }), Effect.flatMap(Fiber.join))
+      ? program.pipe(Effect.forkIn(this.processScope, { startImmediately: true }), Effect.flatMap((fiber) =>
+        Fiber.join(fiber).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))))
       : program;
-    const result = await runBoundary(Effect.result(owned));
+    const cancellable = signal ? Effect.raceFirst(owned, Effect.callback<never>((resume) => {
+      const abort = () => resume(Effect.interrupt);
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      return Effect.sync(() => signal.removeEventListener("abort", abort));
+    })) : owned;
+    const result = await runBoundary(Effect.result(cancellable));
     if (Result.isFailure(result)) throw result.failure.cause;
   }
 

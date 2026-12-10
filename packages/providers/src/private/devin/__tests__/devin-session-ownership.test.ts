@@ -10,7 +10,7 @@ import { expect, it, vi } from "vitest";
 import which from "which";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { DevinProvider } from "../devin-provider.js";
+import { createTestDevinProvider } from "./test-provider.js";
 
 vi.mock("which", () => ({ default: vi.fn(async () => "devin") }));
 
@@ -75,7 +75,7 @@ async function fixture() {
       return { child, connection };
     },
   }));
-  const provider = new DevinProvider(host, { settings: { get: getDefaultSettings } }, 60_000);
+  const provider = createTestDevinProvider(host, { settings: { get: getDefaultSettings } }, 60_000);
   return {
     provider, children, killed, events, closeOwner, promptStarted: promptStarted.promise,
     releasePrompt: () => heldPrompt.resolve({ stopReason: "cancelled" }),

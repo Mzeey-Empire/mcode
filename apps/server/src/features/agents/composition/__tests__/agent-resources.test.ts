@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -9,8 +11,8 @@ import { Deferred, Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { runWithLayer } from "../../../../../../../packages/shared/src/effect/testing.js";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
-import type { CopilotProviderBoundary } from "@mcode/providers";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
+import type { NativeCopilotProviderBoundary } from "@mcode/providers";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { closePersistence } from "../../../../application/bootstrap/close-persistence.js";
 import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
@@ -91,9 +93,9 @@ describe("AgentResources", () => {
 
   it("unsubscribes the existing controller from pressure and releases its Copilot callback", async () => {
     const truncation: boolean[] = [];
-    let failureHandler: Parameters<CopilotProviderBoundary["setCanonicalTurnDeliveryFailureHandler"]>[0] = async () => {};
+    let failureHandler: Parameters<NativeCopilotProviderBoundary["setCanonicalTurnDeliveryFailureHandler"]>[0] = async () => {};
     let boundHandler: typeof failureHandler | undefined;
-    const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+    const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
       id: "copilot" as const,
       descriptor: { id: "copilot" as const, capabilities: [] },
       supportsCompletion: false,
@@ -110,9 +112,9 @@ describe("AgentResources", () => {
       const resources = yield* AgentResources;
       yield* Effect.promise(async () => {
         await openContainer(resources);
-        container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+        container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
           resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
-        });
+        }));
         const memory = container.resolve(MemoryPressureService);
         memory.markActive("pressure-test");
         memory.sampleActiveMemoryForTest({ source: "process-rss", usedBytes: 10, budgetBytes: 100 });

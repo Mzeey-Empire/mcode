@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -9,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import { setupContainer } from "../../../../application/composition/container.js";
 import { MemoryPressureService } from "../../../../runtime/memory/memory-pressure-service.js";
 import { PersistenceScope } from "../../../../runtime/persistence/persistence-scope.js";
@@ -63,16 +65,16 @@ async function fixture(resources: typeof AgentResources.Service) {
   const sendTurn = vi.fn(async () => {});
   const sent = Promise.withResolvers<void>();
   sendTurn.mockImplementation(async () => { sent.resolve(); });
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false, maxInputCharactersPerTurn: 16_000,
     sendTurn, stopSession: async () => {}, shutdown: () => {}, listModels: async () => [],
     setCanonicalTurnDeliveryFailureHandler: () => {},
     fenceCanonicalTurnEvents: async () => {}, retireCanonicalTurnEvents: async () => {},
   });
-  container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+  container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
     resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {},
-  });
+  }));
   const workspace = await container.resolve(WorkspaceRepo).create("Creation", root);
   const controller = container.resolve(TurnRuntimeController);
   container.resolve(AgentEventPublicationRegistry).start();

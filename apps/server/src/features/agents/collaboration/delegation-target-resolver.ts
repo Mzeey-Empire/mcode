@@ -1,4 +1,5 @@
-import type { IProviderRegistry, IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import type { ReasoningLevel } from "@mcode/contracts/models/settings";
 import type { ThreadControlError, ThreadCreateInput, ThreadTargetListResult, ThreadTargetModelOption } from "@mcode/contracts/thread-control";
 import { getCatalogEntry } from "@mcode/contracts/providers/catalog";
@@ -48,7 +49,7 @@ export function targetRejection(
 @injectable()
 export class DelegationTargetResolver {
   constructor(
-    @inject("IProviderRegistry") private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
     @inject(ModelCacheService) private readonly models: ModelCacheService,
     @inject(SettingsService) private readonly settings: SettingsService,
     @inject(ProviderAvailabilityService) private readonly availability?: ProviderAvailabilityService,
@@ -140,7 +141,7 @@ export class DelegationTargetResolver {
     });
   }
 
-  /** Preserve the original discovery cause while using the existing provider facade. */
+  /** Preserve the original discovery cause from the native model cache. */
   discoverModelsEffect(providerId: ProviderId): Effect.Effect<Awaited<ReturnType<ModelCacheService["listModels"]>>, DelegationDiscoveryError> {
     return Effect.gen({ self: this }, function* () {
       yield* Effect.tryPromise({ try: async () => { await this.availability?.assertUsable(providerId); }, catch: (cause) => new DelegationDiscoveryError(cause) });
@@ -148,7 +149,7 @@ export class DelegationTargetResolver {
     });
   }
 
-  private resolveProvider(providerId: ProviderId): IAgentProvider | undefined {
+  private resolveProvider(providerId: ProviderId): ReturnType<typeof this.providers.resolve> | undefined {
     try {
       return this.providers.resolve(providerId);
     } catch {
@@ -172,7 +173,7 @@ export class DelegationTargetResolver {
   }
 
   private resolveAvailableModel(
-    provider: IAgentProvider,
+    provider: ReturnType<typeof this.providers.resolve>,
     modelId: string,
     requiresExplicitModel: boolean,
     userReasoning: ReasoningLevel,

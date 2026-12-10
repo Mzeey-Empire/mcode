@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { Effect } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -54,7 +55,9 @@ class FakeTurnRuntime implements TurnSteerRuntime {
       workspaceId: "workspace",
       providerId: this.providerId,
       holdsDelegationLease: false,
-      steer: this.running.steerable ? (input) => { this.sent.push(input); return this.respond(input); } : null,
+      steer: this.running.steerable ? (input) => Effect.tryPromise({
+        try: () => { this.sent.push(input); return this.respond(input); }, catch: (cause) => cause,
+      }) : null,
     };
   }
 

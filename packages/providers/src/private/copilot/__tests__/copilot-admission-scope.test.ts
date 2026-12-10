@@ -4,7 +4,8 @@ import { Clock, Context, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import type { TurnRequest } from "@mcode/contracts/providers/interfaces";
 import { CopilotLifecycle, makeCopilotLifecycleLayer } from "../../../copilot-lifecycle.js";
-import { createCopilotProvider, type ProviderHostPorts } from "../../../index.js";
+import { type ProviderHostPorts } from "../../../index.js";
+import { createTestCopilotProvider as createCopilotProvider } from "./test-provider.js";
 import { DeterministicCanonicalSink } from "../../../conformance/deterministic-sink.js";
 
 const sdk = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), forceStop: vi.fn(), getState: vi.fn(), create: vi.fn(), models: vi.fn() }));

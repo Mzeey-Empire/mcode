@@ -1,8 +1,9 @@
 import sdkMetadata from "../../../../../../packages/providers/node_modules/@anthropic-ai/claude-agent-sdk/package.json" with { type: "json" };
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { runNativeCommand } from "../../providers/composition/__tests__/native-command.js";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import { createClaudeProvider, type ClaudeProviderBoundary } from "@mcode/providers";
-import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { createClaudeProvider, type NativeClaudeProviderBoundary } from "@mcode/providers";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { BrowserAutomationSessionLease } from "../../browser-automation/access/browser-automation-session-lease.js";
 import { McodeProviderPort } from "../mcode-provider-port.js";
@@ -12,9 +13,9 @@ import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupa
 const { query } = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query }));
 
-const providers: ClaudeProviderBoundary[] = [];
+const providers: NativeClaudeProviderBoundary[] = [];
 afterEach(async () => {
-  await Promise.all(providers.splice(0).map((provider) => provider.shutdown()));
+  await Promise.all(providers.splice(0).map((provider) => runNativeCommand(provider.shutdown())));
   query.mockReset();
 });
 
@@ -39,7 +40,6 @@ function createClaudeFixture(port: McodeProviderPort) {
     configuration: { cliPath: process.execPath, idleSessionTtlMs: 60_000 },
     claude: { skills: { list: async () => [] } },
     host: {
-      effect: { runner: { run: runBoundary, start: startBoundary } },
       occupancy: new SessionOccupancyRegistry({ now: Date.now }),
       runtime: hostRuntime,
       environment: { snapshot: () => ({}) },
@@ -53,10 +53,14 @@ function createClaudeFixture(port: McodeProviderPort) {
         delivery: { ingress: "queued" },
       }) },
       turns: { open: async () => ({ kind: "declined", reason: "unavailable" }), settleBackgroundTool: async () => undefined },
+      effect: { runner: { run: runBoundary, start: startBoundary } },
     },
   });
   providers.push(provider);
-  return provider;
+  return {
+    sendTurn: provider.sendTurn.bind(provider),
+    stopSession: (sessionId: string) => runNativeCommand(provider.stopSession(sessionId)),
+  };
 }
 
 describe("McodeProviderPort", () => {
@@ -77,7 +81,7 @@ describe("McodeProviderPort", () => {
       message: "fixture", cwd: process.cwd(), model: "claude-haiku-4-5",
       interactionMode: "build", permissionMode: "full", providerOptions: {},
     } satisfies Parameters<typeof provider.sendTurn>[0];
-    await provider.sendTurn(turn);
+    await runNativeCommand(provider.sendTurn(turn));
     server.closeSession.mockRejectedValueOnce(new Error("transport close failed"));
     await expect(provider.stopSession(turn.sessionId)).rejects.toThrow("Claude session cleanup failed");
     if (activeLease) authority.activate({
@@ -85,7 +89,7 @@ describe("McodeProviderPort", () => {
       sourceProviderId: "claude", permissionMode: "full",
     });
 
-    await provider.sendTurn({ ...turn, turnId: "turn-2", turnExecutionId: "00000000-0000-4000-8000-000000000002" });
+    await runNativeCommand(provider.sendTurn({ ...turn, turnId: "turn-2", turnExecutionId: "00000000-0000-4000-8000-000000000002" }));
 
     expect(optionsSeen).toHaveLength(2);
     const mcode = optionsSeen[1]?.mcpServers?.mcode;

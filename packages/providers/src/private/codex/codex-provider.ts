@@ -12,7 +12,9 @@ import { codexCollaborationExtension } from "@mcode/contracts/events/provider-ru
  */
 
 import * as NodeEvents from "node:events";
-import { Effect, Result } from "effect";
+import { Effect, Result, Scope } from "effect";
+import type { NativeApprovalReviewCapable, NativeGoalCapable, NativeProviderEvents, NativeSessionEvictable } from "../../native-provider.js";
+import { ProviderOperationFailed } from "../../provider-errors.js";
 import type { BoundaryRunner } from "@mcode/shared/effect";
 import { approvalReceipt } from "../../approvals/approval-receipt.js";
 import type { ApprovalOutcome, ApprovalChoice } from "@mcode/contracts/models/approval";
@@ -33,7 +35,8 @@ import {
 import type { CodexProviderPorts } from "../../factory-types.js";
 import { SessionRuntime } from "../session-runtime.js";
 import type { ProtocolAdapter, SpawnArgs, SpawnResult } from "../session-runtime.js";
-import type { IAgentProvider, IApprovalReviewCapable, ApprovalReviewSupport, IGoalCapable, ISessionEvictable, TurnRequest, ProviderFileMutationStart, ProviderTurnDiffUpdate, TurnSteerInput, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ApprovalReviewSupport, TurnRequest, ProviderFileMutationStart, ProviderTurnDiffUpdate, TurnSteerInput, TurnSteerOutcome } from "@mcode/contracts/providers/interfaces";
+import type { ProviderStatusFacts } from "@mcode/contracts/providers/provider-status";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { GoalState, GoalLookupResult } from "@mcode/contracts/models/goal";
 import type { ApprovalResponse, ApprovalRespondResult, ApprovalRequestBody, ApprovalRequestEnvelope } from "@mcode/contracts/models/approval";
@@ -74,7 +77,6 @@ import type {
   CodexTurnOptions,
   SandboxMode,
   ThreadGoal,
-  TurnInputPart,
 } from "./codex-types.js";
 import {
   mapDecisionToCodexResponse,
@@ -560,8 +562,20 @@ function rememberChildEventKey(state: CodexSessionState, eventKey: string): void
   }
 }
 
-/** Codex provider adapter implementing IAgentProvider with a persistent app-server process per session. */
-export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProvider, IApprovalReviewCapable, IGoalCapable, ISessionEvictable, ProtocolAdapter<CodexSessionState> {
+/** Codex adapter with native dispatch and teardown, retaining one app-server process per session. */
+export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperationFailed>, NativeGoalCapable<ProviderOperationFailed>, NativeSessionEvictable<ProviderOperationFailed>, ProtocolAdapter<CodexSessionState> {
+  private readonly notifications = new NodeEvents.EventEmitter();
+
+  /** Register synchronously; each release removes only its own callback. */
+  on<Event extends keyof NativeProviderEvents>(event: Event, handler: (payload: NativeProviderEvents[Event]) => void): () => void {
+    const callback = (payload: NativeProviderEvents[Event]) => handler(payload);
+    this.notifications.on(event, callback);
+    return () => { this.notifications.off(event, callback); };
+  }
+
+  private emit(event: string, payload: unknown): boolean {
+    return this.notifications.emit(event, payload);
+  }
   readonly id = "codex" as const;
   readonly subagentReporting = SUBAGENT_REPORTING.codex;
   /** `turn-steer` follows the cached CLI version, so it reads unsupported until the version check succeeds. */
@@ -575,44 +589,59 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   readonly supportsCompletion = false;
   readonly maxInputCharactersPerTurn = 16_000;
 
-  async getApprovalReviewSupport(input: {
+  getApprovalReviewSupport(input: {
     permissionMode: "full" | "supervised";
     interactionMode: "plan" | "build";
     requestedMode: "manual" | "automatic";
     model: string;
-  }): Promise<ApprovalReviewSupport> {
-    if (input.permissionMode === "full") {
-      return { status: "unavailable", supportedModes: ["manual"], reason: "full-access-bypasses-approval-review", liveChangeScope: "none" };
-    }
-    const { cliPath } = await this.codexPorts.settings.get();
-    const version = checkCodexVersion(cliPath);
-    if (!version.ok) {
-      return { status: "unavailable", supportedModes: ["manual"], reason: "provider-version-unavailable", liveChangeScope: "none" };
-    }
-    if (version.version !== CODEX_AUTO_REVIEW_VALIDATED_VERSION) {
-      return { status: "unavailable", supportedModes: ["manual"], reason: "provider-version-unsupported", liveChangeScope: "none" };
-    }
-    return { status: "available", supportedModes: ["manual", "automatic"], reason: "experimental-api-enabled", liveChangeScope: "none" };
+  }): Effect.Effect<ApprovalReviewSupport, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (input.permissionMode === "full") {
+        return { status: "unavailable", supportedModes: ["manual"], reason: "full-access-bypasses-approval-review", liveChangeScope: "none" };
+      }
+      const version = yield* Effect.tryPromise({
+        try: async () => checkCodexVersion((await this.codexPorts.settings.get()).cliPath),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getApprovalReviewSupport" }),
+      });
+      if (!version.ok) {
+        return { status: "unavailable", supportedModes: ["manual"], reason: "provider-version-unavailable", liveChangeScope: "none" };
+      }
+      if (version.version !== CODEX_AUTO_REVIEW_VALIDATED_VERSION) {
+        return { status: "unavailable", supportedModes: ["manual"], reason: "provider-version-unsupported", liveChangeScope: "none" };
+      }
+      return { status: "available", supportedModes: ["manual", "automatic"], reason: "experimental-api-enabled", liveChangeScope: "none" };
+    });
   }
 
   /** Returns the live Codex model catalog in provider order. */
-  async listModels(): Promise<ProviderModelInfo[]> {
-    return this.codexPorts.catalog.listModels();
+  listModels(): Effect.Effect<ProviderModelInfo[], ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: () => this.codexPorts.catalog.listModels(),
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "listModels" }),
+    });
   }
 
   /** Reports sign-in from `codex login status`, which honors the same CODEX_HOME sessions use. */
-  async describeStatus() {
-    const { cliPath } = await this.codexPorts.settings.get();
-    const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.host.runtime.platform, env: this.host.environment.snapshot() });
-    return {
-      ...await describeCodexAuth(run, cliPath),
-      cli: {
-        installed: await readCliStatusVersion(run, cliPath),
-        managedBy: "user" as const,
-        resolvedPath: await resolveCliStatusBinary(cliPath, this.host.environment.snapshot()),
-        npmPackage: "@openai/codex",
-      },
-    };
+  describeStatus(): Effect.Effect<ProviderStatusFacts, ProviderOperationFailed> {
+    return Effect.scoped(Effect.gen({ self: this }, function* () {
+      const scope = yield* Scope.Scope;
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const { cliPath } = await this.codexPorts.settings.get();
+          const run = createCliStatusRunner({ runProcess: this.host.processes.run, platform: this.host.runtime.platform, env: this.host.environment.snapshot(), runner: this.effectRunner, scope });
+          return {
+            ...await describeCodexAuth(run, cliPath),
+            cli: {
+              installed: await readCliStatusVersion(run, cliPath),
+              managedBy: "user" as const,
+              resolvedPath: await resolveCliStatusBinary(cliPath, this.host.environment.snapshot()),
+              npmPackage: "@openai/codex",
+            },
+          };
+        },
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "describeStatus" }),
+      });
+    }));
   }
 
   /** Refreshes the installed version after npm completes an update. */
@@ -621,9 +650,8 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Return the latest Codex account rate-limit state pushed by the app-server. */
-  async getUsage(): Promise<ProviderUsageInfo> {
-    if (this.usageInfo.quotaCategories.length > 0) return this.usageInfo;
-    return this.warmUsageCache();
+  getUsage(): Effect.Effect<ProviderUsageInfo, ProviderOperationFailed> {
+    return this.warmUsageCache().pipe(Effect.mapError((error) => new ProviderOperationFailed({ cause: error.cause, provider: this.id, operation: "getUsage" })));
   }
 
   private emitRuntimeEvent(runtimeEvent: ProviderRuntimeEvent): void {
@@ -676,8 +704,14 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   private readonly collaborationModeSetSessions = new Set<string>();
 
   /** Native plan mode requires the durable question handler as well as a compatible CLI. */
-  async supportsNativePlanQuestions(): Promise<boolean> {
-    const { cliPath } = await this.codexPorts.settings.get();
+  supportsNativePlanQuestions(): Effect.Effect<boolean, ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: async () => this.nativePlanQuestionsSupported((await this.codexPorts.settings.get()).cliPath),
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "supportsNativePlanQuestions" }),
+    });
+  }
+
+  private nativePlanQuestionsSupported(cliPath: string): boolean {
     const version = checkCodexVersion(cliPath);
     return this.planQuestions.enabled && version.ok && meetsMinVersion(version.version, CODEX_NATIVE_PLAN_MIN_VERSION);
   }
@@ -688,13 +722,14 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Resume the exact question request without dispatching another turn. */
-  async respondToPlanQuestions(threadId: string, requestId: string, answers: PlanAnswer[] | "dismiss"): Promise<boolean> {
-    try {
-      return await this.planQuestions.answer(threadId, requestId, answers);
-    } catch (error) {
-      if (!this.planQuestions.hasPending(`mcode-${threadId}`)) await this.stopSession(`mcode-${threadId}`);
-      throw error;
-    }
+  respondToPlanQuestions(threadId: string, requestId: string, answers: PlanAnswer[] | "dismiss"): Effect.Effect<boolean, ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: () => this.planQuestions.answer(threadId, requestId, answers),
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "respondToPlanQuestions" }),
+    }).pipe(Effect.catch((error) => Effect.gen({ self: this }, function* () {
+      if (!this.planQuestions.hasPending(`mcode-${threadId}`)) yield* this.stopSession(`mcode-${threadId}`);
+      return yield* Effect.fail(error);
+    })));
   }
 
   private drainApprovalsAtTurnEnd(routing: CodexCanonicalEventRouting, runtimeEvent: ProviderRuntimeEvent): void {
@@ -727,29 +762,42 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Reports acknowledged canonical delivery or its failure for one exact attempt. */
-  waitForCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Promise<void> {
-    return this.canonicalEventPublisher.waitForExecution(routing);
+  waitForCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: () => this.canonicalEventPublisher.waitForExecution(routing),
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "waitForCanonicalTurnEvents" }),
+    });
   }
 
   /** Stops admission for one exact parent attempt before draining its queued batches. */
-  fenceCanonicalTurnEvents(routing: CodexCanonicalEventRouting, options?: { discardQueued?: boolean }): Promise<void> {
-    const state = this.canonicalRoutingForExecution(routing.threadId, routing.executionId);
-    if (!state || state.routing.turnId !== routing.turnId
-      || state.routing.executionId !== routing.executionId
-      || state.routing.deliveryAttempt !== routing.deliveryAttempt) return Promise.resolve();
-    state.kind = "fenced";
-    return options?.discardQueued
-      ? this.canonicalEventPublisher.discardQueuedForExecution(routing)
-      : this.canonicalEventPublisher.waitForExecution(routing);
+  fenceCanonicalTurnEvents(routing: CodexCanonicalEventRouting, options?: { discardQueued?: boolean }): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.suspend(() => {
+      const state = this.canonicalRoutingForExecution(routing.threadId, routing.executionId);
+      if (!state || state.routing.turnId !== routing.turnId
+        || state.routing.executionId !== routing.executionId
+        || state.routing.deliveryAttempt !== routing.deliveryAttempt) return Effect.void;
+      state.kind = "fenced";
+      return Effect.tryPromise({
+        try: () => options?.discardQueued
+          ? this.canonicalEventPublisher.discardQueuedForExecution(routing)
+          : this.canonicalEventPublisher.waitForExecution(routing),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "fenceCanonicalTurnEvents" }),
+      });
+    });
   }
 
   /** Drop the drained publisher queue while retaining a fence against late SDK events. */
-  retireCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Promise<void> {
-    const state = this.canonicalRoutingForExecution(routing.threadId, routing.executionId);
-    if (state?.kind !== "fenced" || state.routing.turnId !== routing.turnId
-      || state.routing.executionId !== routing.executionId
-      || state.routing.deliveryAttempt !== routing.deliveryAttempt) return Promise.resolve();
-    return this.canonicalEventPublisher.retireExecution(routing);
+  retireCanonicalTurnEvents(routing: CodexCanonicalEventRouting): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.suspend(() => {
+      const state = this.canonicalRoutingForExecution(routing.threadId, routing.executionId);
+      if (state?.kind !== "fenced" || state.routing.turnId !== routing.turnId
+        || state.routing.executionId !== routing.executionId
+        || state.routing.deliveryAttempt !== routing.deliveryAttempt) return Effect.void;
+      return Effect.tryPromise({
+        try: () => this.canonicalEventPublisher.retireExecution(routing),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "retireCanonicalTurnEvents" }),
+      });
+    });
   }
 
   /** Owns the session pool, idle eviction (with busy guard), and JobObject/kill. */
@@ -765,7 +813,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   private goalsBySession = new Map<string, GoalState>();
   /** Last account rate limits pushed by the Codex app-server. */
   private usageInfo: ProviderUsageInfo = { providerId: "codex", quotaCategories: [] };
-  private usageWarmupPromise: Promise<ProviderUsageInfo> | null = null;
+  private usageWarmup: Effect.Effect<ProviderUsageInfo, ProviderOperationFailed> | null = null;
   private lastUsageWarmupAt = 0;
   /** Goal objectives waiting for a Codex app-server thread to exist. */
   private pendingGoalObjectives = new Map<string, string>();
@@ -810,7 +858,6 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     idleSessionTtlMs: number,
     private readonly stopDrainReuseTimeoutMs: number = STOP_DRAIN_REUSE_TIMEOUT_MS,
   ) {
-    super();
     this.effectRunner = host.effect.codexLifecycle?.runner ?? host.effect.runner;
     this.canonicalEventPublisher = new CodexCanonicalEventPublisher(host.events, this.effectRunner);
     this.canonicalEventPublisher.setBackpressureHandler((threadId, paused) => {
@@ -832,7 +879,9 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
       envService: { getEnv: () => ({ ...this.host.environment.snapshot() }) },
       idleTtlMs: idleSessionTtlMs,
     });
-    host.effect.codexLifecycle?.own(() => this.shutdown());
+    host.effect.codexLifecycle?.own(() => this.effectRunner.run(Effect.result(this.shutdown())).then((result) => {
+      if (Result.isFailure(result)) throw result.failure.cause;
+    }));
   }
 
   /**
@@ -840,36 +889,38 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * Consumers still read through getUsage(); this only fills the shared source
    * before any real Codex session emits rate-limit notifications.
    */
-  async warmUsageCache(force = false): Promise<ProviderUsageInfo> {
-    if (!force && this.usageInfo.quotaCategories.length > 0) return this.usageInfo;
-    const now = Date.now();
-    if (!force && now - this.lastUsageWarmupAt < USAGE_WARMUP_RETRY_MS) {
-      return this.usageInfo;
-    }
-    if (this.usageWarmupPromise) return this.usageWarmupPromise;
+  warmUsageCache(force = false): Effect.Effect<ProviderUsageInfo, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (!force && this.usageInfo.quotaCategories.length > 0) return this.usageInfo;
+      const now = Date.now();
+      if (!force && now - this.lastUsageWarmupAt < USAGE_WARMUP_RETRY_MS) {
+        return this.usageInfo;
+      }
+      if (this.usageWarmup) return yield* this.usageWarmup;
 
-    this.lastUsageWarmupAt = now;
-    this.usageWarmupPromise = this.fetchUsageViaWarmup()
-      .finally(() => {
-        this.usageWarmupPromise = null;
-      });
-    return this.usageWarmupPromise;
+      this.lastUsageWarmupAt = now;
+      const warmup = yield* Effect.cached(this.fetchUsageViaWarmup().pipe(
+        Effect.onInterrupt(() => Effect.sync(() => { this.lastUsageWarmupAt = 0; })),
+        Effect.ensuring(Effect.sync(() => { this.usageWarmup = null; })),
+      ));
+      this.usageWarmup = warmup;
+      return yield* warmup;
+    });
   }
 
-  private async fetchUsageViaWarmup(): Promise<ProviderUsageInfo> {
-    const settings = await this.codexPorts.settings.get();
-    const cliPath = settings.cliPath;
-    const result = await warmCodexAppServer(
-      cliPath,
-      this.host.runtime.platform,
-      this.host.processes.open,
-      USAGE_WARMUP_TIMEOUT_MS,
-      () => ({ ...this.host.environment.snapshot() }),
-    );
-    if (result.rateLimitsPayload !== undefined) {
-      this.applyUsageSnapshot(result.rateLimitsPayload, undefined, "replace");
-    }
-    return this.usageInfo;
+  private fetchUsageViaWarmup(): Effect.Effect<ProviderUsageInfo, ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: async (signal) => {
+        const { cliPath } = await this.codexPorts.settings.get();
+        signal.throwIfAborted();
+        const result = await warmCodexAppServer(cliPath, this.host.runtime.platform, this.host.processes.open,
+          USAGE_WARMUP_TIMEOUT_MS, () => ({ ...this.host.environment.snapshot() }), signal);
+        signal.throwIfAborted();
+        if (result.rateLimitsPayload !== undefined) this.applyUsageSnapshot(result.rateLimitsPayload, undefined, "replace");
+        return this.usageInfo;
+      },
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "warmUsageCache" }),
+    });
   }
 
   private applyUsageSnapshot(
@@ -1072,13 +1123,18 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Evict idle Codex sessions while preserving admitted and active turns. */
-  async shedMemoryPressure(level: MemoryPressureLevel, isThreadProtected: (threadId: string) => boolean = () => false): Promise<void> {
-    const result = await this.runtime.evictNonBusy(`memory-pressure:${level}`, (sessionId) => isThreadProtected(this.threadIdForSession(sessionId)));
-    logger.info("Codex session pool shed memory pressure", {
-      level,
-      before: result.before,
-      after: result.after,
-      evicted: result.evicted.length,
+  shedMemoryPressure(level: MemoryPressureLevel, isThreadProtected: (threadId: string) => boolean = () => false): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const result = yield* Effect.tryPromise({
+        try: () => this.runtime.evictNonBusy(`memory-pressure:${level}`, (sessionId) => isThreadProtected(this.threadIdForSession(sessionId))),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "shedMemoryPressure" }),
+      });
+      logger.info("Codex session pool shed memory pressure", {
+        level,
+        before: result.before,
+        after: result.after,
+        evicted: result.evicted.length,
+      });
     });
   }
 
@@ -1086,25 +1142,31 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * Set a native Codex thread goal. If the app-server thread has not started
    * yet, queue the objective and apply it immediately before the first turn.
    */
-  async setGoal(sessionId: string, condition: string): Promise<GoalState> {
-    this.pendingGoalObjectives.set(sessionId, condition);
-    const provisional = this.provisionalGoalState(sessionId, condition);
-    this.goalsBySession.set(sessionId, provisional);
+  setGoal(sessionId: string, condition: string): Effect.Effect<GoalState, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      this.pendingGoalObjectives.set(sessionId, condition);
+      const provisional = this.provisionalGoalState(sessionId, condition);
+      this.goalsBySession.set(sessionId, provisional);
 
-    const state = this.runtime.get(sessionId);
-    if (!state?.server.isAlive) {
-      return provisional;
-    }
+      const state = this.runtime.get(sessionId);
+      if (!state?.server.isAlive) {
+        return provisional;
+      }
 
-    const nativeGoal = await state.server.setGoal(condition);
-    const goal = this.mapCodexGoal(sessionId, nativeGoal);
-    this.pendingGoalObjectives.delete(sessionId);
-    this.goalsBySession.set(sessionId, goal);
-    return goal;
+      const nativeGoal = yield* Effect.tryPromise({
+        try: () => state.server.setGoal(condition),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "setGoal" }),
+      });
+      const goal = this.mapCodexGoal(sessionId, nativeGoal);
+      this.pendingGoalObjectives.delete(sessionId);
+      this.goalsBySession.set(sessionId, goal);
+      return goal;
+    });
   }
 
   /** Mirror the title to a known native Codex thread. */
-  async setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Promise<void> {
+  setSessionTitle(target: { sessionId: string; nativeSessionId: string | null; cwd: string }, title: string): Effect.Effect<void> {
+    return Effect.promise(async () => {
     const { sessionId } = target;
     // Only a live runtime delivers: thread/name/set needs a thread loaded in the app-server, so target.nativeSessionId alone is not enough.
     const state = this.runtime.get(sessionId);
@@ -1114,81 +1176,97 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     } catch (error) {
       logger.warn("Codex session title update failed", { sessionId, error: String(error) });
     }
+    });
   }
 
   /** Clear a native Codex thread goal or any queued objective. */
-  async clearGoal(sessionId: string): Promise<boolean> {
-    const hadPending = this.pendingGoalObjectives.delete(sessionId);
-    const hadLocal = this.goalsBySession.delete(sessionId);
-    const state = this.runtime.get(sessionId);
-    if (!state?.server.isAlive) {
-      return hadPending || hadLocal;
-    }
-    const cleared = await state.server.clearGoal();
-    return cleared || hadPending || hadLocal;
+  clearGoal(sessionId: string): Effect.Effect<boolean, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const hadPending = this.pendingGoalObjectives.delete(sessionId);
+      const hadLocal = this.goalsBySession.delete(sessionId);
+      const state = this.runtime.get(sessionId);
+      if (!state?.server.isAlive) {
+        return hadPending || hadLocal;
+      }
+      const cleared = yield* Effect.tryPromise({
+        try: () => state.server.clearGoal(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "clearGoal" }),
+      });
+      return cleared || hadPending || hadLocal;
+    });
   }
 
   /** Read the active native Codex thread goal, falling back to queued state. */
-  async getGoal(sessionId: string): Promise<GoalState | undefined> {
-    const state = this.runtime.get(sessionId);
-    if (!state?.server.isAlive) {
-      const cachedGoal = this.goalsBySession.get(sessionId);
-      return isGoalOpen(cachedGoal) ? cachedGoal : undefined;
-    }
-    const nativeGoal = await state.server.getGoal();
-    if (!nativeGoal) {
-      this.goalsBySession.delete(sessionId);
-      return undefined;
-    }
-    const goal = this.mapCodexGoal(sessionId, nativeGoal);
-    if (!isGoalOpen(goal)) {
-      this.goalsBySession.delete(sessionId);
-      return undefined;
-    }
-    this.goalsBySession.set(sessionId, goal);
-    return goal;
+  getGoal(sessionId: string): Effect.Effect<GoalState | undefined, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(sessionId);
+      if (!state?.server.isAlive) {
+        const cachedGoal = this.goalsBySession.get(sessionId);
+        return isGoalOpen(cachedGoal) ? cachedGoal : undefined;
+      }
+      const nativeGoal = yield* Effect.tryPromise({
+        try: () => state.server.getGoal(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getGoal" }),
+      });
+      if (!nativeGoal) {
+        this.goalsBySession.delete(sessionId);
+        return undefined;
+      }
+      const goal = this.mapCodexGoal(sessionId, nativeGoal);
+      if (!isGoalOpen(goal)) {
+        this.goalsBySession.delete(sessionId);
+        return undefined;
+      }
+      this.goalsBySession.set(sessionId, goal);
+      return goal;
+    });
   }
 
   /** Return active goal lookup metadata without spawning inactive Codex sessions. */
-  async getGoalLookup(sessionId: string): Promise<GoalLookupResult> {
-    const state = this.runtime.get(sessionId);
-    if (!state?.server.isAlive) {
-      const cachedGoal = this.goalsBySession.get(sessionId);
-      return {
-        goal: isGoalOpen(cachedGoal) ? cachedGoal : null,
-        authoritative: false,
-        source: "codex-cache",
-        reason: "not-materialized",
-      };
-    }
+  getGoalLookup(sessionId: string): Effect.Effect<GoalLookupResult, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(sessionId);
+      if (!state?.server.isAlive) {
+        const cachedGoal = this.goalsBySession.get(sessionId);
+        return {
+          goal: isGoalOpen(cachedGoal) ? cachedGoal : null,
+          authoritative: false,
+          source: "codex-cache",
+          reason: "not-materialized",
+        };
+      }
 
-    const nativeGoal = await state.server.getGoal();
-    if (!nativeGoal) {
-      this.goalsBySession.delete(sessionId);
+      const nativeGoal = yield* Effect.tryPromise({
+        try: () => state.server.getGoal(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "getGoalLookup" }),
+      });
+      if (!nativeGoal) {
+        this.goalsBySession.delete(sessionId);
+        return {
+          goal: null,
+          authoritative: true,
+          source: "codex-native",
+        };
+      }
+
+      const goal = this.mapCodexGoal(sessionId, nativeGoal);
+      if (!isGoalOpen(goal)) {
+        this.goalsBySession.delete(sessionId);
+        return {
+          goal: null,
+          authoritative: true,
+          source: "codex-native",
+          reason: "closed",
+        };
+      }
+
+      this.goalsBySession.set(sessionId, goal);
       return {
-        goal: null,
+        goal,
         authoritative: true,
         source: "codex-native",
       };
-    }
-
-    const goal = this.mapCodexGoal(sessionId, nativeGoal);
-    if (!isGoalOpen(goal)) {
-      this.goalsBySession.delete(sessionId);
-      return {
-        goal: null,
-        authoritative: true,
-        source: "codex-native",
-        reason: "closed",
-      };
-    }
-
-    this.goalsBySession.set(sessionId, goal);
-    return {
-      goal,
-      authoritative: true,
-      source: "codex-native",
-    };
+    });
   }
 
   /**
@@ -1196,33 +1274,41 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * For new sessions, spawns a subprocess and runs the JSON-RPC handshake first.
    * The method returns immediately; events stream via the `event` EventEmitter channel.
    */
-  async sendTurn(req: TurnRequest<"codex">): Promise<void> {
-    this.supersedeWaitingCodexRequest(req);
-    const pending = { executionId: req.turnExecutionId, controller: new AbortController() };
-    this.pendingTurnRequests.set(req.sessionId, pending);
-    const signal = pending.controller.signal;
-    let dispatched = false;
-    try {
-      await this.prepareCanonicalCodexRequest(req);
-      signal.throwIfAborted();
-      const turn = await this.prepareCodexTurn(req, signal);
-      if (!turn) return;
-      if (this.consumePendingCodexStop(turn)) return;
-      const existing = await this.reconcileCodexSession(turn);
-      signal.throwIfAborted();
-      const reusable = this.isReusableCodexSession(existing, turn.sandbox);
-      if (!this.canStartCodexTurn(turn, reusable)) return;
-      this.stageCodexTurn(turn);
-      const state = await this.acquireCodexTurn(turn);
-      if (!state) return;
-      dispatched = this.finishAcquiredCodexTurn(turn, state, existing, reusable);
-    } catch (error) {
-      if (!signal.aborted) throw error;
-      this.releaseStagedCodexTurn(req.sessionId, signal);
-      this.emitCancelledCodexRequest(req);
-    } finally {
-      if (!dispatched) this.releasePendingCodexRequest(req.sessionId, signal);
-    }
+  sendTurn(req: TurnRequest<"codex">): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      this.supersedeWaitingCodexRequest(req);
+      const pending = { executionId: req.turnExecutionId, controller: new AbortController() };
+      this.pendingTurnRequests.set(req.sessionId, pending);
+      const signal = pending.controller.signal;
+      let dispatched = false;
+      const dispatch = Effect.gen({ self: this }, function* () {
+        yield* Effect.tryPromise({ try: () => this.prepareCanonicalCodexRequest(req), catch: (cause) => cause });
+        yield* Effect.try({ try: () => signal.throwIfAborted(), catch: (cause) => cause });
+        const turn = yield* Effect.tryPromise({ try: () => this.prepareCodexTurn(req, signal), catch: (cause) => cause });
+        if (!turn) return;
+        if (this.consumePendingCodexStop(turn)) return;
+        const existing = yield* Effect.tryPromise({ try: () => this.reconcileCodexSession(turn), catch: (cause) => cause });
+        yield* Effect.try({ try: () => signal.throwIfAborted(), catch: (cause) => cause });
+        const reusable = this.isReusableCodexSession(existing, turn.sandbox);
+        if (!this.canStartCodexTurn(turn, reusable)) return;
+        this.stageCodexTurn(turn);
+        const state = yield* Effect.tryPromise({ try: () => this.acquireCodexTurn(turn), catch: (cause) => cause });
+        if (!state) return;
+        dispatched = this.finishAcquiredCodexTurn(turn, state, existing, reusable);
+      });
+      yield* dispatch.pipe(Effect.catch((cause) => Effect.suspend(() => {
+        if (!signal.aborted) return Effect.fail(new ProviderOperationFailed({ cause, provider: this.id, operation: "sendTurn" }));
+        this.releaseStagedCodexTurn(req.sessionId, signal);
+        this.emitCancelledCodexRequest(req);
+        return Effect.void;
+      })), Effect.onInterrupt(() => Effect.sync(() => {
+        pending.controller.abort();
+        this.releaseStagedCodexTurn(req.sessionId, signal);
+        this.emitCancelledCodexRequest(req);
+      })), Effect.ensuring(Effect.sync(() => {
+        if (!dispatched) this.releasePendingCodexRequest(req.sessionId, signal);
+      })));
+    });
   }
 
   /**
@@ -1262,7 +1348,7 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
 
   private async prepareCodexTurn(request: TurnRequest<"codex">, signal: AbortSignal): Promise<PreparedCodexTurn | undefined> {
     const settings = await this.codexPorts.settings.get();
-    const nativePlan = this.mayUseCollaborationMode(request) && await this.supportsNativePlanQuestions();
+    const nativePlan = this.mayUseCollaborationMode(request) && this.nativePlanQuestionsSupported(settings.cliPath);
     signal.throwIfAborted();
     if (request.resumeFrom !== undefined) this.sdkSessionIds.set(request.sessionId, request.resumeFrom);
     const threadId = this.threadIdForSession(request.sessionId);
@@ -1506,7 +1592,10 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
         // discard when the pool still holds this entry — a concurrent send may
         // have already spawned a replacement under the same sessionId.
         if (pooled === state) {
-          await this.discardSession(sessionId).catch((error: unknown) => {
+          await (async () => {
+            if (this.planQuestions.hasPending(sessionId)) await this.expireNativeQuestions(sessionId);
+            if (this.runtime.get(sessionId) !== undefined) await this.runtime.stop(sessionId);
+          })().catch((error: unknown) => {
             logger.warn("Codex draining-session discard failed", {
               sessionId,
               error: error instanceof Error ? error.message : String(error),
@@ -1808,8 +1897,9 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
 
   /** Subscribe to complete native turn diffs without routing their bytes through renderer events. */
   onTurnDiff(handler: (event: ProviderTurnDiffUpdate) => void): () => void {
-    super.on("turn_diff", handler);
-    return () => { this.removeListener("turn_diff", handler); };
+    const callback = (event: ProviderTurnDiffUpdate) => handler(event);
+    this.notifications.on("turn_diff", callback);
+    return () => { this.notifications.off("turn_diff", callback); };
   }
 
   /** Push a complete native aggregate only after its Mcode execution binding is authoritative. */
@@ -2556,25 +2646,31 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Add a message to the running main turn. Refused here, before any request, when that turn is not current. */
-  async steerTurn(input: TurnSteerInput): Promise<TurnSteerOutcome> {
-    const state = this.runtime.get(input.sessionId);
-    const nativeTurnId = state?.currentNativeTurnId;
-    // currentNativeTurnId outlives turn/completed; the binding phase drops to idle at completion.
-    if (!state || !nativeTurnId || state.turnBindingPhase !== "bound"
-      || state.currentTurnExecutionId !== input.turnExecutionId
-      || state.cancelledTurnExecutionId === input.turnExecutionId) {
-      return { outcome: "rejected", reason: "turn_not_running", detail: "The Codex turn is not running." };
-    }
-    let parts: TurnInputPart[];
-    try {
-      // The same parts a new turn would send, so mentions and slash commands stay native in a steer.
-      parts = await buildCodexInput(input.message, undefined, await this.codexSkillCatalog(input.message, state.cwd),
-        input.mentions ?? []);
-    } catch (error) {
-      if (!(error instanceof CodexPromptResolutionError)) throw error;
-      return { outcome: "rejected", reason: "provider", detail: error.message };
-    }
-    return state.server.steerTurn(nativeTurnId, input.steerId, parts);
+  steerTurn(input: TurnSteerInput): Effect.Effect<TurnSteerOutcome, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(input.sessionId);
+      const nativeTurnId = state?.currentNativeTurnId;
+      // currentNativeTurnId outlives turn/completed; the binding phase drops to idle at completion.
+      if (!state || !nativeTurnId || state.turnBindingPhase !== "bound"
+        || state.currentTurnExecutionId !== input.turnExecutionId
+        || state.cancelledTurnExecutionId === input.turnExecutionId) {
+        return { outcome: "rejected", reason: "turn_not_running", detail: "The Codex turn is not running." };
+      }
+      const prepared = yield* Effect.result(Effect.tryPromise({ try: async () => {
+        // The same parts a new turn would send, so mentions and slash commands stay native in a steer.
+        return buildCodexInput(input.message, undefined, await this.codexSkillCatalog(input.message, state.cwd),
+          input.mentions ?? []);
+      }, catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "steerTurn" }) }));
+      if (Result.isFailure(prepared)) {
+        const error = prepared.failure.cause;
+        if (!(error instanceof CodexPromptResolutionError)) return yield* Effect.fail(prepared.failure);
+        return { outcome: "rejected", reason: "provider", detail: error.message };
+      }
+      return yield* Effect.tryPromise({
+        try: () => state.server.steerTurn(nativeTurnId, input.steerId, prepared.success),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "steerTurn" }),
+      });
+    });
   }
 
   /**
@@ -3129,30 +3225,37 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Publish the approval receipt only after the native response write completes. */
-  async resolveApproval(requestId: string, response: ApprovalResponse): Promise<ApprovalRespondResult> {
-    const entry = this.pendingPermissions.get(requestId);
-    if (!entry) return { status: "not_pending" };
-    if ("autoDeny" in response) entry.unanswerable = true;
-    if (entry.replying) return { status: "failed", message: "An answer is already being sent" };
-    if (entry.answerHandedOff) return { status: "failed", message: "The answer did not reach Codex" };
-    const choice = approvalChoice(entry.body, response);
-    const decision = this.nativeApprovalDecision(choice, response);
-    if (!decision) return { status: "failed", message: "The approval choice is unavailable" };
-    entry.replying = true;
-    this.runtime.recordUsage(entry.sessionId);
-    const allowed = decision !== "deny";
-    // A fast command can complete before the response write is acknowledged.
-    if (allowed) this.publishCommandApproval(entry, true);
-    entry.answerHandedOff = true;
-    entry.resolve(mapDecisionToCodexResponse(entry.method, decision, entry.params));
-    if (!await entry.acknowledged) {
-      this.restoreApprovalAfterWriteFailure(entry, allowed);
-      return { status: "failed", message: "The answer did not reach Codex" };
-    }
-    if (!this.pendingPermissions.delete(requestId)) return { status: "not_pending" };
-    if (!allowed) this.publishCommandApproval(entry, false);
-    this.publishApprovalDecision(requestId, entry, approvalOutcome(choice, response));
-    return { status: "resolved" };
+  resolveApproval(requestId: string, response: ApprovalResponse): Effect.Effect<ApprovalRespondResult, ProviderOperationFailed> {
+    // Once handed off, keep the write acknowledgement and pending-entry settlement together.
+    return Effect.gen({ self: this }, function* () {
+      const entry = this.pendingPermissions.get(requestId);
+      if (!entry) return { status: "not_pending" } satisfies ApprovalRespondResult;
+      if ("autoDeny" in response) entry.unanswerable = true;
+      if (entry.replying) return { status: "failed", message: "An answer is already being sent" } satisfies ApprovalRespondResult;
+      if (entry.answerHandedOff) return { status: "failed", message: "The answer did not reach Codex" } satisfies ApprovalRespondResult;
+      const choice = approvalChoice(entry.body, response);
+      const decision = this.nativeApprovalDecision(choice, response);
+      if (!decision) return { status: "failed", message: "The approval choice is unavailable" } satisfies ApprovalRespondResult;
+      entry.replying = true;
+      this.runtime.recordUsage(entry.sessionId);
+      const allowed = decision !== "deny";
+      // A fast command can complete before the response write is acknowledged.
+      if (allowed) this.publishCommandApproval(entry, true);
+      entry.answerHandedOff = true;
+      entry.resolve(mapDecisionToCodexResponse(entry.method, decision, entry.params));
+      const acknowledged = yield* Effect.tryPromise({
+        try: () => entry.acknowledged,
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "resolveApproval" }),
+      });
+      if (!acknowledged) {
+        this.restoreApprovalAfterWriteFailure(entry, allowed);
+        return { status: "failed", message: "The answer did not reach Codex" } satisfies ApprovalRespondResult;
+      }
+      if (!this.pendingPermissions.delete(requestId)) return { status: "not_pending" } satisfies ApprovalRespondResult;
+      if (!allowed) this.publishCommandApproval(entry, false);
+      this.publishApprovalDecision(requestId, entry, approvalOutcome(choice, response));
+      return { status: "resolved" } satisfies ApprovalRespondResult;
+    }).pipe(Effect.uninterruptible);
   }
 
   private restoreApprovalAfterWriteFailure(entry: PendingPermissionEntry, allowed: boolean): void {
@@ -3212,25 +3315,34 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Stops a held command owned by this live Codex session. */
-  async stopBackgroundTask(sessionId: string, taskId: string): ReturnType<NonNullable<IAgentProvider["stopBackgroundTask"]>> {
-    const state = this.runtime.get(sessionId);
-    if (!state?.backgroundCommands) return "not-running";
-    const entry = [...state.backgroundCommands].find(([, candidate]) => candidate.taskId === taskId);
-    if (!entry) return "not-running";
-    const [toolCallId, command] = entry;
-    const request = this.requestCodexBackgroundStop(state, command);
-    const stopRequest = command.stopRequest;
-    const stopped = await request;
-    if (await this.waitForBackgroundSettlement(command)) return stopped ? "stopped" : "not-running";
-    if (!stopped) {
-      // A negative reply can race the native result. Leave the call with the provider and let Stop retry.
-      if (command.stopRequest === stopRequest) command.stopRequest = undefined;
-      return "settling";
-    }
-    this.settleCodexBackgroundCommand(state, toolCallId, command, {
-      status: "cancelled", output: "Stopped by request.",
+  stopBackgroundTask(sessionId: string, taskId: string): Effect.Effect<"stopped" | "not-running" | "settling", ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      const state = this.runtime.get(sessionId);
+      if (!state?.backgroundCommands) return "not-running";
+      const entry = [...state.backgroundCommands].find(([, candidate]) => candidate.taskId === taskId);
+      if (!entry) return "not-running";
+      const [toolCallId, command] = entry;
+      const request = this.requestCodexBackgroundStop(state, command);
+      const stopRequest = command.stopRequest;
+      const stopped = yield* Effect.tryPromise({
+        try: () => request,
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "stopBackgroundTask" }),
+      });
+      const settled = yield* Effect.promise(() => command.settlement.then(() => true)).pipe(Effect.timeoutOrElse({
+        duration: BACKGROUND_STOP_SETTLE_TIMEOUT_MS,
+        orElse: () => Effect.succeed(false),
+      }));
+      if (settled) return stopped ? "stopped" : "not-running";
+      if (!stopped) {
+        // A negative reply can race the native result. Leave the call with the provider and let Stop retry.
+        if (command.stopRequest === stopRequest) command.stopRequest = undefined;
+        return "settling";
+      }
+      this.settleCodexBackgroundCommand(state, toolCallId, command, {
+        status: "cancelled", output: "Stopped by request.",
+      });
+      return "stopped";
     });
-    return "stopped";
   }
 
   private async waitWithDeadline<A>(wait: () => Promise<A>, durationMs: number, onTimeout: A): Promise<A> {
@@ -3243,10 +3355,6 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
     }))));
     if (Result.isFailure(result)) throw result.failure;
     return result.success;
-  }
-
-  private waitForBackgroundSettlement(command: CodexBackgroundCommand): Promise<boolean> {
-    return this.waitWithDeadline(() => command.settlement.then(() => true), BACKGROUND_STOP_SETTLE_TIMEOUT_MS, false);
   }
 
   private async requestCodexBackgroundStop(state: CodexSessionState, command: CodexBackgroundCommand): Promise<boolean> {
@@ -3268,33 +3376,35 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * Cancels the current turn and its approvals while retaining the app-server.
    * A stop before spawn prevents the staged turn from starting.
    */
-  async stopSession(sessionId: string): Promise<void> {
-    if (this.planQuestions.hasPending(sessionId)) await this.cancelPlanQuestions(sessionId);
-    const pending = this.pendingTurnRequests.get(sessionId);
-    pending?.controller.abort();
-    if (pending) this.releaseStagedCodexTurn(sessionId, pending.controller.signal);
-    const state = this.runtime.get(sessionId);
-    // Approval cards must clear even if the native interrupt is slow or fails.
-    this.drainPending((e) => e.sessionId === sessionId);
-    if (state) {
-      // The reply's text stays open until the turn's output ends. A user Stop fences the execution
-      // before calling here, so nothing published after this point reaches the turn either way.
-      state.cancelledTurnExecutionId = pending?.executionId ?? state.nextTurnExecutionId;
-      await this.cancelChildMetadata(state);
-      const drain = this.awaitStopSettled(state);
-      state.interruptDrain = drain;
-      const settled = await drain.catch(() => false);
-      if (state.interruptDrain === drain) state.interruptDrain = undefined;
-      if (!settled && this.runtime.get(sessionId) === state) {
-        // A wedged app-server cannot be interrupted; evict so the next turn respawns.
-        // Identity check: a follow-up send may have already replaced the entry.
-        logger.warn("Codex stop did not settle; discarding wedged session", { sessionId });
-        await this.discardSession(sessionId);
+  stopSession(sessionId: string): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.planQuestions.hasPending(sessionId)) yield* Effect.tryPromise({ try: () => this.cancelPlanQuestions(sessionId), catch: (cause) => cause });
+      const pending = this.pendingTurnRequests.get(sessionId);
+      pending?.controller.abort();
+      if (pending) this.releaseStagedCodexTurn(sessionId, pending.controller.signal);
+      const state = this.runtime.get(sessionId);
+      // Approval cards must clear even if the native interrupt is slow or fails.
+      this.drainPending((e) => e.sessionId === sessionId);
+      if (state) {
+        // The reply's text stays open until the turn's output ends. A user Stop fences the execution
+        // before calling here, so nothing published after this point reaches the turn either way.
+        state.cancelledTurnExecutionId = pending?.executionId ?? state.nextTurnExecutionId;
+        yield* Effect.tryPromise({ try: () => this.cancelChildMetadata(state), catch: (cause) => cause });
+        const drain = this.awaitStopSettled(state);
+        state.interruptDrain = drain;
+        const settled = yield* Effect.promise(() => drain.catch(() => false));
+        if (state.interruptDrain === drain) state.interruptDrain = undefined;
+        if (!settled && this.runtime.get(sessionId) === state) {
+          // A wedged app-server cannot be interrupted; evict so the next turn respawns.
+          // Identity check: a follow-up send may have already replaced the entry.
+          logger.warn("Codex stop did not settle; discarding wedged session", { sessionId });
+          yield* this.discardSession(sessionId);
+        }
+        this.runtime.recordUsage(sessionId);
+      } else {
+        this.releaseUnspawnedStop(sessionId);
       }
-      this.runtime.recordUsage(sessionId);
-    } else {
-      this.releaseUnspawnedStop(sessionId);
-    }
+    }).pipe(Effect.mapError((cause) => cause instanceof ProviderOperationFailed ? cause : new ProviderOperationFailed({ cause, provider: this.id, operation: "stopSession" })), Effect.uninterruptible);
   }
 
   private releaseUnspawnedStop(sessionId: string): void {
@@ -3329,14 +3439,19 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Interrupt one exact native child turn while retaining the parent session. */
-  async interruptChildTurn(
+  interruptChildTurn(
     sessionId: string,
     nativeThreadId: string,
     nativeTurnId: string,
-  ): Promise<void> {
-    const state = this.runtime.get(sessionId);
-    if (!state) throw new Error(`Codex session is not active: ${sessionId}`);
-    await state.server.interruptChildTurn(nativeThreadId, nativeTurnId);
+  ): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.tryPromise({
+      try: async (signal) => {
+        const state = this.runtime.get(sessionId);
+        if (!state) throw new Error(`Codex session is not active: ${sessionId}`);
+        await state.server.interruptChildTurn(nativeThreadId, nativeTurnId, signal);
+      },
+      catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "interruptChildTurn" }),
+    });
   }
 
   /**
@@ -3344,10 +3459,12 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
    * pool eviction via the runtime's `stop` (interrupt → close → hard kill),
    * leaving goals and pending permissions intact for the retry turn.
    */
-  async discardSession(sessionId: string): Promise<void> {
-    if (this.planQuestions.hasPending(sessionId)) await this.expireNativeQuestions(sessionId);
-    if (this.runtime.get(sessionId) === undefined) return;
-    await this.runtime.stop(sessionId);
+  discardSession(sessionId: string): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.planQuestions.hasPending(sessionId)) yield* Effect.promise(() => this.expireNativeQuestions(sessionId));
+      if (this.runtime.get(sessionId) === undefined) return;
+      yield* Effect.tryPromise({ try: () => this.runtime.stop(sessionId), catch: (cause) => new ProviderOperationFailed({ cause, provider: this.id, operation: "discardSession" }) });
+    }).pipe(Effect.uninterruptible);
   }
 
   /** A failed receipt write must not keep a dead session pooled or a turn open. */
@@ -3360,26 +3477,31 @@ export class CodexProvider extends NodeEvents.EventEmitter implements IAgentProv
   }
 
   /** Tears down all sessions, drains pending permissions, and stops the eviction timer. */
-  async shutdown(): Promise<void> {
-    for (const pending of this.pendingTurnRequests.values()) pending.controller.abort();
-    const results: PromiseSettledResult<unknown>[] = await Promise.allSettled([...this.liveSessionIds].map(sessionId => this.planQuestions.drain(sessionId, "expired")));
-    // Drain everything up front: `runtime.shutdown` stops each session
-    // (close drains per-session), but draining all here also clears any
-    // permissions whose session never landed in the pool.
-    this.drainPending(() => true);
-    results.push(...await Promise.allSettled([this.runtime.shutdown(), this.codexPorts.catalog.shutdown()]));
-    results.push(...await Promise.allSettled([this.canonicalEventPublisher.stopAdmissionAndDrain()]));
-    this.sdkSessionIds.clear();
-    this.pendingSpawnTurns.clear();
-    this.pendingBrowserAccess.clear();
-    this.liveSessionIds.clear();
-    this.activeCodexServers.clear();
-    this.canonicalTurnRoutingsByThread.clear();
-    this.pendingCanonicalTurnRoutingsByThread.clear();
-    this.planModeSessions.clear();
-    this.collaborationModeSetSessions.clear();
-    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length > 0) throw new AggregateError(failures, "Codex provider shutdown failed");
-    logger.info("CodexProvider shutdown complete");
+  shutdown(): Effect.Effect<void, ProviderOperationFailed> {
+    return Effect.gen({ self: this }, function* () {
+      for (const pending of this.pendingTurnRequests.values()) pending.controller.abort();
+      const results: Result.Result<unknown, unknown>[] = yield* Effect.forEach([...this.liveSessionIds], (sessionId) => Effect.result(Effect.tryPromise({ try: () => this.planQuestions.drain(sessionId, "expired"), catch: (cause) => cause })), { concurrency: "unbounded" });
+      // Drain everything up front: `runtime.shutdown` stops each session
+      // (close drains per-session), but draining all here also clears any
+      // permissions whose session never landed in the pool.
+      this.drainPending(() => true);
+      results.push(...yield* Effect.all([
+        Effect.result(Effect.tryPromise({ try: () => this.runtime.shutdown(), catch: (cause) => cause })),
+        Effect.result(Effect.tryPromise({ try: () => this.codexPorts.catalog.shutdown(), catch: (cause) => cause })),
+      ], { concurrency: "unbounded" }));
+      results.push(yield* Effect.result(Effect.tryPromise({ try: () => this.canonicalEventPublisher.stopAdmissionAndDrain(), catch: (cause) => cause })));
+      this.sdkSessionIds.clear();
+      this.pendingSpawnTurns.clear();
+      this.pendingBrowserAccess.clear();
+      this.liveSessionIds.clear();
+      this.activeCodexServers.clear();
+      this.canonicalTurnRoutingsByThread.clear();
+      this.pendingCanonicalTurnRoutingsByThread.clear();
+      this.planModeSessions.clear();
+      this.collaborationModeSetSessions.clear();
+      const failures = results.flatMap((result) => Result.isFailure(result) ? [result.failure] : []);
+      if (failures.length > 0) return yield* Effect.fail(new ProviderOperationFailed({ cause: new AggregateError(failures, "Codex provider shutdown failed"), provider: this.id, operation: "shutdown" }));
+      logger.info("CodexProvider shutdown complete");
+    }).pipe(Effect.uninterruptible);
   }
 }

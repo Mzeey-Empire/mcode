@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock, Context, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -58,9 +59,9 @@ async function fixture(holdExit = false) {
     await lifecycle.close();
     await runBoundary(Scope.close(owner, Exit.void));
   });
-  await provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
+  await runClaudeCommand(provider.sendTurn({ turnId: "turn", turnExecutionId: "execution", sessionId: "mcode-thread", threadId: "thread",
     workspaceId: "workspace", cwd: process.cwd(), message: "hello", model: "claude-sonnet-4-6",
-    permissionMode: "supervised", interactionMode: "build", providerOptions: {} });
+    permissionMode: "supervised", interactionMode: "build", providerOptions: {} }));
   await ready.promise;
   const callbackScope: Scope.Closeable = Reflect.get(provider, "callbackScope");
   return { provider, lifecycle, clock, runner, exitStarted, exitReleased,
@@ -72,8 +73,8 @@ describe("Claude Effect-clock ownership", () => {
   it.each(["timeout", "dispose"] as const)("withdraws an unread steer on %s and leaves no late timeout", async (action) => {
     const f = await fixture();
     const outcomes: unknown[] = [];
-    const pending = f.provider.steerTurn({ sessionId: "mcode-thread", threadId: "thread", turnExecutionId: "execution",
-      steerId: "61c88901-8d40-407e-bdd3-984aa0cba6ab", message: "unread steer" }).then((outcome) => {
+    const pending = runClaudeCommand(f.provider.steerTurn({ sessionId: "mcode-thread", threadId: "thread", turnExecutionId: "execution",
+      steerId: "61c88901-8d40-407e-bdd3-984aa0cba6ab", message: "unread steer" })).then((outcome) => {
       outcomes.push(outcome);
       return outcome;
     });
@@ -98,7 +99,7 @@ describe("Claude Effect-clock ownership", () => {
     const f = await fixture(true);
     const outcomes: string[] = [];
     // Keep this deadline distinct from the pool's five-second retirement grace.
-    const pending = f.provider.waitForSessionExit("mcode-thread", 4_000).then(() => { outcomes.push("settled"); });
+    const pending = runClaudeCommand(f.provider.waitForSessionExit("mcode-thread", 4_000)).then(() => { outcomes.push("settled"); });
     await f.exitStarted.promise;
     await f.runner.run(Effect.yieldNow);
     expect(f.clock.stateUnsafe().sleeps.map(([deadline]) => deadline)).toContain(4_000);

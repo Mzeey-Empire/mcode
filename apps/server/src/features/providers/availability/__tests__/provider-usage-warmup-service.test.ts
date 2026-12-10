@@ -1,9 +1,11 @@
 import "reflect-metadata";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsSchema, type Settings } from "@mcode/contracts/models/settings";
-import { type IAgentProvider, type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../../agents/orchestration/__tests__/scripted-provider.js";
 import { ProviderUsageWarmupService } from "../provider-usage-warmup-service.js";
 import type { SettingsService } from "../../../settings/settings-service.js";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 
 function makeSettings(enabled: Partial<Settings["provider"]["enabled"]> = {}): Settings {
   const settings = SettingsSchema().parse({});
@@ -12,29 +14,24 @@ function makeSettings(enabled: Partial<Settings["provider"]["enabled"]> = {}): S
 }
 
 function makeProvider(
-  id: IAgentProvider["id"],
-  methods: Partial<Pick<IAgentProvider, "getUsage">> & {
+  id: ScriptedProvider["id"],
+  methods: Partial<Pick<ScriptedProvider, "getUsage">> & {
     warmUsageCache?: (force?: boolean) => Promise<unknown>;
   },
-): IAgentProvider {
+): ReturnType<ConstructorParameters<typeof ProviderUsageWarmupService>[1]["resolveAll"]>[number] {
+  const usage = methods.getUsage;
+  const warm = methods.warmUsageCache;
   return {
     id,
-    supportsCompletion: false,
-
-    maxInputCharactersPerTurn: 1,
-    sendTurn: vi.fn(),
-    stopSession: vi.fn(),
-    shutdown: vi.fn(),
-    listModels: vi.fn(),
-    on: vi.fn(),
-    ...methods,
-  } as unknown as IAgentProvider;
+    getUsage: usage ? () => Effect.tryPromise({ try: usage, catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "getUsage" }) }) : undefined,
+    warmUsageCache: warm ? (force?: boolean) => Effect.tryPromise({ try: () => warm(force), catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "warmUsageCache" }) }) : undefined,
+  };
 }
 
-function makeService(settings: Settings, providers: IAgentProvider[]): ProviderUsageWarmupService {
+function makeService(settings: Settings, providers: ReturnType<typeof makeProvider>[]): ProviderUsageWarmupService {
   return new ProviderUsageWarmupService(
     { get: () => settings } as unknown as SettingsService,
-    { resolveAll: () => providers } as unknown as IProviderRegistry,
+    { resolveAll: () => providers },
   );
 }
 

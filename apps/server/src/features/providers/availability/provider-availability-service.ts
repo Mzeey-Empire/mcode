@@ -1,10 +1,12 @@
 import { inject, injectable } from "tsyringe";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
-import { ProviderResources } from "../composition/provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
 import { PROVIDER_CATALOG, getCatalogEntry } from "@mcode/contracts/providers/catalog";
 import { type ProviderAvailability } from "@mcode/contracts/providers/availability";
-import { type ProviderId, type IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderStatusFacts } from "@mcode/contracts/providers/provider-status";
 import { logger } from "@mcode/shared";
 import { SettingsService } from "../../settings/settings-service.js";
 import {
@@ -65,7 +67,7 @@ export class ProviderAvailabilityService {
 
   constructor(
     @inject(SettingsService) private readonly settings: SettingsService,
-    @inject("IProviderRegistry") private readonly registry: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly registry: Pick<typeof NativeProviderRegistry.Service, "resolveAll">,
     @inject("CliResolver") private readonly resolver: CliResolver = defaultResolver,
     @inject(ProviderResources.key, { isOptional: true }) private readonly resources: typeof ProviderResources.Service = ProviderResources.make(),
     @inject("EffectRunner", { isOptional: true }) private readonly effectRunner: BoundaryRunner<never> = { run: runBoundary, start: startBoundary },
@@ -74,7 +76,7 @@ export class ProviderAvailabilityService {
   /** Build the full availability list from catalog + settings + cached CLI state. */
   listAvailability(): ProviderAvailability[] {
     const s = this.settings.get();
-    const registered = new Map(this.registry.resolveAll().map((provider) => [provider.id, provider]));
+    const registered = new Map<ProviderId, ReturnType<typeof this.registry.resolveAll>[number]>(this.registry.resolveAll().map((provider) => [provider.id, provider]));
 
     return PROVIDER_CATALOG.map((entry): ProviderAvailability => {
       const cliRuntime: CliRuntime = this.cliCache.get(entry.id) ?? {
@@ -121,11 +123,15 @@ export class ProviderAvailabilityService {
    * permissions; otherwise falls back to PATH lookup via `which`.
    * Caches the result for subsequent `listAvailability` calls.
    */
-  verifyCli(id: ProviderId): Promise<CliRuntime> {
-    return this.resources.run(this.effectRunner,
-      Effect.tryPromise({ try: () => this.resolveCli(id), catch: (error) => error }).pipe(
+  async verifyCli(id: ProviderId): Promise<CliRuntime> {
+    const result = await this.resources.run(this.effectRunner,
+      Effect.tryPromise({ try: () => this.resolveCli(id), catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "verifyCli" }) }).pipe(
+        Effect.flatMap((result) => id === "claude" && !this.resources.closed ? this.verifyClaude(result) : Effect.succeed(result)),
         Effect.tap((result) => Effect.sync(() => this.cliCache.set(id, result))),
+        Effect.result,
       ));
+    if (Result.isFailure(result)) throw result.failure.cause;
+    return result.success;
   }
 
   private async resolveCli(id: ProviderId): Promise<CliRuntime> {
@@ -153,21 +159,22 @@ export class ProviderAvailabilityService {
         ? { status: "found", resolvedPath: resolved }
         : { status: "not_found", resolvedPath: null };
     }
-    if (id === "claude" && !this.resources.closed) result = await this.verifyClaude(result);
     return result;
   }
 
-  private async verifyClaude(result: CliRuntime): Promise<CliRuntime> {
-    const provider = this.registry.resolveAll().find((entry) => entry.id === "claude");
-    const facts = await provider?.describeStatus?.();
-    if (facts?.cli) {
-      result = facts.cli.problem
-        ? { status: "not_found", resolvedPath: facts.cli.resolvedPath, message: facts.cli.problem }
-        : { status: "found", resolvedPath: facts.cli.resolvedPath, ...(facts.cli.warning ? { warning: facts.cli.warning } : {}) };
-    } else if (result.status === "not_found") {
-      result.message = "Claude Code is not installed. Install Claude Code or configure its CLI path.";
-    }
-    return result;
+  private verifyClaude(result: CliRuntime) {
+    return Effect.gen({ self: this }, function* () {
+      const provider = this.registry.resolveAll().find((entry) => entry.id === "claude");
+      const facts: ProviderStatusFacts | undefined = provider?.describeStatus ? yield* provider.describeStatus() : undefined;
+      if (facts?.cli) {
+        const current: CliRuntime = facts.cli.problem
+          ? { status: "not_found", resolvedPath: facts.cli.resolvedPath, message: facts.cli.problem }
+          : { status: "found", resolvedPath: facts.cli.resolvedPath, ...(facts.cli.warning ? { warning: facts.cli.warning } : {}) };
+        return current;
+      }
+      if (result.status === "not_found") result.message = "Claude Code is not installed. Install Claude Code or configure its CLI path.";
+      return result;
+    });
   }
 
   /**
@@ -204,7 +211,7 @@ export class ProviderAvailabilityService {
   /** Run verification for every provider whose enabled flag is true and that has an adapter. */
   async verifyAllEnabled(): Promise<void> {
     const s = this.settings.get();
-    const registered = new Set(this.registry.resolveAll().map((p) => p.id));
+    const registered = new Set<ProviderId>(this.registry.resolveAll().map((p) => p.id));
     const targets = PROVIDER_CATALOG.filter(
       (entry) => s.provider.enabled[entry.id] && registered.has(entry.id),
     );

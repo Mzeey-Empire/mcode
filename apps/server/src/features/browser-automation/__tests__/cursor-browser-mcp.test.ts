@@ -3,7 +3,7 @@ import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import type { HostRuntime } from "@mcode/shared/node/host-runtime";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
-import { Scope } from "effect";
+import { Effect, Scope } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -196,7 +196,7 @@ describe("Cursor browser MCP configuration", () => {
     provider.openLogicalSession = vi.fn(async (_state: unknown, _resume: boolean, servers: unknown) => {
       mcpServers = servers;
     });
-    provider.runTurn = vi.fn().mockResolvedValue(undefined);
+    provider.turnExecutor = { run: vi.fn(() => Effect.void) };
     let pooled: unknown;
     provider.runtime = {
       get: vi.fn(() => pooled),
@@ -210,7 +210,7 @@ describe("Cursor browser MCP configuration", () => {
       recordUsage: vi.fn(),
     };
 
-    await provider.sendTurn({
+    await runBoundary(Effect.orDie(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-a",
       threadId: "thread-a",
@@ -220,7 +220,7 @@ describe("Cursor browser MCP configuration", () => {
       model: "auto",
       permissionMode: "default",
       interactionMode: "build",
-    });
+    })));
 
     expect(mcpServers).toEqual([]);
     expect(lease.status()).toEqual({ active: 0, pending: 0 });
@@ -438,7 +438,7 @@ describe("Cursor browser MCP configuration", () => {
       env: {},
     });
     await Promise.resolve();
-    await provider.stopSession("mcode-a");
+    await runBoundary(Effect.orDie(provider.stopSession("mcode-a")));
     expect(close).toHaveBeenCalledOnce();
     expect(provider.pendingStops.has("mcode-a")).toBe(true);
 
@@ -513,7 +513,7 @@ describe("Cursor browser MCP configuration", () => {
     provider.openLogicalSession = vi.fn(async (_state: unknown, _resume: boolean, servers: unknown) => {
       mcpServers = servers;
     });
-    provider.runTurn = vi.fn().mockResolvedValue(undefined);
+    provider.turnExecutor = { run: vi.fn(() => Effect.void) };
     let pooled: unknown = existing;
     provider.runtime = {
       get: vi.fn(() => pooled),
@@ -528,7 +528,7 @@ describe("Cursor browser MCP configuration", () => {
       recordUsage: vi.fn(),
     };
 
-    await provider.sendTurn({
+    await runBoundary(Effect.orDie(provider.sendTurn({
       turnExecutionId: "test-execution",
       sessionId: "mcode-a",
       threadId: "thread-a",
@@ -538,7 +538,7 @@ describe("Cursor browser MCP configuration", () => {
       model: "auto",
       permissionMode: "default",
       interactionMode: "build",
-    });
+    })));
 
     expect(provider.host.mcode.attach).toHaveBeenCalledExactlyOnceWith({
       providerId: "cursor",
@@ -578,7 +578,7 @@ describe("Cursor browser MCP configuration", () => {
     provider.liveSessionIds = new Set(["mcode-b"]);
     provider.runtime = { shutdown: vi.fn().mockResolvedValue(undefined) };
 
-    await provider.shutdown();
+    await runBoundary(Effect.orDie(provider.shutdown()));
 
     expect(lease.credentials.touch(grant.credentialId)).toBeNull();
     expect(lease.credentials.touch(unrelatedGrant.credentialId)?.providerId).toBe("claude");

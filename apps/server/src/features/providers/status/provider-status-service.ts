@@ -2,7 +2,7 @@ import { inject, injectable } from "tsyringe";
 import { Effect } from "effect";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderAuth, ProviderNewModel, ProviderStatus, ProviderStatusFacts, ProviderCliFacts, ProviderCliStatus, ProviderCliUpdate } from "@mcode/contracts/providers/provider-status";
 import { logger } from "@mcode/shared";
 import { isNewer } from "@mcode/providers";
@@ -14,7 +14,7 @@ import { CliUpdateRunner, type CliUpdateRequest } from "./cli-update-runner.js";
 import { ModelSightingsRepo } from "./model-sightings-repo.js";
 import { ModelCacheService } from "../models/model-cache-service.js";
 import type { ProviderEventIngressEvent } from "../composition/provider-event-ingress.js";
-import { ProviderResources } from "../composition/provider-resources.js";
+import { NativeProviderRegistry, ProviderResources } from "../composition/provider-resources.js";
 import { PersistenceScope } from "../../../runtime/persistence/persistence-scope.js";
 import { repositoryWriteEffect } from "../../../runtime/persistence/sqlite/repository-write-effect.js";
 import { modelSightingsWriteOperations } from "./model-sightings-write-operations.js";
@@ -25,10 +25,10 @@ const LIST_CACHE_MS = 10 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 30_000;
 const UNKNOWN_AUTH: ProviderAuth = { state: "unknown" };
 
-type StatusSource = Pick<IAgentProvider, "id" | "describeStatus" | "clearCliVersionCache">;
+type StatusSource = Pick<ReturnType<typeof NativeProviderRegistry.Service.resolveAll>[number], "describeStatus" | "clearCliVersionCache"> & { readonly id: ProviderId };
 type ActiveCliUpdate = Extract<ProviderCliUpdate, { state: "running" | "failed" }>;
 
-/** The registry surface the service reads; `IProviderRegistry` satisfies it. */
+/** Native status commands and synchronous CLI cache invalidation. */
 export interface StatusSourceRegistry {
   resolveAll(): readonly StatusSource[];
 }
@@ -49,7 +49,7 @@ export class ProviderStatusService {
 
   constructor(
     @inject(SettingsService) private readonly settings: Pick<SettingsService, "get" | "on">,
-    @inject("IProviderRegistry") private readonly registry: StatusSourceRegistry,
+    @inject(NativeProviderRegistry.key) private readonly registry: StatusSourceRegistry,
     @inject(ProviderRateLimitStore) private readonly rateLimits: ProviderRateLimitStore,
     @inject(ModelSightingsRepo) private readonly sightings: Pick<ModelSightingsRepo, "onChange" | "acknowledge" | "listOpen">,
     @inject(ModelCacheService) private readonly modelCache: Pick<ModelCacheService, "onChange" | "getCached">,
@@ -86,7 +86,8 @@ export class ProviderStatusService {
 
   /** Re-checks every enabled provider. Concurrent callers share one run. */
   refresh(): Promise<void> {
-    this.inFlight ??= this.resources.run(this.effectRunner, Effect.promise(() => this.refreshEnabled())).finally(() => {
+    if (this.resources.closed) return this.resources.run(this.effectRunner, Effect.interrupt);
+    this.inFlight ??= this.refreshEnabled().finally(() => {
       this.inFlight = null;
     });
     return this.inFlight;
@@ -104,7 +105,7 @@ export class ProviderStatusService {
 
   private async refreshEnabled(): Promise<void> {
     const providers = this.enabledProviders();
-    const enabledIds = new Set(providers.map((provider) => provider.id));
+    const enabledIds = new Set<ProviderId>(providers.map((provider) => provider.id));
     for (const providerId of this.statuses.keys()) {
       if (!enabledIds.has(providerId)) this.statuses.delete(providerId);
     }
@@ -122,44 +123,49 @@ export class ProviderStatusService {
   private refreshProvider(provider: StatusSource): Promise<void> {
     const existing = this.checks.get(provider.id);
     if (existing) return existing;
-    const check = this.resources.run(this.effectRunner, Effect.promise(() => this.checkProvider(provider))).finally(() => this.checks.delete(provider.id));
+    const check = this.resources.run(this.effectRunner, this.checkProvider(provider)).finally(() => this.checks.delete(provider.id));
     this.checks.set(provider.id, check);
     return check;
   }
 
-  private async checkProvider(provider: StatusSource): Promise<void> {
-    const facts = await this.describeFacts(provider);
-    if (this.resources.closed) return;
-    if (facts.cli) this.cliFacts.set(provider.id, facts.cli);
-    else this.cliFacts.delete(provider.id);
-    const cli = await this.describeCli(provider.id, facts.cli);
-    if (this.resources.closed) return;
-    this.publish({
-      providerId: provider.id,
-      auth: facts.auth,
-      cli: this.settings.get().updates.providerCliChecks ? cli : withoutUpdate(cli),
-      rateLimit: this.rateLimits.get(provider.id),
-      newModels: this.newModels(provider.id),
-      checkedAt: new Date().toISOString(),
+  private checkProvider(provider: StatusSource): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const facts = yield* this.describeFacts(provider);
+      if (this.resources.closed) return;
+      if (facts.cli) this.cliFacts.set(provider.id, facts.cli);
+      else this.cliFacts.delete(provider.id);
+      const cli = yield* Effect.promise(() => this.describeCli(provider.id, facts.cli));
+      if (this.resources.closed) return;
+      this.publish({
+        providerId: provider.id,
+        auth: facts.auth,
+        cli: this.settings.get().updates.providerCliChecks ? cli : withoutUpdate(cli),
+        rateLimit: this.rateLimits.get(provider.id),
+        newModels: this.newModels(provider.id),
+        checkedAt: new Date().toISOString(),
+      });
     });
   }
 
-  private async describeFacts(provider: StatusSource): Promise<ProviderStatusFacts> {
+  private describeFacts(provider: StatusSource): Effect.Effect<ProviderStatusFacts> {
     const describe = provider.describeStatus?.bind(provider);
-    if (!describe) return { auth: UNKNOWN_AUTH };
-    try {
-      return await this.resources.run(this.effectRunner, Effect.raceFirst(
-        Effect.tryPromise({ try: describe, catch: (error) => error }),
-        this.resources.sleep(CHECK_TIMEOUT_MS).pipe(Effect.andThen(Effect.fail(new StatusCheckTimeoutError()))),
-      ));
-    } catch (error) {
-      // Only the error name is logged: provider messages can quote CLI output holding an account email.
-      if (!this.resources.closed) logger.warn("Provider status check failed", {
-        providerId: provider.id,
-        error: error instanceof Error ? error.name : typeof error,
-      });
-      return { auth: this.statuses.get(provider.id)?.auth ?? UNKNOWN_AUTH, cli: this.cliFacts.get(provider.id) };
-    }
+    if (!describe) return Effect.succeed({ auth: UNKNOWN_AUTH });
+    const command: Effect.Effect<ProviderStatusFacts, Effect.Error<ReturnType<typeof describe>>> = describe();
+    return Effect.raceFirst(
+      command,
+      this.resources.sleep(CHECK_TIMEOUT_MS).pipe(Effect.andThen(Effect.fail(new StatusCheckTimeoutError()))),
+    ).pipe(Effect.match({
+      onSuccess: (facts) => facts,
+      onFailure: (failure) => {
+        const error = failure instanceof StatusCheckTimeoutError ? failure : failure.cause;
+        // Only the error name is logged: provider messages can quote CLI output holding an account email.
+        if (!this.resources.closed) logger.warn("Provider status check failed", {
+          providerId: provider.id,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+        return { auth: this.statuses.get(provider.id)?.auth ?? UNKNOWN_AUTH, cli: this.cliFacts.get(provider.id) };
+      },
+    }));
   }
 
   private async describeCli(providerId: ProviderId, facts?: ProviderCliFacts): Promise<ProviderCliStatus | null> {

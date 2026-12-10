@@ -60,7 +60,7 @@ async function setup(options: {
   const runtime = { platform: options.windows ? "win32" : "linux", architecture: "x64", nodeAbi: "127" } satisfies ConstructorParameters<typeof RepositoryGitMutationLock>[0];
   const worker = new CleanupWorker(
     jobs, threads,
-    { waitForSessionExit: options.waitForSessionExit ?? (async () => undefined) },
+    { waitForSessionExit: () => Effect.promise(options.waitForSessionExit ?? (async () => undefined)) },
     { removeWorktree },
     {
       decide: async ({ worktreePath }: { worktreePath: string }) => ({ action: "remove", worktreePath, branch: "feature/first" }),

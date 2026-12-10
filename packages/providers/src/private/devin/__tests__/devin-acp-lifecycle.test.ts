@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { AcpLifecycle, makeAcpLifecycleLayer } from "../../../acp-lifecycle.js";
 import { fixtureHost } from "../../claude/__tests__/helpers/provider-fixture.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { DevinProvider } from "../devin-provider.js";
+import { createTestDevinProvider } from "./test-provider.js";
 
 vi.mock("which", () => ({ default: async () => "fixture-devin" }));
 
@@ -21,7 +21,7 @@ it("passes the ACP lifecycle runner to Devin's model probe even when transport a
     ...options,
     transportFactory: async () => { throw transportFailure; },
   }));
-  const provider = new DevinProvider(host, { settings: { get: () => getDefaultSettings() } }, 60_000);
+  const provider = createTestDevinProvider(host, { settings: { get: () => getDefaultSettings() } }, 60_000);
   try {
     const models = await provider.listModels();
     expect(models.map((model) => model.id)).toContain("swe-2");

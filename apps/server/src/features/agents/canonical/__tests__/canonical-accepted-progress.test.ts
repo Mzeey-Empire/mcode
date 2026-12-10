@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { Effect } from "effect";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -37,7 +38,8 @@ import { CanonicalExecutionWriterPort } from "../canonical-execution-writer-port
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import { createDevinAcpTurnState, mapDevinAcpSessionNotification } from "../../../../../../../packages/providers/src/private/devin/devin-acp-event-mapper.js";
 import { z } from "zod";
-import { createCopilotProvider, type CopilotProviderBoundary, type ProviderEventBatch, type ProviderHostPorts } from "@mcode/providers";
+import { createCopilotProvider, type NativeCopilotProviderBoundary, type ProviderEventBatch, type ProviderHostPorts } from "@mcode/providers";
+import { runNativeCommand } from "../../../providers/composition/__tests__/native-command.js";
 import { providerRuntimeEvent, ProviderRuntimeEventSchema } from "@mcode/contracts/events/provider-runtime-event";
 import { CanonicalLiveEventPublisher } from "../../../../../../../packages/providers/src/private/canonical-live-event-publisher.js";
 import { CodexCanonicalEventPublisher } from "../../../../../../../packages/providers/src/private/codex/codex-canonical-event-publisher.js";
@@ -104,8 +106,8 @@ function copilotTerminalOutcome(event: AgentEvent, extension?: ProviderRuntimeEx
   if (event.type === "ended") return event.outcome === "cancelled" ? "interrupted" : event.outcome;
   return undefined;
 }
-async function finishCopilotNativeTurn(provider: CopilotProviderBoundary, session: CopilotPersistenceSession, ending: keyof typeof copilotTerminalCases) {
-  if (ending === "abort") await provider.stopSession("mcode-session");
+async function finishCopilotNativeTurn(provider: NativeCopilotProviderBoundary, session: CopilotPersistenceSession, ending: keyof typeof copilotTerminalCases) {
+  if (ending === "abort") await runNativeCommand(provider.stopSession("mcode-session"));
   else if (ending === "error") session.emit({ type: "session.error", data: { errorType: "fixture", message: "Native failed" } });
   else session.emit({ type: "session.idle", ephemeral: true, data: {} });
 }
@@ -1319,9 +1321,9 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
         .toEqual([Array.from({ length: 20 }, (_, index) => `child-${index} `).join("")]);
     }
     try {
-      await provider.sendTurn({ threadId: execution.threadId, turnId: execution.turnId, turnExecutionId: execution.executionId,
+      await runNativeCommand(provider.sendTurn({ threadId: execution.threadId, turnId: execution.turnId, turnExecutionId: execution.executionId,
         sessionId: "mcode-session", workspaceId: "workspace", cwd: directory, message: "Task", model: "model",
-        permissionMode: "full", interactionMode: "build", approvalReviewMode: "manual", providerOptions: {} });
+        permissionMode: "full", interactionMode: "build", approvalReviewMode: "manual", providerOptions: {} }));
       session.emit({ type: "assistant.turn_start", data: { turnId: "loop-1" } });
       session.emit({ type: "assistant.message", data: { messageId: "commentary-1", content: "Looking up the result." } });
       session.emit({ type: "assistant.turn_start", data: { turnId: "loop-2" } });
@@ -1375,7 +1377,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
         expect(canonical.loadTerminalProjection(execution.turnId).message?.content).toBe(body);
         expect(progress.recover(execution.threadId, { conversationRevision: 0, rosterRevision: 0 }).durable).toEqual(before);
       }
-    } finally { await provider.shutdown(); }
+    } finally { await runNativeCommand(provider.shutdown()); }
   });
 
   it("saves native completion in order after checkpointing a rejected live observation", async () => {
@@ -2191,7 +2193,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
     await launchCommands(["build"]);
     const { commands, attention, settlement } = backgroundCommands();
     await commands.setAwaited(execution.threadId, ["call-build"], true);
-    const stopTask = vi.fn(async () => session === "live" ? "stopped" as const : "not-running" as const);
+    const stopTask = vi.fn(() => Effect.sync(() => session === "live" ? "stopped" as const : "not-running" as const));
 
     const result = await settlement.stopCommand(commands, execution.threadId, "call-build", session === "gone" ? undefined : stopTask);
     if (session === "live") {
@@ -2212,7 +2214,7 @@ describe("accepted parent progress with the actual SQLite writer", { timeout: 30
     const { commands, settlement } = backgroundCommands();
     db.query(`UPDATE canonical_agent_items SET payload_json = json_remove(payload_json,
       '$.record.background_task_id', '$.narrative.record.background_task_id') WHERE id = 'toolCall:call-build'`).run();
-    const stopTask = vi.fn(async () => "stopped" as const);
+    const stopTask = vi.fn(() => Effect.succeed("stopped" as const));
     await expect(settlement.stopCommand(commands, execution.threadId, "call-build", stopTask)).resolves.toBe("not-running");
     expect(stopTask.mock.calls).toEqual([]);
     expect(commands.list(execution.threadId)).toMatchObject([{ toolCallId: "call-build", status: "cancelled" }]);

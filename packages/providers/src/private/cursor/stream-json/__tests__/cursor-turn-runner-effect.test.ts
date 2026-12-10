@@ -5,7 +5,7 @@ import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/e
 import { Clock, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
-import { runCursorTurn, type SpawnLike } from "../cursor-turn-runner.js";
+import { runCursorTurn, type SpawnLike } from "./test-runner.js";
 import { createCursorTodoSnapshot } from "../../events/cursor-todo-snapshot.js";
 
 const options = {

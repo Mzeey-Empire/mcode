@@ -8,7 +8,16 @@ import { diag } from "@mcode/shared/diagnostics";
 import { ProcessCommandError } from "@mcode/shared/node/process-command-error";
 
 /** A failed SDK query acquisition or operation, retaining the facade's original cause. */
-export class ClaudeQueryFailed extends Data.TaggedError("ClaudeQueryFailed")<{ readonly cause: unknown }> {}
+export class ClaudeQueryFailed extends Data.TaggedError("ClaudeQueryFailed")<{
+  readonly cause: unknown;
+  readonly operation: string;
+}> {
+  readonly provider = "claude" as const;
+
+  constructor(input: { readonly cause: unknown; readonly operation?: string }) {
+    super({ ...input, operation: input.operation ?? "query" });
+  }
+}
 
 /** Acquires captured process ownership before the SDK can invoke its synchronous spawn hook. */
 export const acquireClaudeProcess = (create: () => ClaudeOwnedProcess) =>

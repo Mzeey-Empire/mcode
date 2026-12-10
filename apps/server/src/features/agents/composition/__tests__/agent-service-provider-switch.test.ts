@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { NativeProviderRegistry } from "../../../providers/composition/provider-resources.js";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -10,7 +12,8 @@ import { Database } from "bun:sqlite";
 import { container } from "tsyringe";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { BackgroundCallKind } from "@mcode/contracts/models/tool-call-record";
-import type { IAgentProvider, IProviderRegistry, ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId, TurnRequest } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 import type { ThreadMoveInput } from "@mcode/contracts/ws/methods";
 import { ProviderTurnError, SESSION_RESUME_UNAVAILABLE_CODE } from "@mcode/providers";
@@ -71,7 +74,7 @@ const LOCAL_BRANCH_MOVE = {
 
 type SendTurn = (request: TurnRequest) => Promise<void>;
 
-interface FakeProvider extends IAgentProvider {
+interface FakeProvider extends ScriptedProvider {
   readonly id: "claude" | "codex";
   readonly sendTurn: ReturnType<typeof vi.fn<SendTurn>>;
   models: ProviderModelInfo[];
@@ -109,11 +112,11 @@ describe("provider switch on send", () => {
 
     claude = fakeProvider("claude");
     codex = fakeProvider("codex");
-    container.registerInstance<IProviderRegistry>("IProviderRegistry", {
+    container.registerInstance(NativeProviderRegistry.key, nativeProviderFixture({
       resolve: (id: ProviderId) => (id === "codex" ? codex : claude),
       resolveAll: () => [claude, codex],
       shutdown: async () => undefined,
-    });
+    }));
     vi.spyOn(container.resolve(ProviderAvailabilityService), "assertUsable").mockReturnValue(undefined);
     const publication = container.resolve(AgentEventPublicationRegistry);
     publication.bind(() => undefined);
@@ -448,6 +451,20 @@ describe("provider switch on send", () => {
     expect(thread().providers_used).toBeNull();
     expect(container.resolve(MessageRepo).listIncludingInternal(threadId).filter((row) => row.providerSwitch != null)).toEqual([]);
     expect(await container.resolve(HandoffStorage).readLatestHandoffAudit(threadId)).toBeNull();
+  });
+
+  it("switches and admits another turn when the target model catalog is unavailable", async () => {
+    vi.spyOn(codex, "listModels").mockRejectedValue(new Error("catalog unavailable"));
+
+    await completeTurn(codex, "switch despite the unavailable catalog", "switched", "codex-s1");
+
+    expect(thread()).toMatchObject({ provider: "codex", model: CODEX_MODEL, sdk_session_id: "codex-s1" });
+    expect(terminalFailureCodes()).toEqual([]);
+
+    await completeTurn(codex, "continue on codex", "continued", "codex-s1");
+
+    expect(terminalCount()).toBe(2);
+    expect(terminalFailureCodes()).toEqual([]);
   });
 
   it("drops options the target cannot honour and records them in the audit copy", async () => {

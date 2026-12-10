@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { Effect } from "effect";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -12,7 +13,7 @@ import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
 import { CleanupWorker } from "../cleanup-worker.js";
 import type { HandoffStorage } from "../../../handoff/index.js";
 import type { ThreadService } from "../../index.js";
-import type { ClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary as ClaudeProvider } from "@mcode/providers";
 import type { AttachmentService } from "../../../attachments/storage/attachment-service.js";
 import {
   RepositoryGitMutationLock,
@@ -61,7 +62,7 @@ describe.skipIf(process.platform !== "win32")("Cleanup process scope", () => {
     worker = new CleanupWorker(
       cleanupJobRepo,
       threadRepo,
-      { waitForSessionExit: vi.fn().mockResolvedValue(undefined) } as unknown as ClaudeProvider,
+      { waitForSessionExit: vi.fn(() => Effect.void) } as unknown as ClaudeProvider,
       {
         removeWorktree: vi.fn().mockResolvedValue(true),
         isRegisteredWorktreePath: vi.fn().mockReturnValue(true),

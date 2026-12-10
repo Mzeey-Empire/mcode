@@ -4,7 +4,8 @@ import { openMemoryDatabase } from "../../../../runtime/persistence/sqlite/datab
 import { WorkspaceStore } from "../../../projects/persistence/workspace-store.js";
 import { ThreadStore } from "../../../thread-control/persistence/thread-store.js";
 import { sanitizeThreadTitle, ThreadTitleService } from "../thread-title-service.js";
-import type { IThreadTitleCapable } from "@mcode/contracts/providers/interfaces";
+import type { NativeAgentProvider } from "@mcode/providers";
+import { Effect } from "effect";
 import type { UtilityCompletion } from "../../../../shared/completion/utility-completion-service.js";
 
 afterEach(() => vi.useRealTimers());
@@ -98,7 +99,7 @@ describe("ThreadTitleService.generateInitialTitle", () => {
   });
 
   describe("applyToProvider", () => {
-    type Target = Parameters<IThreadTitleCapable["setSessionTitle"]>[0];
+    type Target = Parameters<NonNullable<NativeAgentProvider["setSessionTitle"]>>[0];
 
     /** A provider whose first delivery stays open until the test releases it, and which records titles as they land. */
     function slowFirstProvider() {
@@ -106,10 +107,10 @@ describe("ThreadTitleService.generateInitialTitle", () => {
       let releaseFirst: () => void = () => {};
       let calls = 0;
       const provider = {
-        setSessionTitle: async (target: Target, title: string): Promise<void> => {
+        setSessionTitle: (target: Target, title: string) => Effect.promise(async () => {
           if (++calls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
           landed.push({ target, title });
-        },
+        }),
       };
       return { provider, landed, started: () => calls, releaseFirst: () => releaseFirst() };
     }

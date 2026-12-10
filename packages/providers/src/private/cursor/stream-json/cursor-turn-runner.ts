@@ -2,8 +2,7 @@
 
 import * as NodeChildProcess from "node:child_process";
 import { logger } from "@mcode/shared";
-import { runBoundary, startBoundary } from "@mcode/shared/effect";
-import { Data, Deferred, Effect, Result } from "effect";
+import { Data, Deferred, Effect } from "effect";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { ProviderHostPorts } from "../../../host-ports.js";
 import { CursorStreamJsonParser } from "./cursor-stream-json-parser.js";
@@ -44,9 +43,13 @@ export interface CursorTurnRunnerOptions {
 // Match the shortest provider graceful stop: codex-app-server.ts terminatePosixChild.
 const CURSOR_TURN_STOP_GRACE_MS = 3_000;
 
-class CursorProcessFailure extends Data.TaggedError("CursorProcessFailure")<{
+/** Failure of the native Cursor stream-json command. */
+export class CursorProcessFailure extends Data.TaggedError("CursorProcessFailure")<{
   readonly cause: unknown;
-}> {}
+}> {
+  readonly provider = "cursor" as const;
+  readonly operation = "sendTurn";
+}
 
 /** Describes the result of one completed Cursor CLI turn. */
 export interface CursorTurnResult {
@@ -90,13 +93,13 @@ export function buildCursorTurnArgs(opts: {
 }
 
 /** Runs one Cursor CLI turn and maps its stream events. */
-export async function runCursorTurn(
+export function runCursorTurn(
   options: CursorTurnRunnerOptions,
   onEvent: (event: AgentEvent) => void,
   todoSnapshot: CursorTodoSnapshot,
   abortSignal?: AbortSignal,
   deps: CursorTurnRunnerDeps = { spawn: NodeChildProcess.spawn },
-): Promise<CursorTurnResult> {
+): Effect.Effect<CursorTurnResult, CursorProcessFailure> {
   const args = buildCursorTurnArgs({
     model: options.model,
     permissionMode: options.permissionMode,
@@ -104,7 +107,6 @@ export async function runCursorTurn(
     platform: options.platform,
   });
 
-  const runner = options.effect?.runner ?? { run: runBoundary, start: startBoundary };
   const program = Effect.gen(function* () {
     if (abortSignal?.aborted) {
       return yield* Effect.fail(new CursorProcessFailure({ cause: new Error("Cursor turn aborted") }));
@@ -249,9 +251,7 @@ export async function runCursorTurn(
     });
     return yield* Deferred.await(result);
   });
-  const result = await runner.run(Effect.result(Effect.scoped(program)));
-  if (Result.isFailure(result)) throw result.failure.cause;
-  return result.success;
+  return Effect.scoped(program);
 }
 
 function processEnvironmentSnapshot(): Record<string, string> {

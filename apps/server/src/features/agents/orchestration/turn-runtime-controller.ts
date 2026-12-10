@@ -6,7 +6,7 @@
  */
 
 import * as NodeCrypto from "node:crypto";
-import { Effect, Result } from "effect";
+import { Cause, Effect, Exit, Fiber, Result } from "effect";
 import { injectable, inject, delay } from "tsyringe";
 import { logger } from "@mcode/shared";
 import { runBoundary, startBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -15,12 +15,11 @@ import { diag } from "@mcode/shared/diagnostics";
 import { SessionOccupancyRegistry } from "../../session-occupancy/session-occupancy-registry.js";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
 import { ProviderRuntimeEventSchema, isChildRoutedRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
-import { isSessionEvictable, isTurnSteerCapable } from "@mcode/contracts/providers/interfaces";
 import { providerFailureOutcome } from "@mcode/contracts/models/turn-failure";
-import type { ClaudeCanonicalEventRouting, ClaudeProviderBoundary, CodexProviderBoundary, CopilotProviderBoundary, ProviderTurnOpening } from "@mcode/providers";
-import { ProviderTurnError } from "@mcode/providers";
+import type { ClaudeCanonicalEventRouting, NativeCodexProviderBoundary, NativeCopilotProviderBoundary, NativeAgentProvider, NativeClaudeProviderBoundary, ProviderTurnOpening } from "@mcode/providers";
+import { isNativeSessionEvictable, ProviderTurnError } from "@mcode/providers";
 import type { Thread } from "@mcode/contracts/models/thread";
-import type { IProviderRegistry, IAgentProvider, TurnRequest, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { TurnRequest, ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
 import type { TurnRuntimeSnapshot, AgentStopResult } from "@mcode/contracts/models/turn-runtime";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
@@ -37,6 +36,7 @@ import { ScopedPreGrantService } from "../permissions/scoped-pre-grant.js";
 import { TurnRuntimeRegistry } from "../turns/turn-runtime.js";
 import type { TurnOutcome } from "../turns/turn-outcome.js";
 import { ProviderEventIngress } from "../../providers/composition/provider-event-ingress.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { ExecutionFileEvidenceCoordinator } from "../execution/execution-file-evidence-coordinator.js";
 import { sameExecution, type ExecutionIdentity } from "../execution/execution-mailbox-protocol.js";
 import { ExecutionReleaseUnderWay } from "../execution/execution-mailbox-owner.js";
@@ -154,7 +154,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       /** True once the provider's sendTurn invocation has begun. */
       dispatchStarted: boolean;
       sessionName: string;
-      resolvedProvider: IAgentProvider;
+      resolvedProvider: PreparedTurnDispatch["provider"];
       effectiveProvider: ProviderId;
       /** Provider-neutral thread-control activation selected during admission. */
       threadControl: ThreadControlLeaseDirective | null;
@@ -188,8 +188,8 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     private readonly turnAdmissions: TurnAdmissionDispatchCoordinator,
     @inject(ThreadCreationCoordinator)
     private readonly threadCreation: ThreadCreationCoordinator,
-    @inject("IProviderRegistry")
-    private readonly providerRegistry: IProviderRegistry,
+    @inject(NativeProviderRegistry.key)
+    private readonly nativeProviders: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
     @inject(MemoryPressureService)
     private readonly memoryPressureService: MemoryPressureService,
     @inject(ScopedPreGrantService)
@@ -266,7 +266,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     if (runtime?.turnExecutionId !== execution.executionId) return;
     const providerId = this.activeProviderId(threadId);
     const provider = this.lifecycles.workerFor(execution)?.provider
-      ?? (providerId ? this.providerRegistry.resolve(providerId) : undefined);
+      ?? (providerId ? this.nativeProviders.resolve(providerId) : undefined);
     if (!provider) return;
     await this.stopWorkerProvider({ threadId, sessionId: `mcode-${threadId}`, ...(providerId ? { providerId } : {}), runtime },
       provider);
@@ -282,13 +282,17 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const owned = this.lifecycles.worker(threadId);
     if (!owned || !this.acceptsNewInput(threadId, owned)) return null;
     const provider = owned.provider;
+    const steerTurn = provider.steerTurn?.bind(provider);
     const turn = { sessionId: owned.prepared.request.sessionId, threadId, turnExecutionId: owned.execution.executionId };
     return {
       turnExecutionId: turn.turnExecutionId,
       workspaceId: owned.prepared.request.workspaceId,
       providerId: provider.id,
       holdsDelegationLease: owned.prepared.threadControl !== null,
-      steer: isTurnSteerCapable(provider) ? (input) => provider.steerTurn({ ...turn, ...input }) : null,
+      steer: steerTurn && provider.descriptor.capabilities.some((capability) => capability.name === "turn-steer"
+        && capability.support === "supported") ? (input) => steerTurn({ ...turn, ...input }).pipe(
+        Effect.mapError((error: { readonly cause: unknown }) => error.cause),
+      ) : null,
     };
   }
 
@@ -354,7 +358,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     }
     if (providerId) {
       try {
-        void Promise.resolve(this.providerRegistry.resolve(providerId).stopSession(`mcode-${event.threadId}`)).catch((error) => {
+        void this.resources.run(this.effectRunner, this.nativeProviders.resolve(providerId).stopSession(`mcode-${event.threadId}`).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
           logger.warn("Provider stop failed after event application failure", {
             threadId: event.threadId,
             turnExecutionId: executionId,
@@ -377,7 +381,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     logger.warn("Ignoring TurnStarted that the runtime did not admit", { threadId, providerId, reason });
     if (!providerId) return;
     try {
-      void Promise.resolve(this.providerRegistry.resolve(providerId).stopSession(`mcode-${threadId}`)).catch((error) => {
+      void this.resources.run(this.effectRunner, this.nativeProviders.resolve(providerId).stopSession(`mcode-${threadId}`).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
         logger.warn("Failed to stop unadmitted provider turn", {
           threadId,
           error: error instanceof Error ? error.message : String(error),
@@ -508,7 +512,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const snapshots = this.snapshots;
     if (!snapshots) throw new Error("Worker-owned turn requires snapshot service");
     const execution = this.executionFor(prepared);
-    const provider = prepared.provider;
+    const provider = this.nativeProviders.resolve(prepared.provider.id);
     let baselineRef: string | null = null;
     try {
       baselineRef = this.pins
@@ -548,12 +552,12 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     };
   }
 
-  private codexProvider(provider: IAgentProvider): CodexProviderBoundary {
+  private codexProvider(provider: WorkerOwnedTurn["provider"]) {
     if (provider.id !== "codex" || !("retireCanonicalTurnEvents" in provider)
       || !("fenceCanonicalTurnEvents" in provider)) {
       throw new Error("Codex provider has no worker-owned event route");
     }
-    return provider as CodexProviderBoundary;
+    return provider;
   }
 
   private requireWorkerRuntime(): WorkerOwnedTurnRuntime {
@@ -561,16 +565,16 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     return this.workerRuntime;
   }
 
-  private fenceWorkerProvider(provider: IAgentProvider, execution: ExecutionIdentity, deliveryAttempt: number,
-    discardQueued = false): Promise<void> {
+  private fenceWorkerProvider(provider: WorkerOwnedTurn["provider"], execution: ExecutionIdentity, deliveryAttempt: number,
+    discardQueued = false): Effect.Effect<void, unknown> {
     return provider.id === "codex"
-      ? this.codexProvider(provider).fenceCanonicalTurnEvents({ ...execution, deliveryAttempt }, { discardQueued })
-      : this.requireWorkerRuntime().providerEvents.fence(execution);
+      ? this.codexProvider(provider).fenceCanonicalTurnEvents({ ...execution, deliveryAttempt }, { discardQueued }).pipe(Effect.mapError((error) => error.cause))
+      : Effect.tryPromise({ try: () => this.requireWorkerRuntime().providerEvents.fence(execution), catch: (error) => error });
   }
 
-  private retireWorkerProvider(provider: IAgentProvider, execution: ExecutionIdentity, deliveryAttempt: number): Promise<void> {
+  private retireWorkerProvider(provider: WorkerOwnedTurn["provider"], execution: ExecutionIdentity, deliveryAttempt: number): Effect.Effect<void, unknown> {
     return provider.id === "codex"
-      ? this.codexProvider(provider).retireCanonicalTurnEvents({ ...execution, deliveryAttempt }) : Promise.resolve();
+      ? this.codexProvider(provider).retireCanonicalTurnEvents({ ...execution, deliveryAttempt }).pipe(Effect.mapError((error) => error.cause)) : Effect.void;
   }
 
   private requireWorkerFiles(): ExecutionFileEvidenceCoordinator {
@@ -768,11 +772,11 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       const release = yield* Effect.result(Effect.gen({ self: this }, function* () {
         yield* Effect.tryPromise({ try: () => Promise.resolve(this.fileEvidence?.collected(execution)), catch: (error) => error });
         if (active.deliveryFailed) {
-          yield* Effect.tryPromise({ try: () => this.fenceWorkerProvider(provider, execution, deliveryAttempt), catch: (error) => error }).pipe(Effect.ignore);
-          yield* Effect.tryPromise({ try: () => this.retireWorkerProvider(provider, execution, deliveryAttempt), catch: (error) => error }).pipe(Effect.ignore);
+          yield* this.fenceWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore);
+          yield* this.retireWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore);
         } else {
-          yield* Effect.tryPromise({ try: () => this.fenceWorkerProvider(provider, execution, deliveryAttempt), catch: (error) => error });
-          yield* Effect.tryPromise({ try: () => this.retireWorkerProvider(provider, execution, deliveryAttempt), catch: (error) => error });
+          yield* this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+          yield* this.retireWorkerProvider(provider, execution, deliveryAttempt);
         }
         yield* Effect.tryPromise({ try: () => this.requireWorkerRuntime().providerEvents.retire(execution), catch: (error) => error });
         // A saving exit that released the worker first ends the turn through `handleWorkerRecovery`.
@@ -833,7 +837,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   private async completeLostWorkerStream(active: WorkerOwnedTurn): Promise<void> {
     const { execution, provider, deliveryAttempt } = active;
     this.requireWorkerFiles().fence(execution.threadId, execution.executionId, deliveryAttempt);
-    await this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+    await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt));
     if (active.terminalCommitted) return this.releaseWorkerTurn(active);
     const frozen = this.requireWorkerFiles().seal({ ...execution, deliveryAttempt, outcome: "interrupted" });
     await this.finishWorkerTurn(active, frozen, { outcome: "interrupted", ending: this.providerInterruptionEnding() });
@@ -875,7 +879,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   private recoverWorkerProvider(active: WorkerOwnedTurn): void {
     const { execution } = active;
-    void this.fenceWorkerProvider(active.provider, execution, active.deliveryAttempt).catch((error: unknown) => {
+    void this.resources.run(this.effectRunner, this.fenceWorkerProvider(active.provider, execution, active.deliveryAttempt)).catch((error: unknown) => {
       logger.warn("Recovered worker provider fence failed", { threadId: execution.threadId,
         error: error instanceof Error ? error.message : String(error) });
     });
@@ -884,7 +888,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
         error: error instanceof Error ? error.message : String(error) });
     });
     this.requireWorkerFiles().retire(execution.threadId, execution.executionId, active.deliveryAttempt);
-    void Promise.resolve(active.provider.stopSession(active.prepared.request.sessionId)).catch((error: unknown) => {
+    void this.resources.run(this.effectRunner, active.provider.stopSession(active.prepared.request.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause))).catch((error: unknown) => {
       logger.warn("Recovered worker provider stop failed", { threadId: execution.threadId,
         error: error instanceof Error ? error.message : String(error) });
     });
@@ -917,10 +921,10 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   /** Evict the pooled session while suppressing its teardown `Ended`, which would otherwise end the new turn. */
   private async replacePooledSession(prepared: PreparedTurnDispatch): Promise<void> {
     await this.lifecycles.withPooledEviction(this.executionFor(prepared),
-      () => this.evictPooledSession(prepared.provider, prepared.request.sessionId));
+      () => this.evictPooledSession(this.nativeProviders.resolve(prepared.providerId), prepared.request.sessionId));
   }
 
-  private bindClaudeCanonicalDelivery(provider: IAgentProvider): void {
+  private bindClaudeCanonicalDelivery(provider: Pick<NativeAgentProvider, "id">): void {
     if (!hasClaudeCanonicalDelivery(provider)) return;
     provider.setCanonicalTurnDeliveryFailureHandler((routing, error) => this.handleClaudeDeliveryFailure(routing, error));
   }
@@ -977,24 +981,31 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   }
 
   /** Invoke a provider only while its AgentService mutation lease remains current. */
-  private async sendProviderTurn(
+  private sendProviderTurn(
     threadId: string,
     dispatch: ReturnType<TurnRuntimeController["createTurnDispatch"]>,
   ): Promise<void> {
-    if (typeof dispatch.turnRequest.turnExecutionId !== "string") {
-      throw new Error("Turn execution identity required at provider dispatch boundary");
-    }
-    const send = this.mutationReservations.runIfOwned(
-      threadId,
-      dispatch.mutationReservationToken,
-      "activeTurn",
-      () => {
-        dispatch.dispatchStarted = true;
-        return dispatch.resolvedProvider.sendTurn(dispatch.turnRequest);
-      },
-    );
-    if (send === undefined) return;
-    await send;
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      if (typeof dispatch.turnRequest.turnExecutionId !== "string") {
+        throw new Error("Turn execution identity required at provider dispatch boundary");
+      }
+      const send = this.mutationReservations.runIfOwned(
+        threadId,
+        dispatch.mutationReservationToken,
+        "activeTurn",
+        () => {
+          dispatch.dispatchStarted = true;
+          const provider: Pick<NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }>, "id" | "sendTurn"> = this.nativeProviders.resolve(dispatch.effectiveProvider);
+          const request = dispatch.turnRequest;
+          // Preserve the Claude bridge's provider-option projection until the facade is removed.
+          return provider.sendTurn(provider.id === "claude" ? { ...request, providerOptions: {
+            thinking: "thinking" in request.providerOptions ? request.providerOptions.thinking : undefined,
+            fastMode: "fastMode" in request.providerOptions ? request.providerOptions.fastMode : undefined,
+          } } : request);
+        },
+      );
+      if (send !== undefined) yield* send.pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause));
+    }));
   }
 
   private async handleInitialDispatchFailure(
@@ -1024,9 +1035,9 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     const { execution, deliveryAttempt, provider } = active;
     this.requireWorkerFiles().fence(execution.threadId, execution.executionId, deliveryAttempt);
     if (active.deliveryFailed) {
-      await this.fenceWorkerProvider(provider, execution, deliveryAttempt).catch(() => {});
+      await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt).pipe(Effect.ignore));
     } else {
-      await this.fenceWorkerProvider(provider, execution, deliveryAttempt);
+      await this.resources.run(this.effectRunner, this.fenceWorkerProvider(provider, execution, deliveryAttempt));
     }
     if (active.terminalCommitted) return this.releaseWorkerTurn(active);
     const message = error instanceof Error ? error.message : String(error);
@@ -1341,12 +1352,12 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       }
       active.stopInProgress = true;
       this.requireWorkerFiles().fence(prepared.threadId, executionId, active.deliveryAttempt);
-      const drained = this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt, true);
+      const drained = yield* Effect.forkChild(this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt, true), { startImmediately: true });
       void this.stopWorkerProvider(prepared, active.provider).catch((error: unknown) => {
         logger.warn("Worker-owned provider stop interrupted", { threadId: prepared.threadId, error: String(error) });
       });
       return yield* Effect.gen({ self: this }, function* () {
-        const completed = yield* Effect.result(this.completeWorkerStop(prepared, active, drained));
+        const completed = yield* Effect.result(this.completeWorkerStop(prepared, active, Fiber.join(drained)));
         if (Result.isFailure(completed)) return yield* Effect.tryPromise({
           try: () => this.failWorkerStop(prepared, active.execution, completed.failure), catch: (error) => error,
         });
@@ -1373,10 +1384,10 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   private completeWorkerStop(
     prepared: PreparedStop,
     active: WorkerOwnedTurn,
-    drained: Promise<void>,
+    drained: Effect.Effect<void, unknown>,
   ): Effect.Effect<AgentStopResult, unknown> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.tryPromise({ try: () => drained, catch: (error) => error });
+      yield* drained;
       if (active.terminalCommitted) {
         active.stopInProgress = false;
         yield* Effect.tryPromise({ try: () => this.releaseWorkerTurn(active), catch: (error) => error });
@@ -1433,16 +1444,15 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       status: "cancelled", dispatchState: prepared.dispatchState };
   }
 
-  private stopWorkerProvider(prepared: StopTarget, provider: IAgentProvider): Promise<void> {
+  private stopWorkerProvider(prepared: StopTarget, provider: WorkerOwnedTurn["provider"]): Promise<void> {
     this.resources.start(this.effectRunner, Effect.tryPromise({ try: () => Promise.resolve(this.featureEffects.stopDescendants(prepared.threadId)), catch: (error) => error }).pipe(Effect.match({
       onSuccess: () => {}, onFailure: (error) => {
       logger.warn("Worker-owned descendant stop failed", { threadId: prepared.threadId,
         error: error instanceof Error ? error.message : String(error) });
       },
     })));
-    return this.resources.run(this.effectRunner, this.resources.waitForStop(
-      Effect.tryPromise({ try: () => Promise.resolve(provider.stopSession(prepared.sessionId)), catch: (error) => error }),
-      PROVIDER_STOP_SETTLE_TIMEOUT_MS,
+    return this.resources.run(this.effectRunner, this.waitForProviderStop(
+      provider.stopSession(prepared.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause)),
     ).pipe(Effect.match({ onSuccess: (timedOut) => {
       if (timedOut) this.evictUnresponsiveSession(prepared);
     }, onFailure: (error) => {
@@ -1450,6 +1460,20 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       logger.warn("Worker-owned provider stop failed", { threadId: prepared.threadId,
         error: error instanceof Error ? error.message : String(error) });
     } })));
+  }
+
+  /** Provider teardown can be uninterruptible; its cleanup must not extend the caller's stop deadline. */
+  private waitForProviderStop(stop: Effect.Effect<void, unknown>): Effect.Effect<boolean, unknown> {
+    return Effect.acquireUseRelease(
+      Effect.forkDetach(stop, { startImmediately: true }),
+      (fiber) => Effect.raceFirst(
+        Effect.flatMap(Fiber.await(fiber), (exit) => Exit.isSuccess(exit)
+          ? Effect.succeed(false)
+          : Cause.hasInterruptsOnly(exit.cause) ? Effect.succeed(true) : Effect.failCause(exit.cause)),
+        this.resources.sleep(PROVIDER_STOP_SETTLE_TIMEOUT_MS).pipe(Effect.as(true)),
+      ),
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
   }
 
   private prepareStop(threadId: string, stop: TurnStopCause): PreparedStop {
@@ -1484,7 +1508,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
    */
   private stopProviderBounded(prepared: PreparedStop): Effect.Effect<void, unknown> {
     return Effect.gen({ self: this }, function* () {
-      const timedOut = yield* this.resources.waitForStop(this.stopProvider(prepared), PROVIDER_STOP_SETTLE_TIMEOUT_MS);
+      const timedOut = yield* this.waitForProviderStop(this.stopProvider(prepared));
       if (!timedOut) return;
       logger.warn("Provider stopSession did not settle; finalizing turn as cancelled", {
         threadId: prepared.threadId,
@@ -1502,7 +1526,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     if (!providerId) return;
     if (this.turnRuntime.snapshot(prepared.threadId)?.turnExecutionId !== prepared.runtime.turnExecutionId) return;
     void (async () => {
-      const provider = this.providerRegistry.resolve(providerId);
+      const provider = this.nativeProviders.resolve(providerId);
       await this.evictPooledSession(provider, prepared.sessionId);
     })().catch((error: unknown) => {
       logger.warn("Failed to evict unresponsive provider session", {
@@ -1516,9 +1540,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
   private stopProvider(prepared: PreparedStop): Effect.Effect<void, unknown> {
     return Effect.gen({ self: this }, function* () {
       if (!prepared.providerId) return;
-      const stopped = yield* Effect.result(Effect.tryPromise({
-        try: () => Promise.resolve(this.providerRegistry.resolve(prepared.providerId!).stopSession(prepared.sessionId)), catch: (error) => error,
-      }));
+      const stopped = yield* Effect.result(this.nativeProviders.resolve(prepared.providerId).stopSession(prepared.sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause)));
       if (Result.isFailure(stopped)) {
         const error = stopped.failure;
         const current = this.turnRuntime.snapshot(prepared.threadId) ?? idleRuntime(prepared.threadId);
@@ -1712,7 +1734,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   /** Evict all pooled native sessions while the caller holds the relocation reservation. */
   async evictThreadProviderSessions(threadId: string): Promise<void> {
-    const providers = this.providerRegistry.resolveAll();
+    const providers = this.nativeProviders.resolveAll();
     const results = await Promise.allSettled(providers.map((provider) => this.evictPooledSession(provider, `mcode-${threadId}`)));
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
@@ -1740,17 +1762,16 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
    * any trailing `Ended` from teardown is emitted while suppression is still armed.
    */
   private evictPooledSession(
-    provider: import("@mcode/contracts/providers/interfaces").IAgentProvider,
+    provider: NativeAgentProvider<{ readonly _tag: string; readonly cause: unknown }> & Partial<Pick<NativeClaudeProviderBoundary, "waitForSessionExit">>,
     sessionName: string,
   ): Promise<void> {
-    return this.resources.run(this.effectRunner, Effect.gen(function* () {
-      if (!isSessionEvictable(provider)) return;
-      yield* Effect.tryPromise({ try: () => Promise.resolve(provider.discardSession(sessionName)), catch: (error) => error });
-      const withWait = provider as import("@mcode/contracts/providers/interfaces").IAgentProvider & {
-        waitForSessionExit?: (sessionId: string, timeoutMs?: number) => Promise<void>;
-      };
-      if (typeof withWait.waitForSessionExit === "function") {
-        yield* Effect.tryPromise({ try: () => withWait.waitForSessionExit!(sessionName, 5000), catch: (error) => error });
+    return this.resources.run(this.effectRunner, Effect.gen({ self: this }, function* () {
+      const waitForSessionExit = provider.waitForSessionExit?.bind(provider);
+      if (!isNativeSessionEvictable<{ readonly _tag: string; readonly cause: unknown }>(provider)) return;
+      const discard: Effect.Effect<void, { readonly cause: unknown }> = provider.discardSession(sessionName);
+      yield* discard.pipe(Effect.mapError((error) => error.cause));
+      if (waitForSessionExit) {
+        yield* waitForSessionExit(sessionName, 5000).pipe(Effect.mapError((error) => error.cause));
       }
     }));
   }
@@ -1763,7 +1784,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       const unsubscribe = this.memoryPressureService.onPressureChange((snapshot) => {
         this.handleMemoryPressure(snapshot);
       });
-      const providers = this.providerRegistry.resolveAll().filter(isCopilotBoundary);
+      const providers = this.nativeProviders.resolveAll().filter(isCopilotBoundary);
       for (const provider of providers) {
         provider.setCanonicalTurnDeliveryFailureHandler((routing, error) => this.handleWorkerDeliveryFailure(routing, error));
       }
@@ -1773,22 +1794,19 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       };
     }, this.effectRunner);
 
-    this.providerEventIngress.start(this.providerRegistry, this.turnEventPipeline);
+    this.providerEventIngress.start(this.nativeProviders, this.turnEventPipeline);
   }
 
   private handleMemoryPressure(snapshot: MemoryPressureSnapshot): void {
     const truncateOutput = snapshot.level !== "normal";
-    for (const provider of this.providerRegistry.resolveAll()) {
-      const memoryAware = provider as IAgentProvider & {
-        setOutputTruncationMode?: (enabled: boolean) => void;
-        shedMemoryPressure?: (level: MemoryPressureSnapshot["level"], isThreadProtected: (threadId: string) => boolean) => Promise<void> | void;
-      };
+    for (const provider of this.nativeProviders.resolveAll()) {
+      const memoryAware: NativeAgentProvider<{ readonly _tag: string }> & Partial<Pick<NativeCodexProviderBoundary, "setOutputTruncationMode" | "shedMemoryPressure">> = provider;
 
       memoryAware.setOutputTruncationMode?.(truncateOutput);
       if (snapshot.level === "normal" || typeof memoryAware.shedMemoryPressure !== "function") {
         continue;
       }
-      Promise.resolve(memoryAware.shedMemoryPressure(snapshot.level, (threadId) => this.activeSessionIds.has(threadId))).catch((err: unknown) => {
+      void this.resources.run(this.effectRunner, memoryAware.shedMemoryPressure(snapshot.level, (threadId) => this.activeSessionIds.has(threadId)).pipe(Effect.mapError((error) => error.cause))).catch((err: unknown) => {
         logger.warn("Provider memory-pressure shedding failed", {
           level: snapshot.level,
           error: err instanceof Error ? err.message : String(err),
@@ -2029,9 +2047,9 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
     }
 
     if (!providerId) return;
-    let provider: import("@mcode/contracts/providers/interfaces").IAgentProvider;
+    let provider: ReturnType<typeof this.nativeProviders.resolve>;
     try {
-      provider = this.providerRegistry.resolve(providerId);
+      provider = this.nativeProviders.resolve(providerId);
     } catch (err) {
       logger.warn("Provider unavailable during thread teardown", {
         threadId,
@@ -2040,12 +2058,11 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       });
       return;
     }
-    if (isSessionEvictable(provider)) {
+    if (isNativeSessionEvictable<{ readonly _tag: string; readonly cause: unknown }>(provider)) {
       await this.evictPooledSession(provider, sessionId);
     } else if (!wasActive) {
-      await this.resources.run(this.effectRunner, this.resources.waitForStop(
-        Effect.tryPromise({ try: () => Promise.resolve(provider.stopSession(sessionId)), catch: (error) => error }).pipe(Effect.ignore),
-        PROVIDER_STOP_SETTLE_TIMEOUT_MS,
+      await this.resources.run(this.effectRunner, this.waitForProviderStop(
+        provider.stopSession(sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause), Effect.ignore),
       ));
     }
   }
@@ -2061,7 +2078,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
 
   private drainStoppingWorker(active: WorkerOwnedTurn): Effect.Effect<void, unknown> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.tryPromise({ try: () => this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt), catch: (error) => error });
+      yield* this.fenceWorkerProvider(active.provider, active.execution, active.deliveryAttempt);
       yield* Effect.tryPromise({ try: () => this.providerEventIngress.waitForThread(active.execution.threadId), catch: (error) => error });
       yield* Effect.tryPromise({ try: () => Promise.resolve(active.terminalRelease), catch: (error) => error });
       yield* Effect.tryPromise({ try: () => Promise.resolve(active.ending), catch: (error) => error });
@@ -2120,9 +2137,7 @@ export class TurnRuntimeController implements TurnLifecycleControl, TurnRuntimeE
       const sessionId = `mcode-${threadId}`;
       const providerId = this.activeProviderId(threadId);
       if (!providerId) return;
-      yield* this.resources.waitForStop(Effect.tryPromise({
-        try: () => Promise.resolve(this.providerRegistry.resolve(providerId).stopSession(sessionId)), catch: (error) => error,
-      }).pipe(Effect.ignore), PROVIDER_STOP_SETTLE_TIMEOUT_MS);
+      yield* this.waitForProviderStop(this.nativeProviders.resolve(providerId).stopSession(sessionId).pipe(Effect.mapError((error: { readonly cause: unknown }) => error.cause), Effect.ignore));
       if (active) {
         yield* Effect.tryPromise({ try: () => this.waitForStoppingWorker(active), catch: (error) => error });
         diag.emit("agent.stopped", { th: threadId }, () => ({
@@ -2140,7 +2155,7 @@ function isAcceptedWorkerResult(result: ExecutionWorkerResult): result is Extrac
   return result.kind === "committed" || result.kind === "accepted";
 }
 
-function hasClaudeCanonicalDelivery(provider: IAgentProvider): provider is IAgentProvider & Pick<ClaudeProviderBoundary, "setCanonicalTurnDeliveryFailureHandler"> {
+function hasClaudeCanonicalDelivery(provider: Pick<NativeAgentProvider, "id">): provider is Pick<NativeAgentProvider, "id"> & Pick<NativeClaudeProviderBoundary, "setCanonicalTurnDeliveryFailureHandler"> {
   return provider.id === "claude" && "setCanonicalTurnDeliveryFailureHandler" in provider
     && typeof provider.setCanonicalTurnDeliveryFailureHandler === "function";
 }
@@ -2198,6 +2213,6 @@ function isRetiredWorkerDelivery(error: Error): boolean {
     || error.message === "Prepared provider event lost its execution owner";
 }
 
-function isCopilotBoundary(provider: IAgentProvider): provider is CopilotProviderBoundary {
+function isCopilotBoundary(provider: NativeAgentProvider<{ readonly _tag: string }>): provider is NativeCopilotProviderBoundary {
   return provider.id === "copilot" && "setCanonicalTurnDeliveryFailureHandler" in provider && typeof provider.setCanonicalTurnDeliveryFailureHandler === "function";
 }

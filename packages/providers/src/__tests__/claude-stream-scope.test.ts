@@ -1,3 +1,4 @@
+import { runClaudeCommand } from "../private/claude/__tests__/helpers/native-completion.js";
 import { makeBoundaryRunner } from "@mcode/shared/effect";
 import type { ProviderEventBatch } from "../host-ports.js";
 import { Exit, ManagedRuntime, Scope } from "effect";
@@ -47,7 +48,7 @@ async function liveSession(releaseOnClose: boolean) {
   };
   const provider = new ClaudeProvider(host, { cliPath: process.execPath, idleSessionTtlMs: 600_000 }, { skills: { list: async () => [] } });
   const spawned = vi.spyOn(provider, "spawn");
-  await provider.sendTurn(turn);
+  await runClaudeCommand(provider.sendTurn(turn));
   await pulled.promise;
   await saving.promise;
   const result = spawned.mock.results[0];
@@ -96,7 +97,7 @@ it("closing a query scope settles a pending model control and permits session re
     yield { type: "system", subtype: "init", session_id: "replacement" };
   })(), queryMethodStubs(), { close: () => {} }));
   session.held.resolve();
-  const pending = session.provider.sendTurn({ ...turn, turnId: "next-turn", turnExecutionId: "22222222-2222-4222-8222-222222222222", model: "claude-opus-4-6" });
+  const pending = runClaudeCommand(session.provider.sendTurn({ ...turn, turnId: "next-turn", turnExecutionId: "22222222-2222-4222-8222-222222222222", model: "claude-opus-4-6" }));
   try {
     await requested.promise;
     await session.lifecycle.runner.run(Scope.close(session.resource.scope, Exit.void));

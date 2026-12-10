@@ -1,11 +1,13 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import * as NodeEvents from "node:events";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "../../orchestration/__tests__/scripted-provider.js";
 import type { NativePlanQuestionBatch, PlanQuestionHandler } from "@mcode/contracts/models/plan-questions";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases, registerAgentStorageTestProducer } from "../../__tests__/agent-storage-fixture.js";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
 import { MessageRepo } from "../../conversation/persistence/message-repo.js";
@@ -42,7 +44,7 @@ async function fixture() {
   const questions = new PlanQuestionService(messages, records, persistence);
   let handler: PlanQuestionHandler | undefined;
   const replies: string[] = [];
-  const provider: IAgentProvider = Object.assign(new NodeEvents.EventEmitter(), {
+  const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
     id: "codex" as const, descriptor: { id: "codex" as const, capabilities: [] },
     supportsCompletion: false, maxInputCharactersPerTurn: 100_000,
     sendTurn: async () => {}, stopSession: () => {}, shutdown: () => {}, listModels: async () => [],
@@ -53,8 +55,9 @@ async function fixture() {
       return true;
     },
   });
-  const providers: IProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
-  const turns = new PlanTurnService(threads, providers, questions, new PlanRepo(db, writer),
+  const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const nativeProviders = nativeProviderFixture(providers);
+  const turns = new PlanTurnService(threads, nativeProviders, questions, new PlanRepo(db, writer),
     new AgentTurnCommandPort(new AgentRuntimeCommandPort()), resources, { run: runBoundary, start: startBoundary });
   const published: AgentEvent[] = [];
   turns.bindNativeQuestions(event => published.push(event));
@@ -69,8 +72,26 @@ async function fixture() {
   }
   const close = () => runBoundary(Scope.close(scope, Exit.void));
   const answer = () => turns.answerQuestions(thread.id, [{ questionId: batch.questions[0]!.id, selectedOptionId: "brief", freeText: null }]);
-  return { writer, persistence, scope, thread, threads, messages, records, questions, turns, published, replies, batch, callbacks, close, answer };
+  return { writer, persistence, scope, thread, threads, messages, records, questions, turns, nativeProviders, published, replies, batch, callbacks, close, answer };
 }
+
+it.each(["answer", "dismiss"])("expires a native question when its %s program fails and preserves the cause", async (command) => {
+  const f = await fixture();
+  await f.callbacks().requested(f.batch);
+  const cause = new Error("Native question transport disconnected");
+  const provider = f.nativeProviders.resolve("codex");
+  vi.spyOn(f.nativeProviders, "resolve").mockReturnValue({
+    ...provider,
+    respondToPlanQuestions: () => Effect.gen(function* () {
+      yield* Effect.promise(() => f.callbacks().settled(f.batch, "expired"));
+      return yield* Effect.fail(new ProviderOperationFailed({ provider: "codex", operation: "respondToPlanQuestions", cause }));
+    }),
+  });
+  await expect(command === "answer" ? f.answer() : f.turns.dismissQuestions(f.thread.id)).rejects.toBe(cause);
+  expect(f.records.pendingNative(f.thread.id)).toEqual([]);
+  expect(f.threads.findById(f.thread.id)?.plan_phase).toBe(null);
+  expect(f.replies).toEqual([]);
+});
 
 it("commits an accepted answer on PersistenceScope when feature disposal interrupts its settlement", async () => {
   const f = await fixture();

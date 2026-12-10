@@ -255,6 +255,10 @@ export class CursorAcpClientBridge {
     params: RequestPermissionRequest,
     publish: (event: AgentEvent) => void,
   ): Promise<RequestPermissionResponse> {
+    // A late native callback must not reopen a session scope after its child was released.
+    if (entry.connection.signal.aborted || entry.child.exitCode !== null) {
+      return { outcome: { outcome: "cancelled" } };
+    }
     if (entry.permissionMode === "full") {
       const optionId = pickFullAccessAllowOption(params.options);
       return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };

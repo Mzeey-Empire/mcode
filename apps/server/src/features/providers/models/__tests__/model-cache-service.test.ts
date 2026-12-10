@@ -5,6 +5,8 @@
  */
 
 import "reflect-metadata";
+import { Effect } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
@@ -17,7 +19,7 @@ import { ModelCacheRepo } from "../persistence/model-cache-repo.js";
 import { ModelSightingsRepo } from "../../status/model-sightings-repo.js";
 import { ModelCacheService, startupModelProviderIds } from "../model-cache-service.js";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
-import type { ProviderId, IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
 import type { ProviderModelInfo } from "@mcode/contracts/providers/models";
 
 function availableProvider(id: ProviderId, enabled: boolean): ProviderAvailability {
@@ -39,15 +41,17 @@ function makeProvider(models: ProviderModelInfo[], id = "claude") {
 
 function makeRegistry(
   providers: Map<string, ReturnType<typeof makeProvider> | { id: string }>,
-): IProviderRegistry {
+): ConstructorParameters<typeof ModelCacheService>[1] {
   return {
     resolve: (id: string) => {
       const p = providers.get(id);
       if (!p) throw new Error(`No provider: ${id}`);
-      return p as never;
+      if (!("listModels" in p)) return p as never;
+      return { ...p, listModels: () => Effect.tryPromise({
+        try: () => p.listModels(),
+        catch: (cause) => new ProviderOperationFailed({ cause, provider: id, operation: "listModels" }),
+      }) } as never;
     },
-    resolveAll: () => [...providers.values()] as never[],
-    shutdown: vi.fn(),
   };
 }
 
@@ -56,7 +60,7 @@ describe("ModelCacheService", () => {
   let repo: ModelCacheRepo;
   let owned: OwnedTestDatabase;
   const services: ModelCacheService[] = [];
-  function createService(registry: IProviderRegistry): ModelCacheService {
+  function createService(registry: ConstructorParameters<typeof ModelCacheService>[1]): ModelCacheService {
     const service = new ModelCacheService(repo, registry, new ModelSightingsRepo(db, owned.writer));
     services.push(service);
     return service;

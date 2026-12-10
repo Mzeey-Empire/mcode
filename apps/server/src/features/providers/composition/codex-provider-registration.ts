@@ -1,12 +1,14 @@
-import { createCodexProvider, type ProviderFactoryInput } from "@mcode/providers";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import { createCodexProvider, type NativeCodexProviderBoundary, type ProviderFactoryInput } from "@mcode/providers";
+import type { ProviderResources } from "./provider-resources.js";
 
-/** Registers the exact usable Codex factory instance as the server Provider. */
+/** Register the single native Codex adapter under its server tokens. */
 export function registerCodexProvider(
-  registry: { registerInstance(token: "IAgentProvider", provider: IAgentProvider): unknown },
+  registry: { registerInstance(token: "NativeAgentProvider", provider: NativeCodexProviderBoundary): unknown },
   input: ProviderFactoryInput,
-): IAgentProvider {
+  resources?: Pick<typeof ProviderResources.Service, "registerNative">,
+): NativeCodexProviderBoundary {
   const provider = createCodexProvider(input);
-  registry.registerInstance("IAgentProvider", provider);
+  resources?.registerNative(provider);
+  registry.registerInstance("NativeAgentProvider", provider);
   return provider;
 }

@@ -13,6 +13,9 @@ import { createWsServer } from "../../../../application/transport/ws-server.js";
 import type { RouterDeps } from "../../../../application/transport/ws-router.js";
 import type { ProviderAvailability } from "@mcode/contracts/providers/availability";
 import { ProviderDisabledError } from "../../availability/provider-availability-errors.js";
+import { Effect, Result } from "effect";
+import { ProviderOperationFailed } from "@mcode/providers";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 
 const AUTH_TOKEN = "test-token-providers";
 
@@ -24,6 +27,7 @@ function makeMinimalDeps(
   overrides: Partial<RouterDeps> = {},
 ): RouterDeps & { authToken: string; shutdown: () => void } {
   return {
+    effectRunner: { run: runBoundary, start: startBoundary },
     authToken: AUTH_TOKEN,
     shutdown: () => {},
     agentService: {
@@ -195,9 +199,9 @@ describe("providers.listAvailability RPC", () => {
         assertUsable: () => {},
         listAvailability: () => [],
       } as unknown as RouterDeps["providerAvailability"],
-      providerRegistry: {
-        resolve: () => ({ id: "devin", listModes: () => Promise.resolve(["normal", "bypass"]) }),
-      } as unknown as RouterDeps["providerRegistry"],
+      nativeProviderRegistry: {
+        resolve: () => ({ id: "devin", listModes: () => Effect.succeed(["normal", "bypass"]) }),
+      } as unknown as RouterDeps["nativeProviderRegistry"],
     });
 
     ({ httpServer: server } = createWsServer(deps));
@@ -214,9 +218,9 @@ describe("providers.listAvailability RPC", () => {
         assertUsable: () => {},
         listAvailability: () => [],
       } as unknown as RouterDeps["providerAvailability"],
-      providerRegistry: {
+      nativeProviderRegistry: {
         resolve: () => ({ id: "codex" }),
-      } as unknown as RouterDeps["providerRegistry"],
+      } as unknown as RouterDeps["nativeProviderRegistry"],
     });
 
     ({ httpServer: server } = createWsServer(deps));
@@ -224,5 +228,34 @@ describe("providers.listAvailability RPC", () => {
 
     const response = await rpcCall(server, "provider.listModes", { providerId: "codex" });
     expect(response.result).toBeNull();
+  });
+
+  it("keeps the tagged usage failure through the runner and sends the existing redacted wire result", async () => {
+    const cause = new Error("Quota unavailable for member@example.com Bearer abc123 token=private");
+    const failure = new ProviderOperationFailed({ cause, provider: "codex", operation: "getUsage" });
+    const boundaryResults: Result.Result<unknown, unknown>[] = [];
+    const deps = makeMinimalDeps({
+      effectRunner: {
+        run: async (task) => {
+          const result = await runBoundary(task);
+          if (Result.isResult(result)) boundaryResults.push(result);
+          return result;
+        },
+        start: startBoundary,
+      },
+      providerAvailability: { assertUsable: () => {} } as unknown as RouterDeps["providerAvailability"],
+      nativeProviderRegistry: { resolve: () => ({ id: "codex", getUsage: () => Effect.fail(failure) }) } as unknown as RouterDeps["nativeProviderRegistry"],
+    });
+    ({ httpServer: server } = createWsServer(deps));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const response = await rpcCall(server, "provider.getUsage", { providerId: "codex" });
+    expect(boundaryResults).toEqual([Result.fail(failure)]);
+    const nativeResult = boundaryResults[0];
+    if (!nativeResult || !Result.isFailure(nativeResult)) throw new Error("Native usage did not retain its typed failure");
+    expect(nativeResult.failure).toBe(failure);
+    expect(response).toEqual({ id: "req-1", result: {
+      providerId: "codex", quotaCategories: [], usageStatus: "unavailable", failedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      diagnostic: "Quota unavailable for [redacted-email] Bearer [redacted] token=[redacted]",
+    } });
   });
 });

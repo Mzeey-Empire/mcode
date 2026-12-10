@@ -15,7 +15,8 @@ import { MessageRepo } from "../../conversation/persistence/message-repo.js";
 import { createAgentServiceForTest, drainAgentServicePersistenceForTest, goalLifecycleForAgentServiceTest, waitForAgentServiceWorkersForTest } from "./agent-service-test-harness.js";
 import { WorkspaceEnvironmentService } from "../../../projects/environment/workspace-environment-service.js";
 import { createCanonicalAgentBoundaryStub } from "../../canonical/__tests__/canonical-agent-boundary-stub.js";
-import type { IAgentProvider, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "./scripted-provider.js";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { GitWorktreeService } from "../../../projects/git/git-worktree-service.js";
 import { FakeGitExecutor } from "../../../projects/git/execution/fake-git-executor.js";
@@ -114,12 +115,12 @@ async function createAgentServiceHarness(automaticSetup?:
   const availability = { assertUsable: vi.fn() };
   const provider = {
     id: providerId,
-    listModels: vi.fn<IAgentProvider["listModels"]>(async () => [
+    listModels: vi.fn<ScriptedProvider["listModels"]>(async () => [
       { id: "provider-default", name: "Provider default" },
       { id: "provider-alternative", name: "Provider alternative" },
     ]),
-    sendTurn: vi.fn<IAgentProvider["sendTurn"]>(async () => undefined),
-    stopSession: vi.fn<IAgentProvider["stopSession"]>(async () => undefined),
+    sendTurn: vi.fn<ScriptedProvider["sendTurn"]>(async () => undefined),
+    stopSession: vi.fn<ScriptedProvider["stopSession"]>(async () => undefined),
     setGoal: vi.fn(),
     clearGoal: vi.fn(),
     getGoal: vi.fn(),

@@ -61,7 +61,7 @@ import { sharedProcessStartWorkerClient } from "../../runtime/process/process-st
 import { EnvService } from "../../runtime/environment/env-service.js";
 import { UtilityCompletionService } from "../../shared/completion/utility-completion-service.js";
 import { ProviderAvailabilityService } from "../../features/providers/availability/provider-availability-service.js";
-import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import { NativeProviderRegistry } from "../../features/providers/composition/provider-resources.js";
 import { RecapService } from "../../features/agents/recap/recap-service.js";
 import { ThreadTitleService } from "../../features/agents/titles/thread-title-service.js";
 import { RealGitExecutor } from "../../features/projects/git/execution/index.js";
@@ -128,9 +128,11 @@ export const EnvironmentLive = Layer.unwrap(Effect.sync(() =>
 export const UtilityCompletionLive = Layer.unwrap(Effect.gen(function* () {
   const settings = yield* SettingsEffects;
   return UtilityCompletionService.layer(settings, {
-    resolve: (provider) => container.resolve<IProviderRegistry>("IProviderRegistry").resolve(provider),
+    resolve: (provider) => container.resolve<typeof NativeProviderRegistry.Service>(NativeProviderRegistry.key).resolve(provider),
   }, {
     assertUsable: (provider) => container.resolve(ProviderAvailabilityService).assertUsable(provider),
+  }, {
+    run: (task) => container.resolve<BoundaryRunner<never>>("EffectRunner").run(task),
   });
 }));
 
@@ -403,7 +405,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   container.register(
     DelegationTargetResolver,
     { useFactory: instanceCachingFactory((c) => new DelegationTargetResolver(
-      c.resolve("IProviderRegistry"), c.resolve(ModelCacheService), c.resolve(SettingsService), c.resolve(ProviderAvailabilityService),
+      c.resolve("@mcode/server/NativeProviderRegistry"), c.resolve(ModelCacheService), c.resolve(SettingsService), c.resolve(ProviderAvailabilityService),
       c.resolve(AgentFeatureResources.key), c.resolve("EffectRunner"),
     )) },
   );
@@ -506,6 +508,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
       },
     },
   }));
+
 
   return container;
 }

@@ -1,10 +1,11 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "../../orchestration/__tests__/native-provider-fixture.js";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { getDefaultSettings } from "@mcode/contracts/models/settings";
-import type { IAgentProvider } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider } from "../../orchestration/__tests__/scripted-provider.js";
 import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases, registerAgentStorageTestProducer } from "../../__tests__/agent-storage-fixture.js";
 import { AgentFeatureResources } from "../../composition/agent-feature-effects.js";
@@ -16,7 +17,7 @@ import { ThoughtSegmentRepo } from "../../conversation/narrative/persistence/tho
 import { HookExecutionRepo } from "../../events/persistence/hook-execution-repo.js";
 import { CanonicalAgentBoundary } from "../../canonical/canonical-agent-boundary.js";
 import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writer-client.js";
-import { ProviderRegistry } from "../../../providers/composition/provider-registry.js";
+import { ProviderResources } from "../../../providers/composition/provider-resources.js";
 import type { ModelCacheService } from "../../../providers/models/model-cache-service.js";
 import type { SettingsService } from "../../../settings/settings-service.js";
 import { SubagentRosterService } from "../subagent-roster-service.js";
@@ -53,9 +54,10 @@ async function fixture() {
       return result;
     },
   };
-  const provider = { id: "codex", descriptor: { capabilities: [{ name: "child-cancellation", support: "supported" }] }, interruptChildTurn: async () => {} } as unknown as IAgentProvider;
-  const registry = new ProviderRegistry([provider]);
-  const service = new SubagentRosterService(durability, registry, narrative, db, undefined, resources, runner, persistence);
+  const provider = { id: "codex", descriptor: { capabilities: [{ name: "child-cancellation", support: "supported" }] }, interruptChildTurn: async () => {} } as unknown as ScriptedProvider;
+  const registry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
+  const nativeRegistry = nativeProviderFixture(registry);
+  const service = new SubagentRosterService(durability, nativeRegistry, narrative, db, undefined, resources, runner, persistence);
   let changed = (_threadId: string, _revision: number, _activityChanged: boolean) => {};
   service.bindAcceptedProgress({ ...durability, finishSubagentTurn: (input) => durability.finishSubagentTurn(input),
     interruptSubagentTurns: () => true, subagentOwningParent: () => null,
@@ -65,7 +67,7 @@ async function fixture() {
     await runBoundary(Scope.close(scope, Exit.void));
     await persistence.close();
   });
-  return { service, changed: () => changed("parent", 1, true), resources, registry, persistence, scope, db, durability };
+  return { service, changed: () => changed("parent", 1, true), resources, registry, nativeRegistry, persistence, scope, db, durability };
 }
 
 it("cancels a pending roster push and publishes nothing after release", async () => {
@@ -146,13 +148,33 @@ it("finishes an acknowledged child stop on persistence when the roster releases"
   expect(db.query("SELECT status FROM canonical_agent_turns WHERE id = 'turn'").get()).toEqual({ status: "Interrupted" });
 });
 
+it("interrupts a native child stop without waiting for the provider when persistence closes", async () => {
+  const { service, nativeRegistry, durability, persistence } = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  const finish = vi.spyOn(durability, "finishSubagentTurn");
+  const provider = nativeRegistry.resolve("codex");
+  vi.spyOn(nativeRegistry, "resolve").mockReturnValue({ ...provider,
+    interruptChildTurn: () => Effect.sync(() => entered.resolve()).pipe(
+      Effect.andThen(Effect.never), Effect.ensuring(Effect.sync(() => interrupted.resolve())),
+    ),
+  });
+  const pending = service.stop({ owningParentThreadId: "parent", childThreadId: "child" });
+  const outcome = pending.then(() => "resolved", () => "interrupted");
+  await entered.promise;
+  await persistence.close();
+  await interrupted.promise;
+  expect(await outcome).toBe("interrupted");
+  expect(finish).not.toHaveBeenCalled();
+});
+
 it("keeps a discovery failure cause and maps it to the existing public result", async () => {
   const { resources, registry } = await fixture();
   const cause = new Error("Catalog unavailable");
   const models = { listModels: async () => { throw cause; } } as unknown as ModelCacheService;
   const settings = getDefaultSettings();
   settings.model.defaults.provider = "codex";
-  const resolver = new DelegationTargetResolver(registry, models, { get: () => settings } as SettingsService, undefined, resources, runner);
+  const resolver = new DelegationTargetResolver(nativeProviderFixture(registry), models, { get: () => settings } as SettingsService, undefined, resources, runner);
   const failure = await runBoundary(Effect.result(resolver.discoverModelsEffect("codex")));
   expect(failure._tag).toBe("Failure");
   if (failure._tag !== "Failure") throw new Error("Expected discovery failure");
@@ -173,7 +195,7 @@ it("interrupts in-flight discovery when its feature lifetime closes", async () =
     const clock = yield* Effect.context<TestClock.TestClock>();
     const finished: string[] = [];
     const models = { listModels: () => runBoundary(Effect.sleep(250).pipe(Effect.andThen(() => { finished.push("discovered"); return []; }), Effect.provide(clock))) } as unknown as ModelCacheService;
-    const resolver = new DelegationTargetResolver(new ProviderRegistry([]), models, {} as SettingsService, undefined, resources, runner);
+    const resolver = new DelegationTargetResolver(ProviderResources.make().nativeRegistry, models, {} as SettingsService, undefined, resources, runner);
     const pending = resources.run(runner, resolver.discoverModelsEffect("codex")).then(() => "resolved", () => "interrupted");
     yield* TestClock.adjust(249);
     expect(finished).toEqual([]);

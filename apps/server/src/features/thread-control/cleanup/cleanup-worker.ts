@@ -14,7 +14,7 @@ import type { Thread } from "@mcode/contracts/models/thread";
 import { CleanupJobRepo } from "./persistence/cleanup-job-repo.js";
 import type { CleanupJob } from "./persistence/cleanup-job-repo.js";
 import { ThreadRepo } from "../persistence/thread-repo.js";
-import type { ClaudeProviderBoundary } from "@mcode/providers";
+import type { NativeClaudeProviderBoundary } from "@mcode/providers";
 import {
   GitWorktreeService,
   RepositoryGitMutationLock,
@@ -100,7 +100,7 @@ export class CleanupWorker {
   constructor(
     @inject(CleanupJobRepo) private readonly cleanupJobRepo: CleanupJobRepo,
     @inject(ThreadRepo) private readonly threadRepo: ThreadRepo,
-    @inject("ClaudeProvider") private readonly claudeProvider: Pick<ClaudeProviderBoundary, "waitForSessionExit">,
+    @inject("ClaudeProvider") private readonly claudeProvider: Pick<NativeClaudeProviderBoundary, "waitForSessionExit">,
     @inject(GitWorktreeService) private readonly gitWorktrees: Pick<GitWorktreeService, "removeWorktree">,
     @inject(SandboxWorktreeCleanupPolicy) private readonly cleanupPolicy: Pick<SandboxWorktreeCleanupPolicy, "resolveSandboxPath" | "isSameSandboxPath" | "decide">,
     @inject(RepositoryGitMutationLock) private readonly repositoryMutationLock: RepositoryGitMutationLock,
@@ -543,7 +543,8 @@ export class CleanupWorker {
       yield* Effect.uninterruptible(cleanupPromise(() => this.threadDeletionTeardownService.teardownThread(threadId)));
       // Stopping the session kills its own process tree. Do not sweep by process name here:
       // other threads' live sessions run under the same server process.
-      yield* cleanupPromise(() => this.claudeProvider.waitForSessionExit(`mcode-${threadId}`, SESSION_EXIT_TIMEOUT_MS)).pipe(
+      yield* this.claudeProvider.waitForSessionExit(`mcode-${threadId}`, SESSION_EXIT_TIMEOUT_MS).pipe(
+        Effect.mapError((failure) => new CleanupWorkerError({ cause: failure.cause })),
         Effect.timeoutOption(SESSION_EXIT_TIMEOUT_MS),
       );
       if (this.hostRuntime.platform === "win32") {

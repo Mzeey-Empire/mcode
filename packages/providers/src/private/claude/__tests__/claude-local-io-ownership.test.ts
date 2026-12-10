@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runClaudeCommand } from "./helpers/native-completion.js";
 import { Clock, Context, Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { runBoundary, type BoundaryRunner } from "@mcode/shared/effect";
@@ -61,7 +62,7 @@ describe("Claude local I/O ownership", () => {
       started.resolve();
       return await new Promise(() => {});
     });
-    const outcome = f.provider.describeStatus().then(() => "resolved", () => "interrupted");
+    const outcome = runClaudeCommand(f.provider.describeStatus()).then(() => "resolved", () => "interrupted");
     await started.promise;
     await f.runner.run(Effect.yieldNow);
     expect(f.clock.stateUnsafe().sleeps.some(([deadline]) => deadline === 5_000)).toBe(true);

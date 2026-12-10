@@ -5,7 +5,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as NodeEvents from "node:events";
 import type { Database } from "bun:sqlite";
 import { AgentEventType } from "@mcode/contracts/events/agent-event";
-import type { IAgentProvider, IProviderRegistry, ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ProviderId } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProvider, ScriptedProviderRegistry } from "./scripted-provider.js";
 import type { ProviderRuntimeEvent } from "@mcode/contracts/events/provider-runtime-event";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
 import { CanonicalAgentWriterClient } from "../../canonical/canonical-agent-writer-client.js";
@@ -45,7 +46,7 @@ describe("AgentService.sendMessage emits TurnStarted", () => {
   let turnSnapshotRepo: TurnSnapshotRepo;
   let svc: AgentService;
   let canonicalSink: CanonicalAgentBoundary;
-  let providerStub: NodeEvents.EventEmitter & Partial<IAgentProvider> & {
+  let providerStub: NodeEvents.EventEmitter & Partial<ScriptedProvider> & {
     sendTurn: ReturnType<typeof vi.fn>;
   };
   let capturedEvents: ProviderRuntimeEvent[];
@@ -89,9 +90,9 @@ describe("AgentService.sendMessage emits TurnStarted", () => {
       shutdown: vi.fn(),
     }));
 
-    const registryStub: IProviderRegistry = {
-      resolve: () => providerStub as unknown as IAgentProvider,
-      resolveAll: () => [providerStub as unknown as IAgentProvider],
+    const registryStub: ScriptedProviderRegistry = {
+      resolve: () => providerStub as unknown as ScriptedProvider,
+      resolveAll: () => [providerStub as unknown as ScriptedProvider],
       shutdown: async () => {},
     };
 

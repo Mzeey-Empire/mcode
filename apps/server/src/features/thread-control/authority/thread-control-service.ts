@@ -1,6 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { logger } from "@mcode/shared";
-import { type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
+import { type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type ApprovalResponse, type ApprovalRespondResult, type ApprovalRequest } from "@mcode/contracts/models/approval";
 import { ProviderIdSchema, type ReasoningLevel } from "@mcode/contracts/models/settings";
 import { type ResolvedExecution, type ResolvedPlacement, type ThreadCreateBatchInput, type ThreadCreateBatchResult, type ThreadCreateInput, type ThreadCreateItemResult, type ThreadControlError, type ThreadGetInput, type ThreadGetResult, type ThreadSendInput, type ThreadSendResult, type ThreadStopInput, type ThreadStopResult, type ThreadObservedState, type ThreadReadMessage, type ThreadSearchInput, type ThreadSearchResult, type ThreadWaitInput, type ThreadWaitResult, type ThreadWaitItem, type WorkspaceSearchInput, type WorkspaceSearchResult, type WorktreeListInput, type WorktreeListResult, type ThreadTargetListResult, ThreadCreateBatchInputSchema, ThreadGetInputSchema, ThreadSendInputSchema, ThreadStopInputSchema, ThreadSearchInputSchema, ThreadWaitInputSchema, ThreadTargetListResultSchema, THREAD_GET_TRANSCRIPT_MAX_BYTES, THREAD_CREATE_TITLE_MAX_LENGTH, WORKSPACE_SEARCH_QUERY_MAX_LENGTH } from "@mcode/contracts/thread-control";
@@ -28,7 +28,7 @@ import {
   type PendingDelegatedTaskApproval,
 } from "./persistence/thread-control-approval-repo.js";
 import { ThreadControlAuditRepo } from "./persistence/thread-control-audit-repo.js";
-import { ProviderRegistry } from "../../providers/composition/provider-registry.js";
+import { NativeProviderRegistry } from "../../providers/composition/provider-resources.js";
 import { AgentService, DelegationTargetResolver } from "../../agents/index.js";
 import { ApprovalService } from "../../agents/approvals/approval-service.js";
 import { modelSupportsReasoningLevel } from "../../agents/turns/provider-switch-options.js";
@@ -95,7 +95,7 @@ export class ThreadControlService {
     @inject(delay(() => ProjectWorktreeService)) private readonly projectWorktreeService: ProjectWorktreeService,
     @inject(delay(() => AgentService)) private readonly agentService: AgentService,
     @inject(SettingsService) private readonly settings: SettingsService,
-    @inject(delay(() => ProviderRegistry)) private readonly providers: IProviderRegistry,
+    @inject(NativeProviderRegistry.key) private readonly providers: Pick<typeof NativeProviderRegistry.Service, "resolve" | "resolveAll">,
     @inject(delay(() => ModelCacheService)) private readonly models: ModelCacheService,
     @inject(ThreadControlApprovalRepo) private readonly approvals: ThreadControlApprovalRepo,
     @inject(ThreadControlAuditRepo) private readonly audit: ThreadControlAuditRepo,

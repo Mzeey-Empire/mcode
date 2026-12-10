@@ -11,7 +11,7 @@ import { expect, it, vi } from "vitest";
 import { AcpLifecycle, makeAcpLifecycleLayer } from "../../../acp-lifecycle.js";
 import { mockShutdownHost } from "../../__tests__/helpers/mock-shutdown-host.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { DevinProvider } from "../devin-provider.js";
+import { createTestDevinProvider } from "./test-provider.js";
 
 vi.mock("which", () => ({ default: async () => "fixture-devin" }));
 
@@ -104,7 +104,7 @@ async function fixture(blocked: "auth" | "catalog" | "config" | "prompt") {
       return { child, connection };
     },
   }));
-  const provider = new DevinProvider(host, { settings: { get: getDefaultSettings } }, 60_000);
+  const provider = createTestDevinProvider(host, { settings: { get: getDefaultSettings } }, 60_000);
   return {
     provider, runtime, child, host, events, admitted, committed,
     started: started.promise, childClosed: childClosed.promise, receiptStarted: receiptStarted.promise,

@@ -10,7 +10,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderHostPorts } from "../../../host-ports.js";
 import { AcpSessionRuntime } from "../../protocols/acp/acp-session-runtime.js";
-import { CursorProvider } from "../cursor-provider.js";
+import { createTestCursorProvider } from "./test-provider.js";
 
 const rpcRequestSchema = z.object({ id: z.union([z.string(), z.number()]).optional(), method: z.string().optional() });
 
@@ -66,7 +66,7 @@ async function setup() {
       return { child, connection: new ClientSideConnection(() => client, ndJsonStream(NodeStream.Writable.toWeb(input), NodeStream.Readable.toWeb(output))) };
     },
   }));
-  const provider = new CursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
+  const provider = createTestCursorProvider(host, { settings: { get: () => getDefaultSettings() }, skills: { list: async () => [] } }, 60_000);
   return { clock, provider, prompt, close: async () => {
     await provider.shutdown();
     start.mockRestore();

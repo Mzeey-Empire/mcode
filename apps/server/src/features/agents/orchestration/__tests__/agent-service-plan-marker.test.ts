@@ -1,11 +1,12 @@
 import "reflect-metadata";
+import { nativeProviderFixture } from "./native-provider-fixture.js";
 import { createTurnWorkingDirForTest } from "./turn-working-dir-test-helper.js";
 import * as NodeFSPromises from "node:fs/promises";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { container } from "tsyringe";
 import type { Database } from "bun:sqlite";
 import type { Thread } from "@mcode/contracts/models/thread";
-import type { IProviderRegistry } from "@mcode/contracts/providers/interfaces";
+import type { ScriptedProviderRegistry } from "./scripted-provider.js";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../__tests__/agent-storage-fixture.js";
 import { ApplicationDatabaseWriter } from "../../../../runtime/persistence/sqlite/application-database-writer.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
@@ -79,7 +80,7 @@ async function buildService(db: Database) {
     resolve: vi.fn(() => providerStub),
     resolveAll: vi.fn(() => []),
     shutdown: vi.fn(),
-  } as unknown as IProviderRegistry;
+  } as unknown as ScriptedProviderRegistry;
 
   const threadService = { create: vi.fn() } as unknown as ThreadService;
 
@@ -140,7 +141,7 @@ async function buildService(db: Database) {
   });
   const plans = new PlanTurnService(
     threadRepo,
-    providerRegistry,
+    nativeProviderFixture(providerRegistry),
     container.resolve(PlanQuestionService),
     new PlanRepo(db, agentStorageTestWriter(db)),
     new AgentTurnCommandPort(runtimeCommands),
