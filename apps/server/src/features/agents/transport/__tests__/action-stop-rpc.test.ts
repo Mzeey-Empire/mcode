@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import { expect, it, vi } from "vitest";
 import { MessageSchema, type ActionStopMarker } from "@mcode/contracts/models/message";
 import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canonical-agent-progress";
+import { WorkspaceEnvironmentActionRunSchema } from "@mcode/contracts/models/workspace-environment";
 import { routeMessage, type RouterDeps } from "../../../../application/transport/ws-router.js";
 import { createThreadPersistenceTestRuntime } from "../../../thread-control/testing/thread-persistence-test-runtime.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
@@ -22,7 +23,7 @@ import { InMemoryPtyHostAdapter } from "../../../terminal/testing/in-memory-pty-
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../../terminal/testing/action-terminal-test-fixture.js";
 import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-backend.js";
 
-it("serializes note restarts and leaves a running successor untouched for stale run ids", async () => {
+it("returns the live terminal sequence for concurrent and stale guarded restarts", async () => {
   const root = NodePath.resolve("../../.dev/fixture-repo", `note-restart-${crypto.randomUUID()}`);
   await NodeFSPromises.mkdir(root, { recursive: true });
   const runtime = createThreadPersistenceTestRuntime();
@@ -47,6 +48,7 @@ it("serializes note restarts and leaves a running successor untouched for stale 
       document: { version: "0.0.1", actions: [{ id: "web", name: "Web", command: { default: "bun run web" } }] } });
     const slot = { threadId: ACTION_TEST_THREAD, actionId: "web" };
     const original = await actions.start(slot);
+    expect(original.runSeq).toBe(1);
     const command = creates.mock.calls[0]?.[0];
     if (!command) throw new Error("Missing initial command");
     host.emitExit(command.sessionId, 1);
@@ -56,11 +58,13 @@ it("serializes note restarts and leaves a running successor untouched for stale 
       workspaceService: new WorkspaceRepo(runtime.reader, runtime.writer) };
     const restart = () => routeWorkspaceEnvironment("workspace.environment.action.restart", params, deps);
     const [first, concurrent] = await Promise.all([restart(), restart()]);
-    expect(first).toMatchObject({ runId: "note-run-2", status: "running" });
+    expect(first).toMatchObject({ runId: "note-run-2", status: "running", runSeq: 3 });
     expect(concurrent).toEqual(first);
     expect(await restart()).toEqual(first);
-    expect(actions.get(slot)).toEqual(first);
-    expect(fixture.backend.listActiveSessions()).toHaveLength(1);
+    const { runSeq: _runSeq, ...retained } = WorkspaceEnvironmentActionRunSchema().parse(first);
+    expect(actions.get(slot)).toEqual(retained);
+    expect(new ProjectActionRunRepo(runtime.reader, runtime.writer).get(ACTION_TEST_THREAD, "web")?.runSeq).toBeUndefined();
+    expect(fixture.backend.listActiveSessions()).toMatchObject([{ ptyId: original.terminalSessionId, runSeq: 3 }]);
   } finally {
     await actions.dispose();
     await fixture.terminals.shutdown();

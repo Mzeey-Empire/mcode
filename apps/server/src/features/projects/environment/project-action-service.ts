@@ -249,7 +249,9 @@ export class ProjectActionService {
       await previous;
       const active = await this.activeForSlot(slot);
       const current = this.get(input);
-      if (options.expectedPreviousRunId !== undefined && current?.runId !== options.expectedPreviousRunId) return current;
+      if (options.expectedPreviousRunId !== undefined && current?.runId !== options.expectedPreviousRunId) {
+        return this.withLiveRunSequence(current, this.terminals.get(slot)?.terminal);
+      }
       if (active?.state === "pending-finalization") await this.retryFinalization(input, active);
       else if (active) await this.stopRunningAction(input, active, "replace");
       return await this.startNewRun(input, options);
@@ -257,6 +259,11 @@ export class ProjectActionService {
       if (this.restarts.get(slot) === settled) this.restarts.delete(slot);
       release();
     }
+  }
+
+  private withLiveRunSequence(run: WorkspaceEnvironmentActionRun | null, terminal: ActionTerminal | undefined): WorkspaceEnvironmentActionRun | null {
+    if (!run || !terminal || run.terminalSessionId !== terminal.terminalSessionId) return run;
+    return { ...run, runSeq: terminal.runSeq };
   }
 
   /** Closes every Action terminal owned by one Thread and persists its final state. */

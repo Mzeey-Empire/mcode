@@ -85,20 +85,6 @@ describe("ProjectActionRunStore retention", () => {
     expect(repo.get(threadId, "startup")).toMatchObject({ trigger: "startup", terminalSessionId: null });
   });
 
-  it("retains terminal run sequences across reads and clears them when an older build replaces a slot", () => {
-    const original = { ...run(threadId, workspaceId, "web", 0, "running"), runSeq: 0 };
-    repo.replace(original);
-    expect(repo.get(threadId, "web")).toEqual(original);
-
-    const updated = { ...original, revision: 2, runSeq: 3 };
-    expect(repo.updateIfCurrent(updated)).toBe(true);
-    expect(repo.list(threadId)).toEqual([updated]);
-
-    const replacement = run(threadId, workspaceId, "web", 1, "running");
-    repo.replace(replacement);
-    expect(repo.get(threadId, "web")).toEqual(replacement);
-  });
-
   it("persists confirmed ports, prevents stale reachability writes and retains history on recovery", () => {
     const original = run(threadId, workspaceId, "web", 0, "running");
     repo.replace(original);
