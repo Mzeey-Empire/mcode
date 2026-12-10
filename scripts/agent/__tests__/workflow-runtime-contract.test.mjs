@@ -3,6 +3,7 @@ import * as NodeAssertStrict from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import { YAML } from "bun";
 
 const workflowDirectory = NodePath.join(process.cwd(), ".github", "workflows");
 const packagingWorkflowAllowlist = new Set([
@@ -18,6 +19,12 @@ const nodeSetupWorkflowJobs = new Map([
   ])],
 ]);
 const bunCheckoutJobs = new Map();
+// These workflows dispatch CI, validate titles, or run the standalone Node runner tally.
+const workflowsWithoutBun = new Set([
+  "nightly-main-tests.yml",
+  "pr-title.yml",
+  "runner-pool.yml",
+]);
 const directNodeCommandPattern = /(?:^|(?:&&|\|\||;)\s*)node(?:\.exe)?(?=\s|$)/m;
 const directBunStdinPattern = /^\s*bun(?:\.exe)?\s+<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?\s*$/m;
 
@@ -52,6 +59,16 @@ function extractRunCommands(source) {
     }
   }
   return commands.join("\n");
+}
+
+function verifyNoNodeVersionFile(source, workflowFile) {
+  const workflow = YAML.parse(source);
+  const pathFilters = workflow.on?.pull_request?.paths;
+  if (Array.isArray(pathFilters)) {
+    // Watching this file does not use it to select the workflow's runtime.
+    workflow.on.pull_request.paths = pathFilters.filter((path) => path !== ".node-version");
+  }
+  NodeAssertStrict.default.doesNotMatch(JSON.stringify(workflow), /\.node-version/i, workflowFile);
 }
 
 function verifyAllowedNodeSetupJobs(source, workflowFile) {
@@ -126,6 +143,20 @@ NodeTest.test("direct Bun stdin detection rejects unsupported heredocs", () => {
   }
 });
 
+NodeTest.test("Node version file detection allows trigger paths but rejects runtime references", () => {
+  const trigger = 'on:\n  pull_request:\n    paths:\n      - ".node-version"\n';
+  verifyNoNodeVersionFile(trigger, "fixture.yml");
+  for (const runtime of [
+    'jobs:\n  test:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version-file: .node-version\n',
+    'jobs:\n  test:\n    steps:\n      - run: cat .node-version\n',
+    'env:\n  NODE_VERSION_FILE: .node-version\n',
+  ]) {
+    NodeAssertStrict.default.throws(() => verifyNoNodeVersionFile(trigger + runtime, "fixture.yml"), {
+      code: "ERR_ASSERTION",
+    });
+  }
+});
+
 NodeTest.test("workflows use Bun runtime and repository commands", () => {
   const workflowFiles = NodeFS.readdirSync(workflowDirectory)
     .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
@@ -139,8 +170,12 @@ NodeTest.test("workflows use Bun runtime and repository commands", () => {
 
   for (const file of workflowFiles) {
     const source = NodeFS.readFileSync(NodePath.join(workflowDirectory, file), "utf8");
-    NodeAssertStrict.default.doesNotMatch(source, /\.node-version/i, file);
-    NodeAssertStrict.default.match(source, /oven-sh\/setup-bun@v2/, file);
+    verifyNoNodeVersionFile(source, file);
+    if (workflowsWithoutBun.has(file)) {
+      NodeAssertStrict.default.doesNotMatch(extractRunCommands(source), /\bbun(?:\.exe)?\s/, file);
+    } else {
+      NodeAssertStrict.default.match(source, /oven-sh\/setup-bun@v2/, file);
+    }
     NodeAssertStrict.default.doesNotMatch(extractRunCommands(source), directBunStdinPattern, file);
 
     const bunCheckoutJob = bunCheckoutJobs.get(file);
@@ -174,7 +209,15 @@ NodeTest.test("workflows use Bun runtime and repository commands", () => {
     } else if (!verifyAllowedNodeSetupJobs(source, file)) {
       NodeAssertStrict.default.doesNotMatch(source, /actions\/setup-node@/i, file);
       NodeAssertStrict.default.doesNotMatch(source, /\bnode-version\s*:/i, file);
-      NodeAssertStrict.default.doesNotMatch(extractRunCommands(source), directNodeCommandPattern, file);
+      if (file === "runner-pool.yml") {
+        NodeAssertStrict.default.equal(
+          extractRunCommands(source),
+          'node scripts/agent/runner-pool.mjs --repo "${{ github.repository }}" --apply',
+          file,
+        );
+      } else {
+        NodeAssertStrict.default.doesNotMatch(extractRunCommands(source), directNodeCommandPattern, file);
+      }
     }
   }
 });
