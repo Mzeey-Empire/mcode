@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { LiveTurnHeader, LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
+import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
 import { deriveRunStatus } from "../../narrative/run-status";
 
 beforeEach(() => {
@@ -84,13 +84,22 @@ describe("WorkFold attention", () => {
   });
 });
 
-describe("LiveTurnHeader", () => {
-  it("shows elapsed work from the first frame and counts up", () => {
+describe("turn header", () => {
+  it("counts up and becomes the settled disclosure without replacing its header", () => {
     vi.setSystemTime(1000);
-    const { getByText } = render(<LiveTurnHeader startTime={1000} />);
+    const onToggle = vi.fn();
+    const { getByText, getAllByRole, rerender } = render(<WorkFold label="" clock={{ startTime: 1000 }} expanded={false} onToggle={onToggle} />);
+    const header = getAllByRole("button")[0];
     expect(getByText("Working for 0s")).toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(2000); });
     expect(getByText("Working for 2s")).toBeInTheDocument();
+    expect(getAllByRole("button")).toHaveLength(1);
+    expect(header).toBeDisabled();
+    rerender(<WorkFold label="Worked for 2s" expanded={false} onToggle={onToggle} />);
+    expect(getAllByRole("button")).toEqual([header]);
+    expect(getByText("Worked for 2s")).toBeInTheDocument();
+    fireEvent.click(header!);
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 });
 

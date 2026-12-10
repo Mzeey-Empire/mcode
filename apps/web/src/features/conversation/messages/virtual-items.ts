@@ -58,6 +58,8 @@ export interface CurrentTurnResponseIdentity {
   threadId: string;
   executionId?: string;
   messageId?: string;
+  /** Messages published by this canonical turn, including mid-turn saved facts. */
+  messageIds?: readonly string[];
   responseKey?: string;
   responseKeysByMessageId?: Record<string, string>;
 }
@@ -512,6 +514,15 @@ function currentResponseState(message: Message, input: StableItemInput): AgentDi
   return isCurrentResponse(message, input) ? input.currentAgentDisplayState : undefined;
 }
 
+function belongsToCurrentTurn(message: Message, input: Pick<StableItemInput, "currentTurn">): boolean {
+  const currentTurn = input.currentTurn;
+  if (currentTurn?.threadId !== message.thread_id) return false;
+  if (currentTurn.messageIds !== undefined) {
+    return currentTurn.messageIds.includes(message.id) || currentTurn.messageId === message.id;
+  }
+  return isCurrentResponse(message, input);
+}
+
 function messageVirtualItem(message: Message, input: StableItemInput): ChatVirtualItem {
   const summary = input.turnSummariesByMessageId?.[message.id];
   const outcome = messageOutcome(message) ?? summary?.outcome;
@@ -584,7 +595,7 @@ function workFoldItem(message: Message, input: StableItemInput, summary: TurnSum
   const approvalNote = approvalReviewNote(summary.approvalReview);
   const attentionCalls = foldAttentionCalls(message, input);
   return {
-    key: `work-fold:${message.id}`,
+    key: input.currentTurn?.messageIds && belongsToCurrentTurn(message, input) ? `turn-header:live-work-fold:${liveTurnPrefix(input.currentTurn)}` : `work-fold:${message.id}`,
     type: "work-fold",
     messageId: message.id,
     messageContent: message.content,
@@ -641,8 +652,9 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
   // A hidden plan answer still owns its turn's file evidence; only the answer row is hidden.
   if (isHiddenPlanAnswer(message)) return definedItems([fileEvidenceNoticeItem(message, ending, input, false)]);
   if (message.role !== "assistant") return definedItems([messageVirtualItem(message, input), turnEndNoticeItem(message, ending), fileEvidenceNoticeItem(message, ending, input, false)]);
-  const settled = !isAgentDisplayActive(currentResponseState(message, input));
-  const summary = settled ? settledTurnSummary(message, input) : undefined;
+  const currentTurnMember = belongsToCurrentTurn(message, input);
+  const settled = !(currentTurnMember && isAgentDisplayActive(input.currentAgentDisplayState));
+  const summary = headerSummary(message, input, settled);
   const workItems = turnWorkItems(message, input, summary, ending);
   const visualItems = (input.turnVisualsByResponseId?.[message.id] ?? EMPTY_NOTICE_MESSAGES).map((visual) => messageVirtualItem(visual, input));
   const changes = turnChangesItem(message, input);
@@ -655,6 +667,14 @@ function stableItemsForMessage(message: Message, input: StableItemInput): ChatVi
     turnEndNoticeItem(message, ending),
     fileEvidenceNoticeItem(message, ending, input, changes !== undefined),
   ]);
+}
+
+function headerSummary(message: Message, input: StableItemInput, settled: boolean): TurnSummary | undefined {
+  if (!settled) return undefined;
+  const currentTurn = input.currentTurn;
+  const responseId = currentTurn?.messageId ?? currentTurn?.messageIds?.at(-1);
+  if (currentTurn?.messageIds?.includes(message.id) && message.id !== responseId) return undefined;
+  return settledTurnSummary(message, input);
 }
 
 function definedItems(items: ReadonlyArray<ChatVirtualItem | undefined>): ChatVirtualItem[] {

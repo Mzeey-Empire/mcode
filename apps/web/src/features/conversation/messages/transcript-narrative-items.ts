@@ -173,10 +173,22 @@ type ExpandedTranscriptItem = ChatVirtualItem | TranscriptNarrativeItem | Transc
 type WorkFoldVirtualItem = Extract<ChatVirtualItem, { type: "work-fold" }>;
 type NarrativeFlowVirtualItem = Extract<ChatVirtualItem, { type: "narrative-flow" }>;
 
-function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVirtualItem[] {
+function placeSettledHeader(items: readonly ChatVirtualItem[], currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
+  const header = items.find((item) => item.type === "work-fold" && currentTurn?.messageIds?.includes(item.messageId));
+  if (!header) return items;
+  const flow = items.find((item) => item.type === "narrative-flow");
+  const rest = items.filter((item) => item !== header && item !== flow);
+  const firstMessageIndex = rest.findIndex((item) => item.type === "message" && item.message.role === "assistant"
+    && item.message.thread_id === currentTurn?.threadId && currentTurn.messageIds?.includes(item.message.id));
+  if (firstMessageIndex < 0) return items;
+  return [...rest.slice(0, firstMessageIndex), header, ...(flow ? [flow] : []), ...rest.slice(firstMessageIndex)];
+}
+
+function mergeLiveWorkBlock(items: readonly ChatVirtualItem[], currentTurn?: CurrentTurnResponseIdentity): readonly ChatVirtualItem[] {
   const fold = items.find((item) => item.type === "live-work-fold");
   const indicator = items.find((item) => item.type === "narrative-indicator");
-  if (!fold || !indicator) return items;
+  if (!fold) return placeSettledHeader(items, currentTurn);
+  if (!indicator) return items;
   const flow = items[items.indexOf(fold) + 1];
   if (flow?.type !== "narrative-flow") return items;
   const bodySegments = flow.thoughtSegments.filter((segment) => {
@@ -205,8 +217,16 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVir
     approvals: flow.approvals?.filter((receipt) => beforeBoundary(receipt.decidedAt) === earlier),
     streamingText: "",
   });
-  return items.flatMap((item): ChatVirtualItem[] => {
-    if (item === fold) return [{ type: "live-turn-header", key: `turn-header:${fold.key}`, startTime: fold.startTime }];
+  const firstMessageIndex = items.findIndex((item) => item.type === "message" && item.message.role === "assistant"
+    && item.message.thread_id === currentTurn?.threadId
+    && currentTurn.messageIds?.includes(item.message.id));
+  const headerIndex = firstMessageIndex < 0 ? items.indexOf(fold) : Math.min(firstMessageIndex, items.indexOf(fold));
+  return items.flatMap((item, index): ChatVirtualItem[] => {
+    const header: ChatVirtualItem[] = index === headerIndex
+      ? [{ type: "live-turn-header", key: `turn-header:${fold.key}`, startTime: fold.startTime }]
+      : [];
+    if (item === fold) return header;
+    if (header.length > 0) return [...header, item];
     if (item === flow) return [chunk(true)];
     if (item !== indicator) return [item];
     return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
@@ -243,7 +263,7 @@ export function expandTranscriptNarrative(
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  const merged = mergeLiveWorkBlock(items);
+  const merged = mergeLiveWorkBlock(items, currentTurn);
   for (let index = 0; index < merged.length; index += 1) {
     const item = merged[index]!;
     const next = merged[index + 1];

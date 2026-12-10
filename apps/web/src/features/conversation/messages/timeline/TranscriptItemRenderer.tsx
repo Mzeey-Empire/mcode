@@ -3,7 +3,7 @@ import { NarrativeFlow, type SubagentRosterTarget } from "@/features/conversatio
 import { NarrativeIndicator } from "@/features/conversation/narrative/NarrativeIndicator";
 import { TurnChangesBar } from "../../turn/TurnChangesBar";
 import { TurnMetaLine } from "../../turn/TurnMetaLine";
-import { LiveTurnHeader, LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
+import { LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
 import { NO_ATTENTION, turnAttention, type AttentionCall, type TurnAttention } from "../../turn/turn-attention";
 import { rosterOf, useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { TurnEndNotice } from "../../turn-ending/TurnEndNotice";
@@ -128,24 +128,19 @@ function useFoldAttention(calls: readonly AttentionCall[] | undefined, threadId:
   }, [calls, roster, messageId]);
 }
 
-/** Renders the settled turn's work fold. */
+/** Keeps one header mounted as the turn's clock becomes its settled disclosure. */
 function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadId }: TranscriptItemRendererProps) {
-  const fold = item as Extract<ChatVirtualItem, { type: "work-fold" }>;
-  const attention = useFoldAttention(fold.attentionCalls, threadId, fold.messageId);
+  const fold = item.type === "work-fold" ? item : undefined;
+  const attention = useFoldAttention(fold?.attentionCalls, threadId, fold?.messageId);
   return (
     <WorkFold
-      label={workFoldLabel(fold.outcome, fold.durationMs)}
+      label={fold ? workFoldLabel(fold.outcome, fold.durationMs) : ""}
+      clock={item.type === "live-turn-header" ? { startTime: item.startTime } : undefined}
       expanded={expanded === true}
-      onToggle={() => onToggleGroup?.(fold.key)}
+      onToggle={() => onToggleGroup?.(item.key)}
       attention={attention}
     />
   );
-}
-
-/** Keeps the turn's clock above its prose while the activity row follows the current chunk. */
-function LiveTurnHeaderTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
-  const header = item as Extract<ChatVirtualItem, { type: "live-turn-header" }>;
-  return <LiveTurnHeader startTime={header.startTime} />;
 }
 
 /** Renders the current chunk's activity and disclosure. */
@@ -186,7 +181,7 @@ function TurnEndNoticeTranscriptItemRenderer({ item, threadId }: TranscriptItemR
 }
 
 const TRANSCRIPT_ITEM_COMPONENTS: Record<ChatVirtualItem["type"], TranscriptItemComponent> = {
-  "live-turn-header": LiveTurnHeaderTranscriptItemRenderer,
+  "live-turn-header": WorkFoldTranscriptItemRenderer,
   message: MessageTranscriptItemRenderer,
   "turn-changes": TurnChangesTranscriptItemRenderer,
   "narrative-flow": NarrativeFlowTranscriptItemRenderer,

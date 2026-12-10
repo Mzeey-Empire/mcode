@@ -32,6 +32,8 @@ export function workFoldLabel(outcome: TurnOutcome | null | undefined, durationM
 export interface WorkFoldProps {
   /** Text from {@link workFoldLabel}, or a live step count. */
   label: string;
+  /** A running turn keeps this header mounted while its clock counts up. */
+  clock?: { startTime: number | undefined };
   /** Whether the turn's narrative rows are showing. */
   expanded: boolean;
   /** Opens or closes the turn's narrative rows. */
@@ -52,35 +54,38 @@ function AttentionWords({ attention }: { attention: TurnAttention }) {
   );
 }
 
+function FoldAttention({ attention, visible }: { attention: TurnAttention | undefined; visible: boolean }) {
+  if (!visible || !attention || (attention.failed === 0 && attention.needsYou === 0)) return null;
+  // A text-node space keeps the accessible name readable across flex children.
+  return <>{" "}<AttentionWords attention={attention} /></>;
+}
+
+function WorkClock({ startTime }: { startTime: number | undefined }) {
+  const now = useNow(true);
+  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
+  return <>Working for {formatDuration(seconds)}</>;
+}
+
 /** Collapsed summary of a turn's work. Its narrative rows are separate virtual rows. */
-export function WorkFold({ label, expanded, onToggle, attention, alwaysShowAttention }: WorkFoldProps) {
+export function WorkFold({ label, clock, expanded, onToggle, attention, alwaysShowAttention }: WorkFoldProps) {
   return (
     <button
       type="button"
       onClick={onToggle}
-      aria-expanded={expanded}
+      disabled={clock !== undefined}
+      aria-expanded={clock ? undefined : expanded}
       className="flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
       data-testid="work-fold"
     >
-      <span className="shrink-0">{label}</span>
-      {(!expanded || alwaysShowAttention) && attention && (attention.failed > 0 || attention.needsYou > 0) && (
-        // The space is a text node so the accessible name reads as the visible words; flex layout ignores it.
-        <>{" "}<AttentionWords attention={attention} /></>
-      )}
-      <ChevronRight
+      <span className="shrink-0">{clock ? <WorkClock startTime={clock.startTime} /> : label}</span>
+      <FoldAttention attention={attention} visible={!expanded || alwaysShowAttention === true} />
+      {!clock && <ChevronRight
         size={14}
         aria-hidden="true"
         className={cn("shrink-0 motion-safe:transition-transform motion-safe:duration-150", expanded && "rotate-90")}
-      />
+      />}
     </button>
   );
-}
-
-/** The running turn's clock stays above its narrative, independently of the current work chunk. */
-export function LiveTurnHeader({ startTime }: { startTime: number | undefined }) {
-  const now = useNow(true);
-  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
-  return <div className="flex h-8 items-center border-b border-border text-body-small text-muted">Working for {formatDuration(seconds)}</div>;
 }
 
 /** Props for {@link LiveWorkFold}. */
