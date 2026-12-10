@@ -25,6 +25,8 @@ import type { SelectedTextCommentEditorScope } from "./selection/SelectedTextCom
 import { findViewportMessageAnchor } from "./message-list-scroll";
 import { useMessageListData, type MessageListData } from "./useMessageListData";
 import { useMessageListItems } from "./useMessageListItems";
+import { useBlockGlide } from "../narrative/useBlockGlides";
+import { useTranscriptRowGlides } from "./useTranscriptRowGlides";
 import { useTranscriptGroupExpansion } from "./useTranscriptGroupExpansion";
 import { useTranscriptParallelFold } from "./useTranscriptParallelFold";
 import { isTranscriptGroupOpen, isWorkFoldOpen, subagentDisclosureProps, toolCallDisclosureKey, type TranscriptNarrativeItem, type TranscriptToolItem } from "./transcript-narrative-items";
@@ -335,7 +337,7 @@ export interface MessageListProps {
 export function MessageList(props: MessageListProps) {
   const data = useMessageListData(props.displayThreadId);
   return (
-    <SubagentProviderScope threadId={data.renderedThreadId}>
+    <SubagentProviderScope threadId={data.renderedThreadId} isLive={data.isAgentRunning}>
       <ThreadTranscript key={data.renderedThreadId ?? "empty"} data={data} {...props} />
     </SubagentProviderScope>
   );
@@ -457,6 +459,25 @@ function useForkPointReport(
   }, [onForkPointChange, threadId, pointKind, pointMessageId]);
 }
 
+function GlidingRow({ rowKey, pending, reducedMotion, className, children }: {
+  rowKey: string;
+  pending: Map<string, number>;
+  reducedMotion: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  const { startedAt, gliding } = useBlockGlide(rowKey, pending);
+  return (
+    <div
+      data-performance-virtual-item-key={isMessageListPerformanceBuild() ? rowKey : undefined}
+      className={cn(className, gliding && !reducedMotion && "animate-block-glide")}
+      style={gliding ? { animationDelay: `-${Math.max(0, Date.now() - (startedAt ?? 0))}ms` } : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data: MessageListData }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -475,6 +496,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
   const autoOpenedFolds = useRef(new Set<string>());
   const { items, stillRunningIds } =
     useMessageListItems({ ...data, expandedFolds: expandedGroups, expandedGroups: presentGroups, leadingContent: props.leadingContent, afterFirstUserContent: props.afterFirstUserContent });
+  const { reducedMotion, pending: pendingGlides } = useTranscriptRowGlides(items, data);
   const touchParallelGroup = useTranscriptParallelFold(items, expandedGroups, toggleExpandedGroup);
   const toggleGroup = useCallback((key: string, linkedKeys?: readonly string[], anchorKey = key) => {
     autoOpenedFolds.current.delete(key);
@@ -693,7 +715,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
       <SubagentPreviewScope guard={previewGuard} rootRef={rootRef}>
       <StillRunningAgentsProvider ids={stillRunningIds}>
       <VirtualRows viewport={controllerRef.current} hosts={hosts} items={itemsByKey} renderItem={(item, id) => (
-          <div className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))} data-performance-virtual-item-key={isMessageListPerformanceBuild() ? item.key : undefined}>
+          <GlidingRow rowKey={item.key} pending={pendingGlides} reducedMotion={reducedMotion} className={cn("w-full px-4 sm:px-[var(--chat-gutter,--spacing(8))]", transcriptRowPadding(item))}>
             <div className="w-full overflow-x-clip" style={{ paddingRight: props.contentPaddingRight }}>
             <div
               className={cn(PRIMARY_CONTENT_RAIL_CLASS, "min-w-0 overflow-x-clip", highlightedKey === id && "animate-flash-highlight")}
@@ -710,7 +732,7 @@ function ThreadTranscript({ data, ...props }: MessageListProps & { readonly data
               )}
             </div>
             </div>
-          </div>
+          </GlidingRow>
       )} />
       </StillRunningAgentsProvider>
       </SubagentPreviewScope>

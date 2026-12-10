@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useIsClipped } from "@/hooks/useIsClipped";
 import { cn } from "@/lib/utils";
+import { committedStreamingText } from "./streaming-blocks";
+import { useSentenceFades } from "./useSentenceFades";
 
 /** Flattens narration markdown into the single line its row shows. */
 export function narrationLineText(text: string): string {
@@ -19,13 +21,27 @@ interface NarrationLineProps {
   isStreaming: boolean;
 }
 
+function useRevealedNarration(text: string, isStreaming: boolean) {
+  const line = narrationLineText(isStreaming ? committedStreamingText(text).committed : text);
+  const fades = useSentenceFades(line ? `${line} ` : "", isStreaming);
+  const revealed: ReactNode[] = [];
+  let cursor = 0;
+  for (const range of fades) {
+    revealed.push(line.slice(cursor, range.start));
+    revealed.push(<span key={range.start} className="animate-sentence-fade" style={{ animationDelay: `-${Math.max(0, Date.now() - range.startedAt)}ms` }}>{line.slice(range.start, range.end)}</span>);
+    cursor = range.end;
+  }
+  revealed.push(line.slice(cursor));
+  return { line, revealed };
+}
+
 /**
  * One line of the agent's narration. It fades at the right edge instead of wrapping. Once it settles, a
  * line that is clipped shows a chevron on hover or focus, and a click wraps the full text. A line that
  * fits is plain text with nothing to click.
  */
 export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
-  const line = narrationLineText(text);
+  const { line, revealed } = useRevealedNarration(text, isStreaming);
   const { ref, clipped } = useIsClipped<HTMLDivElement>(line);
   const [wrapped, setWrapped] = useState(false);
   // Wrapping removes the clip, so an opened line stays toggleable by its own state.
@@ -40,7 +56,7 @@ export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
         onClick={canWrap ? toggle : undefined}
         className={cn("min-w-0 flex-1", wrapped ? "break-words" : "whitespace-nowrap text-fade", canWrap && "cursor-pointer")}
       >
-        {line}
+        {revealed}
       </div>
       {canWrap ? (
         <button
