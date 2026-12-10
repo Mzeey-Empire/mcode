@@ -130,7 +130,8 @@ export function LiveWorkFold({ status, stepCount, expanded, onToggle }: LiveWork
     });
   };
   const content = <LiveWorkContent status={status} stepCount={stepCount} expanded={feedback} />;
-  const className = "flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary";
+  // The preceding virtual row ends above this row's 8px padding; the rail meets the icon's top edge.
+  const className = cn("relative flex h-8 min-w-0 w-full items-center gap-1.5 text-left text-body-small text-ink outline-none focus-visible:text-primary", expanded && stepCount > 0 && "before:pointer-events-none before:absolute before:-top-2 before:left-[7px] before:h-[17px] before:w-px before:bg-tree");
   return stepCount > 0 ? (
     <button type="button" data-testid="live-work-block" className={className} aria-expanded={feedback} onClick={toggle}>{content}</button>
   ) : (
