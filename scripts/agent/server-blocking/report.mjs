@@ -1,13 +1,14 @@
 import { FAMILIES } from "./families.mjs";
 
 /** Scope shared by command help and every report. */
-export const AUDIT_LIMITATION = "Audit limitation: primitive bindings follow supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Audited helpers follow declarations across first-party imports and re-exports. Helper methods on receivers typed only as an interface are not counted. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed.";
+export const AUDIT_LIMITATION = "Audit limitation: primitive bindings follow supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Audited helpers follow declarations across first-party imports and re-exports. Helper methods on receivers typed only as an interface are not counted. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed. Zero SQLite imports outside the boundary is not evidence that no serving SQL runs; injected database handles and Drizzle stores need the reader-pool audit, not this check.";
 
 /** Build stable per-file rows, including files with zero invocations. */
-export function buildReport(files, findings, violations, diagnostics) {
+export function buildReport(files, findings, violations, diagnostics, databaseBoundary) {
   const familyTotals = Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, 0]));
   const rows = files.map((file) => ({ file, counts: Object.fromEntries(Object.keys(FAMILIES).map((family) => [family, {}])) }));
   const byFile = new Map(rows.map((row) => [row.file, row]));
+  for (const entry of databaseBoundary) byFile.get(entry.path).databaseBoundary = { reason: entry.reason };
   for (const finding of findings) {
     const counts = byFile.get(finding.file).counts[finding.family];
     counts[finding.operation] = (counts[finding.operation] ?? 0) + 1;
@@ -31,7 +32,8 @@ export function formatReport(report, json) {
       const operations = Object.entries(counts).sort(([left], [right]) => left.localeCompare(right, "en"));
       const total = operations.reduce((sum, [, count]) => sum + count, 0);
       const detail = operations.map(([operation, count]) => `${operation} ${count}`).join(", ");
-      return `${family} ${total}${total > 0 ? ` (${detail})` : ""}`;
+      const boundary = family === "sqliteImport" && row.databaseBoundary ? ` boundary (${row.databaseBoundary.reason})` : "";
+      return `${family} ${total}${total > 0 ? ` (${detail})` : ""}${boundary}`;
     });
     lines.push(`${row.file}  ${families.join("  ")}`);
   }

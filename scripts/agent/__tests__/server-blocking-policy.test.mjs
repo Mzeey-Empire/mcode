@@ -112,9 +112,9 @@ NodeTest.test("text report separates diagnostics and violations and labels invoc
   const { status, report } = scan(undefined, { [sourceFile]: readSource, "apps/server/src/zero.ts": "export {};" }, false);
   NodeAssertStrict.equal(status, 2);
   NodeAssertStrict.match(report, /^Scanned files: 2\nExempt files: 0\n/);
-  NodeAssertStrict.match(report, /apps\/server\/src\/read.ts  filesystem 1 \(readFileSync 1\)  process 0  helper 0\n/);
-  NodeAssertStrict.match(report, /apps\/server\/src\/zero.ts  filesystem 0  process 0  helper 0\n/);
-  NodeAssertStrict.match(report, /Per-family invocation totals \(not unique runtime operations\): filesystem 1, process 0, helper 0\n/);
+  NodeAssertStrict.match(report, /apps\/server\/src\/read.ts  filesystem 1 \(readFileSync 1\)  process 0  helper 0  sqliteImport 0\n/);
+  NodeAssertStrict.match(report, /apps\/server\/src\/zero.ts  filesystem 0  process 0  helper 0  sqliteImport 0\n/);
+  NodeAssertStrict.match(report, /Per-family invocation totals \(not unique runtime operations\): filesystem 1, process 0, helper 0, sqliteImport 0\n/);
   NodeAssertStrict.match(report, /Budget violations:\n.*read.ts:2:1 filesystem readFileSync: actual 1, allowance 0; No allowance/);
   NodeAssertStrict.match(report, /\nDiagnostics:\npolicy: scripts\/agent\/server-blocking\/policy.json Cannot read policy:/);
 });
