@@ -1,0 +1,2344 @@
+{
+  "allowances": {
+    "filesystem": {
+      "apps/server/src/application/bootstrap/agent-runtime-contract.ts": {
+        "writeFileSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "lstatSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "rmSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/application/bootstrap/server-bootstrap.ts": {
+        "existsSync": {
+          "count": 4,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/application/bootstrap/startup-failure.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/application/transport/ws-server.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/skills/catalog/skill-watcher-service.ts": {
+        "existsSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/parent-assistant-text-checkpoint-store.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "openSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "fsyncSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "closeSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "existsSync": {
+          "count": 5,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/turn-admission-dispatch-coordinator.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/turn-file-tracker.ts": {
+        "realpathSync.native": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "lstatSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/attachments/storage/attachment-service.ts": {
+        "existsSync": {
+          "count": 8,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "lstatSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 4,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "copyFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/handoff/persistence/handoff-storage.ts": {
+        "existsSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/diffs/snapshots/snapshot-store-identity.ts": {
+        "realpathSync.native": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/files/file-service.ts": {
+        "existsSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/files/workspace-file-access.ts": {
+        "realpathSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/git-ref-targets.ts": {
+        "realpathSync.native": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/git-watcher-service.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/git-worktree-service.ts": {
+        "existsSync": {
+          "count": 5,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "realpathSync.native": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/managed-worktree-paths.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/pull-request-review-git-service.ts": {
+        "existsSync": {
+          "count": 4,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "realpathSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/review-comparison-errors.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/worktree-safety-service.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/icons/project-icon-service.ts": {
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/lifecycle/filesystem-browser.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/lifecycle/workspace-move-gate.ts": {
+        "realpathSync.native": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/lifecycle/workspace-service.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/testing/owned-test-database.ts": {
+        "mkdtempSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/features/projects/worktrees/sandbox-worktree-cleanup-policy.ts": {
+        "lstatSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/worktrees/worktree-directory-remover.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/adapters/copilot/copilot-cli-resolver.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/composition/copilot-launch.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/configuration/config-service.ts": {
+        "existsSync": {
+          "count": 5,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/drafts/pr-draft-service.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/settings/settings-service.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "existsSync": {
+          "count": 5,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "copyFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/backends/legacy/terminal-service.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/host/pty-pid-registry.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/profiles/terminal-profile-service.ts": {
+        "statSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/sessions/terminal-scope.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/testing/thread-persistence-test-runtime.ts": {
+        "mkdtempSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/reader/canonical-db.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/reader/cli.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/reader/recordings.ts": {
+        "existsSync": {
+          "count": 2,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "appendFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts": {
+        "readFileSync": {
+          "count": 4,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/database.ts": {
+        "existsSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/ledger-guard.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-backup.ts": {
+        "existsSync": {
+          "count": 6,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statfsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "rmSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "unlinkSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-catalogue-lint.ts": {
+        "readFileSync": {
+          "count": 2,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "readdirSync": {
+          "count": 2,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "existsSync": {
+          "count": 2,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-catalogue.ts": {
+        "existsSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 4,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-history-repair.ts": {
+        "readFileSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/performance/sqlite-certification.ts": {
+        "mkdirSync": {
+          "count": 5,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "readFileSync": {
+          "count": 3,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "cpSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "writeFileSync": {
+          "count": 4,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/performance/sqlite-profile.ts": {
+        "statSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/testing/migrated-test-database.ts": {
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/reliability-harness/control.ts": {
+        "lstatSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/startup/dev-agent-seed.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/shared/filesystem/path-identity.ts": {
+        "realpathSync.native": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/bounded-tool-output.ts": {
+        "writeFileSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "rmSync": {
+          "count": 3,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "appendFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/claude/claude-executable.ts": {
+        "existsSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/copilot/copilot-helpers.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/cursor/acp/cursor-acp-client-bridge.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/cursor/instructions/cursor-acp-prompt.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/cursor/instructions/cursor-agent-guidance.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/cursor/instructions/cursor-prompt.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/devin/devin-credentials.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/devin/devin-provider.ts": {
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/shared/src/diagnostics/internal/sink.ts": {
+        "appendFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "renameSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/shared/src/logging/index.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "appendFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readdirSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "statSync": {
+          "count": 2,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      }
+    },
+    "process": {
+      "apps/server/src/features/agents/recovery/planned-restart/planned-restart-store.ts": {
+        "Atomics.wait": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/worktrees/worktree-directory-remover.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/host/posix-process-scope.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/host/pty-host-child.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/host/pty-host-supervisor.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/io/worker-pty-host-child.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/database.ts": {
+        "Bun.sleepSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/process/containment/process-kill.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/terminal/host/pty-host-entry.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/process/process-start-worker-client.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/codex/codex-version.ts": {
+        "spawnSync": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "packages/providers/src/private/session-runtime.ts": {
+        "process.kill": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      }
+    },
+    "helper": {
+      "apps/server/src/features/agents/canonical/canonical-agent-store.ts": {
+        "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts#runBoundedWriteBatchesSync": {
+          "count": 1,
+          "reason": "bounded-write-batches.ts:50-70 single batch, :74-119 async batches and :123-160 sync batches execute synchronous SQLite transactions on nonempty input. The async variant commits before its first yield, so it stays registered."
+        },
+        "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts#runBoundedWriteBatches": {
+          "count": 2,
+          "reason": "bounded-write-batches.ts:50-70 single batch, :74-119 async batches and :123-160 sync batches execute synchronous SQLite transactions on nonempty input. The async variant commits before its first yield, so it stays registered."
+        }
+      },
+      "apps/server/src/features/agents/execution/execution-file-evidence-coordinator.ts": {
+        "apps/server/src/features/agents/turns/turn-file-tracker.ts#TurnFileTracker.beginExecutionTurn": {
+          "count": 1,
+          "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+        }
+      },
+      "apps/server/src/features/agents/execution/execution-file-observation-handoff.ts": {
+        "apps/server/src/features/agents/turns/turn-file-tracker.ts#TurnFileTracker.captureToolUseObservation": {
+          "count": 1,
+          "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+        }
+      },
+      "apps/server/src/features/agents/execution/execution-worker-file-evidence.ts": {
+        "apps/server/src/features/agents/turns/turn-file-tracker.ts#TurnFileTracker.beginTurnFromHandoff": {
+          "count": 1,
+          "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+        }
+      },
+      "apps/server/src/features/agents/turns/turn-file-tracker.ts": {
+        "apps/server/src/features/agents/turns/turn-file-tracker.ts#TurnFileTracker.synchronousObservations": {
+          "count": 1,
+          "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+        },
+        "apps/server/src/features/agents/turns/turn-file-tracker.ts#TurnFileTracker.synchronousObservation": {
+          "count": 1,
+          "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
+        "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendJsonlSync": {
+          "count": 3,
+          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+        },
+        "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendDailyLogSync": {
+          "count": 2,
+          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+        },
+        "apps/server/src/runtime/diagnostics/server-diagnostics.ts#recordFatalError": {
+          "count": 2,
+          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+        },
+        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
+          "count": 1,
+          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+        }
+      },
+      "apps/server/src/runtime/reliability-harness/control.ts": {
+        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
+          "count": 1,
+          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+        }
+      },
+      "packages/shared/src/diagnostics/internal/sink.ts": {
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.rewriteUnconfirmedSync": {
+          "count": 1,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeQueuedSync": {
+          "count": 2,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.markFailed": {
+          "count": 3,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.appendLinesSync": {
+          "count": 3,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeLastMarkersSync": {
+          "count": 1,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.sizeOfSync": {
+          "count": 1,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/internal/sink.ts#rotateIfPresentSync": {
+          "count": 1,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        }
+      },
+      "packages/shared/src/diagnostics/recorder.ts": {
+        "packages/shared/src/diagnostics/internal/sink.ts#Sink.flushSync": {
+          "count": 1,
+          "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+        },
+        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
+          "count": 1,
+          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+        }
+      },
+      "packages/shared/src/logging/index.ts": {
+        "packages/shared/src/logging/index.ts#resolveLogDir": {
+          "count": 4,
+          "reason": "logging/index.ts:17-21 creates the directory synchronously in resolveLogDir; appendLogSync:65-70 appends synchronously; getLogPath:74-75 creates the directory; getRecentLogs:82-105 creates/reads/stats synchronously. First transport attachment's directory creation is recorded against resolveLogDir at :32."
+        }
+      }
+    },
+    "sqliteImport": {
+      "apps/server/src/application/bootstrap/server-bootstrap.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/application/composition/container.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/agent-storage-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/approvals/approval-receipt-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/background/background-command-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/accepted-feature-write.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-accepted-write.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-agent-boundary.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-agent-event-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-agent-read-repository.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-agent-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-agent-writer-receipts.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-codex-collaboration-coordinator.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-codex-system-error-projection.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-context-compaction-projection.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-conversation-projection-reader.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-execution-semantic-writer.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-item-content-tail.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-parent-turn-lifecycle.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-parent-turn-write.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-provider-projection.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/canonical/canonical-runtime-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/collaboration/subagent-roster-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/commands/goal-command-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/migrations/conversation-conversion-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/migrations/conversation-display-materialization-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/migrations/legacy-conversation-migration-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/narrative/narrative-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/narrative/persistence/thought-segment-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/narrative/persistence/thought-segment-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/persistence/message-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/conversation/persistence/message-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/events/persistence/hook-execution-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/events/persistence/hook-execution-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/execution/turn-file-evidence-ledger.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/orchestration/persistence/task-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/orchestration/persistence/task-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-comment-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-implement-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-question-answers-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-question-answers-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/planning/persistence/plan-write-availability.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/recovery/turn-resume-schedule-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/steering/persistence/turn-steer-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/steering/persistence/turn-steer-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/steering/persistence/turn-steer-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/tools/persistence/tool-call-record-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/tools/persistence/tool-call-record-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/parent-assistant-text-checkpoint-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/parent-assistant-text-checkpoint-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/parent-assistant-text-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-diff-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-diff-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-file-evidence-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-revert-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-revert-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-snapshot-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/persistence/turn-snapshot-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/agents/turns/turn-conversation-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/diffs/revert/turn-revert-context.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/diffs/snapshots/snapshot-ref-pins.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/diffs/snapshots/snapshot-store-identity.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/diffs/snapshots/turn-snapshot-range.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/action-stop-note-recorder.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/project-action-run-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/project-action-run-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/project-action-run-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/workspace-environment-configuration-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/workspace-environment-configuration-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/persistence/workspace-environment-configuration-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/workspace-environment-automatic-repository.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/workspace-environment-automatic-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/workspace-environment-automatic-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/environment/workspace-environment-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/commits/persistence/git-commit-request-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/commits/persistence/git-commit-request-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/git/commits/persistence/git-commit-request-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/lifecycle/project-lifecycle-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/lifecycle/project-lifecycle-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/workspace-move-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/workspace-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/workspace-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/worktree-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/worktree-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/persistence/worktree-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/projects/testing/owned-test-database.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/features/providers/catalog/persistence/provider-catalog-snapshot-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/catalog/persistence/provider-catalog-snapshot-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/catalog/persistence/provider-catalog-snapshot-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/models/persistence/model-cache-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/models/persistence/model-cache-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/models/persistence/model-cache-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/status/model-sightings-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/status/model-sightings-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/providers/status/model-sightings-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/links/pull-request-link-funnel.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/reviews/persistence/pull-request-review-link-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/reviews/persistence/pull-request-review-link-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/reviews/persistence/review-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/status/pull-request-wake-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/status/pull-request-wake-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/status/pull-request-watch-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/pull-requests/status/pull-request-watch-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/startup-fix/composition/register-startup-fix.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/startup-fix/startup-fix-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/cleanup/terminal-cleanup-ledger-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/cleanup/terminal-cleanup-ledger-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/cleanup/terminal-cleanup-ledger.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/preferences/workspace-terminal-preferences-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/preferences/workspace-terminal-preferences-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/terminal/preferences/workspace-terminal-preferences-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/attention/plan-waiting-source.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/attention/thread-attention-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/authority/persistence/thread-control-approval-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/authority/persistence/thread-control-approval-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/authority/persistence/thread-control-approval-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/authority/persistence/thread-control-audit-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/authority/persistence/thread-control-audit-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/cleanup/persistence/cleanup-job-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/cleanup/persistence/cleanup-job-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/cleanup/persistence/cleanup-job-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/delegation/delegated-task-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/delegation/delegated-task-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/delegation/delegated-task-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/external/external-thread-control-pairing-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/external/external-thread-control-pairing-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/external/external-thread-control-pairing-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-activity.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-provider-session-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-provider-session-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-provider-session-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/persistence/thread-write-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-control/testing/thread-persistence-test-runtime.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/features/thread-startup/persistence/thread-startup-repo.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-startup/persistence/thread-startup-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/thread-startup/thread-startup-state-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/diagnostics/reader/canonical-db.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/memory/memory-pressure-service.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/application-database-handlers.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts, apps/server/src/features/agents/execution/execution.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/drizzle-changes.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/ledger-guard.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-backup.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/migration-history-repair.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/owned-database-command.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/performance/sqlite-certification.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/performance/sqlite-profile-write-operations.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/performance/sqlite-profile.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/sqlite-connection-policy.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/sqlite-maintenance-write-operation.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/testing/migrate-test-database.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      },
+      "apps/server/src/runtime/persistence/sqlite/testing/migrated-test-database.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
+        }
+      }
+    }
+  },
+  "helpers": [
+    {
+      "file": "packages/shared/src/logging/index.ts",
+      "symbol": "appendLogSync",
+      "reason": "logging/index.ts:17-21 creates the directory synchronously in resolveLogDir; appendLogSync:65-70 appends synchronously; getLogPath:74-75 creates the directory; getRecentLogs:82-105 creates/reads/stats synchronously. First transport attachment's directory creation is recorded against resolveLogDir at :32."
+    },
+    {
+      "file": "packages/shared/src/logging/index.ts",
+      "symbol": "getRecentLogs",
+      "reason": "logging/index.ts:17-21 creates the directory synchronously in resolveLogDir; appendLogSync:65-70 appends synchronously; getLogPath:74-75 creates the directory; getRecentLogs:82-105 creates/reads/stats synchronously. First transport attachment's directory creation is recorded against resolveLogDir at :32."
+    },
+    {
+      "file": "packages/shared/src/logging/index.ts",
+      "symbol": "getLogPath",
+      "reason": "logging/index.ts:17-21 creates the directory synchronously in resolveLogDir; appendLogSync:65-70 appends synchronously; getLogPath:74-75 creates the directory; getRecentLogs:82-105 creates/reads/stats synchronously. First transport attachment's directory creation is recorded against resolveLogDir at :32."
+    },
+    {
+      "file": "packages/shared/src/logging/index.ts",
+      "symbol": "resolveLogDir",
+      "reason": "logging/index.ts:17-21 creates the directory synchronously in resolveLogDir; appendLogSync:65-70 appends synchronously; getLogPath:74-75 creates the directory; getRecentLogs:82-105 creates/reads/stats synchronously. First transport attachment's directory creation is recorded against resolveLogDir at :32."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/recorder.ts",
+      "symbol": "DiagRecorder.flushSync",
+      "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.flushSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.rewriteUnconfirmedSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.writeQueuedSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.markFailed",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.writeLastMarkersSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.appendLinesSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "Sink.sizeOfSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "packages/shared/src/diagnostics/internal/sink.ts",
+      "symbol": "rotateIfPresentSync",
+      "reason": "sink.ts:123-127 flushSync calls rewriteUnconfirmedSync:204-215 and writeQueuedSync:218-231, which reach appendLinesSync:285-294. markFailed:243-255 calls writeLastMarkersSync:258-268 immediately, including from asynchronous flush failures. sizeOfSync:314-328 creates/stats uncached files; rotateIfPresentSync:353 onward renames segments. All can block on that call when their data/cache/failure/rotation condition holds. Ordinary write:103-118 queues; appendLines:278-283 awaits filesystem APIs."
+    },
+    {
+      "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
+      "symbol": "appendDailyLogSync",
+      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+    },
+    {
+      "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
+      "symbol": "appendJsonlSync",
+      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+    },
+    {
+      "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
+      "symbol": "recordFatalError",
+      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
+    },
+    {
+      "file": "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts",
+      "symbol": "runBoundedWriteBatchesSync",
+      "reason": "bounded-write-batches.ts:50-70 single batch, :74-119 async batches and :123-160 sync batches execute synchronous SQLite transactions on nonempty input. The async variant commits before its first yield, so it stays registered."
+    },
+    {
+      "file": "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts",
+      "symbol": "runBoundedWriteBatch",
+      "reason": "bounded-write-batches.ts:50-70 single batch, :74-119 async batches and :123-160 sync batches execute synchronous SQLite transactions on nonempty input. The async variant commits before its first yield, so it stays registered."
+    },
+    {
+      "file": "apps/server/src/runtime/persistence/sqlite/bounded-write-batches.ts",
+      "symbol": "runBoundedWriteBatches",
+      "reason": "bounded-write-batches.ts:50-70 single batch, :74-119 async batches and :123-160 sync batches execute synchronous SQLite transactions on nonempty input. The async variant commits before its first yield, so it stays registered."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.beginTurn",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.beginExecutionTurn",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.beginTurnFromHandoff",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.captureToolUseObservation",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.synchronousObservations",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    },
+    {
+      "file": "apps/server/src/features/agents/turns/turn-file-tracker.ts",
+      "symbol": "TurnFileTracker.synchronousObservation",
+      "reason": "turn-file-tracker.ts:166-199 begins turns with realpathSync, including handoff validation through canonicalWorkingRoot:819-821; :235-247 captures synchronous observations; :399-417 dispatches through observeCandidateSynchronously:875 to synchronous path/read helpers:901-1026. These can block on this call. observeCapturedToolUse:258-276 and observeToolResult:279-304 enqueue Promise work with awaited filesystem reads at candidatePaths:453-475; both are excluded."
+    }
+  ],
+  "databaseBoundary": [
+    {
+      "path": "apps/server/src/runtime/persistence/sqlite/database.ts",
+      "reason": "SQLite connection creation and migration engine; import exemption only."
+    },
+    {
+      "path": "apps/server/src/runtime/persistence/sqlite/read-only-database.ts",
+      "reason": "Physically read-only connection factory; import exemption does not exempt its synchronous PRAGMAs."
+    },
+    {
+      "path": "apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts",
+      "reason": "Drizzle migration bookkeeping; its filesystem calls remain counted."
+    },
+    {
+      "path": "apps/server/src/runtime/persistence/sqlite/schema.ts",
+      "reason": "Drizzle SQLite schema declaration; no directory exemption."
+    }
+  ],
+  "servingEntries": [
+    {
+      "path": "apps/server/src/index.ts",
+      "reason": "Serving entry identified by the seed runtime import graph."
+    }
+  ],
+  "workerEntries": [
+    {
+      "path": "apps/server/src/features/terminal/host/pty-host-entry.ts",
+      "kind": "child",
+      "reason": "Separate execution entry identified by the seed and bundled by scripts/build-server-dev-bundle.mjs."
+    },
+    {
+      "path": "apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts",
+      "kind": "worker",
+      "reason": "Separate execution entry identified by the seed and bundled by scripts/build-server-dev-bundle.mjs."
+    },
+    {
+      "path": "apps/server/src/features/agents/execution/execution.worker.ts",
+      "kind": "worker",
+      "reason": "Separate execution entry identified by the seed and bundled by scripts/build-server-dev-bundle.mjs."
+    },
+    {
+      "path": "apps/server/src/runtime/process/process-start.worker.ts",
+      "kind": "worker",
+      "reason": "Separate execution entry identified by the seed and bundled by scripts/build-server-dev-bundle.mjs."
+    },
+    {
+      "path": "apps/server/src/features/terminal/io/terminal-io.worker.ts",
+      "kind": "worker",
+      "reason": "Separate execution entry identified by the seed and bundled by scripts/build-server-dev-bundle.mjs."
+    }
+  ],
+  "exemptions": [
+    {
+      "path": "apps/server/src/features/pull-requests/links/pull-request-link-repair.ts",
+      "class": "worker",
+      "reason": "Worker-owned bootstrap remote listing; no conversion ticket.",
+      "evidence": "Only production repairPullRequestLinks caller: canonical-agent-writer.worker.ts:2,45-49 -> openBootstrapDatabase({repairPullRequestLinks}) -> database.ts:206-217 synchronous migration callback. application-database-writer.ts:358-365 creates the canonical writer Worker; build-server-dev-bundle.mjs:465 bundles its separate entry. repositoryForFolder at :26 runs git -C <folder> remote -v. No serving main-thread caller found."
+    },
+    {
+      "path": "apps/server/src/runtime/process/orphan-cleanup.ts",
+      "class": "startup",
+      "reason": "Only the killOrphanedServer and reapOrphanedPtys startup call trees, not a general directory exemption.",
+      "evidence": "Production callers server-bootstrap.ts:1233 and :1238 run before bootstrapServer; IPC binds at :1330 and HTTP is reached through listen at :1207. No other production invocation found. Exemption is proposed for these enumerated primitive locations only; callback forwarding remains G3."
+    },
+    {
+      "path": "apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts",
+      "class": "worker",
+      "reason": "Worker entry openDatabase path check.",
+      "evidence": "createDatabaseWriterWorker in application-database-writer.ts:358-365 instantiates this separate entry; build-server-dev-bundle.mjs:465 explicitly bundles it."
+    },
+    {
+      "path": "apps/server/src/features/terminal/io/terminal-io.worker.ts",
+      "class": "worker",
+      "reason": "checkHostLiveness(pid,0) in terminal data worker.",
+      "evidence": "Separate Worker entry bundled by build-server-dev-bundle.mjs:480; terminal-io.worker.ts owns terminal data sockets and host IPC. Main-side containment is explicitly separate and stays counted."
+    },
+    {
+      "path": "apps/server/src/application/bootstrap/startup-progress.ts",
+      "class": "worker",
+      "reason": "Three newly resolved worker-only primitive rows.",
+      "evidence": "startup-progress.ts:13-15; runtime import graph reaches this module only from the canonical writer entry."
+    }
+  ]
+}
