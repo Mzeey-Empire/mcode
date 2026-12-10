@@ -18,12 +18,16 @@ for (let index = 0; index < args.length; index += 1) {
   else if (args[index] === "--root" && args[index + 1] && !args[index + 1].startsWith("--")) root = NodePath.resolve(args[++index]);
   else cliDiagnostics.push({ category: "inspection", message: `Unknown or incomplete argument: ${args[index]}` });
 }
+// Windows temporary roots may use an 8.3 alias while workspace links resolve to long paths.
+root = ts.sys.realpath(root);
 const discovery = discoverSources(ts, root);
 const files = discovery.files.map((file) => relativeFile(root, file));
 const findings = [];
 const diagnostics = [...cliDiagnostics, ...discovery.diagnostics];
 for (let index = 0; index < files.length; index += 1) {
-  const result = inspectFile(ts, discovery.files[index], files[index], discovery.options);
+  const source = discovery.sources.get(discovery.files[index]);
+  if (!source || source.parseDiagnostics.length > 0) continue;
+  const result = inspectFile(ts, source, files[index], discovery.options);
   findings.push(...result.findings);
   diagnostics.push(...result.diagnostics);
 }
