@@ -17,6 +17,7 @@ import { AgentRuntimeCommandPort } from "../../agents/orchestration/agent-turn-c
 import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockMessage } from "@mcode/contracts/testing";
+import { ParentNarrativeRecoveryItemSchema } from "@mcode/contracts/models/narrative-recovery";
 import type { CanonicalAgentEvent, CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { ReplayFixtureV1Schema, type ReplayStatus } from "@mcode/contracts/models/replay";
 import { openAgentStorageTestDatabase, agentStorageTestWriter, closeAgentStorageTestDatabases } from "../../agents/__tests__/agent-storage-fixture.js";
@@ -173,6 +174,31 @@ async function harness(onPublication: (clock: Clock) => void = () => {}, endAtMs
 }
 
 describe("server replay engine", () => {
+  it.each(["seek", "play"])("keeps a staged delegate message after its user message during %s", async (mode) => {
+    const db = openAgentStorageTestDatabase();
+    const recordings = await loadReplayFixtures(NodeURL.fileURLToPath(new URL("../../../../../../fixtures/replays", import.meta.url)));
+    const recording = recordings[0];
+    if (!recording) throw new Error("Missing committed recording");
+    const delegateIndex = recording.events.findIndex(({ envelope }) => {
+      if (envelope.payload.type !== "item.recorded") return false;
+      const narrative = ParentNarrativeRecoveryItemSchema().safeParse(envelope.payload.item.payload.narrative);
+      return narrative.success && narrative.data.kind === "toolCall" && narrative.data.record.tool_name === "mcp:mcode/delegate_task";
+    });
+    expect(delegateIndex).toBeGreaterThan(0);
+    const scratch = new ReplayScratchWriter(db, () => {});
+    const generation = scratch.claim(recording);
+    const cursor = delegateIndex + 1;
+    scratch.rebuild(recording, generation, mode === "seek" ? cursor : 0, 0, 0);
+    if (mode === "play") scratch.advance(recording, generation, 0, cursor, 0, 0);
+    const rows = db.query<{ role: string; sequence: number }, [string]>(`SELECT role, sequence FROM messages
+      WHERE thread_id IN (SELECT thread_id FROM dev_replay_threads WHERE fixture_id = ?)
+      ORDER BY sequence, id`).all(recording.id);
+    expect(rows).toEqual([{ role: "user", sequence: 1 }, { role: "assistant", sequence: 2 }]);
+    expect(db.query(`SELECT messages.sequence FROM tool_call_records
+      JOIN messages ON messages.id = tool_call_records.message_id
+      WHERE tool_name = 'mcp:mcode/delegate_task'`).values()).toEqual([[2]]);
+  });
+
   it("restores compatibility rows and their generation when a seek fails during display projection", async () => {
     const db = openAgentStorageTestDatabase();
     const recording = fixture();

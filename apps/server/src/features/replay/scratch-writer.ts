@@ -11,6 +11,7 @@ import { DelegatedTaskPlanSchema } from "../thread-control/delegation/delegated-
 const PROJECT_ID = "e1b6c159-2602-43ee-80aa-fdf6b019d3a9";
 const narrativeReference = z.object({ record: z.object({ message_id: z.string().min(1) }) });
 const directReference = z.object({ message_id: z.string().min(1) });
+const messageSequence = z.object({ sequence: z.number().int().nonnegative() });
 
 function digest(...parts: (string | number)[]): string {
   return NodeCrypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -306,8 +307,13 @@ export class ReplayScratchWriter {
   }
 
   private stageNarrativeMessages(events: readonly CanonicalAgentEventDraft[]): void {
+    const pendingSequences = new Map<string, number>();
     for (const event of events) {
       for (const item of recordedItems(event.payload)) {
+        const message = messageSequence.safeParse(item.payload.message);
+        if (message.success) {
+          pendingSequences.set(item.threadId, Math.max(pendingSequences.get(item.threadId) ?? 0, message.data.sequence));
+        }
         const narrative = narrativeReference.safeParse(item.payload.narrative);
         const direct = directReference.safeParse(item.payload.record);
         let messageId: string | undefined;
@@ -315,10 +321,10 @@ export class ReplayScratchWriter {
         else if (direct.success) messageId = direct.data.message_id;
         if (!messageId) continue;
         // Recovery records can reference a staged assistant row that was never a canonical message event.
-        // Recreate only its empty compatibility anchor; the writer still validates and materializes the narrative.
+        // Earlier message events in this batch have not reached SQLite yet, but still precede this anchor.
         this.db.query(`INSERT INTO messages (id, thread_id, role, content, timestamp, sequence, origin_type)
-          SELECT ?, ?, 'assistant', '', ?, COALESCE(MAX(sequence), 0) + 1, 'canonical' FROM messages WHERE thread_id = ?
-          ON CONFLICT(id) DO NOTHING`).run(messageId, item.threadId, item.createdAt, item.threadId);
+          SELECT ?, ?, 'assistant', '', ?, MAX(COALESCE(MAX(sequence), 0), ?) + 1, 'canonical' FROM messages WHERE thread_id = ?
+          ON CONFLICT(id) DO NOTHING`).run(messageId, item.threadId, item.createdAt, pendingSequences.get(item.threadId) ?? 0, item.threadId);
       }
     }
   }
