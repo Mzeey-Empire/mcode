@@ -21,6 +21,8 @@ export interface OutlivedWorkInput {
   readonly messages: readonly Message[];
   /** The message whose turn still runs. Its work stays in the log until the answer settles. */
   readonly runningTurnMessageId: string | undefined;
+  /** Every message referenced by the active canonical turn, including its staged anchors. */
+  readonly runningTurnMessageIds?: readonly string[];
   /** Saved calls per message, which say what turn a background command belongs to. */
   readonly persistedNarrativeByMessage: PersistedNarrativeRecordsByMessage;
   /** The current turn's live calls, for a settled turn whose records have not loaded. */
@@ -45,8 +47,10 @@ function toolCallOwners(input: OutlivedWorkInput): Map<string, string> {
 }
 
 function liveWork(input: OutlivedWorkInput, entries: Parameters<typeof liveAgentMembers>[0], commands: Parameters<typeof runningCommandMembers>[0]): LiveWork {
+  const runningMessages = new Set(input.runningTurnMessageIds);
+  if (input.runningTurnMessageId) runningMessages.add(input.runningTurnMessageId);
   const settled = new Set(input.messages
-    .filter((message) => message.role === "assistant" && message.id !== input.runningTurnMessageId)
+    .filter((message) => message.role === "assistant" && !runningMessages.has(message.id))
     .map((message) => message.id));
   const live = new Map<string, Located>();
   const add = (messageId: string, member: OutlivedMember) => live.set(memberKey(member), { messageId, member });

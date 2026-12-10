@@ -275,6 +275,7 @@ export function useMessageListData(displayThreadId: string | undefined) {
     holdingSignals,
     persistedNarrativeByMessage,
     currentTurnMessageId: canonicalTurnIdentity.currentTurnMessageId,
+    currentTurnMessageIds: canonicalLifecycleProjection?.currentTurnMessageIds,
     turnExecutionId,
     currentTurnResponseKey: canonicalTurnIdentity.currentTurnResponseKey,
     assistantResponseKeys: canonicalTurnIdentity.assistantResponseKeys,
