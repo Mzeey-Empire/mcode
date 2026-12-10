@@ -38,7 +38,7 @@ export function WorkFold({ label, expanded, onToggle }: WorkFoldProps) {
       type="button"
       onClick={onToggle}
       aria-expanded={expanded}
-      className="flex h-8 w-full items-center gap-1.5 border-b border-border text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
+      className="flex h-7 w-full items-center gap-1.5 text-left text-body-small text-muted outline-none transition-colors hover:text-ink focus-visible:text-ink"
       data-testid="work-fold"
     >
       <span className="shrink-0">{label}</span>

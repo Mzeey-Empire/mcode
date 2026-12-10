@@ -141,7 +141,7 @@ function ToolGroupRow({ calls, open, onToggle, listsChildren }: {
       <NarrativeToolRow icon={LeadingIcon} label={<GroupSummaryLabel text={summary} calls={calls} />} disclosure={{ open, onToggle }} />
       {open && listsChildren ? (
         <AnimatedCollapsible open>
-          <ul className="mt-1 min-w-0 max-w-full space-y-1 pb-2 pl-6">
+          <ul className="min-w-0 max-w-full pl-6">
             {calls.map((call) => <ToolCallDetailRow key={call.id} toolCall={call} />)}
           </ul>
         </AnimatedCollapsible>
