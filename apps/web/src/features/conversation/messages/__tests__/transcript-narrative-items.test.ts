@@ -682,16 +682,15 @@ describe("live work fold expansion", () => {
     expect(advanced.at(-1)?.key).not.toBe(currentFold.key);
   });
 
-  it("opens finished steps in time order before the live row", () => {
+  it("opens the finished step before the live row", () => {
     const current: ChatVirtualItem = {
       ...flow,
       thoughtSegments: [{ text: "Checking the result", kind: "reasoning", startedAt: 1400, endedAt: 1500 }],
     };
     const rows = expandTranscriptNarrative([fold, current], {}, new Set([fold.key]));
-    expect(rows.map(rowLabel)).toEqual(["tool-group", "reasoning", "live-work-fold"]);
+    expect(rows.map(rowLabel)).toEqual(["tool-group", "live-work-fold"]);
     expect(rows[0]).toMatchObject({ inLiveWork: true, item: { group: { calls: [{ id: "read-1" }] } } });
-    expect(rows[1]).toMatchObject({ inLiveWork: true, item: { segment: { text: "Checking the result" } } });
-    expect(rows[2]).toMatchObject({ stepCount: 2 });
+    expect(rows[1]).toMatchObject({ stepCount: 1 });
   });
 
   it("includes running calls but leaves unfinished reasoning out of the count and expanded work", () => {
