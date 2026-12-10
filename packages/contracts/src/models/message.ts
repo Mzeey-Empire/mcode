@@ -157,8 +157,7 @@ export type ThreadMoveMarker = z.infer<ReturnType<typeof threadMoveMarker>>;
 /** Validates the persisted receipt without expanding its union in every message schema. */
 export const ThreadMoveMarkerSchema: () => z.ZodType<ThreadMoveMarker> = threadMoveMarker;
 
-/** Evidence retained when a released startup action stops during the thread. */
-export const ActionStopMarkerSchema = lazySchema(() => z.object({
+const actionStopMarker = lazySchema(() => z.object({
   actionId: z.string().min(1).max(256),
   actionName: z.string().max(128),
   runId: z.string().min(1).max(256),
@@ -171,7 +170,10 @@ export const ActionStopMarkerSchema = lazySchema(() => z.object({
 }).strict());
 
 /** Persisted evidence for one stopped startup action run. */
-export type ActionStopMarker = z.infer<ReturnType<typeof ActionStopMarkerSchema>>;
+export type ActionStopMarker = z.infer<ReturnType<typeof actionStopMarker>>;
+
+/** Validates stop evidence without expanding its inferred schema in every message and RPC. */
+export const ActionStopMarkerSchema: () => z.ZodType<ActionStopMarker> = actionStopMarker;
 
 /** Content of the system message written when a context compaction ends; clients find it by this text. */
 export const CONTEXT_COMPACTED_NOTICE = "Context compacted";
