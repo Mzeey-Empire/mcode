@@ -120,3 +120,41 @@ export function resolveOperation(ts, expression, checker, bindings, seen = new S
   if (ts.isAwaitExpression(expression) || ts.isCallExpression(expression)) return resolveModuleCall(ts, expression, checker);
   return resolveMember(ts, expression, checker, bindings, seen);
 }
+
+function helperFromSymbol(ts, symbol, checker, helpers, seen) {
+  if (!symbol || seen.has(symbol)) return undefined;
+  seen.add(symbol);
+  if (symbol.flags & ts.SymbolFlags.Alias) {
+    return helperFromSymbol(ts, checker.getAliasedSymbol(symbol), checker, helpers, seen);
+  }
+  const declaration = symbol.valueDeclaration;
+  if (helpers.has(declaration)) return helpers.get(declaration);
+  return helperFromDeclaration(ts, declaration, checker, helpers, seen);
+}
+
+function helperFromDeclaration(ts, declaration, checker, helpers, seen) {
+  if (!declaration) return undefined;
+  if (ts.isVariableDeclaration(declaration) && isConstBinding(ts, declaration) && declaration.initializer) {
+    return resolveHelper(ts, declaration.initializer, checker, helpers, seen);
+  }
+  if (ts.isBindingElement(declaration)) {
+    const variable = declaration.parent.parent;
+    if (!isConstBinding(ts, variable) || !variable.initializer) return undefined;
+    const name = (declaration.propertyName ?? declaration.name).text;
+    const property = checker.getTypeAtLocation(variable.initializer).getProperty(name);
+    return helperFromSymbol(ts, property, checker, helpers, seen);
+  }
+  return undefined;
+}
+
+/** Resolve audited helpers by their declarations through imports and supported const bindings. */
+export function resolveHelper(ts, expression, checker, helpers, seen = new Set()) {
+  if (ts.isParenthesizedExpression(expression)) return resolveHelper(ts, expression.expression, checker, helpers, seen);
+  let target = expression;
+  if (ts.isPropertyAccessExpression(expression)) target = expression.name;
+  if (ts.isElementAccessExpression(expression)) {
+    if (!ts.isStringLiteral(expression.argumentExpression)) return undefined;
+    target = expression.argumentExpression;
+  }
+  return helperFromSymbol(ts, checker.getSymbolAtLocation(target), checker, helpers, seen);
+}

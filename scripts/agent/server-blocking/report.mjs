@@ -1,7 +1,7 @@
 import { FAMILIES } from "./families.mjs";
 
 /** Scope shared by command help and every report. */
-export const AUDIT_LIMITATION = "Audit limitation: the inspector follows only supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed.";
+export const AUDIT_LIMITATION = "Audit limitation: primitive bindings follow supported imports, literal properties, require/await import, destructuring and const aliases inside one file. Audited helpers follow declarations across first-party imports and re-exports. Helper methods on receivers typed only as an interface are not counted. Behaviour through injected functions, callbacks, bind/call/apply and code in dependencies remains outside this inspector. Calls through a whole runtime global passed elsewhere, such as an injected process, are not followed.";
 
 /** Build stable per-file rows, including files with zero invocations. */
 export function buildReport(files, findings, violations, diagnostics) {
