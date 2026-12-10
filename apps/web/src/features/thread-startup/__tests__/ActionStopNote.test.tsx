@@ -87,15 +87,26 @@ describe("a stopped startup action in the timeline", () => {
     renderNote();
     const note = screen.getByTestId("action-stop-note");
     expect(note).toHaveTextContent("web stopped");
-    expect(note).toHaveTextContent("exit 1 · at 4m 12s");
+    expect(note).toHaveTextContent("exit 1 · ran 4m 12s");
     expect(note).toHaveTextContent("error: Cannot find module './routes/health' from 'src/server.ts'");
     expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
   });
 
+  it("keeps Dismiss with the title and the run caption below the error", () => {
+    renderNote();
+    const title = screen.getByText("stopped").parentElement;
+    const cause = screen.getByText(stop.causeLine);
+    const caption = screen.getByText("exit 1 · ran 4m 12s");
+    expect(title).toContainElement(screen.getByRole("button", { name: "Dismiss" }));
+    expect(title).not.toContainElement(screen.getByRole("button", { name: "Restart" }));
+    expect(title).not.toContainElement(caption);
+    expect(cause.nextElementSibling).toBe(caption);
+  });
+
   it("reads only the time when the process died without an exit code", () => {
     renderNote(stopMessage({ exitCode: null }));
-    expect(screen.getByTestId("action-stop-note")).toHaveTextContent(/stopped\s*at 4m 12s/);
+    expect(screen.getByTestId("action-stop-note")).toHaveTextContent("ran 4m 12s");
     expect(screen.getByTestId("action-stop-note")).not.toHaveTextContent("exit");
   });
 

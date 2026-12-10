@@ -315,7 +315,10 @@ button.tool:hover { background: var(--hover); }
 /* The tool rows around the note put their icon at +7px and label at +30px from the column edge; match them. */
 .note .row { gap: 7px; }
 .note .mark { margin-left: 1px; }
-.note .detail { padding-bottom: 2px; }
+.note .detail { padding-bottom: 2px; color: var(--muted); }
+.note .row .lbl.failed { flex: 1; min-width: 0; font-weight: 500; color: var(--ink); }
+.note .run-caption { margin: 0; padding-left: 24px; font: 400 12px/16px var(--font-mono); color: var(--muted); }
+.note .row .btn.icon { width: 24px; height: 24px; }
 .note .acts { padding-top: 2px; }
 
 /* ------------ Fix thread ------------ */
@@ -535,12 +538,12 @@ function togetherNote() {
   // While a turn runs, that agent is mid-edit (here it is still writing the route the server imports), so a second agent would collide with it. Fix with agent appears once the turn ends.
   var fixBtn = idle ? '<button class="btn fix" type="button" data-queue>' + ico('wrench', 14) + 'Fix with agent</button>' : '';
   return '<div class="note" role="note">' +
-    row('failed', '<span class="mono">web</span> stopped', meta('exit 1 · at 4m 12s', 1)) +
+    row('failed', '<span class="mono">web</span> stopped', '', '<button class="btn icon" type="button" aria-label="Dismiss" title="Dismiss">' + ico('x', 16) + '</button>') +
     '<p class="detail">' + nb('error: Cannot find module \'./routes/health\' from \'src/server.ts\'') + '</p>' +
+    '<p class="run-caption">exit 1 · ran 4m 12s</p>' +
     '<div class="acts">' + fixBtn + '<div class="quiet">' +
       '<button class="btn ghost cap" type="button">Restart</button>' +
-      '<button class="btn ghost cap" type="button">Open terminal</button>' +
-      '<button class="btn icon" type="button" aria-label="Dismiss">' + ico('x', 16) + '</button></div></div></div>';
+      '<button class="btn ghost cap" type="button">Open terminal</button></div></div></div>';
 }
 function togetherHTML() {
   var idle = STATE === 'together-idle';
