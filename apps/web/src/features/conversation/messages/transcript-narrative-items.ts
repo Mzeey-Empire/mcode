@@ -4,7 +4,7 @@ import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narra
 import type { NarrativeItem } from "../narrative/types";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { ToolCallTransition } from "./useToolCallTransitions";
-import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
+import { isAgentDisplayActive, liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
 const PERSISTED_NARRATIVE_VISIBLE_TOOL_LIMIT = 32;
 
@@ -206,7 +206,7 @@ function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVir
     streamingText: "",
   });
   return items.flatMap((item): ChatVirtualItem[] => {
-    if (item === fold) return [];
+    if (item === fold) return [{ type: "live-turn-header", key: `turn-header:${fold.key}`, startTime: fold.startTime }];
     if (item === flow) return [chunk(true)];
     if (item !== indicator) return [item];
     return [{ ...fold, key: boundary ? `${fold.key}:${boundary.startedAt}` : fold.key, status: indicator.status }, chunk(false)];
@@ -238,6 +238,8 @@ export function expandTranscriptNarrative(
     expandedFolds,
     transitions,
     livePrefix: liveTurnPrefix(currentTurn),
+    liveFlow: items.find((item) => item.type === "narrative-flow"),
+    currentTurn,
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
@@ -257,7 +259,31 @@ interface ExpansionContext {
   expandedFolds: ReadonlySet<string>;
   transitions: ReadonlyMap<string, ToolCallTransition>;
   livePrefix: string;
+  liveFlow: NarrativeFlowVirtualItem | undefined;
+  currentTurn: CurrentTurnResponseIdentity | undefined;
   messages: ReadonlyMap<string, Message>;
+}
+
+function assistantProseRows(item: Extract<ChatVirtualItem, { type: "message" }>, context: ExpansionContext): ExpandedTranscriptItem[] {
+  const flow = context.liveFlow;
+  if (item.message.role !== "assistant" || !flow) return [item];
+  const segment = flow.thoughtSegments.filter((thought) => (
+    thought.kind !== "reasoning" && thought.text.trim() === item.message.content.trim()
+  )).at(-1);
+  const running = isAgentDisplayActive(item.agentDisplayState);
+  if (running) {
+    if (segment) return [];
+    return [{
+      type: "narrative-row", key: item.key, index: 0,
+      item: {
+        type: "thought",
+        segment: { text: item.message.content, startedAt: flow.startTime ?? 0 },
+        isActive: item.textIsStreaming !== false,
+      },
+    }];
+  }
+  const current = context.currentTurn !== undefined && (item.message.id === context.currentTurn.messageId || item.key === context.currentTurn.responseKey);
+  return current && segment ? [{ ...item, key: `narrative:${context.livePrefix}:thought:${segment.startedAt}:0` }] : [item];
 }
 
 function expandItem(
@@ -265,6 +291,7 @@ function expandItem(
   live: NarrativeFlowVirtualItem | undefined,
   context: ExpansionContext,
 ): ExpandedTranscriptItem[] {
+  if (item.type === "message") return assistantProseRows(item, context);
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
   if (item.type === "live-work-fold") {
     if (!live) return [item];
@@ -346,7 +373,14 @@ function liveNarrativeRows(
     return transition?.phase === "exiting" && !takenOver.has(call.id) ? transition.call : call;
   });
   const current = new Map(item.toolCalls.map((call) => [call.id, call]));
-  const rows = narrativeRows(prefix, buildNarrativeItems({ ...item, toolCalls }).items);
+  // A quiet stream is not a final-answer boundary. Keep prose on the narrative tape until the turn ends.
+  const thoughtSegments = item.isAgentRunning
+    ? item.thoughtSegments.map((segment) => ({ ...segment, isExplicitNonFinal: true }))
+    : item.thoughtSegments;
+  const rows = narrativeRows(prefix, buildNarrativeItems({
+    ...item, toolCalls, thoughtSegments,
+    committedAssistantBody: item.isAgentRunning ? undefined : item.committedAssistantBody,
+  }).items);
   return rows.map((row) => {
     if (row.item.type !== "active-tool") return row;
     return {

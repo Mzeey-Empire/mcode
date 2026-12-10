@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { TurnOutcome } from "@mcode/contracts/models/turn-outcome";
 import type { RunStatus } from "../narrative/run-status";
 import { formatDuration } from "@/lib/time";
+import { useNow } from "@/features/subagents/live-duration";
 import { cn } from "@/lib/utils";
 import { RunStatusIcon } from "../narrative/NarrativeIndicator";
 import { DEFAULT_ICON, TOOL_ICONS } from "@/components/chat/tool-renderers/constants";
@@ -73,6 +74,13 @@ export function WorkFold({ label, expanded, onToggle, attention, alwaysShowAtten
       />
     </button>
   );
+}
+
+/** The running turn's clock stays above its narrative, independently of the current work chunk. */
+export function LiveTurnHeader({ startTime }: { startTime: number | undefined }) {
+  const now = useNow(true);
+  const seconds = startTime === undefined ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
+  return <div className="flex h-8 items-center border-b border-border text-body-small text-muted">Working for {formatDuration(seconds)}</div>;
 }
 
 /** Props for {@link LiveWorkFold}. */

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
+import { LiveTurnHeader, LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
 import { deriveRunStatus } from "../../narrative/run-status";
 
 beforeEach(() => {
@@ -81,6 +81,16 @@ describe("WorkFold attention", () => {
     const { getByText } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={attention} />);
     expect(getByText("1 failed")).toHaveClass("text-error");
     expect(getByText("2 needs you")).toHaveClass("text-status-label-attention");
+  });
+});
+
+describe("LiveTurnHeader", () => {
+  it("shows elapsed work from the first frame and counts up", () => {
+    vi.setSystemTime(1000);
+    const { getByText } = render(<LiveTurnHeader startTime={1000} />);
+    expect(getByText("Working for 0s")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(getByText("Working for 2s")).toBeInTheDocument();
   });
 });
 

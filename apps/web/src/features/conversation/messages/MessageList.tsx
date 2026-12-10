@@ -411,8 +411,9 @@ function isCallExpanded(item: TranscriptNarrativeItem | TranscriptToolItem, expa
 }
 
 const ROW_PADDING_BY_TYPE: Partial<Record<MessageListItem["type"], string>> = {
+  "live-turn-header": "pt-2 pb-1",
   "work-fold": "",
-  "live-work-fold": "",
+  "live-work-fold": "pt-2 pb-1",
   "fold-note": "pb-3",
   "turn-meta-line": "pt-1 pb-2",
 };

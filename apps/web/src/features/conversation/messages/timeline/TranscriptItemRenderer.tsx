@@ -3,7 +3,7 @@ import { NarrativeFlow, type SubagentRosterTarget } from "@/features/conversatio
 import { NarrativeIndicator } from "@/features/conversation/narrative/NarrativeIndicator";
 import { TurnChangesBar } from "../../turn/TurnChangesBar";
 import { TurnMetaLine } from "../../turn/TurnMetaLine";
-import { LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
+import { LiveTurnHeader, LiveWorkFold, WorkFold, workFoldLabel } from "../../turn/WorkFold";
 import { NO_ATTENTION, turnAttention, type AttentionCall, type TurnAttention } from "../../turn/turn-attention";
 import { rosterOf, useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { TurnEndNotice } from "../../turn-ending/TurnEndNotice";
@@ -142,7 +142,13 @@ function WorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup, threadI
   );
 }
 
-/** Renders the running turn's work fold, whose clock is the turn's only one. */
+/** Keeps the turn's clock above its prose while the activity row follows the current chunk. */
+function LiveTurnHeaderTranscriptItemRenderer({ item }: TranscriptItemRendererProps) {
+  const header = item as Extract<ChatVirtualItem, { type: "live-turn-header" }>;
+  return <LiveTurnHeader startTime={header.startTime} />;
+}
+
+/** Renders the current chunk's activity and disclosure. */
 function LiveWorkFoldTranscriptItemRenderer({ item, expanded, onToggleGroup }: TranscriptItemRendererProps) {
   const fold = item as Extract<ChatVirtualItem, { type: "live-work-fold" }>;
   return (
@@ -180,6 +186,7 @@ function TurnEndNoticeTranscriptItemRenderer({ item, threadId }: TranscriptItemR
 }
 
 const TRANSCRIPT_ITEM_COMPONENTS: Record<ChatVirtualItem["type"], TranscriptItemComponent> = {
+  "live-turn-header": LiveTurnHeaderTranscriptItemRenderer,
   message: MessageTranscriptItemRenderer,
   "turn-changes": TurnChangesTranscriptItemRenderer,
   "narrative-flow": NarrativeFlowTranscriptItemRenderer,

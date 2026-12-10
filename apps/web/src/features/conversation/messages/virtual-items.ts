@@ -287,7 +287,7 @@ export function createTranscriptItemProjector(): (input: TranscriptProjectionInp
       notices.live,
       notices.liveVisuals,
     );
-    return buildVirtual(stableItems, volatileItems, hasLiveNarrative(input) || notices.live.length > 0 || notices.liveVisuals.length > 0, responseMessageId);
+    return buildVirtual(stableItems, volatileItems, isAgentDisplayActive(input.agentDisplayState) || hasLiveNarrative(input) || notices.live.length > 0 || notices.liveVisuals.length > 0, responseMessageId);
   };
 }
 
@@ -357,6 +357,11 @@ function settledLiveAttention(input: TranscriptProjectionInput): readonly Attent
 
 /** Represents an item rendered in the virtualized chat list: messages, tool indicators, or streaming text. */
 export type ChatVirtualItem =
+  | {
+      key: string;
+      type: "live-turn-header";
+      startTime: number | undefined;
+    }
   | {
       key: string;
       type: "message";
@@ -840,6 +845,7 @@ function sameNarrativeIndicatorItem(left: ChatVirtualItem, right: ChatVirtualIte
 }
 
 const VIRTUAL_ITEM_EQUALITY: Record<ChatVirtualItem["type"], (left: ChatVirtualItem, right: ChatVirtualItem) => boolean> = {
+  "live-turn-header": (left, right) => left.type === "live-turn-header" && right.type === "live-turn-header" && left.startTime === right.startTime,
   message: sameMessageVirtualItem,
   "turn-changes": sameTurnChangesItem,
   "narrative-flow": sameNarrativeFlowItem,

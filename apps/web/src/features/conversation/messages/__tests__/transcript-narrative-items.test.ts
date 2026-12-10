@@ -8,6 +8,39 @@ import { expandTranscriptNarrative, expandTranscriptToolGroups, isWorkFoldOpen }
 import { createTranscriptItemProjector, type ChatVirtualItem, type PersistedNarrativeRecords, type TranscriptProjectionInput } from "../virtual-items";
 
 describe("transcript narrative rows", () => {
+  it("keeps running prose in one narrative row when a step follows and when the reply settles", () => {
+    const currentTurn = { threadId: "thread", executionId: "run", messageId: "answer", responseKey: "reply" };
+    const input: TranscriptProjectionInput = {
+      messages: [], currentTurn, agentDisplayState: { phase: "streaming" }, agentStartTime: 1000,
+      streamingText: "Checking the files", toolCalls: [],
+      thoughtSegments: [{ text: "Checking the files", startedAt: 1100 }],
+    };
+    const project = createTranscriptItemProjector();
+    const rows = (value: TranscriptProjectionInput) => expandTranscriptNarrative(project(value), {}, new Set(), currentTurn);
+    const first = rows(input).find((row) => row.type === "narrative-row" && row.item.type === "thought");
+    expect(first).toMatchObject({ type: "narrative-row", item: { type: "thought", segment: { text: "Checking the files" } } });
+    const following = rows({ ...input, toolCalls: [{ id: "read", toolName: "Read", toolInput: {}, output: "", isComplete: false, isError: false, startedAt: 1200 }] });
+    expect(following.find((row) => row.key === first?.key)).toMatchObject({ type: "narrative-row", item: { type: "thought" } });
+    const settled = rows({ ...input, messages: [createMockMessage({ id: "answer", thread_id: "thread", role: "assistant", content: "Checking the files" })], agentDisplayState: { phase: "completed" }, committedAssistantBody: "Checking the files" });
+    expect(settled.find((row) => row.type === "message")?.key).toBe(first?.key);
+  });
+
+  it("puts a running turn header before its first activity row", () => {
+    const items = createTranscriptItemProjector()({ messages: [], toolCalls: [], thoughtSegments: [], streamingText: "", agentDisplayState: { phase: "streaming" }, agentStartTime: 1000 });
+    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
+  });
+
+  it("shows accepted prose immediately under the header while its turn remains running", () => {
+    const currentTurn = { threadId: "thread", messageId: "accepted", responseKey: "reply" };
+    const items = createTranscriptItemProjector()({
+      messages: [createMockMessage({ id: "accepted", thread_id: "thread", role: "assistant", content: "Accepted prose" })],
+      currentTurn, toolCalls: [], thoughtSegments: [], streamingText: undefined, agentDisplayState: { phase: "streaming" }, responseTextIsStreaming: false, agentStartTime: 1000,
+    });
+    const rows = expandTranscriptNarrative(items, {}, new Set(), currentTurn);
+    expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "live-work-fold"]);
+    expect(rows[1]).toMatchObject({ key: "reply", item: { type: "thought", isActive: false, segment: { text: "Accepted prose" } } });
+  });
+
   it.each([undefined, "pending-answer", "answer"])("renders hydrated live narrative once with response id %s", (messageId) => {
     const answer: Message = createMockMessage({
       id: "answer",
@@ -34,8 +67,8 @@ describe("transcript narrative rows", () => {
       const projected = createTranscriptItemProjector()({ ...input, toolCalls, persistedNarrativeByMessage });
       const narrative = expandTranscriptNarrative(projected, persistedNarrativeByMessage, new Set(["live-work-fold:execution"]), input.currentTurn);
       const rows = expandTranscriptToolGroups(narrative, new Set(narrative.map((row) => row.key)));
-      expect(rows.filter((row) => row.type === "message")).toHaveLength(1);
-      expect(rows.filter((row) => row.type === "narrative-row" && row.item.type === "thought")).toHaveLength(1);
+      expect(rows.filter((row) => row.type === "message")).toHaveLength(0);
+      expect(rows.flatMap((row) => row.type === "narrative-row" && row.item.type === "thought" ? [row.item.segment.text] : [])).toEqual(["Checking", "Final response"]);
       expect(rows.filter((row) => row.type === "tool-row")).toHaveLength(toolCalls.length);
       expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
     }
@@ -275,7 +308,7 @@ describe("context compaction notice", () => {
       toolCalls: [bash("before", 1200), bash("after", 1800)],
     });
     expect(expandTranscriptNarrative(projected, {}, new Set(["live-work-fold:execution"]), turn).map(transcriptLabel))
-      .toEqual(["Refactor", "tool-group", "notice", "tool-group", "live-work-fold"]);
+      .toEqual(["Refactor", "live-turn-header", "tool-group", "notice", "tool-group", "live-work-fold"]);
   });
 
   it("opens a saved turn's fold with the compaction where it happened", () => {
@@ -560,8 +593,8 @@ describe("live work fold expansion", () => {
       })),
     });
     const rows = expandTranscriptNarrative(projected, {}, new Set());
-    expect(rows.map((row) => row.type)).toEqual(["live-work-fold"]);
-    expect(rows[0]).toMatchObject({ stepCount: 1, status: { label } });
+    expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "live-work-fold"]);
+    expect(rows[1]).toMatchObject({ stepCount: 1, status: { label } });
   });
 
   const fold: ChatVirtualItem = { type: "live-work-fold", key: "live-work-fold:run", startTime: 1000 };
@@ -581,9 +614,9 @@ describe("live work fold expansion", () => {
     const items = [fold, flow, { key: "answer", type: "message" as const, message: message("answer", "Reply") }, indicator];
     const open = new Set([fold.key]);
     const rows = expandTranscriptNarrative(items, {}, open);
-    expect(rows.map((row) => row.type)).toEqual(["narrative-row", "message", "live-work-fold"]);
-    expect(rows[2]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 0 });
-    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["narrative-row", "message", "live-work-fold"]);
+    expect(rows.map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
+    expect(rows[3]).toMatchObject({ status: { label: "Checking tests" }, stepCount: 0 });
+    expect(expandTranscriptNarrative(items, {}, new Set()).map((row) => row.type)).toEqual(["live-turn-header", "narrative-row", "message", "live-work-fold"]);
     expect(isWorkFoldOpen(fold, open)).toBe(true);
   });
 
@@ -600,13 +633,13 @@ describe("live work fold expansion", () => {
     };
     const items = [fold, chunked, indicator];
     const closed = expandTranscriptNarrative(items, {}, new Set());
-    expect(closed.map(rowLabel)).toEqual(["tool-group", "thought", "live-work-fold"]);
-    const currentFold = closed[2]!;
+    expect(closed.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "live-work-fold"]);
+    const currentFold = closed[3]!;
     expect(currentFold).toMatchObject({ stepCount: 1 });
     const opened = expandTranscriptNarrative(items, {}, new Set([currentFold.key]));
-    expect(opened.map(rowLabel)).toEqual(["tool-group", "thought", "tool-group", "live-work-fold"]);
-    expect(opened[0]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
-    expect(opened[2]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
+    expect(opened.map(rowLabel)).toEqual(["live-turn-header", "tool-group", "thought", "tool-group", "live-work-fold"]);
+    expect(opened[1]).toMatchObject({ item: { group: { calls: [{ id: "before" }] } } });
+    expect(opened[3]).toMatchObject({ item: { group: { calls: [{ id: "after" }] } } });
     const withText: ChatVirtualItem = {
       ...chunked,
       thoughtSegments: [
