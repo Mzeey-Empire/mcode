@@ -10,7 +10,7 @@ const packagingWorkflowAllowlist = new Set([
 ]);
 const nodeSetupWorkflowJobs = new Map([
   ["ci.yml", new Map([
-    ["test", {
+    ["test-packages", {
       nodeVersion: "22",
       nodeGypStep: "Configure node-gyp headers",
       testCommand: "bun run test",
