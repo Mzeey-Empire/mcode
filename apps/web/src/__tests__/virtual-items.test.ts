@@ -6,6 +6,7 @@ import {
   buildVolatileItems,
   buildVirtualItems,
   createVolatileItemsBuilder,
+  createTranscriptItemProjector,
   createVirtualItemsBuilder,
   agentDisplayStateFromRuntimePhase,
   agentMessageItemKey,
@@ -157,7 +158,7 @@ describe("buildStableItems", () => {
   it("does not add a separate hook row before the final response", () => {
     const hooks = [{ hookName: "Setup", hookType: "permission" as const, status: "completed" as const, startedAt: 1, outputLines: [], fullOutput: [] }];
     const active = buildVolatileItems([], STREAMING_AGENT, 1, "Answer", hooks);
-    expect(active.map((item) => item.type)).toEqual(["narrative-flow", "message", "narrative-indicator"]);
+    expect(active.map((item) => item.type)).toEqual(["live-work-fold", "narrative-flow", "message", "narrative-indicator"]);
     const completed = buildVolatileItems([], COMPLETED_AGENT, 1, undefined, hooks);
     expect(completed).toEqual([]);
   });
@@ -167,13 +168,13 @@ describe("buildStableItems", () => {
     const volatile = buildVolatileItems([makeToolCall()], STREAMING_AGENT, 1, undefined);
     const project = createVirtualItemsBuilder();
     expect(project(stable, volatile, true).map((item) => item.key)).toEqual([
-      "prior-answer", "narrative-flow", "narrative-indicator",
+      "prior-answer", "live-work-fold:__active_thread__", "narrative-flow", "narrative-indicator",
     ]);
     expect(project(stable, volatile, true, "new-answer").map((item) => item.key)).toEqual([
-      "prior-answer", "narrative-flow", "narrative-indicator",
+      "prior-answer", "live-work-fold:__active_thread__", "narrative-flow", "narrative-indicator",
     ]);
     expect(project(stable, volatile, true, "prior-answer").map((item) => item.key)).toEqual([
-      "narrative-flow", "prior-answer", "narrative-indicator",
+      "live-work-fold:__active_thread__", "narrative-flow", "prior-answer", "narrative-indicator",
     ]);
   });
 
@@ -767,14 +768,15 @@ describe("buildVirtualItems (combined)", () => {
     // The running status sits directly after the response.
     expect(types).toEqual([
       "message",
+      "live-work-fold",
       "narrative-flow",
       "message",
       "narrative-indicator",
     ]);
     expect(result[0]).toMatchObject({ type: "message", key: "msg-1" });
-    expect(result[1]).toMatchObject({ type: "narrative-flow" });
-    expect(result[2]).toMatchObject({ type: "message", key: "msg-2" });
-    expect(result[3]).toMatchObject({ type: "narrative-indicator", stepCount: 1 });
+    expect(result[2]).toMatchObject({ type: "narrative-flow" });
+    expect(result[3]).toMatchObject({ type: "message", key: "msg-2" });
+    expect(result[4]).toMatchObject({ type: "narrative-indicator", stepCount: 1 });
   });
 
   it.each(["Earlier narration", "Answer"])("places partial final text in the response beside closed owned commentary %j", (commentary) => {
@@ -1013,7 +1015,8 @@ describe("buildVirtualItems (combined)", () => {
     const indicatorItem = result[narrativeIndicatorIdx] as ChatVirtualItem & {
       type: "narrative-indicator";
     };
-    expect(indicatorItem.startTime).toBe(startTime);
+    expect(indicatorItem).not.toHaveProperty("startTime");
+    expect(result.find((item) => item.type === "live-work-fold")).toMatchObject({ startTime });
   });
 
   it("omits persisted chrome for unloaded assistant narrative records", () => {
@@ -1051,6 +1054,7 @@ describe("buildVirtualItems (combined)", () => {
     expect(types).toEqual([
       "message",
       "message",
+      "live-work-fold",
       "narrative-flow",
       "narrative-indicator",
     ]);
@@ -1077,13 +1081,14 @@ describe("buildVirtualItems (combined)", () => {
     // execution.
     expect(types).toEqual([
       "message",
+      "live-work-fold",
       "narrative-flow",
       "message",
       "narrative-indicator",
     ]);
     expect(result[0]).toMatchObject({ key: "msg-1" });
-    expect(result[2]).toMatchObject({ key: "msg-2" });
-    const narrativeItem = result[1] as ChatVirtualItem & { type: "narrative-flow" };
+    expect(result[3]).toMatchObject({ key: "msg-2" });
+    const narrativeItem = result[2] as ChatVirtualItem & { type: "narrative-flow" };
     expect(narrativeItem.toolCalls).toHaveLength(2);
     expect(narrativeItem.streamingText).toBe("Here is my answer...");
     expect(narrativeItem.isAgentRunning).toBe(true);
@@ -1261,7 +1266,7 @@ describe("delegated task status", () => {
       { stopPending: true, compacting: false, planning: true, descendants: "running" },
     );
     expect(findIndicator(items)).toMatchObject({
-      stepCount: 0, startTime: undefined, status: { label: "Waiting on background work", icon: "layers" },
+      stepCount: 0, status: { label: "Waiting on background work", icon: "layers" },
     });
   });
 
@@ -1271,7 +1276,7 @@ describe("delegated task status", () => {
       { stopPending: false, compacting: false, descendants: "needs-you" },
     );
     expect(findIndicator(items)).toMatchObject({
-      stepCount: 0, startTime: undefined, status: { label: "Subagent needs you", icon: "layers" },
+      stepCount: 0, status: { label: "Subagent needs you", icon: "layers" },
     });
   });
 
@@ -1288,10 +1293,120 @@ describe("delegated task status", () => {
     const live = build(leftoverTools, COMPLETED_AGENT, 1, undefined, [], [], undefined, undefined, undefined,
       { stopPending: false, compacting: false, descendants: "running" });
     expect(findIndicator(live)).toMatchObject({
-      stepCount: 0, startTime: undefined, status: { label: "Waiting on background work", icon: "layers" },
+      stepCount: 0, status: { label: "Waiting on background work", icon: "layers" },
     });
     const settled = build(leftoverTools, COMPLETED_AGENT, 1, undefined, [], [], undefined, undefined, undefined,
       { stopPending: false, compacting: false });
     expect(settled.filter((item) => item.type === "narrative-indicator")).toEqual([]);
+  });
+});
+
+describe("live work fold", () => {
+  it("shows an open live fold before the turn has any tool call", () => {
+    const items = buildVolatileItems([], STREAMING_AGENT, 1000, undefined);
+    expect(items.map((item) => item.type)).toEqual(["live-work-fold", "narrative-flow", "narrative-indicator"]);
+    expect(items[0]).toMatchObject({ type: "live-work-fold", startTime: 1000 });
+    expect(items[0]).not.toHaveProperty("attentionCalls");
+  });
+
+  it("has no live fold once the turn is no longer running", () => {
+    const items = buildVolatileItems([makeToolCall({ isComplete: true })], COMPLETED_AGENT, 1000, undefined);
+    expect(items.some((item) => item.type === "live-work-fold")).toBe(false);
+  });
+
+  it("keeps the fold row identity while a tool call finishes, so the clock row is not rebuilt", () => {
+    const build = createVolatileItemsBuilder();
+    const fold = (calls: ToolCall[]) => build(calls, STREAMING_AGENT, 1000, undefined).find((item) => item.type === "live-work-fold");
+    const first = fold([makeToolCall({ id: "a" })]);
+    expect(fold([makeToolCall({ id: "a", isComplete: true, output: "ok" })])).toBe(first);
+  });
+
+  it("carries calls that failed or wait on the user, and a failed call stays after a retry succeeds", () => {
+    const items = buildVolatileItems([
+      makeToolCall({ id: "bad", isComplete: true, isError: true }),
+      makeToolCall({ id: "retry", isComplete: true }),
+      makeToolCall({ id: "ask", status: "waiting" }),
+    ], STREAMING_AGENT, 1000, undefined);
+    expect(items[0]).toMatchObject({
+      attentionCalls: [{ id: "bad", failed: true, needsYou: false }, { id: "ask", failed: false, needsYou: true }],
+    });
+  });
+
+  it("does not attach the clock to the status line", () => {
+    const items = buildVolatileItems([], STREAMING_AGENT, 1000, undefined);
+    expect(items.find((item) => item.type === "narrative-indicator")).not.toHaveProperty("startTime");
+  });
+});
+
+describe("settled work fold attention", () => {
+  const messages = [
+    makeMessage({ id: "u1", role: "user", content: "hi" }),
+    makeMessage({ id: "a1", role: "assistant", content: "hello" }),
+  ];
+
+  it("keeps a call that failed and was retried successfully", () => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: {
+        tools: [
+          makeToolRecord({ id: "t1", message_id: "a1", status: "failed", sort_order: 1 }),
+          makeToolRecord({ id: "t2", message_id: "a1", status: "completed", sort_order: 2 }),
+        ],
+        thoughts: [], approvals: [], hooks: [],
+      },
+    });
+    expect(items.find((item) => item.type === "work-fold")).toMatchObject({
+      attentionCalls: [{ id: "t1", failed: true, needsYou: false }],
+    });
+  });
+
+  it("reads the live calls of the turn that just settled", () => {
+    const stable = buildStableItems(messages, undefined, undefined, { threadId: "thread-1", messageId: "a1" },
+      undefined, undefined, COMPLETED_AGENT, false, "rows", undefined, undefined, undefined, undefined, undefined, undefined,
+      [{ id: "live-bad", failed: true, needsYou: false }]);
+    expect(stable.find((item) => item.type === "work-fold")).toMatchObject({
+      attentionCalls: [{ id: "live-bad", failed: true, needsYou: false }],
+    });
+  });
+
+  it("shows no fold for a turn without tool calls", () => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: { tools: [], thoughts: [], approvals: [], hooks: [] },
+    });
+    expect(items.map((item) => item.type)).toEqual(["message", "message"]);
+  });
+
+  it("shows no settled fold when the live turn has thoughts but no tool calls", () => {
+    const project = createTranscriptItemProjector();
+    const items = project({
+      messages,
+      currentTurn: { threadId: "thread-1", messageId: "a1" },
+      agentDisplayState: COMPLETED_AGENT,
+      toolCalls: [],
+      thoughtSegments: [{ text: "Let me consider the greeting", startedAt: 1000, endedAt: 2000 }],
+      agentStartTime: 1000,
+      streamingText: undefined,
+    });
+    expect(items.map((item) => item.type)).not.toContain("work-fold");
+  });
+
+  it("shows no settled fold after reloading thoughts without tool calls", () => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: {
+        tools: [],
+        thoughts: [{
+          id: "thought-1", message_id: "a1", text: "Let me consider the greeting",
+          started_at: "2026-01-01T00:00:00Z", ended_at: "2026-01-01T00:00:01Z", sort_order: 1,
+        }],
+        approvals: [], hooks: [],
+      },
+    });
+    expect(items.map((item) => item.type)).not.toContain("work-fold");
+  });
+
+  it.each(["Read", "Agent"])("keeps a settled fold with one %s call", (toolName) => {
+    const items = buildStableItems(messages, undefined, undefined, undefined, {
+      a1: { tools: [makeToolRecord({ tool_name: toolName })], thoughts: [], approvals: [], hooks: [] },
+    });
+    expect(items.map((item) => item.type)).toContain("work-fold");
   });
 });

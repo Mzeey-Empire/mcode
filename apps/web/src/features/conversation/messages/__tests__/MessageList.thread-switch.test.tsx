@@ -1472,7 +1472,10 @@ describe("MessageList thread switch", () => {
       id: `thought-${index}`, message_id: "answer", text: `History thought ${index}`,
       started_at: new Date(index * 1000).toISOString(), ended_at: new Date(index * 1000 + 500).toISOString(), sort_order: index,
     }));
-    recordOverridesByThread["thread-A"] = { narrativeByMessage: { answer: { tools: [], hooks: [], thoughts } } };
+    recordOverridesByThread["thread-A"] = { narrativeByMessage: { answer: { tools: [{
+      id: "read", message_id: "answer", parent_tool_call_id: null, tool_name: "Read", input_summary: "", output_summary: "",
+      status: "completed", started_at: new Date(200_000).toISOString(), completed_at: new Date(200_500).toISOString(), sort_order: 200,
+    }], hooks: [], thoughts } } };
     const { container } = render(<MessageList />);
     await measureRows(container);
     expect(screen.queryByText(/^History thought \d+$/)).toBeNull();
@@ -1500,7 +1503,8 @@ describe("MessageList thread switch", () => {
       { id: "answer", thread_id: "thread-A", sequence: 1, role: "assistant", content: "Answer" },
     ];
     runningThreadIdsValue = new Set(["thread-A"]);
-    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts };
+    const toolCalls = [{ id: "read", toolName: "Read", toolInput: {}, output: "done", isError: false, isComplete: true, startedAt: 40_000, completedAt: 40_500 }];
+    recordOverridesByThread["thread-A"] = { runtimePhase: "running", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
     const { container, rerender } = render(<MessageList />);
     await measureRows(container);
     const viewport = screen.getByTestId("transcript-viewport");
@@ -1509,7 +1513,7 @@ describe("MessageList thread switch", () => {
     expect(before?.key).toMatch(/^narrative:/);
 
     runningThreadIdsValue = new Set();
-    recordOverridesByThread["thread-A"] = { runtimePhase: "idle", currentTurnMessageId: "answer", thoughtSegments: thoughts };
+    recordOverridesByThread["thread-A"] = { runtimePhase: "idle", currentTurnMessageId: "answer", thoughtSegments: thoughts, toolCalls };
     act(() => rerender(<MessageList />));
     await measureRows(container);
 

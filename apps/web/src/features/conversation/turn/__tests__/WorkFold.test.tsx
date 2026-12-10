@@ -1,8 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
-import { WorkFold, workFoldLabel } from "../WorkFold";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { LiveWorkFold, WorkFold, workFoldLabel } from "../WorkFold";
 
-afterEach(cleanup);
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("workFoldLabel", () => {
   it.each([
@@ -42,5 +49,57 @@ describe("WorkFold", () => {
 
     rerender(<WorkFold label="Worked for 3s" expanded onToggle={onToggle} />);
     expect(button).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+describe("WorkFold attention", () => {
+  const attention = { failed: 1, needsYou: 2 };
+
+  it("says what the closed work holds, in the visible name", () => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={attention} />);
+    expect(getByRole("button", { name: "Worked for 3s 1 failed 2 needs you" })).toBeInTheDocument();
+  });
+
+  it("leaves the words out of an open fold, because its rows say it", () => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded onToggle={vi.fn()} attention={attention} />);
+    expect(getByRole("button", { name: "Worked for 3s" })).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ failed: 1, needsYou: 0 }, "Worked for 3s 1 failed"],
+    [{ failed: 0, needsYou: 1 }, "Worked for 3s 1 needs you"],
+    [{ failed: 0, needsYou: 0 }, "Worked for 3s"],
+  ])("shows only the counts above zero for %j", (counts, name) => {
+    const { getByRole } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={counts} />);
+    expect(getByRole("button", { name })).toBeInTheDocument();
+  });
+
+  it("colours failures and waits with their own roles", () => {
+    const { getByText } = render(<WorkFold label="Worked for 3s" expanded={false} onToggle={vi.fn()} attention={attention} />);
+    expect(getByText("1 failed")).toHaveClass("text-error");
+    expect(getByText("2 needs you")).toHaveClass("text-status-label-attention");
+  });
+});
+
+describe("LiveWorkFold", () => {
+  it("shows one live sentence above the step toggle, and paints feedback before mounting steps", () => {
+    const onToggle = vi.fn();
+    const { getByRole, getAllByTestId, getByTestId } = render(<LiveWorkFold status={{ label: "Checking the tests", icon: "layers" }} stepCount={25} expanded={false} onToggle={onToggle} />);
+    expect(getAllByTestId("live-work-block")).toHaveLength(1);
+    const button = getByRole("button", { name: "25 steps" });
+    expect(getByTestId("live-work-block")).toHaveTextContent("Checking the tests");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(0);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("keeps the failure count visible with expanded=%s", (expanded) => {
+    const { getByRole } = render(<LiveWorkFold status={{ label: "Running tests", icon: "layers" }} stepCount={25} expanded={expanded} onToggle={vi.fn()} attention={{ failed: 1, needsYou: 0 }} />);
+    expect(getByRole("button", { name: "25 steps 1 failed" })).toBeInTheDocument();
   });
 });

@@ -4,7 +4,7 @@ import { buildPersistedNarrativeItems } from "../narrative/build-persisted-narra
 import type { NarrativeItem } from "../narrative/types";
 import { rendersAsSingleCallRow } from "../narrative/ToolSummaryLine";
 import type { ToolCallTransition } from "./useToolCallTransitions";
-import { type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
+import { liveTurnPrefix, type ChatVirtualItem, type CurrentTurnResponseIdentity, type PersistedNarrativeRecords, type PersistedNarrativeRecordsByMessage } from "./virtual-items";
 
 const PERSISTED_NARRATIVE_VISIBLE_TOOL_LIMIT = 32;
 
@@ -169,6 +169,26 @@ type ExpandedTranscriptItem = ChatVirtualItem | TranscriptNarrativeItem | Transc
 type WorkFoldVirtualItem = Extract<ChatVirtualItem, { type: "work-fold" }>;
 type NarrativeFlowVirtualItem = Extract<ChatVirtualItem, { type: "narrative-flow" }>;
 
+function mergeLiveWorkBlock(items: readonly ChatVirtualItem[]): readonly ChatVirtualItem[] {
+  const fold = items.find((item) => item.type === "live-work-fold");
+  const indicator = items.find((item) => item.type === "narrative-indicator");
+  if (!fold || !indicator) return items;
+  const flow = items[items.indexOf(fold) + 1];
+  const workRows = flow?.type === "narrative-flow" ? [flow] : [];
+  return items.flatMap((item): ChatVirtualItem[] => {
+    if (item === fold || item === workRows[0]) return [];
+    if (item !== indicator) return [item];
+    return [{ ...fold, status: indicator.status, stepCount: indicator.stepCount }, ...workRows];
+  });
+}
+
+/**
+ * Work rows mount only when the user opens their fold.
+ */
+export function isWorkFoldOpen(item: ChatVirtualItem, toggled: ReadonlySet<string>): boolean {
+  return toggled.has(item.key);
+}
+
 /**
  * Expands open work folds into their narrative rows without changing message order.
  * A settled current turn still carries its live narrative-flow item after the fold,
@@ -186,14 +206,15 @@ export function expandTranscriptNarrative(
     recordsByMessage,
     expandedFolds,
     transitions,
-    livePrefix: livePrefixFor(currentTurn),
+    livePrefix: liveTurnPrefix(currentTurn),
     messages: new Map(items.flatMap((item) => item.type === "message" ? [[item.message.id, item.message] as const] : [])),
   };
   const expanded: ExpandedTranscriptItem[] = [];
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    const next = items[index + 1];
-    const live = item.type === "work-fold" && next?.type === "narrative-flow" ? next : undefined;
+  const merged = mergeLiveWorkBlock(items);
+  for (let index = 0; index < merged.length; index += 1) {
+    const item = merged[index]!;
+    const next = merged[index + 1];
+    const live = (item.type === "work-fold" || item.type === "live-work-fold") && next?.type === "narrative-flow" ? next : undefined;
     if (live) index += 1;
     expanded.push(...expandItem(item, live, context));
   }
@@ -208,16 +229,16 @@ interface ExpansionContext {
   messages: ReadonlyMap<string, Message>;
 }
 
-function livePrefixFor(currentTurn: CurrentTurnResponseIdentity | undefined): string {
-  return currentTurn?.executionId ?? currentTurn?.responseKey ?? currentTurn?.threadId ?? "__active_thread__";
-}
-
 function expandItem(
   item: ChatVirtualItem,
   live: NarrativeFlowVirtualItem | undefined,
   context: ExpansionContext,
 ): ExpandedTranscriptItem[] {
   if (item.type === "narrative-flow") return liveNarrativeRows(item, context.livePrefix, context.transitions);
+  if (item.type === "live-work-fold") {
+    const rows = live ? liveNarrativeRows(live, context.livePrefix, context.transitions) : [];
+    return isWorkFoldOpen(item, context.expandedFolds) ? [item, ...rows] : [item];
+  }
   if (item.type !== "work-fold") return [item];
   return context.expandedFolds.has(item.key) ? [item, ...foldChildren(item, live, context)] : [item];
 }
