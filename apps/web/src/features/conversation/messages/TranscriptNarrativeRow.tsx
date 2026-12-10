@@ -98,7 +98,7 @@ export function TranscriptNarrativeRow(props: TranscriptNarrativeRowProps) {
   const content = <TranscriptNarrativeRowContent {...props} />;
   return props.row.inLiveWork ? (
     <div className="pl-[15px]" data-live-work-step>
-      <div className={`relative ${TREE_LINE_CLASS} ${props.row.type === "narrative-row" && props.row.index === 0 ? "before:top-3" : "before:-top-3"} after:top-3 after:h-3 after:rounded-bl-none after:rounded-tl-[8px] after:border-t after:border-b-0`}>{content}</div>
+      <div className={`relative pl-2 ${TREE_LINE_CLASS} ${props.row.type === "narrative-row" && props.row.index === 0 ? "before:top-3" : "before:-top-3"} after:top-3 after:h-3 after:rounded-bl-none after:rounded-tl-[8px] after:border-t after:border-b-0`}>{content}</div>
     </div>
   ) : content;
 }
