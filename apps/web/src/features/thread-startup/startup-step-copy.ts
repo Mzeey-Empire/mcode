@@ -238,7 +238,7 @@ function stepMetrics(step: ThreadStartupStep, tone: TrailRowTone, duration: stri
 /** Builds the visible trail rows for one startup record at wall-clock time `now`. */
 export function startupTrailRows(
   startup: Pick<ThreadStartup, "kind" | "steps"> & Partial<Pick<ThreadStartup, "block">>,
-  { now, setupCommand, failedAction }: { readonly now: number; readonly setupCommand?: string; readonly failedAction?: string },
+  { now, setupCommand, failedAction, rerunningSetup = false }: { readonly now: number; readonly setupCommand?: string; readonly failedAction?: string; readonly rerunningSetup?: boolean },
 ): StartupTrailRow[] {
   return startup.steps.filter(isTrailStep).map((step) => {
     // Approval has not run anything yet, so the row carries no argument or duration; the command sits in the detail line.
@@ -250,7 +250,7 @@ export function startupTrailRows(
     return {
       phase: step.phase,
       tone,
-      label: startupStepLabel(startup.kind, step),
+      label: rerunningSetup && step.phase === "setup" && step.state === "running" ? "Rerunning setup" : startupStepLabel(startup.kind, step),
       meta: argument === undefined ? [] : [argument],
       ...(metrics ? { metrics } : {}),
       title: step.detail?.phase === "worktree" ? step.detail.path : undefined,

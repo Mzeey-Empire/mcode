@@ -369,8 +369,7 @@ export class WorkspaceEnvironmentService {
   }
 
   /** Re-resolve the current Project environment and start one new automatic Setup attempt. */
-  async retryAutomaticSetup(input: WorkspaceEnvironmentAutomaticSetupRetryInput): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
-    this.requireSetupRecoveryAvailable(input.threadId);
+  async retryAutomaticSetup(input: WorkspaceEnvironmentAutomaticSetupRetryInput, options?: { expectedAttemptId: string }): Promise<WorkspaceEnvironmentAutomaticSetupSnapshot> {
     const stopGeneration = this.automaticStopGenerations.get(input.threadId) ?? 0;
     return await this.runAutomaticRecoveryOperation(input.threadId, async () => {
       this.requireAutomaticSetupThread(input.threadId);
@@ -380,6 +379,10 @@ export class WorkspaceEnvironmentService {
       if ((this.automaticStopGenerations.get(input.threadId) ?? 0) !== stopGeneration) {
         return this.requireAutomaticRepository().snapshot(input.threadId);
       }
+      if (options && !this.isExpectedFailedAttempt(input.threadId, options.expectedAttemptId)) {
+        return this.requireAutomaticRepository().snapshot(input.threadId);
+      }
+      this.requireSetupRecoveryAvailable(input.threadId);
       const thread = this.requireAutomaticSetupThread(input.threadId);
       await this.startupRunners.get(input.threadId)?.cancel();
       this.startupRunners.delete(input.threadId);
@@ -1357,6 +1360,11 @@ export class WorkspaceEnvironmentService {
 
   private invalidateAutomaticRetry(threadId: string): void {
     this.automaticStopGenerations.set(threadId, (this.automaticStopGenerations.get(threadId) ?? 0) + 1);
+  }
+
+  private isExpectedFailedAttempt(threadId: string, expectedAttemptId: string): boolean {
+    const attempt = this.requireAutomaticRepository().snapshot(threadId).attempt;
+    return attempt?.id === expectedAttemptId && attempt.state === "failed";
   }
 
   private runAutomaticRecoveryOperation<T>(threadId: string, operation: () => Promise<T>): Promise<T> {

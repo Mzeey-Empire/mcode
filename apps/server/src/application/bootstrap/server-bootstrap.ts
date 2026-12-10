@@ -747,11 +747,13 @@ const commitMessages = container.resolve(CommitMessageGenerator);
 const threadDeletionTeardownService = container.resolve(ThreadDeletionTeardownService);
 const startupFix = registerStartupFix({
   database: db, writer: databaseWriter,
+  agentService,
   environment: workspaceEnvironmentService, deletion: threadDeletionTeardownService, threads: threadService,
   owners: {
     threads: threadRepo, startups: threadStartupService, environment: workspaceEnvironmentService,
     actions: projectActionService, canonical: canonicalSink, commands: container.resolve(AGENT_TURN_COMMAND_PORT),
     cancellation: { threadStartupService, threadStartupFetchDecisions, workspaceEnvironmentService, agentService },
+    runtimePhase: (threadId) => agentService.runtimeAccess().runtimeSnapshots().find((snapshot) => snapshot.threadId === threadId)?.phase,
   },
   publish: (fix) => {
     broadcast("startupFix.updated", fix);
@@ -1325,6 +1327,7 @@ async function bootstrapServer(): Promise<void> {
     launchTelemetry.mark("resume scheduler started");
     coordinatorWakeReady = true;
     await coordinatorWake.recoverAtStartup();
+    await startupFix.service.reconcileAtStartup();
     launchTelemetry.mark("coordinator wake recovered");
     // Pin settlement does git work, which must not delay startup.
     snapshotRefPins.runInBackground(() => launchTelemetry.trackLaunchTask("snapshot pin sweep", sweepSnapshotPins()));

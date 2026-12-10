@@ -15,6 +15,17 @@ function outcome(event: CanonicalAgentEvent) {
   }
 }
 
+/** Map persisted Turn endings with the same policy as committed events. */
+export function startupFixStateFromTurnOutcome(value: string | null): "completed" | "failed" | "stopped" | undefined {
+  switch (value) {
+    case "completed": return "completed";
+    case "errored":
+    case "interrupted": return "failed";
+    case "cancelled": return "stopped";
+    default: return undefined;
+  }
+}
+
 /** Settles the first committed terminal Turn, including outcomes before thread binding returns. */
 export class StartupFixOutcomeObserver {
   private unsubscribe: (() => void) | undefined;
@@ -24,6 +35,7 @@ export class StartupFixOutcomeObserver {
     private readonly store: StartupFixStore,
     private readonly startups: Pick<ThreadStartupService, "findByThreadId">,
     private readonly subscribe: CommittedCanonicalEventsSubscription = subscribeCommittedCanonicalEvents,
+    private readonly onCompleted: (fix: import("@mcode/contracts/startup-fix").StartupFix) => Promise<void> = async () => {},
   ) {}
 
   /** Begin observing committed outcomes once. */
@@ -51,7 +63,10 @@ export class StartupFixOutcomeObserver {
 
   private enqueue(fixId: string, state: "completed" | "failed" | "stopped"): void {
     const next = (this.pending.get(fixId) ?? Promise.resolve())
-      .then(async () => { await this.store.settle(fixId, state, state === "stopped" ? "user" : null); })
+      .then(async () => {
+        const result = await this.store.settle(fixId, state, state === "stopped" ? "user" : null);
+        if (result.changed && result.fix.state === "completed") await this.onCompleted(result.fix);
+      })
       .catch((error: unknown) => { logger.error("Startup fix settlement failed", { fixId, error }); });
     this.pending.set(fixId, next);
     void next.finally(() => {

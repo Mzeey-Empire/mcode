@@ -85,8 +85,8 @@ async function harness() {
   const automatic = new WorkspaceEnvironmentAutomaticStore(reader, () => "2026-12-08T10:03:00.000Z");
   const canonical = new CanonicalAgentStore(reader);
   const deps: StartupFixDeps = {
-    store, threads, startups,
-    environment: { getAutomaticSetup: ({ threadId }) => automatic.snapshot(threadId) },
+    store, threads, startups, runtimePhase: () => undefined,
+    environment: { getAutomaticSetup: ({ threadId }) => automatic.snapshot(threadId), retryAutomaticSetup: async () => { throw new Error("Unexpected follow-up"); } },
     actions: { get: ({ threadId, actionId }) => runs.get(threadId, actionId) }, canonical,
     commands: { createAndSend: async (command, options) => {
       const result = await coordinator.createInitialTurn(command, options);
@@ -104,6 +104,24 @@ async function harness() {
 }
 
 describe("startup fix service", () => {
+  it("fails an admission released without a Turn and permits a new fix", async () => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    await h.service.onRuntimeReleased(fix.fixThreadId!);
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "failed", followUp: null });
+    const next = await h.service.start({ ...h.input, clientRequestId: crypto.randomUUID() });
+    expect(next.fixId).not.toBe(fix.fixId);
+    expect(h.store.findActive(h.parent.id)?.fixId).toBe(next.fixId);
+  });
+
+  it("records a deleted fix thread as stopped during boot reconciliation", async () => {
+    const h = await harness();
+    const fix = await h.service.start(h.input);
+    h.db.query("UPDATE threads SET deleted_at = ? WHERE id = ?").run(new Date().toISOString(), fix.fixThreadId!);
+    await h.service.reconcileAtStartup();
+    expect(h.store.get(fix.fixId)).toMatchObject({ state: "stopped", stopCause: "thread-deleted", followUp: null });
+  });
+
   it("creates one ordinary thread on the parent's checkout with its execution settings and attempt-only hand-off", async () => {
     const h = await harness();
     const fix = await h.service.start(h.input);

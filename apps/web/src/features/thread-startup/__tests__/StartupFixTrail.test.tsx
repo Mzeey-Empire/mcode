@@ -159,6 +159,103 @@ describe("fix thread links in the startup trail", () => {
       .toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
   });
 
+  describe("the fix outcome above the Setup step", () => {
+    const outcome = () => screen.getByTestId("startup-fix-outcome");
+    const ended = (state: "completed" | "failed" | "stopped", overrides: Partial<StartupFix> = {}) =>
+      fix({ state, revision: 2, endedAt: at(49), followUp: state === "completed" ? "done" : null, ...overrides });
+    const buttonNames = () => within(screen.getByTestId("startup-trail")).getAllByRole("button").map((button) => button.textContent);
+    const rerunningSetup = (): ThreadStartup => ({
+      ...stoppedStartup({ phase: "setup", state: "running", startedAt: at(49) }),
+      state: "running",
+      block: undefined,
+    });
+
+    it("shows Fixed setup in the fix duration and Rerunning setup while the server has not started the rerun", () => {
+      act(() => useStartupFixStore.getState().apply(ended("completed", { followUp: "pending" })));
+      renderTrail(failedSetup());
+
+      expect(outcome()).toHaveTextContent(/^Fixed setup in Fix setup: install41s$/);
+      expect(screen.getByRole("link", { name: "Fix setup: install" })).toBeInTheDocument();
+      expect(outcome().compareDocumentPosition(screen.getByTestId("startup-step-setup")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "live");
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Rerunning setup");
+      expect(screen.getByRole("status")).toHaveTextContent("Rerunning setup");
+      expect(screen.queryByTestId("startup-detail")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Fix with agent" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry setup" })).toBeNull();
+    });
+
+    it("keeps Fixed setup above the running Setup row once the rerun has started", () => {
+      act(() => useStartupFixStore.getState().apply(ended("completed")));
+      renderTrail(rerunningSetup());
+
+      expect(outcome()).toHaveTextContent(/^Fixed setup in Fix setup: install41s$/);
+      expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "live");
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent("Rerunning setup");
+      expect(screen.getByRole("status")).toHaveTextContent("Rerunning setup");
+    });
+
+    it.each([undefined, "failed", "stopped"] as const)("keeps Running setup for a manual retry after a %s fix", (state) => {
+      if (state) act(() => useStartupFixStore.getState().apply(ended(state)));
+      renderTrail(rerunningSetup());
+
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Running setup/);
+      expect(screen.getByRole("status")).toHaveTextContent("Running setup");
+    });
+
+    it("returns the failed step and its three actions under Fixed setup when the rerun fails again", () => {
+      act(() => useStartupFixStore.getState().apply(ended("completed")));
+      renderTrail(failedSetup());
+
+      expect(outcome()).toHaveTextContent("Fixed setup in Fix setup: install41s");
+      expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "failed");
+      expect(screen.getByTestId("startup-detail")).toHaveTextContent("error: lockfile had changes");
+      expect(buttonNames()).toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
+      expect(screen.getByRole("status")).toHaveTextContent("Setup failed");
+      expect(screen.getByTestId("startup-trail")).not.toHaveTextContent(/attempt|again/i);
+    });
+
+    it("shows Fix failed and offers Fix with agent again", () => {
+      act(() => useStartupFixStore.getState().apply(ended("failed", { endedAt: at(60) })));
+      renderTrail(failedSetup());
+
+      expect(outcome()).toHaveTextContent(/^Fix failed in Fix setup: install52s$/);
+      expect(screen.getByTestId("startup-step-setup")).toHaveAttribute("data-tone", "failed");
+      expect(screen.getByRole("status")).toHaveTextContent("Fix failed");
+      expect(buttonNames()).toEqual(["Show output", "Fix with agent", "Continue without setup", "Retry setup"]);
+    });
+
+    it("shows Fix stopped quietly with the failed step and its actions", () => {
+      act(() => useStartupFixStore.getState().apply(ended("stopped", { stopCause: "user", endedAt: at(27) })));
+      renderTrail(failedSetup());
+
+      expect(outcome()).toHaveTextContent(/^Fix stopped in Fix setup: install19s$/);
+      expect(outcome().innerHTML).not.toContain("text-error");
+      expect(outcome().innerHTML).not.toContain("text-ink");
+      expect(screen.getByRole("status")).toHaveTextContent("Fix stopped");
+      expect(buttonNames()).toContain("Fix with agent");
+    });
+
+    it("reports only the newest fix: a second running fix replaces the first one's outcome", () => {
+      act(() => useStartupFixStore.getState().apply(ended("failed")));
+      act(() => useStartupFixStore.getState().apply(fix({ fixId: "00000000-0000-4000-8000-0000000000f2", createdAt: at(70) })));
+      renderTrail(failedSetup());
+
+      expect(screen.queryByTestId("startup-fix-outcome")).toBeNull();
+      expect(screen.getByTestId("startup-step-setup")).toHaveTextContent(/^Fixing setup/);
+    });
+
+    it("shows no outcome once startup completed or when Setup was skipped", () => {
+      act(() => useStartupFixStore.getState().apply(ended("completed")));
+      const { container } = renderTrail({ ...failedSetup(), state: "completed", block: undefined, steps: [{ phase: "thread", state: "completed" }, { phase: "setup", state: "completed" }, { phase: "agent", state: "completed" }] });
+      expect(container).toBeEmptyDOMElement();
+      cleanup();
+
+      renderTrail({ ...failedSetup(), state: "running", phase: "agent", block: undefined, steps: [{ phase: "thread", state: "completed" }, { phase: "setup", state: "skipped" }, { phase: "agent", state: "running", startedAt: at(50) }] });
+      expect(screen.queryByTestId("startup-fix-outcome")).toBeNull();
+    });
+  });
+
   it("links a fix thread back to its parent above only its first user bubble", async () => {
     act(() => useStartupFixStore.getState().apply(fix()));
     const open = vi.fn();

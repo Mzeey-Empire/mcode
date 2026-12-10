@@ -17,6 +17,13 @@ import { TERMINAL_BACKEND_TOKEN } from "../../../terminal/backends/terminal-back
 import { ProjectActionService, PROJECT_ACTION_CLOCK_TOKEN, PROJECT_ACTION_RUN_ID_FACTORY_TOKEN } from "../project-action-service.js";
 import { ProjectActionRunRepo } from "../persistence/project-action-run-repo.js";
 import { WorkspaceEnvironmentService } from "../workspace-environment-service.js";
+import { StartupFixService, type StartupFixDeps } from "../../../startup-fix/startup-fix-service.js";
+import { StartupFixStore } from "../../../startup-fix/startup-fix-store.js";
+import { CanonicalAgentStore } from "../../../agents/canonical/canonical-agent-store.js";
+import type { TurnRuntimePhase } from "@mcode/contracts/models/turn-runtime";
+import { ThreadStartupFetchDecisions } from "../../../thread-startup/thread-startup-fetch-decisions.js";
+import { StartupFixOutcomeObserver } from "../../../startup-fix/startup-fix-outcome-observer.js";
+import type { CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -115,6 +122,169 @@ function deferred() {
   const promise = new Promise<void>((done) => { resolve = () => done(); });
   return { promise, resolve };
 }
+
+async function setupFix(f: Awaited<ReturnType<typeof harness>>) {
+  const threads = new ThreadRepo(f.reader, f.owned.writer);
+  const store = new StartupFixStore(f.reader, f.owned.writer);
+  let phase: TurnRuntimePhase | undefined;
+  const deps: StartupFixDeps = {
+    store, threads, startups: f.startups, environment: f.service, actions: f.projectActions,
+    canonical: new CanonicalAgentStore(f.reader), runtimePhase: () => phase,
+    commands: { createAndSend: async (command) => {
+      const thread = await threads.create(ACTION_TEST_WORKSPACE, command.title!, "worktree", "main", false, "claude");
+      await threads.updateWorktreePath(thread.id, command.existingWorktreePath!);
+      await f.startups.start({ startupId: command.startupId!, workspaceId: ACTION_TEST_WORKSPACE, kind: "attached-worktree" });
+      await f.startups.bindThread(command.startupId!, thread.id);
+      await f.startups.advance(command.startupId!, "thread");
+      await f.startups.advance(command.startupId!, "worktree");
+      await f.startups.advance(command.startupId!, "setup");
+      await f.startups.advance(command.startupId!, "agent");
+      await f.startups.complete(command.startupId!);
+      return thread;
+    } },
+    cancellation: {
+      threadStartupService: f.startups,
+      threadStartupFetchDecisions: new ThreadStartupFetchDecisions(),
+      workspaceEnvironmentService: f.service, agentService: { stopSession: async () => {} },
+    },
+  };
+  const service = new StartupFixService(deps);
+  const fix = await service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } });
+  return { service, store, fix, deps, release: () => { phase = undefined; }, finalizing: () => { phase = "finalizing"; },
+    attempts: () => f.owned.db.query("SELECT id FROM workspace_environment_automatic_setup_attempts WHERE thread_id = ? ORDER BY created_at, id").all(ACTION_TEST_THREAD),
+    reopen: () => {
+      const reader = openReadOnlyDatabase(f.owned.db.filename);
+      cleanups.push(async () => { reader.close(true); });
+      return new StartupFixService({ ...deps, store: new StartupFixStore(reader, f.owned.writer) });
+    },
+  };
+}
+
+describe("Setup follow-up after a fix", () => {
+  async function failedSetup() {
+    const f = await harness();
+    const session = await start(f);
+    f.host.emitExit(session, 1);
+    await eventually(() => expect(f.gate().attempt?.state).toBe("failed"));
+    return f;
+  }
+
+  it("accepts exactly one successor for duplicate committed completions", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    const before = h.attempts();
+    let deliver: ((events: readonly CanonicalAgentEventEnvelope[]) => void) | undefined;
+    const observer = new StartupFixOutcomeObserver(h.store, f.startups, (listener) => {
+      deliver = listener;
+      return () => { deliver = undefined; };
+    }, (fix) => h.service.runFollowUp(fix));
+    observer.start();
+    const endedAt = new Date().toISOString();
+    const event: CanonicalAgentEventEnvelope = {
+      eventId: "completion", routing: { threadId: h.fix.fixThreadId!, turnId: "fix-turn", executionId: "fix-turn" },
+      sourceProviderId: "claude", sourceIdentities: [], acceptedSequence: 1, durableRevision: 1,
+      serverTimestamps: { acceptedAt: endedAt, persistedAt: endedAt }, payload: { type: "turn.completed", endedAt },
+    };
+    deliver?.([event, event]);
+    await observer.stop();
+    await h.service.onRuntimeReleased(h.fix.fixThreadId!);
+    expect(h.attempts()).toHaveLength(before.length + 1);
+    expect(f.gate().attempt?.id).not.toBe(h.fix.target.kind === "setup" ? h.fix.target.attemptId : "");
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "completed", followUp: "done" });
+  });
+
+  it.each([false, true])("recovers once after a crash with successor already accepted=%s", async (accepted) => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    await h.store.settle(h.fix.fixId, "completed");
+    if (accepted) {
+      await f.service.retryAutomaticSetup({ threadId: ACTION_TEST_THREAD }, { expectedAttemptId: h.fix.target.kind === "setup" ? h.fix.target.attemptId : "" });
+      f.host.emitExit(f.commandId(), 2);
+      await eventually(() => expect(f.gate().attempt?.state).toBe("failed"));
+    }
+    const fresh = h.reopen();
+    await fresh.reconcileAtStartup();
+    await fresh.reconcileAtStartup();
+    expect(h.attempts()).toHaveLength(2);
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state: "completed", followUp: "done" });
+  });
+
+  it.each([
+    { outcome: "completed", state: "completed", followUp: "done", attemptCount: 2 },
+    { outcome: "errored", state: "failed", followUp: null, attemptCount: 1 },
+    { outcome: "cancelled", state: "stopped", followUp: null, attemptCount: 1 },
+    { outcome: "interrupted", state: "failed", followUp: null, attemptCount: 1 },
+  ])("recovers a durable $outcome Turn without its observer", async ({ outcome, state, followUp, attemptCount }) => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    f.owned.db.query("UPDATE threads SET last_turn_outcome = ?, last_turn_ended_at = ? WHERE id = ?")
+      .run(outcome, new Date(Date.now() + 1000).toISOString(), h.fix.fixThreadId!);
+    await h.reopen().reconcileAtStartup();
+    expect(h.attempts()).toHaveLength(attemptCount);
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state, followUp });
+  });
+
+  it.each(["stop", "completion"] as const)("keeps one outcome when %s wins the race", async (first) => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    if (first === "stop") {
+      await Promise.all([h.service.stop(ACTION_TEST_THREAD), h.store.settle(h.fix.fixId, "completed")]);
+    } else {
+      await Promise.all([h.store.settle(h.fix.fixId, "completed"), h.service.stop(ACTION_TEST_THREAD)]);
+    }
+    await h.service.reconcileAtStartup();
+    expect(h.attempts()).toHaveLength(first === "stop" ? 1 : 2);
+    expect(h.store.get(h.fix.fixId)).toMatchObject({ state: first === "stop" ? "stopped" : "completed", revision: first === "stop" ? 2 : 3 });
+  });
+
+  it("defers during finalization and accepts the successor after runtime release", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    h.finalizing();
+    const { fix } = await h.store.settle(h.fix.fixId, "completed");
+    await h.service.runFollowUp(fix);
+    expect(h.attempts()).toHaveLength(1);
+    expect(h.store.get(fix.fixId)?.followUp).toBe("pending");
+    h.release();
+    await h.service.onRuntimeReleased(fix.fixThreadId!);
+    expect(h.attempts()).toHaveLength(2);
+    expect(h.store.get(fix.fixId)?.followUp).toBe("done");
+  });
+
+  it("requires approval again when the shared command changed during the fix", async () => {
+    const f = await harness({ shared: true });
+    await f.service.queueAutomaticFirstTurn(queued());
+    await eventually(() => expect(f.gate().attempt?.state).toBe("awaiting-approval"));
+    const approval = f.projectActions.get(slot)?.snapshot.approval;
+    if (!approval) throw new Error("Missing approval");
+    await f.service.approveCommand({ threadId: ACTION_TEST_THREAD, ...approval });
+    await f.projectActions.start(slot);
+    f.host.emitExit(f.commandId(), 1);
+    await eventually(() => expect(f.gate().attempt?.state).toBe("failed"));
+    const h = await setupFix(f);
+    await NodeFSPromises.writeFile(f.file, JSON.stringify({ version: "0.1.0", actions: [action("install", "echo changed")] }));
+    const { fix } = await h.store.settle(h.fix.fixId, "completed");
+    await h.service.runFollowUp(fix);
+    expect(h.attempts()).toHaveLength(2);
+    expect(f.gate().attempt?.state).toBe("awaiting-approval");
+    expect(f.projectActions.get(slot)?.snapshot).toMatchObject({ script: "echo changed", approval: { target: { kind: "action", actionId: "install" } } });
+    expect(f.projectActions.get(slot)?.status).toBe("awaiting-approval");
+  });
+
+  it("allows another fix when its successor fails", async () => {
+    const f = await failedSetup();
+    const h = await setupFix(f);
+    const { fix } = await h.store.settle(h.fix.fixId, "completed");
+    await h.service.runFollowUp(fix);
+    f.host.emitExit(f.commandId(), 2);
+    await eventually(() => expect(f.gate().attempt?.state).toBe("failed"));
+    const next = await h.service.start({ threadId: ACTION_TEST_THREAD, clientRequestId: NodeCrypto.randomUUID(), target: { kind: "setup" } });
+    expect(h.attempts()).toHaveLength(2);
+    expect(next.target).toMatchObject({ kind: "setup", attemptId: f.gate().attempt?.id });
+    expect(next.fixId).not.toBe(fix.fixId);
+    expect(h.store.findActive(ACTION_TEST_THREAD)?.fixId).toBe(next.fixId);
+  });
+});
 
 function queued(messageId = "first-message") {
   return {
