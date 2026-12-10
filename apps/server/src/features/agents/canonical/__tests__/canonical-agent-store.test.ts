@@ -371,7 +371,7 @@ describe("CanonicalAgentStore", () => {
     sink = new CanonicalAgentStore(db, published);
   });
 
-  it("returns held call metadata and lists a thread's running background subagents", () => {
+  it("returns held call metadata and lists a thread's running background subagents", async () => {
     startCanonicalParent(sink, db);
     const input = parentTerminalInput(db, 1);
     const project = input.projectTurn;
@@ -381,7 +381,7 @@ describe("CanonicalAgentStore", () => {
         ? { ...item, record: { ...item.record, status: "running", completed_at: null, background: true,
           background_kind: "subagent", background_label: "Investigate" } } : item) };
     };
-    sink.finishParentTurnBatched(input);
+    await sink.finishParentTurnBatched(input);
     expect(sink.listHeldBackgroundToolCalls()).toEqual([
       { threadId: THREAD_ID, executionId: EXECUTION_ID, toolCallId: "recovery-tool-0", kind: "subagent", label: "Investigate" },
     ]);
