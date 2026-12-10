@@ -30,6 +30,8 @@ const ALLOWED_LEGACY_IMPORTERS = new Set([
   "apps/server/src/features/terminal/io/__tests__/worker-pty-host-child.real.test.ts",
   "apps/server/src/features/terminal/io/__tests__/terminal-data-client.worker.ts",
   "apps/web/src/features/terminal/adapters/terminal-data-socket.ts",
+  // This test peer encodes the same legacy output frames consumed by the data socket adapter.
+  "apps/web/src/__tests__/helpers/terminal-data-peer.ts",
   "apps/web/src/transport/__tests__/terminal-data-socket.test.ts",
   "apps/web/src/features/terminal/surfaces/__tests__/TerminalView.focus.test.tsx",
   "packages/contracts/src/ws/__tests__/terminal-legacy-binary.test.ts",
