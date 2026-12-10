@@ -52,6 +52,18 @@ describe("useOutlivedWork", () => {
     expect(result.current).toEqual({});
   });
 
+  it("keeps staged anchors in the running turn while older turns remain in Still running", () => {
+    seed([entry("current"), entry("older", { sourceMessageId: "older-answer" })]);
+    const messages = [answer("older-answer"), answer("message")];
+    const { result, rerender } = renderHook(({ running }: { running: boolean }) => useOutlivedWork(input({
+      messages, runningTurnMessageId: undefined, runningTurnMessageIds: running ? ["message"] : undefined,
+    })), { initialProps: { running: true } });
+    expect(ids(result.current)).toEqual([]);
+    expect(ids(result.current, "older-answer")).toEqual(["call:older"]);
+    rerender({ running: false });
+    expect(ids(result.current)).toEqual(["call:current"]);
+  });
+
   it("lists agents and commands in start order, and leaves out agents of another turn and nested agents", () => {
     seed([
       entry("late", { startedAt: "2026-10-10T10:00:30.000Z" }),

@@ -65,6 +65,17 @@ function item(
 }
 
 describe("projectCanonicalMessageList", () => {
+  it("keeps narrative anchors associated with their canonical turn before its answer arrives", () => {
+    const state = createAgentModelState();
+    state.turns[TURN_ID] = turn("Running");
+    state.items.direct = item("direct", "tool-call", { projection: "toolCall", record: { message_id: "anchor" } }, STARTED_AT);
+    state.items.recovery = item("recovery", "reasoning", { projection: "narrativeRecovery", narrative: { record: { message_id: "recovery-anchor" } } }, STARTED_AT);
+    state.items.older = item("older", "reasoning", { record: { message_id: "older-answer" } }, STARTED_AT, STARTED_AT, "older-turn");
+    const projection = projectCanonicalMessageList({ threadId: THREAD_ID, state, messages: [], toolCalls: [], thoughtSegments: [] });
+    expect(projection?.currentTurnMessageId).toBe("");
+    expect(projection?.currentTurnMessageIds).toEqual(["anchor", "recovery-anchor"]);
+  });
+
   it("reads each private provider record a bounded number of times when projecting a long turn", () => {
     const PRIVATE_RECORD_COUNT = 1_000;
     const MAX_READS_PER_PRIVATE_RECORD = 4;

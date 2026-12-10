@@ -22,6 +22,7 @@ type MessageListItemsInput = Pick<
   | "approvals"
   | "assistantResponseKeys"
   | "currentTurnMessageId"
+  | "currentTurnMessageIds"
   | "currentTurnResponseKey"
   | "turnExecutionId"
   | "holdingSignals"
@@ -150,6 +151,8 @@ export function useMessageListItems(input: MessageListItemsInput) {
     messages,
     runningTurnMessageId: isAgentDisplayActive(agentDisplayState) || holdingSignals.descendants !== undefined
       ? currentTurnMessageId || undefined : undefined,
+    runningTurnMessageIds: isAgentDisplayActive(agentDisplayState) || holdingSignals.descendants !== undefined
+      ? input.currentTurnMessageIds : undefined,
     persistedNarrativeByMessage,
     currentTurn: currentTurnMessageId ? { messageId: currentTurnMessageId, toolCalls } : undefined,
   });
