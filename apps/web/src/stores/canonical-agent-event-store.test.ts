@@ -1,6 +1,7 @@
 import { createMockMessage } from "@mcode/contracts/testing";
 import { createAgentModelState, type AgentItem, type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
 import { type Message } from "@mcode/contracts/models/message";
+import { CanonicalAgentProgressFrameSchema } from "@mcode/contracts/models/canonical-agent-progress";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockTransport } from "@/__tests__/mocks/transport";
 import { getConversationResidency } from "@/features/conversation/residency/conversation-residency";
@@ -98,6 +99,48 @@ describe("canonical agent event residency guards", () => {
     vi.clearAllMocks();
     loadConversationPage.mockResolvedValue({ messages: [], hasMore: false, narrativeByMessage: {} });
     resetThreadStoreForTests({ currentThreadId: null, records: new Map() });
+  });
+
+  it("applies a published stop-note dismissal from an older turn without reloading", () => {
+    const threadId = "parent-with-stopped-action";
+    const note = createMockMessage({ id: "stop-note", thread_id: threadId, role: "system", sequence: 1,
+      actionStop: { actionId: "web", actionName: "Web", runId: "stopped-run", exitCode: 1,
+        startedAt: NOW, stoppedAt: NOW, causeLine: "Port occupied", tail: "Port occupied", dismissedAt: null } });
+    const state = createAgentModelState();
+    const recorded = threadRecorded(threadId);
+    if (recorded.payload.type !== "thread.recorded") throw new Error("Missing canonical thread");
+    state.threads[threadId] = recorded.payload.thread;
+    const oldTurn = { id: "child-turn", threadId, executionId: "00000000-0000-4000-8000-000000000001", status: "Completed" as const,
+      trigger: { kind: "user" as const }, permissionMode: "full" as const, approvalReviewMode: "manual" as const,
+      approvalReviewReason: "manual-requested" as const, attemptOf: null, providerIdentities: [],
+      startedAt: NOW, providerStartedAt: null, ending: null, endedAt: NOW, createdAt: NOW, updatedAt: NOW };
+    state.turns[oldTurn.id] = oldTurn;
+    state.turns.newer = { ...oldTurn, id: "newer", executionId: "00000000-0000-4000-8000-000000000002", status: "Running",
+      endedAt: null, createdAt: "2026-08-14T12:01:00.000Z", startedAt: "2026-08-14T12:01:00.000Z" };
+    useThreadStore.setState({ currentThreadId: threadId });
+    useThreadStore.getState().applyCanonicalReconnectRecoveries([{
+      phase: "recovery", threadId, epoch: "stop-epoch", acceptedThrough: 0, savedThrough: 0, retained: [], loss: "none",
+      durable: { mode: "snapshot", threadId, snapshot: { revision: { conversationRevision: 1, rosterRevision: 0 }, state } },
+    }]);
+    useThreadStore.setState(({ records }) => {
+      const record = records.get(threadId);
+      if (!record) throw new Error("Missing parent record");
+      return { records: new Map(records).set(threadId, { ...record, messages: [note] }) };
+    });
+    const dismissedAt = "2026-08-14T12:02:00.000Z";
+    if (!note.actionStop) throw new Error("Missing stop marker");
+    const dismissed = { ...note, actionStop: { ...note.actionStop, dismissedAt } };
+    const event = envelope(threadId, "dismiss-stop-note", 1, 2, { type: "item.recorded", item: {
+      id: "action-stop-message:stop-note", threadId, turnId: oldTurn.id, kind: "message", providerIdentities: [],
+      payload: { projection: "message", message: dismissed }, createdAt: NOW, updatedAt: dismissedAt,
+    } });
+    const { durableRevision: _durableRevision, ...accepted } = event;
+    useThreadStore.getState().handleCanonicalProgress(CanonicalAgentProgressFrameSchema().parse({ phase: "accepted", threadId, epoch: "stop-epoch", from: 0, through: 1,
+      events: [{ ...accepted, routing: { ...accepted.routing, executionId: oldTurn.executionId }, progressPosition: { epoch: "stop-epoch", sequence: 1 } }] }));
+    expect(useThreadStore.getState().records.get(threadId)?.canonicalAgent.recoveryRequired).toBe(false);
+    expect(useThreadStore.getState().records.get(threadId)?.canonicalAgent.state.items["action-stop-message:stop-note"]?.payload.message).toEqual(dismissed);
+    expect(useThreadStore.getState().records.get(threadId)?.messages).toEqual([dismissed]);
+    expect(loadConversationPage).not.toHaveBeenCalled();
   });
 
   it("restores parent activity missed before subscription without duplicating resident rows", () => {
