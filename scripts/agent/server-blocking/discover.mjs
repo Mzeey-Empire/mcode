@@ -99,6 +99,8 @@ function outputDirectories(context, file) {
 
 function isSourceFile(context, absoluteFile, file) {
   if (!isInside(context.root, absoluteFile) || !/\.[cm]?[jt]sx?$/.test(file) || /\.d\.[cm]?ts$/.test(file)) return false;
+  // Build roots can include colocated tests, which also import excluded test fixtures.
+  if (/\.(test|spec|bench)\.[cm]?[jt]sx?$/.test(file) || file.split("/").some((part) => ["__tests__", "__fixtures__"].includes(part))) return false;
   if (isFrontend(file) || file.split("/").some((part) => ["node_modules", "dist", "dist-tsc"].includes(part))) return false;
   return !outputDirectories(context, absoluteFile).some((output) => isInside(output, absoluteFile));
 }
