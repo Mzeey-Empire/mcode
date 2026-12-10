@@ -1487,6 +1487,12 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/projects/environment/action-stop-note-recorder.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
       "apps/server/src/features/projects/environment/persistence/project-action-run-repo.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
@@ -1768,6 +1774,22 @@
         }
       },
       "apps/server/src/features/pull-requests/status/pull-request-watch-store.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        },
+        "drizzle-orm/bun-sqlite:value": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/startup-fix/composition/register-startup-fix.ts": {
+        "bun:sqlite:type-only": {
+          "count": 1,
+          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/startup-fix/startup-fix-store.ts": {
         "bun:sqlite:type-only": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
