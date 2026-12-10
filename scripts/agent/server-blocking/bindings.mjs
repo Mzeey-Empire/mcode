@@ -1,19 +1,49 @@
 import { FAMILIES } from "./families.mjs";
 
-function bindImportClause(ts, clause, family, checker, bindings) {
-  if (clause.name) bindings.set(checker.getSymbolAtLocation(clause.name), { family, operation: null });
+/** Resolve a counted module specifier without depending on any particular family. */
+export function resolveModule(specifier) {
+  const family = Object.keys(FAMILIES).find((key) => FAMILIES[key].modules.includes(specifier));
+  return family ? { family, operation: null, module: specifier } : undefined;
+}
+
+function member(binding, name) {
+  if (!binding) return undefined;
+  const operation = binding.operation ? `${binding.operation}.${name}` : name;
+  const supported = FAMILIES[binding.family].operations.some((key) => key === operation || key.startsWith(operation + "."));
+  return supported ? { ...binding, operation } : undefined;
+}
+
+/** Return whether a declaration preserves a binding without mutation or defaults. */
+export function isConstBinding(ts, declaration) {
+  if (!ts.isVariableDeclaration(declaration) || !(declaration.parent.flags & ts.NodeFlags.Const)) return false;
+  if (declaration.parent.parent.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return false;
+  if (ts.isIdentifier(declaration.name)) return true;
+  return ts.isObjectBindingPattern(declaration.name) && declaration.name.elements.every((element) => {
+    const key = element.propertyName ?? element.name;
+    return !element.dotDotDotToken && !element.initializer && ts.isIdentifier(element.name)
+      && (ts.isIdentifier(key) || ts.isStringLiteral(key));
+  });
+}
+
+function bindClause(ts, clause, binding, checker, bindings) {
+  if (clause.name) bindings.set(checker.getSymbolAtLocation(clause.name), binding);
   if (!clause.namedBindings) return;
   if (ts.isNamespaceImport(clause.namedBindings)) {
-    bindings.set(checker.getSymbolAtLocation(clause.namedBindings.name), { family, operation: null });
+    bindings.set(checker.getSymbolAtLocation(clause.namedBindings.name), binding);
     return;
   }
   for (const element of clause.namedBindings.elements) {
     if (element.isTypeOnly) continue;
-    const imported = (element.propertyName ?? element.name).text;
-    bindings.set(checker.getSymbolAtLocation(element.name), {
-      family,
-      operation: imported === "default" ? null : imported,
-    });
+    const name = (element.propertyName ?? element.name).text;
+    bindings.set(checker.getSymbolAtLocation(element.name), name === "default" ? binding : member(binding, name));
+  }
+}
+
+function bindImportEquals(ts, statement, checker, bindings) {
+  if (statement.isTypeOnly || !ts.isExternalModuleReference(statement.moduleReference)) return;
+  const expression = statement.moduleReference.expression;
+  if (expression && ts.isStringLiteral(expression)) {
+    bindings.set(checker.getSymbolAtLocation(statement.name), resolveModule(expression.text));
   }
 }
 
@@ -21,20 +51,62 @@ function bindImportClause(ts, clause, family, checker, bindings) {
 export function resolveBindings(ts, source, checker) {
   const bindings = new Map();
   for (const statement of source.statements) {
+    if (ts.isImportEqualsDeclaration(statement)) bindImportEquals(ts, statement, checker, bindings);
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const family = Object.keys(FAMILIES).find((key) => FAMILIES[key].modules.includes(statement.moduleSpecifier.text));
+    const binding = resolveModule(statement.moduleSpecifier.text);
     const clause = statement.importClause;
-    if (!family || !clause || clause.isTypeOnly) continue;
-    bindImportClause(ts, clause, family, checker, bindings);
+    if (binding && clause && !clause.isTypeOnly) bindClause(ts, clause, binding, checker, bindings);
   }
   return bindings;
 }
 
-/** Identify a directly imported operation or a property path on an imported object. */
-export function resolveOperation(ts, expression, checker, bindings) {
-  if (ts.isIdentifier(expression)) return bindings.get(checker.getSymbolAtLocation(expression));
-  if (!ts.isPropertyAccessExpression(expression)) return undefined;
-  const binding = resolveOperation(ts, expression.expression, checker, bindings);
-  if (!binding) return undefined;
-  return { family: binding.family, operation: binding.operation ? `${binding.operation}.${expression.name.text}` : expression.name.text };
+function resolveIdentifier(ts, expression, checker, bindings, seen) {
+  const symbol = ts.isShorthandPropertyAssignment(expression.parent)
+    ? checker.getShorthandAssignmentValueSymbol(expression.parent)
+    : checker.getSymbolAtLocation(expression);
+  if (!symbol || seen.has(symbol)) return undefined;
+  if (bindings.has(symbol)) return bindings.get(symbol);
+  seen.add(symbol);
+  return resolveDeclaration(ts, symbol.valueDeclaration, checker, bindings, seen);
+}
+
+function resolveDeclaration(ts, declaration, checker, bindings, seen) {
+  if (!declaration) return undefined;
+  if (ts.isVariableDeclaration(declaration) && isConstBinding(ts, declaration) && declaration.initializer) {
+    return resolveOperation(ts, declaration.initializer, checker, bindings, seen);
+  }
+  if (ts.isBindingElement(declaration)) {
+    const variable = declaration.parent.parent;
+    if (!isConstBinding(ts, variable) || !variable.initializer) return undefined;
+    const binding = resolveOperation(ts, variable.initializer, checker, bindings, seen);
+    return member(binding, (declaration.propertyName ?? declaration.name).text);
+  }
+  return undefined;
+}
+
+function resolveModuleCall(ts, expression, checker) {
+  const awaited = ts.isAwaitExpression(expression);
+  const call = awaited ? expression.expression : expression;
+  if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isStringLiteral(call.arguments[0])) return undefined;
+  if (awaited) return call.expression.kind === ts.SyntaxKind.ImportKeyword ? resolveModule(call.arguments[0].text) : undefined;
+  if (!ts.isIdentifier(call.expression) || call.expression.text !== "require") return undefined;
+  return checker.getSymbolAtLocation(call.expression) ? undefined : resolveModule(call.arguments[0].text);
+}
+
+function resolveMember(ts, expression, checker, bindings, seen) {
+  if (ts.isPropertyAccessExpression(expression)) {
+    return member(resolveOperation(ts, expression.expression, checker, bindings, seen), expression.name.text);
+  }
+  if (ts.isElementAccessExpression(expression) && ts.isStringLiteral(expression.argumentExpression)) {
+    return member(resolveOperation(ts, expression.expression, checker, bindings, seen), expression.argumentExpression.text);
+  }
+  return undefined;
+}
+
+/** Identify an API or module through supported expressions and transitive const aliases. */
+export function resolveOperation(ts, expression, checker, bindings, seen = new Set()) {
+  if (ts.isIdentifier(expression)) return resolveIdentifier(ts, expression, checker, bindings, seen);
+  if (ts.isParenthesizedExpression(expression)) return resolveOperation(ts, expression.expression, checker, bindings, seen);
+  if (ts.isAwaitExpression(expression) || ts.isCallExpression(expression)) return resolveModuleCall(ts, expression, checker);
+  return resolveMember(ts, expression, checker, bindings, seen);
 }

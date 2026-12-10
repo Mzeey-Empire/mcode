@@ -1,11 +1,25 @@
-import { resolveBindings, resolveOperation } from "./bindings.mjs";
+import { isConstBinding, resolveBindings, resolveModule, resolveOperation } from "./bindings.mjs";
 import { FAMILIES } from "./families.mjs";
 
-function isFilesystemImportCall(ts, node) {
-  const argument = node.arguments[0];
-  return (node.expression.kind === ts.SyntaxKind.ImportKeyword
-    || (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-    && argument && ts.isStringLiteral(argument) && FAMILIES.filesystem.modules.includes(argument.text);
+function exportsCountedMember(ts, clause, binding) {
+  if (!clause || !ts.isNamedExports(clause)) return true;
+  return clause.elements.some((element) => {
+    if (element.isTypeOnly) return false;
+    const name = (element.propertyName ?? element.name).text;
+    return name === "default" || FAMILIES[binding.family].operations.some((key) => key === name || key.startsWith(name + "."));
+  });
+}
+
+function isSupportedReference(ts, node, binding) {
+  const parent = node.parent;
+  if (ts.isParenthesizedExpression(parent)) return true;
+  if (ts.isCallExpression(parent) && parent.expression === node) {
+    return FAMILIES[binding.family].operations.includes(binding.operation);
+  }
+  if (ts.isVariableDeclaration(parent) && parent.initializer === node) return isConstBinding(ts, parent);
+  // Declaration names and property names are not value reads.
+  if (ts.isVariableDeclaration(parent) || ts.isBindingElement(parent)) return parent.name === node;
+  return ts.isPropertyAccessExpression(parent) && parent.name === node;
 }
 
 /** Inspect one parsed source without executing it and return findings and binding diagnostics. */
@@ -24,29 +38,64 @@ export function inspectFile(ts, source, file, options) {
   });
   const checker = program.getTypeChecker();
   const bindings = resolveBindings(ts, source, checker);
+  const resolve = (node) => resolveOperation(ts, node, checker, bindings);
+  const diagnose = (node, message, binding) => {
+    diagnostics.push({ category: "inspection", ...location(node), message: `${message}: ${binding.operation ?? binding.module}` });
+  };
+
+  function inspectExport(node) {
+    if (node.isTypeOnly) return;
+    if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      const binding = resolveModule(node.moduleSpecifier.text);
+      if (!binding) return;
+      if (exportsCountedMember(ts, node.exportClause, binding)) diagnose(node, "Unsupported re-export", binding);
+      return;
+    }
+    inspectLocalExport(node);
+  }
+
+  function inspectLocalExport(node) {
+    if (!node.exportClause || !ts.isNamedExports(node.exportClause)) return;
+    for (const element of node.exportClause.elements) {
+      if (element.isTypeOnly) continue;
+      const symbol = checker.getExportSpecifierLocalTargetSymbol(element);
+      const binding = bindings.get(symbol) ?? (symbol?.valueDeclaration?.name && resolve(symbol.valueDeclaration.name));
+      if (binding) diagnose(element, "Unsupported re-export", binding);
+    }
+  }
+
+  function inspectReference(node, binding) {
+    const parent = node.parent;
+    if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
+      inspectProperty(node, parent, binding);
+      return;
+    }
+    if (!isSupportedReference(ts, node, binding)) diagnose(node, "Escaping reference", binding);
+  }
+
+  function inspectProperty(node, parent, binding) {
+    if (ts.isElementAccessExpression(parent) && !ts.isStringLiteral(parent.argumentExpression) && !binding.operation) {
+      diagnose(parent, "Nonliteral computed binding", binding);
+    } else if (binding.operation && !resolve(parent)) {
+      diagnose(node, "Escaping reference", binding);
+    }
+  }
+
   function inspectCall(node) {
     const binding = resolveOperation(ts, node.expression, checker, bindings);
     if (binding && FAMILIES[binding.family].operations.includes(binding.operation)) {
       findings.push({ family: binding.family, operation: binding.operation, ...location(node) });
     }
-    if (ts.isElementAccessExpression(node.expression)
-      && resolveOperation(ts, node.expression.expression, checker, bindings)) {
-      diagnostics.push({ category: "inspection", ...location(node), message: "Unsupported filesystem element access binding" });
-    }
-    if (isFilesystemImportCall(ts, node)) {
-      diagnostics.push({ category: "inspection", ...location(node), message: "Unsupported filesystem import binding" });
-    }
-  }
-  function inspectImportEquals(node) {
-    if (ts.isExternalModuleReference(node.moduleReference)
-      && node.moduleReference.expression && ts.isStringLiteral(node.moduleReference.expression)
-      && FAMILIES.filesystem.modules.includes(node.moduleReference.expression.text)) {
-      diagnostics.push({ category: "inspection", ...location(node), message: "Unsupported filesystem import binding" });
-    }
   }
   const visit = (node) => {
+    if (ts.isTypeNode(node) || ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) return;
+    if (ts.isExportDeclaration(node)) {
+      inspectExport(node);
+      return;
+    }
     if (ts.isCallExpression(node)) inspectCall(node);
-    if (ts.isImportEqualsDeclaration(node)) inspectImportEquals(node);
+    const binding = resolve(node);
+    if (binding) inspectReference(node, binding);
     ts.forEachChild(node, visit);
   };
   visit(source);
