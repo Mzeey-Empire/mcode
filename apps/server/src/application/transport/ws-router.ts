@@ -5,6 +5,7 @@
  */
 
 import type { WebSocket } from "ws";
+import type { ReplayRuntime } from "../../features/replay/replay-runtime.js";
 import type { PullRequestLinkService } from "../../features/pull-requests/links/pull-request-link-service.js";
 import type { TurnResumeScheduler } from "../../features/agents/recovery/turn-resume-scheduler.js";
 import * as NodeHTTP from "node:http";
@@ -231,6 +232,7 @@ function routeTerminalDiagnostics(
 
 /** Service dependencies for the router. */
 export interface RouterDeps {
+  replay?: ReplayRuntime;
   /** Lists a thread's background commands for the thread view. */
   backgroundCommands: Pick<import("../../features/agents/background/background-command-store.js").BackgroundCommandStore, "list">;
   /** Stops one background command through its provider, or settles it cancelled when no session owns it. */
@@ -395,6 +397,17 @@ export async function routeMessage(
   if (!parsedRequest.ok) return parsedRequest.response;
   const request = parsedRequest.request;
 
+  if (request.method.startsWith("replay.")) return routeReplayRequest(request, deps.replay);
+
+  return routeStandardRequest(request, deps, context, receivedAt);
+}
+
+async function routeStandardRequest(
+  request: WebSocketRequest,
+  deps: RouterDeps,
+  context: { client?: WebSocket; connection?: { conn: string; client: string }; browserAutomationAuthorization?: BrowserAutomationHostConnectionAuthorization | null },
+  receivedAt: number,
+): Promise<WebSocketResponse> {
   if (isTerminalDiagnosticsMethod(request.method)) {
     return routeTerminalDiagnostics(
       request.id,
@@ -419,7 +432,10 @@ export async function routeMessage(
   if (!validatedParams.ok) return validatedParams.response;
 
   try {
-    const result = await dispatch(
+    const replay = requestReplayGeneration(request, validatedParams.params, deps.replay);
+    const result = replay && request.method === "thread.goal.get"
+      ? { goal: null, authoritative: true, source: "unsupported", reason: "unsupported-provider" }
+      : await dispatch(
       request.method as WsMethodName,
       validatedParams.params,
       deps,
@@ -440,7 +456,7 @@ export async function routeMessage(
         receivedAt, ms: Date.now() - receivedAt, outcome: "ok",
       });
     }
-    return { id: request.id, result };
+    return { id: request.id, result, replay };
   } catch (error) {
     const response = mapRouteError(request, error);
     if (context.connection) {
@@ -456,6 +472,61 @@ export async function routeMessage(
 type ParsedWebSocketRequest =
   | { ok: true; request: WebSocketRequest }
   | { ok: false; response: WebSocketResponse };
+
+async function routeReplayRequest(request: WebSocketRequest, replay: ReplayRuntime | undefined): Promise<WebSocketResponse> {
+  if (process.env.NODE_ENV !== "development" || !replay) {
+    return { id: request.id, error: { code: "METHOD_NOT_FOUND", message: "Unknown method" } };
+  }
+  try { return await replay.route(request, replay.engine); }
+  catch (error) { return mapRouteError(request, error); }
+}
+
+function requestReplayGeneration(request: WebSocketRequest, params: unknown, replay: ReplayRuntime | undefined) {
+  if (!replay || !params || typeof params !== "object") return undefined;
+  const generation = prepareReplayRequest(request, params, replay);
+  if (generation) return generation;
+  const read = replay.engine.isReadMethod(request.method);
+  if (!read) assertReplayWorkspaceAccess(request, params, replay);
+  for (const field of ["threadId", "owningParentThreadId", "childThreadId", "parentThreadId", "sourceThreadId", "coordinatorThreadId"]) {
+    const value: unknown = Reflect.get(params, field);
+    if (typeof value !== "string") continue;
+    const generation = replay.engine.generationForThread(value);
+    if (!generation) continue;
+    if (!read) replay.engine.assertMutable(value);
+    return generation;
+  }
+  return undefined;
+}
+
+function assertReplayWorkspaceAccess(request: WebSocketRequest, params: object, replay: ReplayRuntime): void {
+  const fields = ["workspaceId", "targetWorkspaceId"];
+  if (request.method.startsWith("workspace.")) fields.push("id");
+  for (const field of fields) {
+    const value: unknown = Reflect.get(params, field);
+    if (typeof value === "string") replay.engine.assertProjectMutable(value);
+  }
+}
+
+function prepareReplayRequest(request: WebSocketRequest, params: object, replay: ReplayRuntime) {
+  switch (request.method) {
+    case "workspace.delete":
+    case "workspace.forceDelete": {
+      const workspaceId: unknown = Reflect.get(params, "id");
+      if (typeof workspaceId === "string") replay.engine.assertProjectMutable(workspaceId);
+      return undefined;
+    }
+    case "narrative.list":
+    case "toolCallRecord.list": {
+      const messageId: unknown = Reflect.get(params, "messageId");
+      return typeof messageId === "string" ? replay.engine.generationForMessage(messageId) : undefined;
+    }
+    case "toolCallRecord.listByParent": {
+      const parentToolCallId: unknown = Reflect.get(params, "parentToolCallId");
+      return typeof parentToolCallId === "string" ? replay.engine.generationForToolCall(parentToolCallId) : undefined;
+    }
+    default: return undefined;
+  }
+}
 
 type ValidatedRpcParameters =
   | { ok: true; params: unknown }

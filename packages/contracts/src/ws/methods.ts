@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReplayCommandSchema, ReplayStatusSchema } from "../models/replay.js";
 import {
   CreateProjectFromFolderInputSchema, CreateProjectFromFolderResultSchema,
   CancelProjectMoveInputSchema, CancelProjectMoveResultSchema,
@@ -778,7 +779,17 @@ const threadMovePreflightMethod = lazySchema((): ThreadMovePreflightMethod => ({
   result: ThreadMovePreflightSchema().nullable(),
 }));
 
-/** All WebSocket methods with runtime-validating parameter and result schemas. */
+/** Replay RPC schemas constructed only by the development replay router. */
+export const ReplayMethods = lazySchema(() => ({
+  "replay.list": { params: z.object({}).strict(), result: z.array(ReplayStatusSchema()) },
+  "replay.status": { params: z.object({ fixtureId: z.string().min(1).max(256) }).strict(), result: ReplayStatusSchema() },
+  "replay.command": { params: z.object({ fixtureId: z.string().min(1).max(256), command: ReplayCommandSchema() }).strict(), result: ReplayStatusSchema() },
+}));
+
+/** Shared replay RPC names, independent of production runtime registration. */
+export type ReplayMethodName = keyof ReturnType<typeof ReplayMethods>;
+
+/** All production WebSocket methods with runtime-validating parameter and result schemas. */
 export const WS_METHODS = lazySchema(() => ({
   /** Registers this connection as a desktop HTML preview host. */
   "visualPreview.host.register": { params: z.object({}).strict(), result: z.object({}).strict() },
@@ -1918,5 +1929,5 @@ export const WS_METHODS = lazySchema(() => ({
   },
 }) satisfies Record<string, WsMethodDefinition>);
 
-/** Union of all RPC method names. */
+/** Union of production RPC method names; development replay methods have their own registry. */
 export type WsMethodName = keyof ReturnType<typeof WS_METHODS>;

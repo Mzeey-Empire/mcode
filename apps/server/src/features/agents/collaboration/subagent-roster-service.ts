@@ -4,6 +4,7 @@ import { ProviderIdSchema } from "@mcode/contracts/models/settings";
 import { SUBAGENT_REPORTING, isChildTurnCancellable, type IAgentProvider, type IProviderRegistry, type ProviderId } from "@mcode/contracts/providers/interfaces";
 import { type CanonicalSubagentStopRequest, type CanonicalSubagentStopResult } from "@mcode/contracts/models/canonical-subagent-roster";
 import { type CanonicalAgentEventEnvelope } from "@mcode/contracts/compat/agent-model";
+import type { ReplayGeneration } from "@mcode/contracts/models/replay";
 import { logger } from "@mcode/shared";
 import {
   SUBAGENT_LIFECYCLE_DURABILITY,
@@ -32,13 +33,19 @@ type AcceptedSubagentProgress = Pick<import("../canonical/canonical-accepted-pro
 type DelegatedRoster = Pick<DelegatedTaskService, "rosterEntries" | "liveRosterStatuses" | "stopForUser" | "coordinatorsWithUnfinishedTasks">;
 type DelegatedStopTarget = { tasks: Pick<DelegatedTaskService, "stopForUser">; entry: SubagentRosterEntry };
 
+function scheduleRosterPush(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
 /** Owns server-authoritative sub-agent rosters and independent cancellation. */
 @injectable()
 export class SubagentRosterService {
   private readonly epoch = NodeCrypto.randomUUID();
   private readonly revisions = new Map<string, number>();
   private readonly canonicalRevisions = new Map<string, number>();
-  private readonly pendingPushes = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingPushes = new Map<string, { cancel: () => void; replay?: ReplayGeneration }>();
   private readonly listeners = new Set<(parentId: string) => void>();
   private readonly stoppedCalls = new Map<string, Set<string>>();
   private readonly activeStops = new Map<string, Promise<CanonicalSubagentStopResult>>();
@@ -54,6 +61,8 @@ export class SubagentRosterService {
     @inject(NarrativeStore) private readonly narrative: NarrativeStore,
     @inject("Database") private readonly db: Database,
     @inject("SubagentReporting", { isOptional: true }) private readonly reporting = SUBAGENT_REPORTING,
+    @inject("SubagentRosterPushScheduler", { isOptional: true })
+    private readonly schedulePush: (callback: () => void, delayMs: number) => () => void = scheduleRosterPush,
   ) {}
 
   /** Compose cross-provider tasks without a dependency cycle through AgentService. */
@@ -86,10 +95,15 @@ export class SubagentRosterService {
     return () => { this.listeners.delete(listener); };
   }
 
+  /** Replay receipts use the same invalidation and publication path as live task changes. */
+  replayChanged(threadId: string, replay: ReplayGeneration): void {
+    this.changed(threadId, replay);
+  }
+
   /** Refresh the owning roster when a canonical child's approval or question changes. */
-  inputChanged(threadId: string): void {
+  inputChanged(threadId: string, replay?: ReplayGeneration): void {
     const parentId = this.canonicalParent(threadId);
-    if (parentId) this.changed(parentId);
+    if (parentId) this.changed(parentId, replay);
   }
 
   private canonicalParent(threadId: string): string | null {
@@ -183,28 +197,33 @@ export class SubagentRosterService {
    * while the release that calls {@link turnFinished} runs once the ending is accepted, before it is saved.
    */
   observeCommittedEvents(subscribe = subscribeCommittedCanonicalEvents): () => void {
-    return subscribe((events) => {
-      for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId);
-      for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId);
+    return subscribe((events, context) => {
+      const replay = context?.replay;
+      for (const threadId of threadsWhere(events, touchesNarrativeRoster)) this.changed(threadId, replay);
+      for (const threadId of threadsWhere(events, observesChildActivity)) this.changed(threadId, replay);
       for (const event of events) {
         if (event.payload.type === "child-thread.recorded") {
-          this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId);
+          this.changed(event.payload.childThread.owningParentThreadId ?? event.payload.parentThreadId, replay);
         }
       }
-      for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId);
+      for (const threadId of threadsWhere(events, endsTurn)) this.turnFinished(threadId, replay);
       for (const threadId of threadsWhere(events, (event) => endsTurn(event) || event.payload.type === "turn.started")) {
-        this.inputChanged(threadId);
-        const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
-          .where(eq(threads.id, threadId)).get()?.id;
-        if (owner) this.changed(owner);
+        this.savedTurnChanged(threadId, replay);
       }
-    });
+    }, { includeReplays: true });
+  }
+
+  private savedTurnChanged(threadId: string, replay?: ReplayGeneration): void {
+    this.inputChanged(threadId, replay);
+    const owner = drizzle(this.db).select({ id: threads.delegationCoordinatorThreadId }).from(threads)
+      .where(eq(threads.id, threadId)).get()?.id;
+    if (owner) this.changed(owner, replay);
   }
 
   /** Refresh terminal outcomes after narrative persistence completes. */
-  turnFinished(threadId: string): void {
+  turnFinished(threadId: string, replay?: ReplayGeneration): void {
     this.clearPersistedStops(threadId);
-    if (this.narrative.hasSubagentCalls(threadId)) this.changed(threadId);
+    if (this.narrative.hasSubagentCalls(threadId)) this.changed(threadId, replay);
   }
 
   private clearPersistedStops(threadId: string): void {
@@ -224,16 +243,19 @@ export class SubagentRosterService {
     this.changed(threadId);
   }
 
-  private changed(threadId: string): void {
+  private changed(threadId: string, replay?: ReplayGeneration): void {
     this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1);
-    if (this.pendingPushes.has(threadId)) return;
-    const timer = setTimeout(() => {
+    const pending = this.pendingPushes.get(threadId);
+    if (pending) {
+      if (pending.replay?.fixtureId === replay?.fixtureId && pending.replay?.generation === replay?.generation) return;
+      pending.cancel();
+    }
+    const cancel = this.schedulePush(() => {
       this.pendingPushes.delete(threadId);
-      broadcast("subagents.changed", { threadId, epoch: this.epoch, revision: this.revisions.get(threadId) ?? 0 });
+      broadcast("subagents.changed", { threadId, epoch: this.epoch, revision: this.revisions.get(threadId) ?? 0, ...(replay ? { replay } : {}) });
       for (const listener of this.listeners) listener(threadId);
     }, 250);
-    timer.unref();
-    this.pendingPushes.set(threadId, timer);
+    this.pendingPushes.set(threadId, { cancel, replay });
   }
 
   private callsFor(threadId: string): RosterToolCall[] {

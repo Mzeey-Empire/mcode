@@ -222,6 +222,15 @@ function createPlanService(writer: ApplicationDatabaseWriter, runtime: WorkerOwn
   return new PlanService(writer, runtime.progress, files, implement);
 }
 
+async function createDevelopmentReplay(agentService: AgentService, roster: SubagentRosterService) {
+  if (process.env.NODE_ENV !== "development") return undefined;
+  const replay = await (await import("../../features/replay/replay-runtime.js")).createReplayRuntime({
+    rosterChanged: (threadId, generation) => roster.replayChanged(threadId, generation),
+  });
+  if (replay) agentService.bindThreadMutationGuard((threadId) => replay.engine.assertMutable(threadId));
+  return replay;
+}
+
 /** Start the server runtime and install its shutdown handlers. */
 export async function startServer(): Promise<void> {
 const startupStartedAt = performance.now();
@@ -1032,7 +1041,9 @@ codexCatalogService.onSkillsChanged((cwd) => {
 });
 
 // Create and start HTTP + WS server
+const replay = await createDevelopmentReplay(agentService, subagentRosterService);
 const { httpServer, wss, stopAdmissionAndDrain } = createWsServer({
+  replay,
   threadAttentionService,
   backgroundCommands,
   stopBackgroundCommand: (threadId, toolCallId) => {
@@ -1488,6 +1499,7 @@ async function shutdown(): Promise<void> {
       stopObservingSubagentAttention();
       stopObservingBackgroundCommands();
       shutdownCoordinator.setPhase("close application database writer");
+      replay?.dispose();
       fileEvidenceLedger.close();
       await captureCleanupFailure(() => databaseWriter.close());
     },
