@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { diag, parseDiagLine } from "@mcode/shared/diagnostics";
+import { parseDiagLine } from "@mcode/shared/diagnostics";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { appendDailyLogSync, recordFatalError, startEventLoopLagWatch } from "../server-diagnostics.js";
+import { appendDailyLogSync, recordFatalError } from "../server-diagnostics.js";
+import { readRecordings } from "../reader/recordings.js";
 
 let dir: string;
 let originalDataDir: string | undefined;
@@ -34,7 +35,126 @@ function dailyLogFiles(): string[] {
   return NodeFS.readdirSync(logsDir).filter((file) => file.startsWith("mcode.log."));
 }
 
+it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
+  const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
+  try {
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
+      import { existsSync, readFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { build } from "esbuild";
+      import { transform } from "@swc/core";
+
+      // Match the runtime's SWC decorator metadata and CJS module ordering.
+      const options = JSON.parse(readFileSync(".swcrc", "utf8"));
+      const entries = {
+        "lifecycle": null,
+        "canonical-agent-writer.worker": "src/features/agents/canonical/canonical-agent-writer.worker.ts",
+        "execution.worker": "src/features/agents/execution/execution.worker.ts",
+        "process-start.worker": "src/runtime/process/process-start.worker.ts",
+        "terminal-io.worker": "src/features/terminal/io/terminal-io.worker.ts",
+      };
+      await Promise.all(Object.entries(entries).map(([name, entry]) => build({
+        ...(entry ? { entryPoints: [entry] } : { stdin: {
+          contents: 'export { startServer } from "./src/application/bootstrap/server-bootstrap.ts";'
+            + 'export { installServerDiagnostics } from "./src/runtime/diagnostics/server-diagnostics.ts";'
+            + 'export { diag } from "@mcode/shared/diagnostics";',
+          resolveDir: process.cwd(),
+        } }),
+        outfile: join(process.env.MCODE_DATA_DIR, name + ".cjs"),
+        bundle: true, platform: "node", target: "node20", format: "cjs",
+        external: ["bun", "bun:sqlite", "node-pty", "electron", "koffi"],
+        banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
+        define: { "import.meta.url": "__importMetaUrl" },
+        plugins: [{ name: "server-decorators", setup(builder) {
+          builder.onLoad({ filter: /\\.ts$/ }, async ({ path }) => ({
+            contents: (await transform(readFileSync(path, "utf8"), { ...options, filename: path })).code,
+            loader: "js",
+          }));
+        } }],
+      })));
+      const { startServer, installServerDiagnostics, diag } = require(join(process.env.MCODE_DATA_DIR, "lifecycle.cjs"));
+
+      let now = 0;
+      Object.defineProperty(performance, "now", { value: () => now });
+      const schedule = globalThis.setInterval;
+      let observe;
+      globalThis.setInterval = (callback, interval, ...args) => {
+        if (interval === 250 && !observe) {
+          observe = callback;
+          return schedule(callback, 60_000, ...args);
+        }
+        return schedule(callback, interval, ...args);
+      };
+      installServerDiagnostics();
+      now = 1000;
+      await startServer();
+      while (!existsSync(join(process.env.MCODE_DATA_DIR, "server.lock"))) {
+        await Bun.sleep(10);
+      }
+      diag.configure({ enabled: true });
+      now = 1749;
+      observe();
+      now = 4000;
+      observe();
+      now = 5000;
+      process.emit("SIGTERM");
+      now = 5749;
+      observe();
+      now = 8000;
+      observe();
+    `], {
+      encoding: "utf8", timeout: 30_000, windowsHide: true,
+      env: { ...process.env, MCODE_DATA_DIR: dataDir, MCODE_DB_PATH: NodePath.join(dataDir, "mcode.db"),
+        MCODE_PORT: "0", MCODE_SINGLE_INSTANCE: "0", MCODE_AGENT_RUNTIME: "0" },
+    });
+    expect(result.error, result.stderr).toBeUndefined();
+    const fatalPath = NodePath.join(dataDir, "server-fatal.log");
+    const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
+    expect(result.status, result.stdout + result.stderr + fatal).toBe(0);
+    const observations = readRecordings(dataDir, { kind: "threads", threadIds: [] })
+      .filter((row) => row.ch === "app.stall").map((row) => row.d);
+    expect(observations).toMatchObject([
+      { phase: "serving", intervalMs: 2251, lateMs: 2001,
+        totals: { stalls: 1, over2s: 1, servingStalls: 1, servingOver2s: 1 } },
+      { phase: "shutdown", intervalMs: 2251, lateMs: 2001,
+        totals: { stalls: 2, over2s: 2, servingStalls: 1, servingOver2s: 1 } },
+    ]);
+  } finally {
+    NodeFS.rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 35_000);
+
+it("lets the process exit naturally while the installed diagnostics watch is active", () => {
+  const result = NodeChildProcess.spawnSync("bun", ["-e", `
+    import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+    installServerDiagnostics();
+  `], { encoding: "utf8", timeout: 5000 });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+});
+
 describe("recordFatalError", () => {
+  it.each(["uncaughtException", "unhandledRejection"] as const)("records %s before the installed handler exits", (kind) => {
+    const failure = kind === "uncaughtException"
+      ? 'setImmediate(() => { throw new TypeError("fatal probe"); });'
+      : 'Promise.reject(new TypeError("fatal probe"));';
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
+      import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+      installServerDiagnostics();
+      ${failure}
+    `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(1);
+    expect(readJsonl(NodePath.join(dir, "server-fatal.log"))).toEqual([
+      expect.objectContaining({ kind, errorName: "TypeError", error: "fatal probe" }),
+    ]);
+    const records = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+    expect(records).toEqual([
+      expect.objectContaining({ level: "fatal", kind, error: "fatal probe" }),
+      expect.objectContaining({ message: "Server process exiting", exitCode: 1 }),
+    ]);
+  });
+
   it("records bounded inner failures on an explicit failed exit", () => {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { diag } from "@mcode/shared/diagnostics";
@@ -91,32 +211,122 @@ describe("recordFatalError", () => {
   });
 });
 
-describe("appendDailyLogSync", () => {
-  it("records late callbacks using monotonic intervals and wall-clock bounds", () => {
+describe("installed event-loop lag watch", () => {
+  let diagnostics: typeof import("../server-diagnostics.js");
+  let monotonic: number;
+  let clock: ReturnType<typeof vi.spyOn>;
+  let originalListeners: Map<string, ReturnType<typeof process.listeners>>;
+
+  beforeEach(async () => {
+    originalListeners = new Map(["exit", "uncaughtException", "unhandledRejection"].map((event) => [event, process.listeners(event)]));
     vi.useFakeTimers();
     vi.setSystemTime(1000);
-    const clock = vi.spyOn(performance, "now");
+    monotonic = 0;
+    clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(0);
-    diag.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
-    const timer = startEventLoopLagWatch();
-    try {
-      clock.mockReturnValue(250);
-      vi.advanceTimersByTime(250);
-      clock.mockReturnValue(1250);
-      vi.advanceTimersByTime(250);
-      diag.flushSync();
-      const folder = NodePath.join(dir, "diagnostics", "p");
-      const rows = NodeFS.readdirSync(folder).flatMap((file) => readJsonl(NodePath.join(folder, file)));
-      expect(rows.filter((row) => row.ch === "app.stall").map((row) => row.d)).toEqual([
-        { lastOnTimeAt: 1250, lateCallbackAt: 1500, intervalMs: 1000, lateMs: 750 },
-      ]);
-    } finally {
-      clearInterval(timer);
-      diag.configure({ enabled: false });
-      clock.mockRestore();
-      vi.useRealTimers();
+    vi.resetModules();
+    diagnostics = await import("../server-diagnostics.js");
+    // The installed watch and the assertions use the same real process recorder.
+    const { diag: recorder } = await import("@mcode/shared/diagnostics");
+    recorder.configure({ dir: NodePath.join(dir, "diagnostics"), enabled: true });
+    diagnostics.installServerDiagnostics();
+    // Vitest must own failures in this process. Real fatal exits are tested in children above.
+    for (const event of ["uncaughtException", "unhandledRejection"]) {
+      const listeners = originalListeners.get(event)!;
+      for (const listener of process.listeners(event)) {
+        if (!listeners.includes(listener)) process.removeListener(event, listener);
+      }
     }
   });
+
+  afterEach(async () => {
+    diagnostics.disposeServerDiagnostics();
+    const { diag: recorder } = await import("@mcode/shared/diagnostics");
+    recorder.configure({ enabled: false });
+    for (const [event, listeners] of originalListeners) {
+      for (const listener of process.listeners(event)) {
+        if (!listeners.includes(listener)) process.removeListener(event, listener);
+      }
+    }
+    clock.mockRestore();
+    vi.useRealTimers();
+  });
+
+  function tick(intervalMs: number): void {
+    monotonic += intervalMs;
+    clock.mockReturnValue(monotonic);
+    vi.advanceTimersByTime(250);
+  }
+
+  async function stalls() {
+    const { diag: recorder } = await import("@mcode/shared/diagnostics");
+    recorder.flushSync();
+    return readRecordings(dir, { kind: "threads", threadIds: [] })
+      .filter((row) => row.ch === "app.stall").map((row) => row.d);
+  }
+
+  it("emits once at 500ms lateness and counts only lateness strictly above 2000ms", async () => {
+    tick(749);
+    expect(await stalls()).toEqual([]);
+    tick(750);
+    tick(2250);
+    tick(2251);
+    expect(await stalls()).toEqual([
+      { lastOnTimeAt: 1250, lateCallbackAt: 1500, intervalMs: 750, lateMs: 500, phase: "startup", over2s: false,
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        totals: { stalls: 1, over2s: 0, unresolved: 1, servingStalls: 0, servingOver2s: 0 } },
+      { lastOnTimeAt: 1500, lateCallbackAt: 1750, intervalMs: 2250, lateMs: 2000, phase: "startup", over2s: false,
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        totals: { stalls: 2, over2s: 0, unresolved: 2, servingStalls: 0, servingOver2s: 0 } },
+      { lastOnTimeAt: 1750, lateCallbackAt: 2000, intervalMs: 2251, lateMs: 2001, phase: "startup", over2s: true,
+        gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+        totals: { stalls: 3, over2s: 1, unresolved: 3, servingStalls: 0, servingOver2s: 0 } },
+    ]);
+  });
+
+  it("ignores wall jumps and retains an arbitrarily long unresolved gap once", async () => {
+    vi.setSystemTime(1_000_000_000);
+    tick(0);
+    vi.setSystemTime(-1_000_000_000);
+    tick(0);
+    expect(await stalls()).toEqual([]);
+    tick(86_400_000);
+    tick(250);
+    expect(await stalls()).toEqual([{
+      lastOnTimeAt: -999_999_750, lateCallbackAt: -999_999_500,
+      intervalMs: 86_400_000, lateMs: 86_399_750, phase: "startup", over2s: true,
+      gap: { classification: "unresolved", reason: "no-independent-suspension-signal" }, attribution: "unavailable",
+      totals: { stalls: 1, over2s: 1, unresolved: 1, servingStalls: 0, servingOver2s: 0 },
+    }]);
+  });
+
+  it("resets lifecycle bounds, separates serving counts and stops on scope disposal", async () => {
+    tick(2251);
+    monotonic = 10_000;
+    clock.mockReturnValue(monotonic);
+    diagnostics.setServerDiagnosticsLifecycle("serving");
+    tick(250);
+    tick(2251);
+    monotonic = 20_000;
+    clock.mockReturnValue(monotonic);
+    diagnostics.setServerDiagnosticsLifecycle("shutdown");
+    tick(250);
+    tick(2251);
+    const beforeDispose = await stalls();
+    expect(beforeDispose).toMatchObject([
+      { phase: "startup", lateMs: 2001, totals: { stalls: 1, over2s: 1, unresolved: 1, servingStalls: 0, servingOver2s: 0 } },
+      { phase: "serving", lastOnTimeAt: 1500, lateCallbackAt: 1750, lateMs: 2001,
+        totals: { stalls: 2, over2s: 2, unresolved: 2, servingStalls: 1, servingOver2s: 1 } },
+      { phase: "shutdown", lastOnTimeAt: 2000, lateCallbackAt: 2250, lateMs: 2001,
+        totals: { stalls: 3, over2s: 3, unresolved: 3, servingStalls: 1, servingOver2s: 1 } },
+    ]);
+    diagnostics.disposeServerDiagnostics();
+    tick(10_000);
+    expect(await stalls()).toEqual(beforeDispose);
+  });
+});
+
+describe("appendDailyLogSync", () => {
   it("appends JSONL records to today's log file", () => {
     appendDailyLogSync({ level: "info", message: "one" });
     appendDailyLogSync({ level: "warn", message: "two" });

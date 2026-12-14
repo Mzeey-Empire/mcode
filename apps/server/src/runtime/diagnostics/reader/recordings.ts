@@ -82,6 +82,9 @@ function linesOf(file: string): string[] {
 }
 
 function attribute(record: DiagRecord, run: string | undefined): DiagRecord {
+  if (record.ch === "app.stall" && record.d !== null && typeof record.d === "object" && !Array.isArray(record.d)) {
+    record = { ...record, d: { attribution: "unavailable", ...record.d } };
+  }
   if (record.k === "run" || run === undefined) return record;
   // Readers carry the writer's run on every record; DiagRecord types only the wire fields.
   const attributed = { ...record, run };

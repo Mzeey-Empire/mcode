@@ -157,9 +157,16 @@ export const DIAG_CATALOG = {
     [],
     "The process's own exit: code, last phase, and uptime. `control` names the app.control whose command ended it; `errors` keeps up to three failed cleanup causes even when later phases completed. A run with no app.exit was killed, crashed, or still running at capture; the absence does not name a killer.",
   ),
-  "app.stall": event<{ lastOnTimeAt: number; lateCallbackAt: number; intervalMs: number; lateMs: number }>()(
+  "app.stall": event<{
+    lastOnTimeAt: number; lateCallbackAt: number; intervalMs: number; lateMs: number;
+    phase: "startup" | "serving" | "shutdown";
+    gap: { classification: "unresolved" | "suspension"; reason: string };
+    over2s: boolean;
+    attribution: "unavailable";
+    totals: { stalls: number; over2s: number; unresolved: number; servingStalls: number; servingOver2s: number };
+  }>()(
     [],
-    "A timer callback that ran late. It bounds a stall between `lastOnTimeAt` and `lateCallbackAt`; it does not give an exact onset.",
+    "One observed interval on a 250ms monotonic watch, emitted for lateness >=500ms. lateMs is intervalMs minus 250ms; over2s means strictly >2000ms lateness. Wall-clock bounds correlate records, not exact onset. Totals retain all phases and unresolved gaps, with separate serving counts. Older recordings have unavailable attribution and no lifecycle evidence.",
   ),
   "app.control": event<{ id: string; control: string; durationMs?: number; client: string }>()(
     [],
