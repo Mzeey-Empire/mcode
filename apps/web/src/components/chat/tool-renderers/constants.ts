@@ -117,30 +117,6 @@ export const TOOL_PHASE_LABELS: Record<string, string> = {
   browser_evaluate: "Evaluating the page",
 };
 
-/** Verbs for one call that did not finish, as in "Edit failed". */
-export const TOOL_OUTCOME_VERBS: Record<string, string> = {
-  Glob: "List",
-  Grep: "Search",
-  Read: "Read",
-  Edit: "Edit",
-  Write: "Write",
-  Bash: "Command",
-  WebSearch: "Web search",
-  WebFetch: "Fetch",
-  delegate_task: "Delegation",
-  task_status: "Task check",
-  task_cancel: "Cancel",
-  workspace_search: "Project search",
-  worktree_list: "Worktree list",
-  thread_target_list: "Target list",
-  thread_launch: "Thread launch",
-  thread_search: "Thread search",
-  thread_get: "Thread read",
-  thread_send: "Thread send",
-  thread_stop: "Thread stop",
-  thread_wait: "Thread wait",
-};
-
 /** Singular/plural labels for tool summary text generation. */
 export const TOOL_SUMMARY_VERBS: Record<string, [string, string]> = {
   Read: ["Read %d file", "Read %d files"],
