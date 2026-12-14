@@ -189,12 +189,6 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
-      "apps/server/src/features/handoff/persistence/handoff-storage.ts": {
-        "existsSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/projects/composition/project-root-test-support.ts": {
         "mkdirSync": {
           "count": 1,

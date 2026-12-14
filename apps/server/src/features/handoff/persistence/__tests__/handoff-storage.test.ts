@@ -2,10 +2,16 @@ import { newHandoffUlid } from "@mcode/shared";
 import * as NodeFSPromises from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WS_METHODS } from "@mcode/contracts/ws/methods";
 import { HandoffStorage, type HandoffAudit } from "../handoff-storage.js";
 import { routeHandoffRpc } from "../../transport/handoff-rpc.js";
+
+// Wraps the real readFile so a test can remove files at the exact moment a read begins.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...original, readFile: vi.fn(original.readFile) };
+});
 
 const audit: HandoffAudit = {
   kind: "switch", fromProvider: "claude", toProvider: "codex",
@@ -75,6 +81,32 @@ describe("HandoffStorage", () => {
     await NodeFSPromises.mkdir(inProgress, { recursive: true });
     await NodeFSPromises.writeFile(NodePath.join(inProgress, "handoff.md.partial"), "---\nschemaVersion: 2\n");
     expect((await storage.readLatest("child"))?.meta.kind).toBe("switch");
+  });
+
+  it("treats an audit deleted just before its read as missing and falls back to the older audit", async () => {
+    const handoffs = NodePath.join(dir, "threads", "child", "handoffs");
+    const older = await storage.writeHandoffAudit("child", newHandoffUlid(), { ...audit, history: "Older history" });
+    const newer = await storage.writeHandoffAudit("child", newHandoffUlid(), { ...audit, history: "Newer history" });
+    await NodeFSPromises.rename(NodePath.join(handoffs, older), NodePath.join(handoffs, "01"));
+    await NodeFSPromises.rename(NodePath.join(handoffs, newer), NodePath.join(handoffs, "02"));
+    const original = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(NodeFSPromises.readFile).mockImplementationOnce(async (...args: Parameters<typeof original.readFile>) => {
+      await original.rm(NodePath.join(handoffs, "02"), { recursive: true, force: true });
+      return original.readFile(...args);
+    });
+    expect((await storage.readLatest("child"))?.markdown).toContain("Older history");
+
+    vi.mocked(NodeFSPromises.readFile).mockImplementationOnce(async (...args: Parameters<typeof original.readFile>) => {
+      await original.rm(NodePath.join(handoffs, "01"), { recursive: true, force: true });
+      return original.readFile(...args);
+    });
+    expect(await storage.readLatest("child")).toBeNull();
+  });
+
+  it("does not hide a read failure that is not a disappearance", async () => {
+    const unreadable = NodePath.join(dir, "threads", "child", "handoffs", "ZZZ-unreadable");
+    await NodeFSPromises.mkdir(NodePath.join(unreadable, "handoff.md"), { recursive: true });
+    await expect(storage.readLatest("child")).rejects.toMatchObject({ code: "EISDIR" });
   });
 
   it("returns null for an absent thread and removes audits on thread deletion", async () => {
