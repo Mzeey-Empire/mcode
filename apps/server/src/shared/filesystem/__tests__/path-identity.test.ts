@@ -1,9 +1,41 @@
-import { spawnSync } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { normalizePathForComparison, stripWindowsPathNamespace } from "../path-identity.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  normalizePathForComparison,
+  normalizePathForComparisonAsync,
+  stripWindowsPathNamespace,
+} from "../path-identity.js";
+
+const syncFsCalls = vi.hoisted(() => ({ recording: false, names: [] as string[] }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const record = <F extends (...args: never[]) => unknown>(name: string, fn: F): F =>
+    ((...args: Parameters<F>) => {
+      if (syncFsCalls.recording) syncFsCalls.names.push(name);
+      return fn(...args);
+    }) as F;
+  const wrapped: Record<string, unknown> = { ...actual };
+  for (const [name, value] of Object.entries(actual)) {
+    if (!name.endsWith("Sync") || typeof value !== "function") continue;
+    const recorder = record(name, value as (...args: never[]) => unknown);
+    const native = (value as { native?: (...args: never[]) => unknown }).native;
+    if (native) {
+      Object.assign(recorder, { native: record(`${name}.native`, native) });
+    }
+    wrapped[name] = recorder;
+  }
+  return { ...wrapped, default: wrapped };
+});
+
+type Form = (path: string) => Promise<string>;
+const forms: ReadonlyArray<readonly [string, Form]> = [
+  ["synchronous", async (path) => normalizePathForComparison(path, "win32")],
+  ["awaited", (path) => normalizePathForComparisonAsync(path, "win32")],
+];
 
 describe("stripWindowsPathNamespace", () => {
   it("removes the Windows namespace only for an explicit Windows platform", () => {
@@ -16,7 +48,7 @@ describe("stripWindowsPathNamespace", () => {
 
 /** Ask cmd.exe for the 8.3 alias of an existing path; returns the input when the volume has none. */
 function windowsShortAlias(path: string): string {
-  const result = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${path}") do @echo %~sI"`], {
+  const result = NodeChildProcess.spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${path}") do @echo %~sI"`], {
     encoding: "utf8",
     windowsVerbatimArguments: true,
   });
@@ -58,55 +90,70 @@ describe.skipIf(process.platform !== "win32")("Windows path identity over real p
     NodeFS.rmSync(root, { recursive: true, force: true });
   });
 
-  it("gives every spelling of one location the same identity", () => {
-    const expected = identityOf(longDir);
-    const spellings = {
-      plain: longDir,
-      upperCase: longDir.toUpperCase(),
-      lowerCase: longDir.toLowerCase(),
-      extendedLength: `\\\\?\\${longDir}`,
-      trailingSeparator: `${longDir}\\`,
-      dotSegments: NodePath.join(longDir, "child", ".."),
-      forwardSlashes: longDir.replace(/\\/g, "/"),
-      symlink: linkDir,
-    };
+  describe.each(forms)("%s form", (_name, identity) => {
+    it("gives every spelling of one location the same identity", async () => {
+      const expected = identityOf(longDir);
+      const spellings = {
+        plain: longDir,
+        upperCase: longDir.toUpperCase(),
+        lowerCase: longDir.toLowerCase(),
+        extendedLength: `\\\\?\\${longDir}`,
+        trailingSeparator: `${longDir}\\`,
+        dotSegments: NodePath.join(longDir, "child", ".."),
+        forwardSlashes: longDir.replace(/\\/g, "/"),
+        symlink: linkDir,
+      };
 
-    for (const [name, spelling] of Object.entries(spellings)) {
-      expect({ name, identity: normalizePathForComparison(spelling, "win32") }).toEqual({ name, identity: expected });
+      for (const [name, spelling] of Object.entries(spellings)) {
+        expect({ name, identity: await identity(spelling) }).toEqual({ name, identity: expected });
+      }
+    });
+
+    it("resolves the 8.3 short alias to the long name", async (ctx) => {
+      if (shortAlias === longDir) ctx.skip();
+      expect(await identity(shortAlias)).toBe(identityOf(longDir));
+    });
+
+    it("preserves Unicode path segments", async () => {
+      expect(await identity(unicodeDir)).toBe(identityOf(unicodeDir));
+      expect(await identity(unicodeDir.toUpperCase())).toBe(identityOf(unicodeDir));
+    });
+
+    it("appends a tail that does not exist yet to the resolved existing prefix", async () => {
+      const expected = `${identityOf(longDir)}/not-yet/deeper/file.txt`;
+
+      expect(await identity(NodePath.join(longDir, "not-yet", "deeper", "file.txt"))).toBe(expected);
+      expect(await identity(NodePath.join(linkDir, "not-yet", "deeper", "file.txt"))).toBe(expected);
+    });
+
+    it("resolves the existing prefix of a missing tail under a short alias", async (ctx) => {
+      if (shortAlias === longDir) ctx.skip();
+      expect(await identity(NodePath.join(shortAlias, "not-yet"))).toBe(`${identityOf(longDir)}/not-yet`);
+    });
+
+    it("keeps a path whose drive does not exist lexical", async (ctx) => {
+      const freeDrive = "ZYXWVUTSRQPONMLKJIHGFED".split("").find((letter) => !NodeFS.existsSync(`${letter}:\\`));
+      if (freeDrive === undefined) return ctx.skip();
+      expect(await identity(`${freeDrive}:\\Does\\Not\\Exist`)).toBe(`${freeDrive.toLowerCase()}:/does/not/exist`);
+    });
+  });
+
+  it("makes no synchronous filesystem call in the awaited form", async () => {
+    const tails = [longDir, linkDir, shortAlias, unicodeDir, NodePath.join(longDir, "not-yet", "deeper")];
+
+    syncFsCalls.names = [];
+    syncFsCalls.recording = true;
+    try {
+      normalizePathForComparison(longDir, "win32");
+      const syncCalls = [...syncFsCalls.names];
+      syncFsCalls.names = [];
+      await Promise.all(tails.map((path) => normalizePathForComparisonAsync(path, "win32")));
+      // The synchronous form must register on the probe, or an empty list proves nothing.
+      expect(syncCalls).toContain("realpathSync.native");
+      expect(syncFsCalls.names).toEqual([]);
+    } finally {
+      syncFsCalls.recording = false;
     }
-  });
-
-  it("resolves the 8.3 short alias to the long name", (ctx) => {
-    if (shortAlias === longDir) ctx.skip();
-    expect(shortAlias).not.toBe(longDir);
-    expect(normalizePathForComparison(shortAlias, "win32")).toBe(identityOf(longDir));
-  });
-
-  it("preserves Unicode path segments", () => {
-    expect(normalizePathForComparison(unicodeDir, "win32")).toBe(identityOf(unicodeDir));
-    expect(normalizePathForComparison(unicodeDir.toUpperCase(), "win32")).toBe(identityOf(unicodeDir));
-  });
-
-  it("appends a tail that does not exist yet to the resolved existing prefix", () => {
-    const expected = `${identityOf(longDir)}/not-yet/deeper/file.txt`;
-
-    expect(normalizePathForComparison(NodePath.join(longDir, "not-yet", "deeper", "file.txt"), "win32")).toBe(expected);
-    expect(normalizePathForComparison(NodePath.join(linkDir, "not-yet", "deeper", "file.txt"), "win32")).toBe(expected);
-  });
-
-  it("resolves the existing prefix of a missing tail under a short alias", (ctx) => {
-    if (shortAlias === longDir) ctx.skip();
-    expect(normalizePathForComparison(NodePath.join(shortAlias, "not-yet"), "win32")).toBe(
-      `${identityOf(longDir)}/not-yet`,
-    );
-  });
-
-  it("keeps a path whose drive does not exist lexical", (ctx) => {
-    const freeDrive = "ZYXWVUTSRQPONMLKJIHGFED".split("").find((letter) => !NodeFS.existsSync(`${letter}:\\`));
-    if (freeDrive === undefined) return ctx.skip();
-    expect(normalizePathForComparison(`${freeDrive}:\\Does\\Not\\Exist`, "win32")).toBe(
-      `${freeDrive.toLowerCase()}:/does/not/exist`,
-    );
   });
 });
 
