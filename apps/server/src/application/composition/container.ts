@@ -227,6 +227,10 @@ async function initializeDatabase(createDatabaseWriterWorker?: () => DatabaseWri
   return { db, databaseWriter, persistenceScope, storeId };
 }
 
+function resolveProviderResources(services: { providerResources?: typeof ProviderResources.Service } | undefined, configured: typeof ProviderResources.Service | undefined): typeof ProviderResources.Service {
+  return services?.providerResources ?? configured ?? ProviderResources.make();
+}
+
 /** Initialize server dependencies; the optional worker factory supports fault-injection tests. */
 export async function setupContainer(mcodeDir: string, terminalDataChannel: TerminalDataChannelConfig, options: {
   createDatabaseWriterWorker?: () => DatabaseWriterWorker;
@@ -299,7 +303,7 @@ export async function setupContainer(mcodeDir: string, terminalDataChannel: Term
   container.registerInstance(ApplicationDatabaseWriter, databaseWriter);
   container.registerInstance(PersistenceScope, persistenceScope);
   const effectServices = await options.resolveEffectServices?.();
-  const providerResources = effectServices?.providerResources ?? options.providerResources ?? ProviderResources.make();
+  const providerResources = resolveProviderResources(effectServices, options.providerResources);
   await registerExecutionMailbox(container, effectRunner, { ...options, ...effectServices });
   registerActionPortMonitors(container, effectServices);
   registerServerDiagnostics(container, effectServices);
