@@ -75,6 +75,7 @@ import type {
   TerminalClientSubscription,
 } from "@/features/terminal/adapters/terminal-client";
 import { TerminalRpcError } from "./terminal-rpc-error";
+import type { ReplayClient } from "@/features/replay/replay-client";
 
 /** Minimum reconnect delay in milliseconds. */
 const MIN_RECONNECT_MS = 1000;
@@ -345,11 +346,15 @@ export function createWsTransport(
   let pending = new Map<string, PendingCall>();
   let lateResponseHandlers = new Map<string, LateResponseHandler>();
   let disposeDevelopmentTools: (() => void) | undefined;
+  // Until the lazy module loads no replay generation is known, so inbound messages
+  // need no fencing and must keep the same synchronous order as a production build.
+  let loadedReplayClient: ReplayClient | undefined;
   const replayClient = import.meta.env.DEV
     ? Promise.all([import("@/features/replay/replay-client"), import("@/features/replay/replay-application")])
       .then(([{ createReplayClient }, { installReplayClient }]) => {
         const client = createReplayClient((method, params) => rpc<unknown>(method, params));
         if (!closed) disposeDevelopmentTools = installReplayClient(client);
+        loadedReplayClient = client;
         return client;
       })
     : null;
@@ -487,12 +492,8 @@ export function createWsTransport(
     lateResponseHandlers.delete(responseId);
   }
 
-  async function handleDevelopmentMessage(data: unknown): Promise<void> {
-    const client = await replayClient;
-    if (!client || data instanceof ArrayBuffer) {
-      handleSocketMessage(data);
-      return;
-    }
+  function handleDevelopmentMessage(client: ReplayClient, data: unknown): void {
+    // Terminal output travels on the data socket; this socket carries only JSON.
     if (typeof data !== "string") return;
     const message = parseSocketMessage(data);
     if (!message) return;
@@ -590,10 +591,12 @@ export function createWsTransport(
         lastInboundAt = performance.now();
         wakeGraceUsed = false;
       }
-      if (replayClient) {
-        void handleDevelopmentMessage(event.data).catch(() => {
+      if (loadedReplayClient) {
+        try {
+          handleDevelopmentMessage(loadedReplayClient, event.data);
+        } catch {
           console.warn("[replay] Invalid development message");
-        });
+        }
       } else {
         handleSocketMessage(event.data);
       }

@@ -8,6 +8,9 @@ type ReplayRpc = <M extends ReplayMethodName>(
   params: ReturnType<typeof ReplayMethods>[M]["params"]["_input"],
 ) => Promise<unknown>;
 
+/** The client the transport and the replay surface share. */
+export type ReplayClient = ReturnType<typeof createReplayClient>;
+
 /** Connects replay controls and generation checks to the existing WebSocket transport. */
 export function createReplayClient(rpc: ReplayRpc) {
   const listeners = new Set<() => void>();

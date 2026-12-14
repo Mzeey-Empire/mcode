@@ -6,10 +6,8 @@ import { patchThreadRecord } from "@/stores/thread-record";
 import { useWorkspaceStore } from "@/features/projects/state/workspaceStore";
 import { useSubagentRosterStore } from "@/features/subagents/state/subagentRosterStore";
 import { useSidebarUiStore } from "@/features/projects/sidebar/sidebar-ui-store";
-import type { createReplayClient } from "./replay-client";
+import type { ReplayClient } from "./replay-client";
 import { ReplayTransportBar } from "./ReplayTransportBar";
-
-type ReplayClient = ReturnType<typeof createReplayClient>;
 
 const useReplayStore = create<{
   client: ReplayClient | null;
