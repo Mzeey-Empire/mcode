@@ -45,6 +45,11 @@ function dailyLogFiles(): string[] {
   return NodeFS.readdirSync(logsDir).filter((file) => file.startsWith("mcode.log."));
 }
 
+function stallWarnings(): Array<Record<string, unknown>> {
+  return dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)))
+    .filter((record) => record.level === "warn" && record.message === "Event loop stalled");
+}
+
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
   const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
   try {
@@ -298,21 +303,21 @@ describe("installed event-loop lag watch", () => {
   });
 
   afterEach(async () => {
-    await diagnostics.disposeServerDiagnostics();
-    const observations = await stalls();
-    await vi.waitFor(() => {
-      const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
-      expect(warnings).toHaveLength(observations.length);
-    });
-    const { diag: recorder } = await import("@mcode/shared/diagnostics");
-    recorder.configure({ enabled: false });
-    for (const [event, listeners] of originalListeners) {
-      for (const listener of process.listeners(event)) {
-        if (!listeners.includes(listener)) process.removeListener(event, listener);
+    try {
+      await diagnostics.disposeServerDiagnostics();
+      const observations = await stalls();
+      await vi.waitFor(() => expect(stallWarnings()).toHaveLength(observations.length));
+    } finally {
+      const { diag: recorder } = await import("@mcode/shared/diagnostics");
+      recorder.configure({ enabled: false });
+      for (const [event, listeners] of originalListeners) {
+        for (const listener of process.listeners(event)) {
+          if (!listeners.includes(listener)) process.removeListener(event, listener);
+        }
       }
+      clock.mockRestore();
+      vi.useRealTimers();
     }
-    clock.mockRestore();
-    vi.useRealTimers();
   });
 
   function tick(intervalMs: number): void {
@@ -344,7 +349,7 @@ describe("installed event-loop lag watch", () => {
       expect(disposed).toBe(false);
       release();
       await closing;
-      expect(dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file))))
+      expect(stallWarnings())
         .toEqual([expect.objectContaining({ message: "Event loop stalled", lateMs: 500, warningLossCount: 0 })]);
       tick(2251);
       expect(await stalls()).toHaveLength(1);
@@ -416,12 +421,13 @@ describe("installed event-loop lag watch", () => {
   });
 
   it("delivers the same serving observation to the recorder and normal log", async () => {
+    appendDailyLogSync({ level: "info", message: "Server listening" });
     diagnostics.setServerDiagnosticsLifecycle("serving");
     tick(750);
     const observations = await stalls();
     await vi.waitFor(() => expect(dailyLogFiles()).toHaveLength(1));
     await vi.waitFor(() => {
-      const warnings = readJsonl(NodePath.join(dir, "logs", dailyLogFiles()[0]));
+      const warnings = stallWarnings();
       expect(warnings).toEqual([expect.objectContaining({
         ...observations[0], level: "warn", message: "Event loop stalled", warningLossCount: 0,
       })]);
