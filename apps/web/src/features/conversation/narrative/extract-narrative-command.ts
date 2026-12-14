@@ -1,3 +1,4 @@
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import type { ToolCall } from "@/transport/types";
 
 function subjectCommand(toolCall: ToolCall): string | undefined {
@@ -69,12 +70,15 @@ export function extractNarrativeCommand(toolCall: ToolCall): string {
   return structuredCommand(toolCall) ?? summaryText(toolCall) ?? "";
 }
 
+const RECLASSIFIED_COMMAND_KINDS = new Set(["read", "list", "search"]);
+
 /**
  * A command that has not run: denied, or waiting for approval or a queue slot. A Codex command classified as
- * a read still needs the shell row then, the only row that names those states.
+ * a read, list or search still needs the shell row then, the only row that names those states. Other kinds
+ * keep their own row even when their input has a command field.
  */
 export function isUnstartedCommand(toolCall: ToolCall): boolean {
   const unstarted = toolCall.status === "denied"
     || (!toolCall.isComplete && (toolCall.status === "queued" || toolCall.status === "waiting"));
-  return unstarted && structuredCommand(toolCall) !== undefined;
+  return unstarted && RECLASSIFIED_COMMAND_KINDS.has(toolKindOf(toolCall)) && structuredCommand(toolCall) !== undefined;
 }
