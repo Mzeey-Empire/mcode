@@ -119,7 +119,7 @@ describe("TurnResumeScheduler", () => {
   const input = (at = "2026-10-11T12:01:00.000Z") => ({ threadId: THREAD_ID, turnId: TURN_ID, at });
 
   /** The real admission coordinator, so a send reaches the scheduler the way the server's sends do. */
-  function openAdmission(startParent?: () => Promise<void>) {
+  async function openAdmission(startParent?: () => Promise<void>) {
     const writer = agentStorageTestWriter(db);
     const workspaces = new WorkspaceRepo(db, writer);
     const messageRepo = new MessageRepo(db, writer);
@@ -132,6 +132,7 @@ describe("TurnResumeScheduler", () => {
     });
     const providers: ScriptedProviderRegistry = { resolve: () => provider, resolveAll: () => [provider], shutdown: async () => {} };
     const settings = new SettingsService();
+    await settings.load();
     const commands = new AgentRuntimeCommandPort();
     const plans = new PlanTurnService(threads, nativeProviderFixture(providers),
       new PlanQuestionService(messageRepo, new PlanQuestionAnswersRepo(db, writer)), new PlanRepo(db, writer), new AgentTurnCommandPort(commands));
@@ -272,7 +273,7 @@ describe("TurnResumeScheduler", () => {
 
   it.each([false, true])("clears a new send even with a schedule requested during preparation: %s", async (reschedule) => {
     await scheduler.schedule(input());
-    const { admission, settings } = openAdmission(async () => {
+    const { admission, settings } = await openAdmission(async () => {
       if (reschedule) await scheduler.schedule(input("2026-10-11T12:02:00.000Z"));
     });
     const runtime: TurnRuntimeAdmissionAuthority = {
@@ -460,7 +461,7 @@ describe("TurnResumeScheduler", () => {
 
   it("leaves the schedule when shutdown refuses a send", async () => {
     await scheduler.schedule(input());
-    const { admission, settings } = openAdmission();
+    const { admission, settings } = await openAdmission();
     scheduler.beginShutdown();
     const runtime: TurnRuntimeAdmissionAuthority = {
       reserve: () => { throw new TurnAdmissionError("unavailable", "Mcode is shutting down"); },

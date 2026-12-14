@@ -61,6 +61,7 @@ async function harness(coordinatorMode: "direct" | "worktree" | "no_project" = "
   const messages = new MessageRepo(runtime.reader, runtime.writer);
   const startups = new ThreadStartupService(new ThreadStartupRepo(runtime.reader, runtime.writer), runtime.writer);
   const settings = new SettingsService();
+  await settings.load();
   disposables.push(() => settings.dispose());
   const sendTurn = vi.fn<ScriptedProvider["sendTurn"]>(async () => {});
   const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {

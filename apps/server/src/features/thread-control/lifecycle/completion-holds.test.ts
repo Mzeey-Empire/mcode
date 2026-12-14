@@ -56,6 +56,7 @@ describe("server-held thread completion", () => {
     directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-completion-holds-"));
     vi.stubEnv("MCODE_DATA_DIR", directory);
     settings = new SettingsService();
+    await settings.load();
     storage = createThreadPersistenceTestRuntime();
     threads = new ThreadRepo(storage.reader, storage.writer);
     workspaces = new WorkspaceRepo(storage.reader, storage.writer);

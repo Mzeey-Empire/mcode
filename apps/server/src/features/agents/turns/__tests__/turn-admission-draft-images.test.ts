@@ -39,11 +39,12 @@ const day = 24 * 60 * 60 * 1000;
 let directory: string;
 let settings: SettingsService;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-draft-admission-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   settings = new SettingsService();
-  settings.update({ provider: { enabled: { cursor: true } } });
+  await settings.load();
+  await settings.update({ provider: { enabled: { cursor: true } } });
 });
 afterEach(async () => {
   settings.dispose();

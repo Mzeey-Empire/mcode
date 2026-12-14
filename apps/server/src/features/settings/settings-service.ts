@@ -2,11 +2,14 @@
  * User settings service.
  * Reads and writes settings.json from the Mcode data directory,
  * watches for external changes, and broadcasts updates to connected clients.
+ * One serialized owner awaits every disk operation, so overlapping updates
+ * cannot lose each other and a change is published only after it is persisted.
  */
 
 import { Context, Data, Effect, Layer } from "effect";
 import { startBoundary, startTimeout } from "@mcode/shared/effect";
 import * as NodeFS from "node:fs";
+import * as NodeFSPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { SettingsSchema, getDefaultSettings, type Settings, type PartialSettings } from "@mcode/contracts/models/settings";
@@ -206,62 +209,97 @@ function getSettingsDefaults(): Settings {
 }
 
 /**
+ * Filesystem operations the settings owner awaits. Production uses
+ * `node:fs/promises`; a test can wrap it to hold one operation at an I/O barrier.
+ */
+export interface SettingsFileSystem {
+  readFile(path: string, encoding: "utf-8"): Promise<string>;
+  writeFile(path: string, data: string, encoding: "utf-8"): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  copyFile(from: string, to: string, mode: number): Promise<void>;
+  mkdir(path: string, options: { recursive: true }): Promise<unknown>;
+  rm(path: string, options: { force: true }): Promise<void>;
+  stat(path: string): Promise<unknown>;
+}
+
+function errorCode(error: unknown): unknown {
+  return error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+}
+
+/** Terminal settings migration state reported to settings and Terminal callers. */
+export type TerminalMigrationStatus =
+  | { readonly status: "current" | "migrated" }
+  | {
+      readonly status: "blocked";
+      readonly reason:
+        | "malformed"
+        | "future-version"
+        | "missing-profile-reference"
+        | "migration-write-failed";
+    };
+
+/**
  * Manages persistent user settings stored as JSON on disk.
  * Provides get/update operations with Zod validation and broadcasts
  * changes to all connected WebSocket clients.
+ *
+ * Every mutation and every reload runs through one promise queue, which orders
+ * read, merge, write, snapshot update and publication. `get()` returns the
+ * snapshot that queue last committed, so serving reads never touch the disk;
+ * `load()` must finish before the first `get()`.
  */
 class SettingsState {
   private readonly filePath: string;
+  private readonly fs: SettingsFileSystem;
   private watcher: NodeFS.FSWatcher | null = null;
   private stopWatcher: (() => void) | null = null;
   private debounceTimer: (() => void) | null = null;
   private selfWriteTimer: (() => void) | null = null;
-  private watching = false;
+  private disposed = false;
 
   /** Whether the last write originated from this process (used to skip self-triggered watch events). */
   private selfWrite = false;
 
-  /** In-memory cache of the last validated settings. Populated on first read, invalidated on external change. */
-  private cache: Settings | null = null;
+  /** Settings the owner last committed: the persisted document, or defaults when the file is missing or unusable. */
+  private snapshot: Settings | null = null;
 
-  /** Whether the parent directory has already been created, to avoid redundant mkdirSync calls. */
+  /** Tail of the owner queue; each operation starts after the previous one settles. */
+  private queue: Promise<void> = Promise.resolve();
+
+  /** Whether the parent directory has already been created, to avoid redundant mkdir calls. */
   private dirEnsured = false;
 
   /** In-process change listeners registered via `on("change", cb)`. */
   private changeListeners: Array<(next: Settings) => void> = [];
-  private terminalMigrationStatus:
-    | { readonly status: "current" | "migrated" }
-    | {
-        readonly status: "blocked";
-        readonly reason:
-          | "malformed"
-          | "future-version"
-          | "missing-profile-reference"
-          | "migration-write-failed";
-      }
-    = { status: "current" };
+  private terminalMigrationStatus: TerminalMigrationStatus = { status: "current" };
   private blockedTerminalProfiles: readonly TerminalCustomProfile[] = [];
   private blockedTerminalProfileReference: TerminalProfileRecovery["unavailableProfileId"] = null;
 
-  constructor() {
+  constructor(options: { readonly fileSystem?: SettingsFileSystem } = {}) {
     this.filePath = NodePath.join(getMcodeDir(), "settings.json");
+    this.fs = options.fileSystem ?? NodeFSPromises;
   }
 
   /**
-   * Read the current settings from disk.
-   * Returns the cached value if available. On cache miss, reads from disk,
-   * validates, and populates the cache. Never throws; returns
-   * Runtime-aware defaults if the file is missing or contains invalid JSON.
+   * Read, validate and migrate the settings file, then start watching it.
+   * A missing or malformed file loads Runtime-aware defaults instead of failing.
+   */
+  load(): Promise<void> {
+    return this.serialize(async () => {
+      this.snapshot = await this.readFromDisk();
+      await this.startWatching();
+    });
+  }
+
+  /**
+   * Return the settings the owner last committed. Never touches the disk.
+   * Throws when called before `load()` has finished.
    */
   get(): Settings {
-    if (this.cache !== null) return this.cache;
-    try {
-      const settings = this.readSettingsFile();
-      if (settings) this.cache = settings;
-      return settings ?? getSettingsDefaults();
-    } catch {
-      return this.handleSettingsReadFailure();
+    if (this.snapshot === null) {
+      throw new Error("SettingsService.get() was called before load() finished");
     }
+    return this.snapshot;
   }
 
   /**
@@ -269,53 +307,34 @@ class SettingsState {
    * write the result to disk, and broadcast a `settings.changed` push event.
    * Returns the merged settings with defaults applied.
    */
-  update(partial: PartialSettings): Settings {
-    this.assertWritesAllowed();
-    const current = this.get();
-    const merged = deepMerge(
-      current as unknown as Record<string, unknown>,
-      partial as Record<string, unknown>,
-    );
+  update(partial: PartialSettings): Promise<Settings> {
+    return this.serialize(async () => {
+      this.assertWritesAllowed();
+      const merged = deepMerge(
+        this.get() as unknown as Record<string, unknown>,
+        partial as Record<string, unknown>,
+      );
 
-    // Validate and strip unknown keys before writing to disk
-    const result = SettingsSchema().safeParse(merged);
-    if (!result.success) throw new InvalidSettings({ message: result.error.message });
-    const validated = result.data;
+      // Validate and strip unknown keys before writing to disk
+      const result = SettingsSchema().safeParse(merged);
+      if (!result.success) throw new InvalidSettings({ message: result.error.message });
+      const validated = result.data;
 
-    // Refuse updates that would disable every provider, which would render the app
-    // unusable (every sendMessage would throw ProviderDisabledError). The UI enforces
-    // this too, but a direct RPC call would otherwise bypass it.
-    const anyEnabled = Object.values(validated.provider.enabled).some(Boolean);
-    if (!anyEnabled) {
-      throw new EveryProviderDisabled({ message: "At least one provider must remain enabled" });
-    }
+      // Refuse updates that would disable every provider, which would render the app
+      // unusable (every sendMessage would throw ProviderDisabledError). The UI enforces
+      // this too, but a direct RPC call would otherwise bypass it.
+      const anyEnabled = Object.values(validated.provider.enabled).some(Boolean);
+      if (!anyEnabled) {
+        throw new EveryProviderDisabled({ message: "At least one provider must remain enabled" });
+      }
 
-    try {
-      this.writeAtomically(validated);
-    } catch (cause) {
-      throw new SettingsWriteFailed({ message: cause instanceof Error ? cause.message : String(cause) });
-    }
-
-    // Update cache directly from the validated result — no need for another disk read
-    this.cache = validated;
-
-    broadcast("settings.changed", validated);
-    this.emitChange(validated);
-
-    return validated;
+      await this.persistValidatedSettings(validated);
+      return validated;
+    });
   }
 
   /** Returns the current Terminal settings migration state. */
-  getTerminalMigrationStatus():
-    | { readonly status: "current" | "migrated" }
-    | {
-        readonly status: "blocked";
-        readonly reason:
-          | "malformed"
-          | "future-version"
-          | "missing-profile-reference"
-          | "migration-write-failed";
-      } {
+  getTerminalMigrationStatus(): TerminalMigrationStatus {
     this.get();
     return this.terminalMigrationStatus;
   }
@@ -332,70 +351,98 @@ class SettingsState {
     };
   }
 
-  /** Replaces the validated Terminal subtree and persists the complete settings document. */
-  replaceTerminalSettings(terminal: TerminalSettings): TerminalSettings {
-    this.assertWritesAllowed();
-    const validated = SettingsSchema().parse({ ...this.get(), terminal });
-    this.persistValidatedSettings(validated);
-    return validated.terminal;
+  /**
+   * Replaces the Terminal subtree with `change(current)` and persists the complete
+   * settings document. `change` runs inside the owner, so it sees every earlier update.
+   */
+  updateTerminalSettings(change: (current: TerminalSettings) => TerminalSettings): Promise<TerminalSettings> {
+    return this.serialize(() => this.replaceTerminalSettings(change(this.writableTerminalSettings())));
   }
 
   /** Applies presentation, behavior, or accessibility changes through the dedicated Terminal seam. */
-  updateTerminalPreferences(update: TerminalPreferencesUpdate): TerminalSettings {
-    this.assertWritesAllowed();
-    const current = this.get().terminal;
-    return this.replaceTerminalSettings({
-      ...current,
-      presentation: { ...current.presentation, ...update.presentation },
-      behavior: { ...current.behavior, ...update.behavior },
-      accessibility: { ...current.accessibility, ...update.accessibility },
+  updateTerminalPreferences(update: TerminalPreferencesUpdate): Promise<TerminalSettings> {
+    return this.serialize(() => {
+      const current = this.writableTerminalSettings();
+      return this.replaceTerminalSettings({
+        ...current,
+        presentation: { ...current.presentation, ...update.presentation },
+        behavior: { ...current.behavior, ...update.behavior },
+        accessibility: { ...current.accessibility, ...update.accessibility },
+      });
     });
   }
 
   /** Restores Terminal preferences and default selection while preserving custom profiles. */
-  resetTerminalPreferences(): TerminalSettings {
-    this.get();
-    if (this.terminalMigrationStatus.status === "blocked") {
-      const defaults = getDefaultSettings();
-      const repaired = {
-        ...defaults,
-        terminal: {
-          ...defaults.terminal,
-          profiles: [...this.blockedTerminalProfiles],
-        },
-      };
-      this.terminalMigrationStatus = { status: "current" };
-      this.blockedTerminalProfiles = [];
-      this.blockedTerminalProfileReference = null;
-      this.persistValidatedSettings(repaired);
-      return repaired.terminal;
-    }
+  resetTerminalPreferences(): Promise<TerminalSettings> {
+    return this.serialize(async () => {
+      if (this.getTerminalMigrationStatus().status === "blocked") {
+        const defaults = getDefaultSettings();
+        const repaired = {
+          ...defaults,
+          terminal: {
+            ...defaults.terminal,
+            profiles: [...this.blockedTerminalProfiles],
+          },
+        };
+        await this.persistValidatedSettings(repaired);
+        this.terminalMigrationStatus = { status: "current" };
+        this.clearBlockedTerminalRecovery();
+        return repaired.terminal;
+      }
 
-    const current = this.get().terminal;
-    const defaults = getDefaultTerminalSettingsDocument().terminal;
-    return this.replaceTerminalSettings({
-      ...defaults,
-      profiles: current.profiles,
+      const current = this.get().terminal;
+      const defaults = getDefaultTerminalSettingsDocument().terminal;
+      return this.replaceTerminalSettings({
+        ...defaults,
+        profiles: current.profiles,
+      });
     });
   }
 
+  /** Runs `operation` after every earlier owner operation has settled. */
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation);
+    // The caller receives the outcome; the queue only needs to know it settled.
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private writableTerminalSettings(): TerminalSettings {
+    this.assertWritesAllowed();
+    return this.get().terminal;
+  }
+
+  private async replaceTerminalSettings(terminal: TerminalSettings): Promise<TerminalSettings> {
+    const validated = SettingsSchema().parse({ ...this.get(), terminal });
+    await this.persistValidatedSettings(validated);
+    return validated.terminal;
+  }
+
   private assertWritesAllowed(): void {
-    this.get();
-    if (this.terminalMigrationStatus.status === "blocked") {
+    if (this.getTerminalMigrationStatus().status === "blocked") {
       throw new SettingsWriteBlockedError();
     }
   }
 
-  private readSettingsFile(): Settings | null {
-    const raw = NodeFS.readFileSync(this.filePath, "utf-8");
-    if (Buffer.byteLength(raw, "utf8") > SETTINGS_MAX_BYTES) {
-      this.blockTerminalMigration("malformed");
-      return null;
+  private async readFromDisk(): Promise<Settings> {
+    try {
+      const raw = await this.fs.readFile(this.filePath, "utf-8");
+      if (Buffer.byteLength(raw, "utf8") > SETTINGS_MAX_BYTES) {
+        this.blockTerminalMigration("malformed");
+        return getSettingsDefaults();
+      }
+      return (await this.readSettingsDocument(JSON.parse(raw) as unknown)) ?? getSettingsDefaults();
+    } catch (error) {
+      // A missing file means first run; anything else (unreadable, unparsable) must stay untouched.
+      this.terminalMigrationStatus = errorCode(error) === "ENOENT"
+        ? { status: "current" }
+        : { status: "blocked", reason: "malformed" };
+      this.clearBlockedTerminalRecovery();
+      return getSettingsDefaults();
     }
-    return this.readSettingsDocument(JSON.parse(raw) as unknown);
   }
 
-  private readSettingsDocument(parsed: unknown): Settings | null {
+  private async readSettingsDocument(parsed: unknown): Promise<Settings | null> {
     const previewMigration = removeLegacyPreviewRenderingSetting(parsed);
     const worktreeMigration = removeLegacyUnsafeWorktreePolicy(previewMigration.document);
     const cursorUsageEmailMigration = removeLegacyCursorUsageEmailSetting(worktreeMigration.document);
@@ -421,7 +468,7 @@ class SettingsState {
     const migratedTerminalSettings = terminalMigration.status === "migrated";
     this.clearBlockedTerminalRecovery();
     this.terminalMigrationStatus = { status: terminalMigration.status };
-    this.persistSettingsMigration(
+    await this.persistSettingsMigration(
       result.data,
       previewMigration.changed
         || worktreeMigration.changed
@@ -433,15 +480,15 @@ class SettingsState {
     return result.data;
   }
 
-  private persistSettingsMigration(
+  private async persistSettingsMigration(
     settings: Settings,
     shouldPersist: boolean,
     requiresBackup: boolean,
-  ): void {
+  ): Promise<void> {
     if (!shouldPersist) return;
     try {
-      if (requiresBackup) this.preserveTerminalMigrationBackup();
-      this.writeAtomically(settings);
+      if (requiresBackup) await this.preserveTerminalMigrationBackup();
+      await this.writeAtomically(settings);
     } catch (error) {
       if (requiresBackup) {
         this.terminalMigrationStatus = {
@@ -473,37 +520,47 @@ class SettingsState {
     this.blockedTerminalProfileReference = null;
   }
 
-  private handleSettingsReadFailure(): Settings {
-    this.terminalMigrationStatus = NodeFS.existsSync(this.filePath)
-      ? { status: "blocked", reason: "malformed" }
-      : { status: "current" };
-    this.clearBlockedTerminalRecovery();
-    return getSettingsDefaults();
+  private async persistValidatedSettings(validated: Settings): Promise<void> {
+    try {
+      await this.writeAtomically(validated);
+    } catch (cause) {
+      throw new SettingsWriteFailed({ message: cause instanceof Error ? cause.message : String(cause) });
+    }
+    this.snapshot = validated;
+    this.publish(validated);
   }
 
-  private persistValidatedSettings(validated: Settings): void {
-    this.writeAtomically(validated);
-    this.cache = validated;
-    broadcast("settings.changed", validated);
-    this.emitChange(validated);
-  }
-
-  private preserveTerminalMigrationBackup(): void {
-    const backupPath = NodePath.join(NodePath.dirname(this.filePath), TERMINAL_SETTINGS_BACKUP_NAME);
-    if (!NodeFS.existsSync(backupPath)) {
-      NodeFS.copyFileSync(this.filePath, backupPath);
+  private publish(settings: Settings): void {
+    broadcast("settings.changed", settings);
+    for (const cb of this.changeListeners) {
+      try {
+        cb(settings);
+      } catch (err) {
+        logger.warn("SettingsService change listener threw", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
-  private writeAtomically(document: unknown): void {
+  private async preserveTerminalMigrationBackup(): Promise<void> {
+    const backupPath = NodePath.join(NodePath.dirname(this.filePath), TERMINAL_SETTINGS_BACKUP_NAME);
+    try {
+      // COPYFILE_EXCL keeps the first backup, which holds the pre-migration document.
+      await this.fs.copyFile(this.filePath, backupPath, NodeFS.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+  }
+
+  private async writeAtomically(document: unknown): Promise<void> {
     if (!this.dirEnsured) {
-      NodeFS.mkdirSync(NodePath.dirname(this.filePath), { recursive: true });
+      await this.fs.mkdir(NodePath.dirname(this.filePath), { recursive: true });
       this.dirEnsured = true;
-      // If the directory didn't exist at startup, startWatching() will have
-      // failed and left this.watcher null. Now that the directory exists,
-      // arm the watcher so future external edits are observed.
-      if (this.watching && this.watcher === null) {
-        this.startWatching();
+      // If the directory didn't exist at load, the watcher could not be armed.
+      // Now that the directory exists, arm it so future external edits are observed.
+      if (this.watcher === null) {
+        await this.startWatching();
       }
     }
 
@@ -511,16 +568,31 @@ class SettingsState {
     const tmpPath = this.filePath + ".tmp";
     this.selfWrite = true;
     try {
-      NodeFS.writeFileSync(tmpPath, JSON.stringify(document, null, 2), "utf-8");
-      NodeFS.renameSync(tmpPath, this.filePath);
+      await this.fs.writeFile(tmpPath, JSON.stringify(document, null, 2), "utf-8");
+      await this.fs.rename(tmpPath, this.filePath);
       // Safety: clear selfWrite after a window in case fs.watch never fires.
       this.selfWriteTimer?.();
       this.selfWriteTimer = startTimeout(500, () => { this.selfWrite = false; this.selfWriteTimer = null; });
     } catch (err) {
-      // Ensure selfWrite is always cleared and temp file cleaned up on failure.
       this.selfWrite = false;
-      try { NodeFS.unlinkSync(tmpPath); } catch { /* best-effort cleanup */ }
+      try {
+        await this.fs.rm(tmpPath, { force: true });
+      } catch (cleanupError) {
+        logger.warn("Failed to remove the temporary settings file", {
+          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+        });
+      }
       throw err;
+    }
+  }
+
+  private async fileExists(): Promise<boolean> {
+    try {
+      await this.fs.stat(this.filePath);
+      return true;
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return false;
+      throw error;
     }
   }
 
@@ -537,32 +609,12 @@ class SettingsState {
     };
   }
 
-  private emitChange(next: Settings): void {
-    for (const cb of this.changeListeners) {
-      try {
-        cb(next);
-      } catch (err) {
-        logger.warn("SettingsService change listener threw", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-  }
-
-  /** Acquires file observation for the owning Effect scope. */
-  start(): void {
-    this.watching = true;
-    this.startWatching();
-  }
-
-  /** Releases file observation when the owning Effect scope closes. */
-  stop(): void {
-    this.watching = false;
+  /** Stop watching the settings file and clean up timers. */
+  dispose(): void {
+    this.disposed = true;
     this.changeListeners = [];
-    if (this.selfWriteTimer) {
-      this.selfWriteTimer();
-      this.selfWriteTimer = null;
-    }
+    this.selfWriteTimer?.();
+    this.selfWriteTimer = null;
     this.stopWatching();
   }
 
@@ -580,62 +632,47 @@ class SettingsState {
 
   /**
    * Watch the settings file (or its parent directory) for external changes.
-   * When the file changes, re-read and broadcast `settings.changed`.
+   * When the file changes, the owner re-reads it and broadcasts `settings.changed`.
    * Debounced at 100ms to avoid double-fires from editors that write + rename.
    */
-  private startWatching(): void {
-    const watchTarget = NodeFS.existsSync(this.filePath)
-      ? this.filePath
-      : NodePath.dirname(this.filePath);
+  private async startWatching(): Promise<void> {
+    if (this.disposed) return;
+    const watchTarget = await this.fileExists() ? this.filePath : NodePath.dirname(this.filePath);
+    // Loading can arm the watcher from inside a migration write; never leave a second one running.
+    this.stopWatching();
 
     this.stopWatcher = startBoundary(Effect.callback<void>((resume) => {
       try {
         const watcher = NodeFS.watch(watchTarget, (_eventType, filename) => {
-          if (!this.watching) return;
-          // When watching the directory, only react to the settings file.
-          // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
-          // treat null as "unknown file" and let it through rather than silently dropping.
-          if (
-            watchTarget !== this.filePath &&
-            filename !== null &&
-            filename !== "settings.json"
-          ) {
+        // When watching the directory, only react to the settings file.
+        // `filename` can be null on some platforms (e.g. Linux inotify edge cases);
+        // treat null as "unknown file" and let it through rather than silently dropping.
+        if (
+          watchTarget !== this.filePath &&
+          filename !== null &&
+          filename !== "settings.json"
+        ) {
+          return;
+        }
+
+        if (this.debounceTimer) {
+          this.debounceTimer();
+        }
+
+        this.debounceTimer = startTimeout(100, () => {
+          this.debounceTimer = null;
+          // Skip events triggered by our own writes
+          if (this.selfWrite) {
+            this.selfWrite = false;
             return;
           }
-
-          if (this.debounceTimer) {
-            this.debounceTimer();
-          }
-
-          this.debounceTimer = startTimeout(100, () => {
-            // Skip events triggered by our own writes
-            if (this.selfWrite) {
-              this.selfWrite = false;
-              return;
-            }
-
-            // If we were watching the file directly but it no longer exists
-            // (e.g. the user deleted or replaced it), fall back to watching
-            // the parent directory so we can recover when it reappears.
-            if (watchTarget === this.filePath && !NodeFS.existsSync(this.filePath)) {
-              this.stopWatching();
-              this.startWatching();
-              return;
-            }
-
-            // Invalidate cache so the next get() re-reads from disk
-            this.cache = null;
-            const settings = this.get();
-            broadcast("settings.changed", settings);
-            this.emitChange(settings);
-
-            // If we started watching the directory and the file now exists,
-            // switch to watching the file directly for more precise events.
-            if (watchTarget !== this.filePath && NodeFS.existsSync(this.filePath)) {
-              this.stopWatching();
-              this.startWatching();
-            }
+          // A timer cannot await; the queue orders the reload, and its failure is reported here.
+          this.serialize(() => this.reloadAfterExternalChange(watchTarget)).catch((error: unknown) => {
+            logger.warn("Failed to reload settings after an external change", {
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
+        });
         });
         this.watcher = watcher;
         return Effect.sync(() => watcher.close());
@@ -647,18 +684,53 @@ class SettingsState {
       }
     }));
   }
+
+  private async reloadAfterExternalChange(watchTarget: string): Promise<void> {
+    if (this.disposed) return;
+    const exists = await this.fileExists();
+    // If we were watching the file directly but it no longer exists
+    // (e.g. the user deleted or replaced it), fall back to watching
+    // the parent directory so we can recover when it reappears.
+    if (watchTarget === this.filePath && !exists) {
+      this.stopWatching();
+      await this.startWatching();
+      return;
+    }
+
+    const settings = await this.readFromDisk();
+    this.snapshot = settings;
+    this.publish(settings);
+
+    // If we started watching the directory and the file now exists,
+    // switch to watching the file directly for more precise events.
+    if (watchTarget !== this.filePath && exists) {
+      this.stopWatching();
+      await this.startWatching();
+    }
+  }
 }
 
-/** Synchronous compatibility facade over the settings instance owned by the server layer. */
+/** Promise compatibility facade over settings owned by the server layer, with synchronous snapshot reads. */
 export class SettingsService {
-  constructor(private readonly state = new SettingsState()) {}
+  private readonly state: SettingsState;
+  private readonly scopeOwned: boolean;
+
+  constructor(options: { readonly fileSystem?: SettingsFileSystem; readonly state?: SettingsState } = {}) {
+    this.state = options.state ?? new SettingsState(options);
+    this.scopeOwned = options.state !== undefined;
+  }
+
+  /** Loads settings before synchronous snapshot consumers are constructed. */
+  load(): Promise<void> {
+    return this.state.load();
+  }
 
   /** Reads the current validated snapshot. */
   get(): Settings {
     return this.state.get();
   }
   /** Merges, validates and persists a settings update. */
-  update(partial: PartialSettings): Settings {
+  update(partial: PartialSettings): Promise<Settings> {
     return this.state.update(partial);
   }
   /** Reads the Terminal migration state. */
@@ -669,9 +741,9 @@ export class SettingsService {
   getTerminalRecoveryState() {
     return this.state.getTerminalRecoveryState();
   }
-  /** Replaces the Terminal settings subtree. */
-  replaceTerminalSettings(terminal: TerminalSettings) {
-    return this.state.replaceTerminalSettings(terminal);
+  /** Updates the Terminal subtree within the serialized settings owner. */
+  updateTerminalSettings(change: (current: TerminalSettings) => TerminalSettings) {
+    return this.state.updateTerminalSettings(change);
   }
   /** Updates Terminal preferences. */
   updateTerminalPreferences(update: TerminalPreferencesUpdate) {
@@ -685,18 +757,20 @@ export class SettingsService {
   on(event: "change", cb: (next: Settings) => void) {
     return this.state.on(event, cb);
   }
-  /** Watcher disposal belongs to the server runtime's scope. */
-  dispose(): void {}
+  /** The server runtime owns scoped watchers; standalone callers own their instance. */
+  dispose(): void {
+    if (!this.scopeOwned) this.state.dispose();
+  }
 
   /** Reads settings inside the server runtime. */
   readonly getEffect = Effect.sync(() => this.get());
 
   /** Preserves expected update failures in the Effect error channel. */
   updateEffect(partial: PartialSettings): Effect.Effect<Settings, SettingsUpdateError> {
-    return Effect.suspend(() => {
-      try {
-        return Effect.succeed(this.update(partial));
-      } catch (error) {
+    return Effect.tryPromise({
+      try: () => this.update(partial),
+      catch: (error) => error,
+    }).pipe(Effect.catch((error) => {
         if (error instanceof SettingsWriteBlockedError) {
           return Effect.fail(new SettingsWritesBlocked({ message: error.message }));
         }
@@ -704,8 +778,7 @@ export class SettingsService {
           return Effect.fail<SettingsUpdateError>(error);
         }
         return Effect.die(error);
-      }
-    });
+    }));
   }
 }
 
@@ -715,16 +788,11 @@ export class SettingsEffects extends Context.Service<SettingsEffects, SettingsSe
 /** Builds the server's settings instance and owns its watcher until runtime disposal. */
 export const SettingsLive = Layer.effect(SettingsEffects)(Effect.gen(function* () {
   const state = yield* Effect.acquireRelease(
-    Effect.sync(() => {
-      const state = new SettingsState();
-      state.start();
-      return state;
-    }),
-    (state) => Effect.sync(() => state.stop()),
+    Effect.sync(() => new SettingsState()),
+    (state) => Effect.sync(() => state.dispose()),
   );
-  const service = new SettingsService(state);
-  service.get();
-  return service;
+  yield* Effect.tryPromise(() => state.load()).pipe(Effect.orDie);
+  return new SettingsService({ state });
 }));
 
 function parseBlockedTerminalProfiles(value: unknown): readonly TerminalCustomProfile[] {

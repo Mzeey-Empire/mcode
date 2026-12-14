@@ -299,9 +299,9 @@ function settingsStub() {
   return {
     value,
     get: vi.fn(() => value),
-    replaceTerminalSettings: vi.fn((terminal) => {
-      value.terminal = terminal;
-      return terminal;
+    updateTerminalSettings: vi.fn(async (change: (current: typeof value.terminal) => typeof value.terminal) => {
+      value.terminal = change(value.terminal);
+      return value.terminal;
     }),
     getTerminalRecoveryState: vi.fn<() => TerminalProfileRecovery | null>(() => null),
   };

@@ -211,7 +211,7 @@ export async function createServerRoot(mcodeDir: string, options: {
   const providerRepositories = repositories.providers;
 
   const threadControlValues = createThreadControlValues({ database: db, writer: databaseWriter, runner: effectRunner });
-  const { authority, htmlPreviewRenderer, settingsService, memoryPressure } = createServerCoordinationInputs(options, effectServices, { db, databaseWriter });
+  const { authority, htmlPreviewRenderer, settingsService, memoryPressure } = await createServerCoordinationInputs(options, effectServices, { db, databaseWriter });
   const serviceInputs = { ...effectServices, ...options };
   const providerComposition = await createProviderComposition(effectRunner, { ...effectServices, providerResources });
   // GitExecutor — registered before services that depend on it
@@ -562,11 +562,11 @@ function createServerHostEffects(inputs: Pick<ReturnType<typeof createServerHost
   return { diagnostics, containmentPolling, processScopes, environment };
 }
 
-function createServerCoordinationInputs(options: Parameters<typeof createServerRoot>[1], effectServices: ServerRoot["effectServices"], database: Pick<Awaited<ReturnType<typeof acquireServerDatabase>>, "db" | "databaseWriter">) {
+async function createServerCoordinationInputs(options: Parameters<typeof createServerRoot>[1], effectServices: ServerRoot["effectServices"], database: Pick<Awaited<ReturnType<typeof acquireServerDatabase>>, "db" | "databaseWriter">) {
   const { db, databaseWriter } = database;
   const authority = effectServices?.mcodeSessionAuthority ?? new McodeSessionAuthority();
   const htmlPreviewRenderer = effectServices?.htmlPreviewRenderer ?? new DesktopHtmlPreviewRenderer(deferredSendToClient);
-  const settingsService = effectServices?.settingsService ?? options.settingsService ?? createSettingsService();
+  const settingsService = effectServices?.settingsService ?? options.settingsService ?? await createSettingsService();
   const memoryPressure = effectServices?.memoryPressureService ?? new MemoryPressureService(db, settingsService, databaseWriter);
   return { authority, htmlPreviewRenderer, settingsService, memoryPressure };
 }

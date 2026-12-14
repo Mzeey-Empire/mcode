@@ -116,6 +116,7 @@ async function harness(
   const startups = new ThreadStartupService(new ThreadStartupRepo(runtime.reader, runtime.writer), runtime.writer);
   const fetchDecisions = new ThreadStartupFetchDecisions();
   const settings = new SettingsService();
+  await settings.load();
   const pendingApprovals: ApprovalRequestEnvelope[] = [];
   disposables.push(() => settings.dispose());
   const provider: ScriptedProvider = Object.assign(new NodeEvents.EventEmitter(), {
@@ -1494,7 +1495,7 @@ describe("delegated task reasoning effort", { timeout: 30_000 }, () => {
 
   it("snaps the user default down to the model's top level when none is sent", async () => {
     const f = await harness("full", false, "direct", LEVELED);
-    f.settings.update({ model: { defaults: { reasoning: "max" } } });
+    await f.settings.update({ model: { defaults: { reasoning: "max" } } });
     const task = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(task.effectiveOptions).toEqual({ reasoningEffort: "high" });
     expect(f.firstTurns.map((turn) => turn.reasoningLevel)).toEqual(["high"]);
@@ -1538,7 +1539,7 @@ describe("delegated task reasoning effort", { timeout: 30_000 }, () => {
     const f = await harness("full", false, "direct", LEVELED);
     const first = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(first.effectiveOptions).toEqual({ reasoningEffort: "high" });
-    f.settings.update({ model: { defaults: { reasoning: "low" } } });
+    await f.settings.update({ model: { defaults: { reasoning: "low" } } });
     const retry = requireTask(await f.service.delegate(f.source, shared(f)));
     expect(retry.taskId).toBe(first.taskId);
     expect(retry.effectiveOptions).toEqual({ reasoningEffort: "high" });

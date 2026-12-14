@@ -46,10 +46,11 @@ const catalog: TurnModelCatalog = {
 let directory: string;
 let settings: SettingsService;
 
-beforeEach(() => {
+beforeEach(async () => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-fast-mode-"));
   vi.stubEnv("MCODE_DATA_DIR", directory);
   settings = new SettingsService();
+  await settings.load();
 });
 afterEach(async () => {
   settings.dispose();
@@ -98,13 +99,13 @@ async function fixture(providerId: ProviderId, models: TurnModelCatalog = catalo
 
 describe("turn admission Fast mode", () => {
   it("uses Claude's own default only for supporting models", async () => {
-    settings.update({ provider: { claude: { fastMode: true } } });
+    await settings.update({ provider: { claude: { fastMode: true } } });
     const { send } = await fixture("claude");
     expect(await send({ model: FAST_MODEL })).toEqual({ thinking: false, fastMode: true });
     expect(await send({ model: STANDARD_MODEL })).toEqual({ thinking: false });
   });
   it("does not inherit the Codex default for a supporting Claude model", async () => {
-    settings.update({ provider: { codex: { fastMode: true } } });
+    await settings.update({ provider: { codex: { fastMode: true } } });
     const { send } = await fixture("claude");
     expect(await send({ model: FAST_MODEL })).toEqual({ thinking: false });
   });
@@ -122,7 +123,7 @@ describe("turn admission Fast mode", () => {
   });
 
   it("uses the global Codex default when neither the send nor the thread sets Fast", async () => {
-    settings.update({ provider: { codex: { fastMode: true } } });
+    await settings.update({ provider: { codex: { fastMode: true } } });
     const { send, row } = await fixture("codex");
 
     expect(await send({ model: FAST_MODEL })).toEqual({ fastMode: true });
@@ -130,7 +131,7 @@ describe("turn admission Fast mode", () => {
   });
 
   it("lets a thread's explicit Fast off override the global default", async () => {
-    settings.update({ provider: { codex: { fastMode: true } } });
+    await settings.update({ provider: { codex: { fastMode: true } } });
     const { send } = await fixture("codex");
 
     expect(await send({ model: FAST_MODEL, fastMode: false })).toEqual({});
@@ -145,7 +146,7 @@ describe("turn admission Fast mode", () => {
   });
 
   it("never sends Fast to another provider's model missing from the catalog", async () => {
-    settings.update({ provider: { codex: { fastMode: true } } });
+    await settings.update({ provider: { codex: { fastMode: true } } });
     const { send } = await fixture("claude", { listModels: async () => [] });
 
     expect(await send({ model: "claude-sonnet-4-6", fastMode: true })).not.toHaveProperty("fastMode");
