@@ -414,18 +414,24 @@ export class ExecutionWorkerHandler {
     const command = request.command;
     if (command.kind === "event") {
       const events: ProviderEventDraft[] = [];
-      for (const draft of command.events) events.push(await this.sanitizeProviderDraft(draft, state));
+      for (const draft of command.events) {
+        const sanitized = this.sanitizeProviderDraft(draft, state);
+        events.push(sanitized instanceof Promise ? await sanitized : sanitized);
+      }
       return { ...request, command: { ...command, events } };
     }
     if ((command.kind === "finish-live-event" || command.kind === "post-terminal-event") && command.providerEvent) {
       const events: ProviderEventDraft[] = [];
-      for (const draft of command.providerEvent.events) events.push(await this.sanitizeProviderDraft(draft, state));
+      for (const draft of command.providerEvent.events) {
+        const sanitized = this.sanitizeProviderDraft(draft, state);
+        events.push(sanitized instanceof Promise ? await sanitized : sanitized);
+      }
       return { ...request, command: { ...command, providerEvent: { ...command.providerEvent, events } } };
     }
     return request;
   }
 
-  private async sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): Promise<ProviderEventDraft> {
+  private sanitizeProviderDraft(draft: ProviderEventDraft, state: ExecutionState): ProviderEventDraft | Promise<ProviderEventDraft> {
     const payload = draft.payload;
     if (payload.type !== "item.recorded" || payload.item.payload.projection !== "providerRuntimeEvent") return draft;
     const runtime = ProviderRuntimeEventSchema().safeParse(payload.item.payload.runtimeEvent);
@@ -434,11 +440,14 @@ export class ExecutionWorkerHandler {
     if (event.type === "toolUse" && resolveBrowserNarrativeTool(event.toolName)) {
       state.browserToolNames.set(event.toolCallId, event.toolName);
     }
-    const sanitized = await boundProviderToolResult(this.browserNarrativeEvents.sanitize(event));
+    const sanitized = boundProviderToolResult(this.browserNarrativeEvents.sanitize(event));
     if (sanitized === event) return draft;
-    return { ...draft, payload: { ...payload, item: { ...payload.item,
-      payload: { ...payload.item.payload, runtimeEvent: { ...runtime.data, event: sanitized } },
-    } } };
+    const withSanitizedEvent = (sanitizedEvent: AgentEvent): ProviderEventDraft => ({
+      ...draft, payload: { ...payload, item: { ...payload.item,
+        payload: { ...payload.item.payload, runtimeEvent: { ...runtime.data, event: sanitizedEvent } },
+      } },
+    });
+    return sanitized instanceof Promise ? sanitized.then(withSanitizedEvent) : withSanitizedEvent(sanitized);
   }
 
   private prepareSyntheticFinish(
@@ -948,12 +957,12 @@ function livePublicationFor(command: WorkerCommand): readonly ExecutionLivePubli
   }
 }
 
-async function boundProviderToolResult(event: AgentEvent): Promise<AgentEvent> {
+function boundProviderToolResult(event: AgentEvent): AgentEvent | Promise<AgentEvent> {
   if (event.type !== "toolResult" || event.outputArtifactPath
     || toolOutputWireBytes(event.output) <= TOOL_OUTPUT_PREVIEW_BYTES) return event;
-  return { ...event, ...await boundToolOutput({
+  return boundToolOutput({
     threadId: event.threadId, toolCallId: event.toolCallId, output: event.output,
-  }) };
+  }).then((bounded) => ({ ...event, ...bounded }));
 }
 
 function operationId(request: ExecutionWorkerRequest<WorkerCommand>): string {

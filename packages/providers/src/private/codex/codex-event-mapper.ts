@@ -1665,9 +1665,9 @@ export class CodexEventMapper {
   async mapValidatedNotification(notification: CodexNotification | undefined): Promise<{ events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition }> {
     this.disposition = { kind: "state-only", reason: "native-state" };
     this.replayedChildEvents = [];
-    const events = notification
-      ? stampItemToolEvents(notification, await this.mapNotificationInternal(notification))
-      : this.malformedNotification();
+    const projection = notification ? this.mapNotificationInternal(notification) : this.malformedNotification();
+    const projectedEvents = projection instanceof Promise ? await projection : projection;
+    const events = notification ? stampItemToolEvents(notification, projectedEvents) : projectedEvents;
     const mapped = this.dedupeChildEvents([...events, ...this.replayedChildEvents]).map((event) => this.toRuntimeEvent(event));
     if (mapped.some(({ event }) => event.type === AgentEventType.System && event.systemNotice?.kind === "diagnostic")) {
       this.disposition = this.diagnosticDisposition();
@@ -1762,16 +1762,16 @@ export class CodexEventMapper {
     return { ...eventWithoutToolInput, toolInput } as AgentEvent;
   }
 
-  private async mapNotificationInternal(notification: CodexNotification): Promise<CodexMappedEvent[]> {
+  private mapNotificationInternal(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "thread/settings/updated") {
-      return await this.mapDirectNotification(notification) ?? [];
+      return this.mapDirectNotification(notification) ?? [];
     }
-    return await this.mapRoutedNotification(notification)
-      ?? await this.mapDirectNotification(notification)
-      ?? await this.mapMainNotification(notification);
+    return this.mapRoutedNotification(notification)
+      ?? this.mapDirectNotification(notification)
+      ?? this.mapMainNotification(notification);
   }
 
-  private async mapDirectNotification(notification: CodexNotification): Promise<CodexMappedEvent[] | undefined> {
+  private mapDirectNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> | undefined {
     const notice = mapCodexNotice(notification, this.threadId, this.noticeSessionId);
     if (notice) return [notice];
     const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
@@ -1780,7 +1780,7 @@ export class CodexEventMapper {
       "item/autoApprovalReview/completed": () => this.mapApprovalReviewCompleted(notification),
       "autoApprovalReview/strictReviewRequired": () => this.mapStrictReviewRequired(notification),
     };
-    return dispatchNativeHandler<CodexMappedEvent[]>(handlers, notification.method);
+    return dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
   }
 
   private mapApprovalReviewStarted(notification: CodexNotification): CodexMappedEvent[] {
@@ -1846,11 +1846,11 @@ export class CodexEventMapper {
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   }
 
-  private async mapRoutedNotification(notification: CodexNotification): Promise<CodexMappedEvent[] | undefined> {
+  private mapRoutedNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> | undefined {
     const route = this.classifyNotificationThread(notification);
     if (route === "main") return undefined;
-    if (route === "unknown") return await this.mapUnknownThreadNotification(notification);
-    return await this.mapKnownChildNotification(notification);
+    if (route === "unknown") return this.mapUnknownThreadNotification(notification);
+    return this.mapKnownChildNotification(notification);
   }
 
   private async mapUnknownThreadNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
@@ -1887,7 +1887,7 @@ export class CodexEventMapper {
     return true;
   }
 
-  private async mapMainNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
+  private mapMainNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "turn/completed") {
       const turnId = (notification.params as { turn?: { id?: string } }).turn?.id;
       if (this.activeMainTurnId && turnId && turnId !== this.activeMainTurnId) return [];
@@ -1895,7 +1895,7 @@ export class CodexEventMapper {
     const lifecycle = this.mapMainLifecycleNotification(notification);
     if (lifecycle) return lifecycle;
     if (this.turnEnded && TURN_CONTENT_METHODS.has(notification.method)) return this.ignoreEndedMainNotification(notification.method);
-    return await this.mapActiveMainNotification(notification);
+    return this.mapActiveMainNotification(notification);
   }
 
   private mapMainLifecycleNotification(notification: CodexNotification): CodexMappedEvent[] | undefined {
@@ -1946,7 +1946,7 @@ export class CodexEventMapper {
     return [];
   }
 
-  private async mapActiveMainNotification(notification: CodexNotification): Promise<CodexMappedEvent[]> {
+  private mapActiveMainNotification(notification: CodexNotification): CodexMappedEvent[] | Promise<CodexMappedEvent[]> {
     if (notification.method === "account/rateLimits/updated") return this.recordAccountRateLimits(notification.params);
     if (notification.method === "thread/started" || notification.method === "account/updated") return [];
     const handlers: Record<string, () => CodexMappedEvent[] | Promise<CodexMappedEvent[]>> = {
@@ -1962,7 +1962,7 @@ export class CodexEventMapper {
       "thread/tokenUsage/updated": () => this.recordMainTokenUsage(notification),
       error: () => this.mapMainError(notification),
     };
-    const events = await dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
+    const events = dispatchNativeHandler<CodexMappedEvent[] | Promise<CodexMappedEvent[]>>(handlers, notification.method);
     if (events !== undefined) return events;
     const ignoredReason = codexIgnoredNotificationReason(notification.method);
     if (ignoredReason) {
