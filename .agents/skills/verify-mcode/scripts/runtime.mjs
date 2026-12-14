@@ -133,7 +133,8 @@ Commands:
   diagnostics
       Summarize harness receipt metadata without emitting raw contents.
   cleanup
-      Remove only harness-created receipts, timelines, and check logs. It does not stop a runtime or reset a database.
+      Report retained receipts, timelines, and check logs. Live proofs clean their owned resources themselves.
+      Evidence stays; this command does not stop a runtime or reset a database.
 
 Timeouts:
   Health: 15 seconds, from scripts/dev-web.mjs.
@@ -2424,23 +2425,17 @@ async function runConsoleAudit(rootPids, watchSeconds) {
 
 function cleanup(repoRoot) {
   const evidenceDirectory = resolveEvidenceDirectory(repoRoot, false);
-  if (!NodeFS.existsSync(evidenceDirectory)) {
-    return { command: "cleanup", removed: [], removedCount: 0, directoryRemoved: false, runtimeStopped: false, databaseReset: false };
-  }
-  const removed = [];
-  for (const entry of NodeFS.readdirSync(evidenceDirectory, { withFileTypes: true })) {
-    if (!entry.isFile() || !isRuntimeHarnessEvidenceFile(entry.name)) continue;
-    const candidate = NodePath.join(evidenceDirectory, entry.name);
-    NodeFS.rmSync(candidate);
-    removed.push(relativeTo(repoRoot, candidate));
-  }
-  const directoryRemoved = NodeFS.readdirSync(evidenceDirectory).length === 0;
-  if (directoryRemoved) NodeFS.rmdirSync(evidenceDirectory);
+  const retained = NodeFS.existsSync(evidenceDirectory)
+    ? NodeFS.readdirSync(evidenceDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && isRuntimeHarnessEvidenceFile(entry.name))
+      .map((entry) => relativeTo(repoRoot, NodePath.join(evidenceDirectory, entry.name)))
+    : [];
   return {
     command: "cleanup",
-    removed,
-    removedCount: removed.length,
-    directoryRemoved,
+    retained,
+    removed: [],
+    removedCount: 0,
+    directoryRemoved: false,
     runtimeStopped: false,
     databaseReset: false,
   };

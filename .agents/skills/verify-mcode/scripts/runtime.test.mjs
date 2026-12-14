@@ -40,9 +40,9 @@ NodeTest.test("focused test files exist in each phase's workspace", () => {
   NodeAssertStrict.deepEqual(missingFiles, [], `Missing focused test files:\n${missingFiles.join("\n")}`);
 });
 
-function runBunCommand(args) {
+function runBunCommand(args, cwd) {
   return new Promise((resolve, reject) => {
-    const child = NodeChildProcess.spawn(BUN, args, { stdout: "pipe", stderr: "pipe", windowsHide: true });
+    const child = NodeChildProcess.spawn(BUN, args, { cwd, stdout: "pipe", stderr: "pipe", windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -51,6 +51,43 @@ function runBunCommand(args) {
     child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+NodeTest.test("runtime cleanup preserves evidence and leaves an absent evidence directory absent", async () => {
+  const scratchRoot = NodePath.resolve(import.meta.dirname, "../../../../.dev/verification");
+  NodeFS.mkdirSync(scratchRoot, { recursive: true });
+  const repo = NodeFS.mkdtempSync(NodePath.join(scratchRoot, "runtime-cleanup-test-"));
+  try {
+    const initialized = NodeChildProcess.spawnSync("git", ["init", "--quiet", repo], { windowsHide: true });
+    NodeAssertStrict.equal(initialized.status, 0);
+    const evidenceDirectory = NodePath.join(repo, ".dev/verification/agent-runtime");
+    const absent = await runBunCommand([CLI, "runtime", "cleanup"], repo);
+    NodeAssertStrict.equal(absent.code, 0, absent.stderr);
+    NodeAssertStrict.equal(NodeFS.existsSync(evidenceDirectory), false);
+
+    NodeFS.mkdirSync(evidenceDirectory, { recursive: true });
+    const empty = await runBunCommand([CLI, "runtime", "cleanup"], repo);
+    NodeAssertStrict.equal(empty.code, 0, empty.stderr);
+    NodeAssertStrict.deepEqual(NodeFS.readdirSync(evidenceDirectory), []);
+    const files = {
+      "2026-12-14T12-00-00-000Z-completion-receipt.json": "{\"ok\":false}\n",
+      "2026-12-14T12-00-00-000Z-completion-timeline.html": "<p>failed drive</p>\n",
+      "2026-12-14T12-00-00-000Z-focused-agent-runtime.log": "retained failure\n",
+      "operator-notes.md": "inspect before retry\n",
+    };
+    for (const [name, content] of Object.entries(files)) NodeFS.writeFileSync(NodePath.join(evidenceDirectory, name), content);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await runBunCommand([CLI, "runtime", "cleanup"], repo);
+      NodeAssertStrict.equal(result.code, 0, result.stderr);
+      NodeAssertStrict.equal(JSON.parse(result.stdout).removedCount, 0);
+      NodeAssertStrict.deepEqual(NodeFS.readdirSync(evidenceDirectory).sort(), Object.keys(files).sort());
+      for (const [name, content] of Object.entries(files)) {
+        NodeAssertStrict.equal(NodeFS.readFileSync(NodePath.join(evidenceDirectory, name), "utf8"), content);
+      }
+    }
+  } finally {
+    NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
 
 NodeTest.test("completion selects the fixture workspace without registering the worktree root", async () => {
   const repoRoot = NodePath.resolve("runtime-live-workspace");
@@ -245,7 +282,7 @@ NodeTest.test("requires confirmation before the browser proof starts Electron", 
   NodeAssertStrict.match(missingConfirmation.stderr, /--confirm-provider-call is required/);
 });
 
-NodeTest.test("cleans only OpenCode resume artifacts created by the runtime verifier", () => {
+NodeTest.test("identifies OpenCode resume evidence created by the runtime verifier", () => {
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-09-04T12-34-56-789Z-opencode-resume-receipt.json"), true);
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-09-04T12-34-56-789Z-opencode-resume-timeline.html"), true);
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-09-04T12-34-56-789Z-opencode-resume-notes.txt"), false);
@@ -266,7 +303,7 @@ NodeTest.test("parses the OpenCode attach scenario with its default model and re
   NodeAssertStrict.throws(() => parseArguments(["live", "--provider", "opencode", "--scenario", "completion", "--confirm-provider-call"]), /--model must be a non-empty ID/);
 });
 
-NodeTest.test("cleans only OpenCode attach artifacts created by the runtime verifier", () => {
+NodeTest.test("identifies OpenCode attach evidence created by the runtime verifier", () => {
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-10-06T12-34-56-789Z-opencode-attach-receipt.json"), true);
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-10-06T12-34-56-789Z-opencode-attach-timeline.html"), true);
   NodeAssertStrict.equal(isRuntimeHarnessEvidenceFile("2026-10-06T12-34-56-789Z-opencode-attach-serve.log"), false);

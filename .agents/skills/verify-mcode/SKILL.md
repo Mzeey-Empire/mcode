@@ -45,6 +45,8 @@ For live progress independent of saving, run `bun .agents/skills/verify-mcode/sc
 
 Cleanup removes only data that its verifier created. It does not stop a runtime, reset a database, or remove the fixture project. Stop the runtime only if this run started it: `bun run --shell system agent:down`. Evidence under `.dev/verification` stays.
 
+Live proofs clean their owned resources before returning. `runtime cleanup` reports the retained receipts, timelines, and check logs; it preserves those files, including evidence from failed drives.
+
 ## Helpers
 
 - [shared-runtime-proof.mjs](scripts/shared-runtime-proof.mjs): the base check.
