@@ -174,11 +174,14 @@ export function startEventLoopLagWatch() {
     dispose(): void { clearInterval(timer); },
     /** Waits for already queued warnings without a synchronous shutdown flush. */
     drainWarnings(): Promise<void> { return warningWrites; },
+    /** At process exit, pending writes are undelivered as well as failed/dropped writes. */
+    undeliveredWarningCount(): number { return warningLossCount + pendingWarnings; },
   };
 }
 
 let installed = false;
 let lagWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
+let drainingWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
 let getPhase = () => "not started";
 let exitControl: string | undefined;
 let exitError: unknown;
@@ -217,6 +220,7 @@ export function disposeServerDiagnostics(): Promise<void> {
   const watch = lagWatch;
   lagWatch = undefined;
   watch?.dispose();
+  if (watch) drainingWatch = watch;
   return watch?.drainWarnings() ?? Promise.resolve();
 }
 
@@ -244,8 +248,10 @@ export function installServerDiagnostics(): void {
   });
   process.on("exit", (code) => {
     disposeServerDiagnostics();
+    const stallWarningLossCount = drainingWatch?.undeliveredWarningCount() ?? 0;
     diag.emit("app.exit", {}, () => ({
       code,
+      stallWarningLossCount,
       phase: getPhase(),
       uptimeMs: process.uptime() * 1000,
       ...(fatal ? { fatal } : {}),
@@ -257,6 +263,7 @@ export function installServerDiagnostics(): void {
       level: "info",
       message: "Server process exiting",
       exitCode: code,
+      stallWarningLossCount,
       uptimeSeconds: Math.round(process.uptime() * 100) / 100,
     });
   });

@@ -147,6 +147,50 @@ it("lets the process exit naturally while the installed diagnostics watch is act
   })]);
 });
 
+it("reports pending warnings as lost when the shutdown watchdog ends a blocked drain", () => {
+  const result = NodeChildProcess.spawnSync("bun", ["-e", `
+    import { promises } from "node:fs";
+    import { diag } from "@mcode/shared/diagnostics";
+    import { installServerDiagnostics, disposeServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+    import { createShutdownCoordinator } from ${JSON.stringify(NodePath.resolve("src/runtime/lifecycle/shutdown-coordinator.ts"))};
+    diag.configure({ dir: ${JSON.stringify(NodePath.join(dir, "diagnostics"))}, enabled: true });
+    let observe;
+    let now = 0;
+    const schedule = globalThis.setInterval;
+    globalThis.setInterval = (callback, interval) => {
+      observe = callback;
+      return schedule(callback, 60_000);
+    };
+    Object.defineProperty(performance, "now", { value: () => now });
+    let entered;
+    const writing = new Promise(resolve => { entered = resolve; });
+    promises.appendFile = async () => {
+      entered();
+      await new Promise(() => {});
+    };
+    installServerDiagnostics();
+    now = 750;
+    observe();
+    await writing;
+    now = 1500;
+    observe();
+    const coordinator = createShutdownCoordinator({
+      deadlineMs: 25,
+      shutdown: () => disposeServerDiagnostics(),
+    });
+    await coordinator.requestShutdown({ trigger: "signal", signal: "SIGTERM" });
+  `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(1);
+  const exits = readRecordings(dir, { kind: "threads", threadIds: [] })
+    .filter((row) => row.ch === "app.exit").map((row) => row.d);
+  expect(exits).toEqual([expect.objectContaining({ code: 1, stallWarningLossCount: 2 })]);
+  const records = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+  expect(records).toEqual([expect.objectContaining({
+    message: "Server process exiting", exitCode: 1, stallWarningLossCount: 2,
+  })]);
+});
+
 describe("recordFatalError", () => {
   it.each(["uncaughtException", "unhandledRejection"] as const)("records %s before the installed handler exits", (kind) => {
     const failure = kind === "uncaughtException"

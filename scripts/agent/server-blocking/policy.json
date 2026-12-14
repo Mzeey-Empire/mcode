@@ -899,7 +899,7 @@
           "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
         },
         "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendDailyLogSync": {
-          "count": 2,
+          "count": 1,
           "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
         },
         "apps/server/src/runtime/diagnostics/server-diagnostics.ts#recordFatalError": {
