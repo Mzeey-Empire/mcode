@@ -1662,11 +1662,15 @@ export class CodexEventMapper {
   }
 
   /** Dispatches the validated value supplied by CodexAppServer without parsing it again. */
-  async mapValidatedNotification(notification: CodexNotification | undefined): Promise<{ events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition }> {
+  mapValidatedNotification(notification: CodexNotification | undefined): { events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition } | Promise<{ events: ProviderRuntimeEvent[]; disposition: CodexNotificationDisposition }> {
     this.disposition = { kind: "state-only", reason: "native-state" };
     this.replayedChildEvents = [];
     const projection = notification ? this.mapNotificationInternal(notification) : this.malformedNotification();
-    const projectedEvents = projection instanceof Promise ? await projection : projection;
+    if (projection instanceof Promise) return projection.then((events) => this.completeNotificationMapping(notification, events));
+    return this.completeNotificationMapping(notification, projection);
+  }
+
+  private completeNotificationMapping(notification: CodexNotification | undefined, projectedEvents: CodexMappedEvent[]) {
     const events = notification ? stampItemToolEvents(notification, projectedEvents) : projectedEvents;
     const mapped = this.dedupeChildEvents([...events, ...this.replayedChildEvents]).map((event) => this.toRuntimeEvent(event));
     if (mapped.some(({ event }) => event.type === AgentEventType.System && event.systemNotice?.kind === "diagnostic")) {

@@ -1142,12 +1142,10 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     this.rpc.on("serverRequest", (request) => this.handleServerRequest(request));
   }
 
-  private async handleNotification(notification: unknown): Promise<void> {
+  private handleNotification(notification: unknown): void | Promise<void> {
     const parsed = parseCodexNotification(notification);
     if (!parsed) {
-      await this.projectNotification(undefined);
-      this.emit("invalidNotification");
-      return;
+      return this.publishProjectedNotification(undefined);
     }
     const message = parsed as { method: string; params?: Record<string, unknown> };
     const method = message.method ?? "";
@@ -1155,9 +1153,7 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
     this.lastActivity = { method: diagnosticMethod, timestamp: Date.now() };
     if (method === "account/rateLimits/updated" || method === "account/updated") {
       this.emit("activity");
-      await this.projectNotification(parsed);
-      this.emit("notification", parsed);
-      return;
+      return this.publishProjectedNotification(parsed);
     }
     if (this.handleThreadStartedNotification(message.params, method, diagnosticMethod)) return;
     this.trackTurnNotification(message.params, method);
@@ -1171,18 +1167,23 @@ export class CodexAppServer extends NodeEvents.EventEmitter {
       logger.debug("Codex notification disposition", { method: diagnosticMethod, kind: "ignored-with-reason", reason: ignoredReason });
       return;
     }
-    await this.projectNotification(parsed);
-    this.emit("notification", parsed);
+    return this.publishProjectedNotification(parsed);
   }
 
-  private notificationProjection: ((notification: CodexNotification | undefined) => Promise<void>) | undefined;
+  private notificationProjection: ((notification: CodexNotification | undefined) => void | Promise<void>) | undefined;
 
-  private async projectNotification(notification: CodexNotification | undefined): Promise<void> {
-    if (this.notificationProjection) await this.notificationProjection(notification);
+  private publishProjectedNotification(notification: CodexNotification | undefined): void | Promise<void> {
+    const publish = () => {
+      if (notification) this.emit("notification", notification);
+      else this.emit("invalidNotification");
+    };
+    const projection = this.notificationProjection?.(notification);
+    if (projection instanceof Promise) return projection.then(publish);
+    publish();
   }
 
   /** Projects artifact-backed events before native lifecycle listeners observe completion. */
-  setNotificationProjection(handler: (notification: CodexNotification | undefined) => Promise<void>): void {
+  setNotificationProjection(handler: (notification: CodexNotification | undefined) => void | Promise<void>): void {
     this.notificationProjection = handler;
   }
 

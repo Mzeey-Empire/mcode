@@ -1819,13 +1819,14 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
   }
 
   private attachCodexServerEvents(context: CodexSpawnContext, server: CodexAppServer, mapper: CodexEventMapper): void {
-    server.setNotificationProjection(async (notification) => {
+    server.setNotificationProjection((notification) => {
       if (!notification) {
         if (!this.routesCodexServerOutput(context.sessionId, server)) return;
-        for (const event of await mapper.mapNotification(undefined)) this.emitRuntimeEvent(event);
-        return;
+        return mapper.mapNotification(undefined).then((events) => {
+          for (const event of events) this.emitRuntimeEvent(event);
+        });
       }
-      await this.handleCodexServerNotification(context, server, mapper, notification);
+      return this.handleCodexServerNotification(context, server, mapper, notification);
     });
     server.on("fatal", (error: string) => {
       void this.handleCodexServerFatal(context, server, mapper, error, { kind: server.lastFatalKind }).catch((failure: unknown) => {
@@ -1842,12 +1843,12 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     });
   }
 
-  private async handleCodexServerNotification(
+  private handleCodexServerNotification(
     context: CodexSpawnContext,
     server: CodexAppServer,
     mapper: CodexEventMapper,
     notification: CodexNotification,
-  ): Promise<void> {
+  ): void | Promise<void> {
     const rawNotification = notification;
     const entry = this.codexServerSessions.get(server);
     if (!this.routesCodexServerOutput(context.sessionId, server)) return;
@@ -1862,19 +1863,23 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
     this.handleCodexUsageNotification(rawNotification, server, context.threadId);
     const replayThreadId = this.bindCodexTurnStarted(entry, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
     const attemptBeforeMapping = this.codexNotificationAttempt(entry);
-    const events = await this.mapCodexNotificationEvents(context.threadId, notification, mapper, rawNotification);
-    if (!this.canPublishCodexNotification(entry, attemptBeforeMapping, notification, mainNotification, nativeTurnId)) return;
-    this.bindReceiverThreadExecution(entry, mapper, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
-    const executionId = this.codexNotificationExecutionId(entry, mainNotification, nativeThreadId, nativeTurnId);
-    this.emitCodexTurnDiff(entry, rawNotification, mainNotification, nativeTurnId, executionId);
-    // Spawn context belongs to the first turn; reused sessions must own later startup diagnostics themselves.
-    const startupExecutionId = rawNotification.method === "mcpServer/startupStatus/updated"
-      ? entry ? this.executionForCodexMainThread(entry, true, undefined) : context.stagedExecutionId
-      : undefined;
-    this.deliverCodexNotificationEvents({ entry, sessionId: context.sessionId, mapper, mappedEvents: events, mainNotification, nativeThreadId, nativeTurnId, eventExecutionId: executionId, startupEventExecutionId: startupExecutionId });
-    if (entry && replayThreadId) this.replayPendingChildEvents(entry, context.sessionId, replayThreadId);
-    this.fetchCompletedChildMetadata(context.sessionId, context.threadId, server, mapper, rawNotification.method, nativeThreadId, executionId);
-    this.handleDiscoveredCodexChildren({ entry, sessionId: context.sessionId, threadId: context.threadId, server, mapper, notification: rawNotification, nativeThreadId, nativeTurnId, eventExecutionId: executionId });
+    const projection = this.mapCodexNotificationEvents(context.threadId, notification, mapper, rawNotification);
+    const publish = (events: ProviderRuntimeEvent[]) => {
+      if (!this.canPublishCodexNotification(entry, attemptBeforeMapping, notification, mainNotification, nativeTurnId)) return;
+      this.bindReceiverThreadExecution(entry, mapper, rawNotification.method, mainNotification, nativeThreadId, nativeTurnId);
+      const executionId = this.codexNotificationExecutionId(entry, mainNotification, nativeThreadId, nativeTurnId);
+      this.emitCodexTurnDiff(entry, rawNotification, mainNotification, nativeTurnId, executionId);
+      // Spawn context belongs to the first turn; reused sessions must own later startup diagnostics themselves.
+      const startupExecutionId = rawNotification.method === "mcpServer/startupStatus/updated"
+        ? entry ? this.executionForCodexMainThread(entry, true, undefined) : context.stagedExecutionId
+        : undefined;
+      this.deliverCodexNotificationEvents({ entry, sessionId: context.sessionId, mapper, mappedEvents: events, mainNotification, nativeThreadId, nativeTurnId, eventExecutionId: executionId, startupEventExecutionId: startupExecutionId });
+      if (entry && replayThreadId) this.replayPendingChildEvents(entry, context.sessionId, replayThreadId);
+      this.fetchCompletedChildMetadata(context.sessionId, context.threadId, server, mapper, rawNotification.method, nativeThreadId, executionId);
+      this.handleDiscoveredCodexChildren({ entry, sessionId: context.sessionId, threadId: context.threadId, server, mapper, notification: rawNotification, nativeThreadId, nativeTurnId, eventExecutionId: executionId });
+    };
+    if (projection instanceof Promise) return projection.then(publish);
+    publish(projection);
   }
 
   private rejectsCodexNotification(entry: CodexSessionState | undefined, notification: CodexNotification,
@@ -2222,27 +2227,30 @@ export class CodexProvider implements NativeApprovalReviewCapable<ProviderOperat
       ? undefined : nativeThreadId;
   }
 
-  private async mapCodexNotificationEvents(
+  private mapCodexNotificationEvents(
     threadId: string,
     notification: CodexNotification,
     mapper: CodexEventMapper,
     rawNotification: { method?: string; params?: Record<string, unknown> },
-  ): Promise<ProviderRuntimeEvent[]> {
+  ): ProviderRuntimeEvent[] | Promise<ProviderRuntimeEvent[]> {
     const generatedImageEvents = this.mapGeneratedImageEvents(threadId, notification).map((event) => providerRuntimeEvent(event));
-    const mapperEvents = (await mapper.mapValidatedNotification(notification)).events;
-    for (const event of mapperEvents) {
-      if (event.planCapture) this.emit("plan_captured", { threadId, ...event.planCapture });
-    }
-    const events = [...generatedImageEvents, ...mapperEvents];
-    diag.emit("codex.wire", { th: threadId }, () => {
-      const method = rawNotification.method ?? "";
-      return {
-        method,
-        raw: summarizeCodexNotificationParams(method, rawNotification.params),
-        mapped: summarizeAgentEventsForTrace(events.map((event) => event.event)),
-      };
-    });
-    return events;
+    const projection = mapper.mapValidatedNotification(notification);
+    const complete = ({ events: mapperEvents }: { events: ProviderRuntimeEvent[] }) => {
+      for (const event of mapperEvents) {
+        if (event.planCapture) this.emit("plan_captured", { threadId, ...event.planCapture });
+      }
+      const events = [...generatedImageEvents, ...mapperEvents];
+      diag.emit("codex.wire", { th: threadId }, () => {
+        const method = rawNotification.method ?? "";
+        return {
+          method,
+          raw: summarizeCodexNotificationParams(method, rawNotification.params),
+          mapped: summarizeAgentEventsForTrace(events.map((event) => event.event)),
+        };
+      });
+      return events;
+    };
+    return projection instanceof Promise ? projection.then(complete) : complete(projection);
   }
 
   private bindReceiverThreadExecution(

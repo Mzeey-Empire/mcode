@@ -102,14 +102,34 @@ describe("CodexRpcClient", () => {
     client.dispose();
   });
 
-  it("rejects pending requests when artifact projection fails", async () => {
+  it("delivers a pure projection and the following response in the same pipe dispatch", async () => {
+    const { stdout, client } = makeClient();
+    const received: string[] = [];
+    client.setNotificationHandler(() => { received.push("projected"); });
+    client.on("notification", () => { received.push("notification"); });
+    const response = client.sendRequest("turn/start", {}).then((value) => ({ value }), (error: unknown) => ({ error }));
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    try {
+      stdout.write('{"method":"item/agentMessage/delta"}\n{"id":1,"result":{"turnId":"turn-1"}}\n');
+      expect(received).toEqual(["projected", "notification"]);
+      await expect(response).resolves.toEqual({ value: { turnId: "turn-1" } });
+    } finally {
+      client.dispose();
+      await response;
+    }
+  });
+
+  it.each(["synchronous", "asynchronous"])("rejects pending requests when %s artifact projection fails", async (mode) => {
     const { stdout, client } = makeClient();
     const failure = Object.assign(new Error("Artifact write failed"), { code: "ENOSPC" });
     const errors: unknown[] = [];
     const notifications: unknown[] = [];
     client.on("error", (error) => { errors.push(error); });
     client.on("notification", (notification) => { notifications.push(notification); });
-    client.setNotificationHandler(async () => { throw failure; });
+    client.setNotificationHandler(() => {
+      if (mode === "asynchronous") return Promise.reject(failure);
+      throw failure;
+    });
     const response = client.sendRequest("turn/start", {});
     stdout.write('{"method":"item/completed"}\n{"method":"turn/completed"}\n');
 

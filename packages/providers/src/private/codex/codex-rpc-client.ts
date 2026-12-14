@@ -102,7 +102,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   private outputEnd: Promise<void> | undefined;
   private dispatchingLines = false;
   private pendingNotification: Promise<void> | undefined;
-  private notificationHandler: ((notification: unknown) => Promise<void>) | undefined;
+  private notificationHandler: ((notification: unknown) => void | Promise<void>) | undefined;
   private outputClosed = false;
   private projectionFailed = false;
 
@@ -231,7 +231,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
   }
 
   /** Awaits notification projection before dispatching later wire messages. */
-  setNotificationHandler(handler: (notification: unknown) => Promise<void>): void {
+  setNotificationHandler(handler: (notification: unknown) => void | Promise<void>): void {
     this.notificationHandler = handler;
   }
 
@@ -407,13 +407,7 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
             if (!this.readPaused && !this.pendingNotification && !this.detached) this.stdout.resume();
             this.finishClosedOutput();
           }, (error: unknown) => {
-            this.pendingNotification = undefined;
-            this.projectionFailed = true;
-            this.unprocessedLines = [];
-            this.disposed = true;
-            this.rejectAll(error instanceof Error ? error : new CodexTransportError(String(error)));
-            this.emit("error", error);
-            this.stdout.resume();
+            this.failProjection(error);
           });
           break;
         }
@@ -422,6 +416,16 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
       this.unprocessedLines = this.unprocessedLines.slice(next);
       this.dispatchingLines = false;
     }
+  }
+
+  private failProjection(error: unknown): void {
+    this.pendingNotification = undefined;
+    this.projectionFailed = true;
+    this.unprocessedLines = [];
+    this.disposed = true;
+    this.rejectAll(error instanceof Error ? error : new CodexTransportError(String(error)));
+    this.emit("error", error);
+    this.stdout.resume();
   }
 
   /** Waits for already received notifications to finish their artifact writes. */
@@ -468,14 +472,21 @@ export class CodexRpcClient extends NodeEvents.EventEmitter {
 
     if (hasMethod && !hasId) {
       // Server notification
-      if (this.notificationHandler) {
-        return this.notificationHandler(msg).then(() => { this.emit("notification", msg); });
-      }
-      this.emit("notification", msg);
-      return;
+      return this.dispatchNotification(msg);
     }
 
     logger.warn("CodexRpcClient: unrecognized message");
+  }
+
+  private dispatchNotification(message: Record<string, unknown>): void | Promise<void> {
+    try {
+      const projection = this.notificationHandler?.(message);
+      if (projection instanceof Promise) return projection.then(() => { this.emit("notification", message); });
+    } catch (error: unknown) {
+      this.failProjection(error);
+      return;
+    }
+    this.emit("notification", message);
   }
 
   private parseMessage(line: string): Record<string, unknown> | undefined {
