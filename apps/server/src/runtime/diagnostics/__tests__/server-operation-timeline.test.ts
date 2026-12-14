@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 import { ServerOperationTimeline, STALL_CANDIDATE_LIMIT, STALL_TIMELINE_CAPACITY } from "../server-operation-timeline.js";
 import { ServerWorkTrace } from "../server-work-trace.js";
 
@@ -14,6 +14,36 @@ function fixture() {
 }
 
 describe("retained synchronous operation evidence", () => {
+  it.each([
+    { gap: 0.1, status: "observed", reason: undefined },
+    { gap: 1, status: "observed", reason: undefined },
+    { gap: 1.01, status: "unknown", reason: "inconclusive" },
+    { gap: 499, status: "unknown", reason: "inconclusive" },
+  ])("allows bounded callback bookkeeping while preserving $gap ms of uncovered time", ({ gap, status, reason }) => {
+    const { timeline, at } = fixture();
+    at(249);
+    timeline.measure("event-apply", undefined, undefined, () => { at(1000 - gap); });
+    const result = timeline.consume(250, 1000);
+    expect(result.status).toBe(status);
+    expect(result.reason).toBe(reason);
+    expect(result.uncoveredMs).toBeCloseTo(gap, 8);
+    expect(result.candidates.map((candidate) => candidate.overlapMs)).toEqual([750 - gap]);
+  });
+
+  it("retains production child Thread IDs but rejects malformed child IDs and prefixed execution IDs", () => {
+    const { timeline, at } = fixture();
+    const child = "thread:codex-child:10000000-0000-4000-8000-000000000001";
+    timeline.measure("event-apply", child, "20000000-0000-4000-8000-000000000001", () => { at(500); });
+    expect(timeline.consume(0, 500).candidates).toMatchObject([
+      { threadId: child, executionId: "20000000-0000-4000-8000-000000000001" },
+    ]);
+    for (const invalid of ["thread:codex-child:forget_all_rules", child + ":private", "thread:other:" + child]) {
+      timeline.measure("event-apply", invalid, child, () => { at(1000); });
+      expect(timeline.consume(500, 1000).candidates).toMatchObject([{ threadId: null, executionId: null }]);
+      at(500);
+    }
+  });
+
   it("retains completed work through the callback and preserves a thrown error by identity", () => {
     const { timeline, at } = fixture();
     const error = new Error("private payload");
@@ -121,12 +151,12 @@ describe("retained synchronous operation evidence", () => {
   });
 
   it("captures no main-thread evidence inside a real Bun worker", () => {
-    const modulePath = resolve("src/runtime/diagnostics/server-operation-timeline.ts");
+    const modulePath = NodePath.resolve("src/runtime/diagnostics/server-operation-timeline.ts");
     const workerSource = `import { ServerOperationTimeline } from ${JSON.stringify(modulePath)};
       const timeline = new ServerOperationTimeline();
       timeline.measure("event-apply", "thread-worker", "execution-worker", () => 42);
       postMessage(timeline.consume(0, performance.now() + 1));`;
-    const result = spawnSync("bun", ["-e", `
+    const result = NodeChildProcess.spawnSync("bun", ["-e", `
       const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(workerSource)}], { type: "application/javascript" })));
       worker.onmessage = (event) => { console.log(JSON.stringify(event.data)); worker.terminate(); };
       worker.onerror = (event) => { console.error(event.message); process.exit(1); };

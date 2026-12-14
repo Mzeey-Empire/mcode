@@ -438,7 +438,10 @@ describe("installed event-loop lag watch", () => {
     });
   });
 
-  it("attributes real Provider event application in JSONL and normal warnings with optional tracing off", async () => {
+  it.each([
+    "10000000-0000-4000-8000-000000000001",
+    "thread:codex-child:10000000-0000-4000-8000-000000000001",
+  ])("attributes real Provider event application for %s with optional tracing off", async (threadId) => {
     await import("reflect-metadata");
     const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
     process.env.MCODE_SERVER_WORK_TRACE = "0";
@@ -453,7 +456,7 @@ describe("installed event-loop lag watch", () => {
       clock.mockReturnValue(250);
       ingress.acceptProjectedCommitted([{
         providerId: "claude", sourceKind: "canonical-commit",
-        event: { type: "textDelta", threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "00000000-0000-4000-8000-000000000001", delta: "private payload" },
+        event: { type: "textDelta", threadId, turnExecutionId: "00000000-0000-4000-8000-000000000001", delta: "private payload" },
         canonicalReceipt: { eventId: "event-a", acceptedSequence: 1, durableRevision: 1,
           serverTimestamps: { acceptedAt: "2026-08-27T12:00:00.000Z" } },
       }]);
@@ -461,7 +464,7 @@ describe("installed event-loop lag watch", () => {
       tick(750);
       const observations = await stalls();
       expect(observations).toMatchObject([{ attribution: {
-        status: "observed", candidates: [{ operation: "event-apply", threadId: "10000000-0000-4000-8000-000000000001",
+        status: "observed", candidates: [{ operation: "event-apply", threadId,
           executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
         overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
       } }]);
