@@ -82,7 +82,7 @@ function summaryCount(call: ToolIdentity, kind: ToolKind | undefined): number {
   return kind && PATH_COUNTED_KINDS.has(kind) ? call.subject?.paths?.length || 1 : 1;
 }
 
-/** The tool name without an MCP server prefix, so Mcode's own tools read the same under every provider. */
+/** The tool name without Mcode's MCP prefix or a browser tool's server prefix, so Mcode's own tools read the same under every provider. */
 function bareToolName(toolName: string): string {
   return toolName.match(/(?:^|__)(browser_[a-z_]+)$/)?.[1] ?? stripMcodeMcpPrefix(toolName);
 }
