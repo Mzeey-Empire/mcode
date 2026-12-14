@@ -23,6 +23,9 @@ const LAG_CHECK_MS = 250;
 /** Stall duration beyond the check interval that warrants a log entry. */
 const LAG_WARN_MS = 500;
 
+// Includes the in-flight write, independent of stall or Thread counts.
+const STALL_WARNING_CAPACITY = 32;
+
 function dailyLogPath(date: Date): string {
   // Local calendar date, matching winston-daily-rotate-file's default naming.
   const stamp = [
@@ -93,6 +96,38 @@ export function recordFatalError(
  * thread becomes visible in the daily log with a duration attached.
  */
 export function startEventLoopLagWatch() {
+  let pendingWarnings = 0;
+  let warningLossCount = 0;
+  let warningWrites = Promise.resolve();
+
+  function enqueueWarning(observation: EventPayload<"app.stall">): void {
+    if (pendingWarnings === STALL_WARNING_CAPACITY) {
+      warningLossCount++;
+      return;
+    }
+    pendingWarnings++;
+    const timestamp = new Date().toISOString();
+    const path = dailyLogPath(new Date());
+    warningWrites = warningWrites.then(async () => {
+      try {
+        await NodeFS.promises.mkdir(NodePath.dirname(path), { recursive: true });
+        await NodeFS.promises.appendFile(path, JSON.stringify({
+          timestamp,
+          level: "warn",
+          message: "Event loop stalled",
+          stalledMs: observation.intervalMs,
+          ...observation,
+          warningLossCount,
+        }) + "\n");
+      } catch {
+        // Never use a synchronous fallback or failure marker on the serving thread.
+        warningLossCount++;
+      } finally {
+        pendingWarnings--;
+      }
+    });
+  }
+
   let phase: EventPayload<"app.stall">["phase"] = "startup";
   let lastOnTimeAt = Date.now();
   let lastMonotonic = performance.now();
@@ -120,12 +155,9 @@ export function startEventLoopLagWatch() {
         totals: { ...totals },
       };
       diag.emit("app.stall", {}, () => observation);
-      appendDailyLogSync({
-        level: "warn",
-        message: "Event loop stalled",
-        stalledMs: intervalMs,
-        ...observation,
-      });
+      // The complete diagnostics no-blocking claim still requires the blocking-call
+      // removal spec's shared sink repair; this queue covers only normal-log warnings.
+      enqueueWarning(observation);
     }
     lastOnTimeAt = now;
     lastMonotonic = monotonic;
@@ -140,11 +172,16 @@ export function startEventLoopLagWatch() {
       lastMonotonic = performance.now();
     },
     dispose(): void { clearInterval(timer); },
+    /** Waits for already queued warnings without a synchronous shutdown flush. */
+    drainWarnings(): Promise<void> { return warningWrites; },
+    /** At process exit, pending writes are undelivered as well as failed/dropped writes. */
+    undeliveredWarningCount(): number { return warningLossCount + pendingWarnings; },
   };
 }
 
 let installed = false;
 let lagWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
+let drainingWatch: ReturnType<typeof startEventLoopLagWatch> | undefined;
 let getPhase = () => "not started";
 let exitControl: string | undefined;
 let exitError: unknown;
@@ -178,10 +215,13 @@ export function setServerDiagnosticsLifecycle(phase: EventPayload<"app.stall">["
   lagWatch?.setPhase(phase);
 }
 
-/** Releases the server-owned diagnostics timer when its shutdown scope completes. */
-export function disposeServerDiagnostics(): void {
-  lagWatch?.dispose();
+/** Stops observation and drains queued warnings within the caller's shutdown deadline. */
+export function disposeServerDiagnostics(): Promise<void> {
+  const watch = lagWatch;
   lagWatch = undefined;
+  watch?.dispose();
+  if (watch) drainingWatch = watch;
+  return watch?.drainWarnings() ?? Promise.resolve();
 }
 
 /**
@@ -208,8 +248,10 @@ export function installServerDiagnostics(): void {
   });
   process.on("exit", (code) => {
     disposeServerDiagnostics();
+    const stallWarningLossCount = drainingWatch?.undeliveredWarningCount() ?? 0;
     diag.emit("app.exit", {}, () => ({
       code,
+      stallWarningLossCount,
       phase: getPhase(),
       uptimeMs: process.uptime() * 1000,
       ...(fatal ? { fatal } : {}),
@@ -221,6 +263,7 @@ export function installServerDiagnostics(): void {
       level: "info",
       message: "Server process exiting",
       exitCode: code,
+      stallWarningLossCount,
       uptimeSeconds: Math.round(process.uptime() * 100) / 100,
     });
   });

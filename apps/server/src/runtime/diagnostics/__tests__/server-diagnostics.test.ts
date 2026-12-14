@@ -7,6 +7,16 @@ import * as NodePath from "node:path";
 import { appendDailyLogSync, recordFatalError } from "../server-diagnostics.js";
 import { readRecordings } from "../reader/recordings.js";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    appendFileSync: vi.fn(fs.appendFileSync),
+    mkdirSync: vi.fn(fs.mkdirSync),
+    writeSync: vi.fn(fs.writeSync),
+  };
+});
+
 let dir: string;
 let originalDataDir: string | undefined;
 
@@ -33,6 +43,11 @@ function dailyLogFiles(): string[] {
   const logsDir = NodePath.join(dir, "logs");
   if (!NodeFS.existsSync(logsDir)) return [];
   return NodeFS.readdirSync(logsDir).filter((file) => file.startsWith("mcode.log."));
+}
+
+function stallWarnings(): Array<Record<string, unknown>> {
+  return dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)))
+    .filter((record) => record.level === "warn" && record.message === "Event loop stalled");
 }
 
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
@@ -131,6 +146,54 @@ it("lets the process exit naturally while the installed diagnostics watch is act
   `], { encoding: "utf8", timeout: 5000 });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
+  const records = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+  expect(records).toEqual([expect.objectContaining({
+    level: "info", message: "Server process exiting", exitCode: 0,
+  })]);
+});
+
+it("reports pending warnings as lost when the shutdown watchdog ends a blocked drain", () => {
+  const result = NodeChildProcess.spawnSync("bun", ["-e", `
+    import { promises } from "node:fs";
+    import { diag } from "@mcode/shared/diagnostics";
+    import { installServerDiagnostics, disposeServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+    import { createShutdownCoordinator } from ${JSON.stringify(NodePath.resolve("src/runtime/lifecycle/shutdown-coordinator.ts"))};
+    diag.configure({ dir: ${JSON.stringify(NodePath.join(dir, "diagnostics"))}, enabled: true });
+    let observe;
+    let now = 0;
+    const schedule = globalThis.setInterval;
+    globalThis.setInterval = (callback, interval) => {
+      observe = callback;
+      return schedule(callback, 60_000);
+    };
+    Object.defineProperty(performance, "now", { value: () => now });
+    let entered;
+    const writing = new Promise(resolve => { entered = resolve; });
+    promises.appendFile = async () => {
+      entered();
+      await new Promise(() => {});
+    };
+    installServerDiagnostics();
+    now = 750;
+    observe();
+    await writing;
+    now = 1500;
+    observe();
+    const coordinator = createShutdownCoordinator({
+      deadlineMs: 25,
+      shutdown: () => disposeServerDiagnostics(),
+    });
+    await coordinator.requestShutdown({ trigger: "signal", signal: "SIGTERM" });
+  `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(1);
+  const exits = readRecordings(dir, { kind: "threads", threadIds: [] })
+    .filter((row) => row.ch === "app.exit").map((row) => row.d);
+  expect(exits).toEqual([expect.objectContaining({ code: 1, stallWarningLossCount: 2 })]);
+  const records = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+  expect(records).toEqual([expect.objectContaining({
+    message: "Server process exiting", exitCode: 1, stallWarningLossCount: 2,
+  })]);
 });
 
 describe("recordFatalError", () => {
@@ -240,16 +303,21 @@ describe("installed event-loop lag watch", () => {
   });
 
   afterEach(async () => {
-    diagnostics.disposeServerDiagnostics();
-    const { diag: recorder } = await import("@mcode/shared/diagnostics");
-    recorder.configure({ enabled: false });
-    for (const [event, listeners] of originalListeners) {
-      for (const listener of process.listeners(event)) {
-        if (!listeners.includes(listener)) process.removeListener(event, listener);
+    try {
+      await diagnostics.disposeServerDiagnostics();
+      const observations = await stalls();
+      await vi.waitFor(() => expect(stallWarnings()).toHaveLength(observations.length));
+    } finally {
+      const { diag: recorder } = await import("@mcode/shared/diagnostics");
+      recorder.configure({ enabled: false });
+      for (const [event, listeners] of originalListeners) {
+        for (const listener of process.listeners(event)) {
+          if (!listeners.includes(listener)) process.removeListener(event, listener);
+        }
       }
+      clock.mockRestore();
+      vi.useRealTimers();
     }
-    clock.mockRestore();
-    vi.useRealTimers();
   });
 
   function tick(intervalMs: number): void {
@@ -264,6 +332,33 @@ describe("installed event-loop lag watch", () => {
     return readRecordings(dir, { kind: "threads", threadIds: [] })
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
   }
+
+  it("waits for queued warnings on server disposal before shutdown can exit", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const append = NodeFS.promises.appendFile.bind(NodeFS.promises);
+    vi.spyOn(NodeFS.promises, "appendFile").mockImplementationOnce(async (...args) => {
+      await blocked;
+      await append(...args);
+    });
+    try {
+      tick(750);
+      let disposed = false;
+      const closing = Promise.resolve(diagnostics.disposeServerDiagnostics()).then(() => { disposed = true; });
+      await Promise.resolve();
+      expect(disposed).toBe(false);
+      release();
+      await closing;
+      expect(stallWarnings())
+        .toEqual([expect.objectContaining({ message: "Event loop stalled", lateMs: 500, warningLossCount: 0 })]);
+      tick(2251);
+      expect(await stalls()).toHaveLength(1);
+    } finally {
+      release();
+      await diagnostics.disposeServerDiagnostics();
+      vi.restoreAllMocks();
+    }
+  });
 
   it("emits once at 500ms lateness and counts only lateness strictly above 2000ms", async () => {
     tick(749);
@@ -323,6 +418,113 @@ describe("installed event-loop lag watch", () => {
     diagnostics.disposeServerDiagnostics();
     tick(10_000);
     expect(await stalls()).toEqual(beforeDispose);
+  });
+
+  it("delivers the same serving observation to the recorder and normal log", async () => {
+    appendDailyLogSync({ level: "info", message: "Server listening" });
+    diagnostics.setServerDiagnosticsLifecycle("serving");
+    tick(750);
+    const observations = await stalls();
+    await vi.waitFor(() => expect(dailyLogFiles()).toHaveLength(1));
+    await vi.waitFor(() => {
+      const warnings = stallWarnings();
+      expect(warnings).toEqual([expect.objectContaining({
+        ...observations[0], level: "warn", message: "Event loop stalled", warningLossCount: 0,
+      })]);
+    });
+  });
+});
+
+describe("asynchronous stall warnings", () => {
+  let watch: ReturnType<typeof import("../server-diagnostics.js").startEventLoopLagWatch>;
+  let monotonic: number;
+  let clock: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    monotonic = 0;
+    clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { diag } = await import("@mcode/shared/diagnostics");
+    diag.configure({ enabled: false });
+    const { startEventLoopLagWatch } = await import("../server-diagnostics.js");
+    watch = startEventLoopLagWatch();
+    watch.setPhase("serving");
+  });
+
+  afterEach(async () => {
+    watch.dispose();
+    await watch.drainWarnings();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function stall(): void {
+    monotonic += 750;
+    clock.mockReturnValue(monotonic);
+    vi.advanceTimersByTime(250);
+  }
+
+  it("writes the observation asynchronously even with recording disabled", async () => {
+    stall();
+    expect(dailyLogFiles()).toEqual([]);
+    await watch.drainWarnings();
+    const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+    expect(warnings).toEqual([expect.objectContaining({
+      level: "warn", message: "Event loop stalled", stalledMs: 750,
+      lastOnTimeAt: 1000, lateCallbackAt: 1250, intervalMs: 750, lateMs: 500,
+      phase: "serving", warningLossCount: 0,
+      totals: { stalls: 1, over2s: 0, unresolved: 1, servingStalls: 1, servingOver2s: 0 },
+    })]);
+  });
+
+  it("bounds pending writes at 32, keeps observing and reports exact overflow losses", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const append = NodeFS.promises.appendFile.bind(NodeFS.promises);
+    vi.spyOn(NodeFS.promises, "appendFile").mockImplementationOnce(async (...args) => {
+      await blocked;
+      await append(...args);
+    });
+    stall();
+    // Let the first warning reach the real asynchronous filesystem boundary.
+    try {
+      await vi.waitFor(() => expect(NodeFS.promises.appendFile).toHaveBeenCalledTimes(1));
+      for (let index = 0; index < 34; index++) stall();
+    } finally {
+      release();
+    }
+    await watch.drainWarnings();
+    stall();
+    await watch.drainWarnings();
+    const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+    expect(warnings).toHaveLength(33);
+    expect(warnings[1].warningLossCount).toBe(3);
+    expect(warnings[32]).toMatchObject({ warningLossCount: 3, totals: { stalls: 36, servingStalls: 36 } });
+  });
+
+  it("counts failed writes and continues without synchronous writes, flushes or markers", async () => {
+    const appendSync = vi.spyOn(NodeFS, "appendFileSync").mockClear();
+    const mkdirSync = vi.spyOn(NodeFS, "mkdirSync").mockClear();
+    const writeSync = vi.spyOn(NodeFS, "writeSync").mockClear();
+    const stderrWrite = vi.spyOn(process.stderr, "write");
+    const { diag } = await import("@mcode/shared/diagnostics");
+    const flushSync = vi.spyOn(diag, "flushSync");
+    vi.spyOn(NodeFS.promises, "appendFile").mockRejectedValueOnce(new Error("disk unavailable"));
+    stall();
+    await watch.drainWarnings();
+    stall();
+    await watch.drainWarnings();
+    expect(appendSync).not.toHaveBeenCalled();
+    expect(mkdirSync).not.toHaveBeenCalled();
+    expect(writeSync).not.toHaveBeenCalled();
+    expect(flushSync).not.toHaveBeenCalled();
+    expect(stderrWrite).not.toHaveBeenCalled();
+    const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
+    expect(warnings).toEqual([expect.objectContaining({
+      warningLossCount: 1,
+      totals: { stalls: 2, over2s: 0, unresolved: 2, servingStalls: 2, servingOver2s: 0 },
+    })]);
   });
 });
 
