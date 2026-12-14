@@ -84,7 +84,8 @@ export class PullRequestAttachmentStaging {
   /** Close this process's handles and staging sessions, preserving other processes' folders. */
   async dispose(): Promise<void> {
     this.disposed = true;
-    await this.runner.run(Scope.close(this.scope, Exit.void));
+    // The owning runtime stops admitting runner work before it releases this staging area.
+    await runBoundary(Scope.close(this.scope, Exit.void));
     await this.sweepExpired();
   }
 
