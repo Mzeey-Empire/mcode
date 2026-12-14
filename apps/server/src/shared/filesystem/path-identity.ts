@@ -2,7 +2,6 @@ import * as NodePath from "node:path";
 import * as NodeFS from "node:fs";
 import * as NodeFSPromises from "node:fs/promises";
 
-/** Parent hops tried before giving up on resolving a path's existing prefix. */
 const MAX_CANONICALIZE_DEPTH = 64;
 
 /** Remove the Windows extended-length namespace while preserving the filesystem path. */

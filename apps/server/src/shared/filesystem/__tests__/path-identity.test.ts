@@ -99,7 +99,8 @@ describe.skipIf(process.platform !== "win32")("Windows path identity over real p
         lowerCase: longDir.toLowerCase(),
         extendedLength: `\\\\?\\${longDir}`,
         trailingSeparator: `${longDir}\\`,
-        dotSegments: NodePath.join(longDir, "child", ".."),
+        // Spelled raw: NodePath.join would collapse the segments before the form under test saw them.
+        dotSegments: `${longDir}\\child\\..`,
         forwardSlashes: longDir.replace(/\\/g, "/"),
         symlink: linkDir,
       };
@@ -157,9 +158,17 @@ describe.skipIf(process.platform !== "win32")("Windows path identity over real p
   });
 });
 
+// CI runs on Linux only, so this is the sole coverage of the awaited form's non-Windows branch.
 describe.skipIf(process.platform === "win32")("path identity on a non-Windows platform", () => {
-  it("stays lexical and case sensitive", () => {
-    expect(normalizePathForComparison("/Workspace/Mcode/", "linux")).toBe("/Workspace/Mcode");
-    expect(normalizePathForComparison("/Workspace/Mcode/a/../b", "linux")).toBe("/Workspace/Mcode/b");
+  const linuxForms: ReadonlyArray<readonly [string, Form]> = [
+    ["synchronous", async (path) => normalizePathForComparison(path, "linux")],
+    ["awaited", (path) => normalizePathForComparisonAsync(path, "linux")],
+  ];
+
+  describe.each(linuxForms)("%s form", (_name, identity) => {
+    it("stays lexical and case sensitive", async () => {
+      expect(await identity("/Workspace/Mcode/")).toBe("/Workspace/Mcode");
+      expect(await identity("/Workspace/Mcode/a/../b")).toBe("/Workspace/Mcode/b");
+    });
   });
 });
