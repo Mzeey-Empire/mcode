@@ -156,6 +156,76 @@ describe("FileService.list non-git fallback", () => {
     expect(files.truncated).toBe(false);
   });
 
+  it("stops a non-git listing at 5000 files and reports truncation", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
+    tempDirs.push(root);
+    for (let index = 0; index < 5001; index += 1) NodeFS.writeFileSync(NodePath.join(root, `f-${String(index).padStart(4, "0")}.txt`), "");
+
+    const files = await makeTreeService(root).list("workspace-1");
+
+    expect(files.paths).toHaveLength(5000);
+    expect(new Set(files.paths).size).toBe(5000);
+    expect(files.truncated).toBe(true);
+  });
+
+  it("lists exactly 5000 non-git files without reporting truncation", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
+    tempDirs.push(root);
+    for (let index = 0; index < 5000; index += 1) NodeFS.writeFileSync(NodePath.join(root, `f-${String(index).padStart(4, "0")}.txt`), "");
+
+    const files = await makeTreeService(root).list("workspace-1");
+
+    expect(files.paths).toHaveLength(5000);
+    expect(files.truncated).toBe(false);
+  });
+
+  it("descends eight directories deep and reports truncation for anything below", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
+    tempDirs.push(root);
+    const levels = Array.from({ length: 10 }, (_, index) => `d${index}`);
+    NodeFS.mkdirSync(NodePath.join(root, ...levels), { recursive: true });
+    for (let depth = 0; depth <= 10; depth += 1) NodeFS.writeFileSync(NodePath.join(root, ...levels.slice(0, depth), `at${depth}.txt`), "");
+
+    const files = await makeTreeService(root).list("workspace-1");
+
+    expect(files.paths.map((path) => path.split("/").pop()).sort()).toEqual(Array.from({ length: 9 }, (_, depth) => `at${depth}.txt`).sort());
+    expect(files.truncated).toBe(true);
+  });
+
+  it("lists non-ASCII and spaced names in a non-git folder verbatim", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
+    tempDirs.push(root);
+    NodeFS.mkdirSync(NodePath.join(root, "dossier é"));
+    NodeFS.writeFileSync(NodePath.join(root, "dossier é", "日本語 notes.md"), "n");
+
+    await expect(makeTreeService(root).list("workspace-1")).resolves.toEqual({ paths: ["dossier é/日本語 notes.md"], truncated: false });
+  });
+
+  it("keeps a repository's Git failure distinct from a missing repository for change marks and refresh", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
+    tempDirs.push(root);
+    const status = { stdout: " M a.ts\0" };
+    const exec = vi.fn().mockResolvedValueOnce(status).mockRejectedValueOnce(new Error("git exploded")).mockResolvedValueOnce({ stdout: " M a.ts\0?? b.ts\0" });
+    const service = new FileService(
+      { findById: vi.fn().mockReturnValue({ path: root }) } as never,
+      { findById: vi.fn().mockReturnValue(null) } as never,
+      { resolveWorkingDir: vi.fn().mockReturnValue(root) } as never,
+      { exec: async (args: string[], opts?: GitExecOptions) => {
+        if (args.includes("--show-prefix")) return { stdout: "", stderr: "" };
+        const result = await exec(args, opts);
+        opts?.onStdout?.(result.stdout);
+        return result;
+      } } as never,
+      { platform: process.platform } as never,
+    );
+    NodeFS.mkdirSync(NodePath.join(root, ".git"));
+
+    await expect(service.refresh("workspace-1")).resolves.toBeNull();
+    await expect(service.changes("workspace-1")).rejects.toThrow("git exploded");
+    // The failed refresh kept the baseline, so only the new path is a delta.
+    await expect(service.refresh("workspace-1")).resolves.toEqual({ changedPaths: ["b.ts"], wholeWorkspace: false });
+  });
+
   it("rethrows the git error when the workspace is a repository", async () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "file-service-"));
     tempDirs.push(root);
@@ -198,6 +268,64 @@ describe("FileService viewer", () => {
     NodeFS.symlinkSync(outside, NodePath.join(root, "escape"), "junction");
     await expect(service.read("workspace-1", "escape/secret.ts")).rejects.toThrow("escapes workspace root");
     await expect(service.read("workspace-1", "missing.ts")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  // Written against both the synchronous and the awaited interface: a sync throw and a rejection settle alike.
+  const settle = <T,>(run: () => T | Promise<T>): Promise<T> => (async () => run())();
+
+  it("reports a missing file and a directory as the same typed not-found error on every entry point", async () => {
+    const { root, service } = fixture();
+    NodeFS.mkdirSync(NodePath.join(root, "src"));
+    for (const path of ["missing.ts", "src", "src/missing.ts"]) {
+      await expect(service.read("workspace-1", path)).rejects.toMatchObject({ code: "not_found", message: "This file no longer exists." });
+      await expect(settle(() => service.validateMentionPath("workspace-1", path))).rejects.toMatchObject({ code: "not_found" });
+      await expect(settle(() => service.resolveWorkspaceFile("workspace-1", path))).rejects.toMatchObject({ code: "not_found" });
+    }
+  });
+
+  it("refuses a link that leaves the workspace on every entry point and leaves outside bytes unread", async () => {
+    const { root, service } = fixture();
+    const outside = fixture().root;
+    NodeFS.writeFileSync(NodePath.join(outside, "secret.ts"), "secret");
+    NodeFS.symlinkSync(outside, NodePath.join(root, "escape"), "junction");
+    await expect(service.read("workspace-1", "escape/secret.ts")).rejects.toThrow("File path escapes workspace root");
+    await expect(settle(() => service.validateMentionPath("workspace-1", "escape/secret.ts"))).rejects.toThrow("File path escapes workspace root");
+    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "escape/secret.ts"))).rejects.toThrow("File path escapes workspace root");
+  });
+
+  it("refuses a file symlink that leaves the workspace", async (context) => {
+    const { root, service } = fixture();
+    const outside = fixture().root;
+    NodeFS.writeFileSync(NodePath.join(outside, "secret.ts"), "secret");
+    try {
+      NodeFS.symlinkSync(NodePath.join(outside, "secret.ts"), NodePath.join(root, "link.ts"), "file");
+    } catch (error) {
+      // Windows grants file symlinks only to privileged accounts; the junction case above still runs there.
+      if ((error as NodeJS.ErrnoException).code === "EPERM") return context.skip();
+      throw error;
+    }
+    await expect(service.read("workspace-1", "link.ts")).rejects.toThrow("File path escapes workspace root");
+    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "link.ts"))).rejects.toThrow("File path escapes workspace root");
+  });
+
+  it("resolves a link that stays inside the workspace to the canonical file", async () => {
+    const { root, service } = fixture();
+    NodeFS.mkdirSync(NodePath.join(root, "real"));
+    NodeFS.writeFileSync(NodePath.join(root, "real", "a.ts"), "inside");
+    NodeFS.symlinkSync(NodePath.join(root, "real"), NodePath.join(root, "alias"), "junction");
+    await expect(service.read("workspace-1", "alias/a.ts")).resolves.toMatchObject({ kind: "text", path: "alias/a.ts", content: "inside" });
+    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "alias/a.ts"))).resolves.toEqual({
+      path: "alias/a.ts", fullPath: NodeFS.realpathSync(NodePath.join(root, "real", "a.ts")),
+    });
+  });
+
+  it("allows a mention file of exactly 256 KiB and refuses one byte more with its size", async () => {
+    const { root, service } = fixture();
+    NodeFS.writeFileSync(NodePath.join(root, "edge.txt"), Buffer.alloc(256 * 1024, 120));
+    NodeFS.writeFileSync(NodePath.join(root, "over.txt"), Buffer.alloc(256 * 1024 + 1, 120));
+    await expect(settle(() => service.validateMentionPath("workspace-1", "edge.txt"))).resolves.toBeUndefined();
+    await expect(settle(() => service.validateMentionPath("workspace-1", "over.txt")))
+      .rejects.toThrow("File too large for injection: over.txt (262145 bytes, max 262144)");
   });
 
   it("reads 1 MB text while retaining the 256 KB mention cap", async () => {
