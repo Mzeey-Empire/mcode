@@ -73,10 +73,16 @@ export function subjectPaths(tc: ToolCall): readonly string[] | undefined {
 
 function subjectDetail(subject: ToolSubject | undefined): string | undefined {
   return pathTail(singleSubjectPath(subject))
+    ?? subjectPathTails(subject)
     ?? quotedDetail(subject?.pattern)
     ?? stringDetail(subject?.command)
     ?? stringDetail(subject?.url)
     ?? stringDetail(subject?.description);
+}
+
+/** A lone call that touched several files, such as one Codex read command, names each file. */
+function subjectPathTails(subject: ToolSubject | undefined): string | undefined {
+  return subject?.paths && subject.paths.length > 1 ? subject.paths.map((path) => pathTail(path)).join(", ") : undefined;
 }
 
 function pathTail(value: unknown): string | undefined {

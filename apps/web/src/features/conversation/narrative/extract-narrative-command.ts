@@ -1,5 +1,10 @@
 import type { ToolCall } from "@/transport/types";
 
+function subjectCommand(toolCall: ToolCall): string | undefined {
+  const command = toolCall.subject?.command;
+  return command !== undefined && command.trim().length > 0 ? command : undefined;
+}
+
 function directCommand(toolCall: ToolCall): string | undefined {
   const command = toolCall.toolInput.command;
   return typeof command === "string" && command.trim().length > 0
@@ -44,9 +49,12 @@ function commandFromLegacySummary(summary: string): string | undefined {
     .join("\\");
 }
 
-/** Extracts the command text from a live or persisted shell tool call. */
+/**
+ * Extracts the command text from a live or persisted shell tool call. The subject comes first: it keeps the
+ * whole command where a persisted input holds only a truncated summary.
+ */
 export function extractNarrativeCommand(toolCall: ToolCall): string {
-  const command = directCommand(toolCall);
+  const command = subjectCommand(toolCall) ?? directCommand(toolCall);
   if (command !== undefined) return command;
 
   const summary = toolCall.toolInput._summary ?? toolCall.toolInput.summary;

@@ -23,6 +23,10 @@ describe("tool activity label", () => {
     expect(toolActivityLabel(tool({ toolName: "Edit", toolInput: { _summary: "/repo/app.ts" } }))).toBe("Editing app.ts");
   });
 
+  it("does not read a recovered Mcode thread read's summary as a file", () => {
+    expect(toolActivityLabel(tool({ toolName: "mcp__mcode__thread_get", kind: "read", toolInput: { _summary: '{"threadId":"thread-1"}' } }))).toBe("Working");
+  });
+
   it("names the file for Read, Edit and Write", () => {
     expect(toolActivityLabel(tool({ toolInput: { file_path: "C:\\src\\settings.ts" } }))).toBe("Reading settings.ts");
     expect(toolActivityLabel(tool({ toolName: "Edit", toolInput: { file_path: "/repo/app.ts" } }))).toBe("Editing app.ts");

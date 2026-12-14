@@ -1,7 +1,7 @@
 import type { ToolCall } from "@/transport/types";
 import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import type { ToolKind } from "@mcode/contracts/models/tool-kind";
-import { toolPresentation } from "@/components/chat/tool-renderers/constants";
+import { isMcodeTool, toolPresentation } from "@/components/chat/tool-renderers/constants";
 import { stripPlanFences } from "@/lib/plan-fences";
 import { extractNarrativeCommand } from "./extract-narrative-command";
 import { isReasoningSegment } from "./narrative-thought-classification";
@@ -62,6 +62,8 @@ function filePath(tool: ToolCall): unknown {
 }
 
 function fileActivity(tool: ToolCall, kind: ToolKind): string | undefined {
+  // A recovered thread_get's summary is its JSON input, not a path.
+  if (isMcodeTool(tool.toolName)) return undefined;
   const verb = FILE_ACTIVITY_VERBS[kind];
   const path = filePath(tool);
   if (!verb || typeof path !== "string") return undefined;

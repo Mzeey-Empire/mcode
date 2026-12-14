@@ -211,13 +211,11 @@ function SubagentReply({ text }: { readonly text: string }) {
 }
 
 function StepRow({ step }: { readonly step: SubagentDetail["steps"][number] }) {
-  const { icon: Icon, label } = toolPresentation({ toolName: step.toolName });
-  // "Read file" reads as "Read <target>" in a step row, so the label's first word is the verb.
-  const verb = label.split(" ")[0];
+  const { icon: Icon, verb, label } = toolPresentation({ toolName: step.toolName });
   return (
     <li data-testid="subagent-step" className="flex h-7 min-w-0 items-center gap-2 text-body-small">
       <Icon size={14} aria-hidden className={cn("shrink-0", step.status === "failed" ? "text-error" : "text-muted")} />
-      <span className="shrink-0 text-muted">{verb}</span>
+      <span className="shrink-0 text-muted">{verb ?? label}</span>
       {step.label !== step.toolName && <span className="text-fade min-w-0 flex-1 text-ink">{step.label}</span>}
       <StepChanges additions={step.additions ?? 0} deletions={step.deletions ?? 0} />
     </li>

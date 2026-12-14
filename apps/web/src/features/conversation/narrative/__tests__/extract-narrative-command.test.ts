@@ -24,6 +24,20 @@ describe("extractNarrativeCommand", () => {
     }))).toBe("git status --short");
   });
 
+  it("reads the command from the subject when the input carries none", () => {
+    expect(extractNarrativeCommand(shellCall({
+      subject: { command: "bun run lint" },
+      toolInput: { _summary: JSON.stringify({ command: "bun run" }).slice(0, -2) },
+    }))).toBe("bun run lint");
+  });
+
+  it("prefers the subject's command over a conflicting input command", () => {
+    expect(extractNarrativeCommand(shellCall({
+      subject: { command: "git status --short" },
+      toolInput: { command: "stale command" },
+    }))).toBe("git status --short");
+  });
+
   it("decodes a truncated legacy command summary without exposing JSON escapes", () => {
     const summary = JSON.stringify({ command: 'cd C:\\work\\repo && echo "ready"' })
       .slice(0, -2);
