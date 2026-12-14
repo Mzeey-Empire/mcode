@@ -36,7 +36,8 @@ const item = z.object({
   text: z.string().optional(), role: z.string().optional(),
   content: z.array(z.union([z.string(), z.object({ type: z.string(), text: z.string().optional() }).passthrough()])).optional(),
   command: z.string().optional(), aggregatedOutput: z.string().nullish(), exitCode: z.number().int().nullish(),
-  commandActions: z.array(commandAction).max(1_024).optional(),
+  // Classification is advisory: an unknown or malformed action degrades the command to shell instead of dropping the item.
+  commandActions: z.array(commandAction).max(1_024).optional().catch(undefined),
   processId: z.string().min(1).max(256).nullish().catch(undefined),
   status: z.string().nullish().catch(undefined),
   summary: z.array(z.string()).optional(), reasoningContent: z.array(z.string()).optional(),
