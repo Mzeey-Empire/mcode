@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 
 /** Reads rendered rows through the public transcript DOM. */
 export async function inspectTranscript(page) {
-  return page.getByTestId("transcript-viewport").evaluate((viewport) => {
+  return page.locator('[data-testid="transcript-viewport"]:visible').evaluate((viewport) => {
     const bounds = viewport.getBoundingClientRect();
     // Virtual hosts are recycled in DOM order, so inspect their screen order.
     const rows = [...viewport.querySelectorAll("[data-transcript-key]")]
@@ -44,7 +44,7 @@ async function settle(page) {
 /** Proves a long fixture's DOM window, order, and cached reading position without database writes. */
 export async function proveTranscriptCache(page, { threadTitle, evidenceDirectory }) {
   await NodeFSPromises.mkdir(evidenceDirectory, { recursive: true });
-  const viewport = page.getByTestId("transcript-viewport");
+  const viewport = page.locator('[data-testid="transcript-viewport"]:visible');
   const workFold = viewport.getByTestId("work-fold").last();
   if (await workFold.getAttribute("aria-expanded") === "false") {
     await workFold.click();
