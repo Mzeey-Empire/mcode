@@ -1,15 +1,13 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { delegatedTaskRosterEntryId } from "@mcode/contracts/models/subagent-roster";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
+import { delegatedTaskRosterEntryId, stripMcodeMcpPrefix } from "@mcode/contracts/models/subagent-roster";
 import { AnimatedCollapsible } from "@/components/ui/animated-collapsible";
 import { TREE_LINE_CLASS } from "@/components/ui/tree-line";
 import {
-  TOOL_ICONS,
-  TOOL_PHASE_LABELS,
   DEFAULT_ICON,
   buildToolSummaryText,
-  resolveToolName,
-  isShellTool,
-  toolDisplayLabel,
+  toolKindIcon,
+  toolPresentation,
 } from "@/components/chat/tool-renderers/constants";
 import { formatDuration } from "@/lib/time";
 import type { ToolCall } from "@/transport/types";
@@ -51,7 +49,7 @@ const INLINE_NAME_LIMIT = 3;
 
 /** The row's verb for a call: its display name, which a failure does not rewrite. */
 function toolCallVerb(toolCall: ToolCall): string {
-  return toolDisplayLabel(toolCall.toolName);
+  return toolPresentation(toolCall).label;
 }
 
 /** Result and time of a settled child call: the word "failed", or a duration the record holds. */
@@ -123,10 +121,9 @@ function toolCallObject(toolCall: ToolCall, detail: string | undefined, child: b
 function GenericToolCallRow({ toolCall, expansion, child, concurrent }: { toolCall: ToolCall; expansion?: RowExpansion; child: boolean; concurrent: boolean }) {
   const { open, onToggle } = useRowExpansion(expansion);
   const panelId = useId();
-  const canonicalName = resolveToolName(toolCall.toolName);
-  const Icon = TOOL_ICONS[canonicalName] ?? DEFAULT_ICON;
+  const { icon: Icon } = toolPresentation(toolCall);
   const hasOutput = Boolean(toolCall.output);
-  const isTaskCall = TASK_ID_TOOLS.has(canonicalName);
+  const isTaskCall = TASK_ID_TOOLS.has(stripMcodeMcpPrefix(toolCall.toolName));
   const detail = genericToolDetail(toolCall, isTaskCall, useDelegatedTaskTitle(toolCall, isTaskCall));
   const { running, meta } = callRowStatus(toolCall, concurrent);
 
@@ -160,8 +157,9 @@ export function ToolCallRow({ toolCall, expansion, child = false, concurrent = f
   child?: boolean;
   concurrent?: boolean;
 }) {
-  if (toolCall.toolName === "Approval review") return <ApprovalReviewRow toolCall={toolCall} child={child} />;
-  if (isShellTool(toolCall.toolName)) return <ShellToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
+  const kind = toolKindOf(toolCall);
+  if (kind === "approval-review") return <ApprovalReviewRow toolCall={toolCall} child={child} />;
+  if (kind === "shell") return <ShellToolCallRow toolCall={toolCall} expansion={expansion} child={child} />;
   return <GenericToolCallRow toolCall={toolCall} expansion={expansion} child={child} concurrent={concurrent} />;
 }
 
@@ -184,13 +182,13 @@ export function ToolCallDetailRow({ toolCall, expansion }: { toolCall: ToolCall;
 }
 
 const MERGED_LABELS: Record<MergedKind, { verb: string; noun: readonly [string, string] }> = {
-  Read: { verb: "Read", noun: ["file", "files"] },
-  Grep: { verb: "Searched", noun: ["pattern", "patterns"] },
-  Glob: { verb: "Listed", noun: ["folder", "folders"] },
+  read: { verb: "Read", noun: ["file", "files"] },
+  search: { verb: "Searched", noun: ["pattern", "patterns"] },
+  list: { verb: "Listed", noun: ["folder", "folders"] },
 };
 
 function MergedName({ name, callKind }: { name: string; callKind: MergedKind }) {
-  return callKind === "Grep"
+  return callKind === "search"
     ? <span className="min-w-0 text-fade whitespace-nowrap font-mono text-code text-ink">{name}</span>
     : <ToolObject path={name} />;
 }
@@ -213,7 +211,7 @@ export function MergedCallsRow({ callKind, calls, expansion }: {
   const panelId = useId();
   const names = mergedNames(calls);
   const { verb, noun } = MERGED_LABELS[callKind];
-  const Icon = TOOL_ICONS[callKind] ?? DEFAULT_ICON;
+  const Icon = toolKindIcon(callKind);
   const inline = names.length <= INLINE_NAME_LIMIT;
   return (
     <div className="min-w-0 max-w-full">
@@ -267,12 +265,12 @@ function StepChildList({ group }: { group: ToolGroup }) {
 function stepRowContent(group: ToolGroup, live: ToolCall | undefined) {
   const [firstCall] = group.calls;
   const lead = live ?? firstCall;
-  const canonicalName = lead ? resolveToolName(lead.toolName) : "";
-  const Icon = TOOL_ICONS[canonicalName] ?? DEFAULT_ICON;
+  const Icon = lead ? toolPresentation(lead).icon : DEFAULT_ICON;
   const together = live ? runningParallelCount(group.calls) : 0;
   if (together > 0) return { icon: Icon, label: `Running ${together} at once`, running: true as const, meta: null };
   if (live) {
-    const label = TOOL_PHASE_LABELS[canonicalName] ?? toolDisplayLabel(live.toolName);
+    const { phase, label: past } = toolPresentation(live);
+    const label = phase ?? past;
     const detail = extractToolInputDetail(live);
     return {
       icon: Icon,

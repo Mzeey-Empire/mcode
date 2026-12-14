@@ -1,12 +1,12 @@
-import { resolveToolName } from "@/components/chat/tool-renderers/constants";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import type { ToolCall } from "@/transport/types";
 import { isCancelledCall } from "./narrative-builder-helpers";
 import { parallelCallIds } from "./parallel-calls";
-import { extractToolInputDetail, extractToolInputPath } from "./tool-detail";
+import { extractToolInputDetail, extractToolInputPath, subjectPaths } from "./tool-detail";
 import type { ThoughtSegment, ToolGroup } from "./types";
 
 /** Call kinds whose runs read as names of one kind, so a step that explores does not list every file. */
-const MERGED_KINDS = ["Read", "Grep", "Glob"] as const;
+const MERGED_KINDS = ["read", "search", "list"] as const;
 
 /** A call kind that {@link StepChild} can merge into one row. */
 export type MergedKind = (typeof MERGED_KINDS)[number];
@@ -21,8 +21,8 @@ export type StepChild =
 function mergedKindOf(call: ToolCall, parallel: ReadonlySet<string>): MergedKind | undefined {
   // Concurrency is the record of the step: a settled group is never coalesced into a name list.
   if (parallel.has(call.id)) return undefined;
-  const name = resolveToolName(call.toolName);
-  const kind = MERGED_KINDS.find((candidate) => candidate === name);
+  const toolKind = toolKindOf(call);
+  const kind = MERGED_KINDS.find((candidate) => candidate === toolKind);
   // A failure, a cancellation or a call still running keeps its own row, where its outcome is readable.
   const settledCleanly = call.isComplete && !call.isError && !isCancelledCall(call) && call.status !== "denied";
   return settledCleanly && call.background !== true ? kind : undefined;
@@ -68,6 +68,6 @@ function unwrapLoneMerge(child: StepChild): StepChild {
 
 /** Distinct paths or search patterns a merged row lists. Paths stay whole, so two files of one name stay two. */
 export function mergedNames(calls: readonly ToolCall[]): string[] {
-  const names = calls.flatMap((call) => extractToolInputPath(call) ?? extractToolInputDetail(call) ?? []);
+  const names = calls.flatMap((call) => subjectPaths(call) ?? extractToolInputPath(call) ?? extractToolInputDetail(call) ?? []);
   return [...new Set(names)];
 }

@@ -4,163 +4,114 @@ import {
   CircleSlash, FileText, FilePen, FolderSearch, Globe,
   ListChecks, Pencil, Search, Terminal, Wrench,
 } from "lucide-react";
+import { toolKindOf } from "@mcode/contracts/compat/tool-kind";
 import { stripMcodeMcpPrefix } from "@mcode/contracts/models/subagent-roster";
+import type { ToolKind } from "@mcode/contracts/models/tool-kind";
 import { StackedLayersIcon } from "@/components/ui/StackedLayersIcon";
 
 /** Accepts both Lucide icons and plain SVG function components. */
 export type IconComponent = LucideIcon | ComponentType<SVGProps<SVGSVGElement> & { size?: number }>;
 
-export const TOOL_LABELS: Record<string, string> = {
-  Glob: "Listed directory",
-  Read: "Read file",
-  Edit: "Edited file",
-  Write: "Created file",
-  Bash: "Ran command",
-  Grep: "Searched files",
-  Agent: "Delegated task",
-  WebSearch: "Searched web",
-  WebFetch: "Fetched page",
-  browser_open: "Opened page",
-  browser_inspect: "Inspected page",
-  browser_act: "Acted on page",
-  browser_tabs: "Updated Browser tabs",
-  browser_evaluate: "Evaluated page",
-  delegate_task: "Delegate task",
-  task_status: "Check task",
-  task_cancel: "Cancel task",
-  workspace_search: "Searched projects",
-  worktree_list: "Listed worktrees",
-  thread_target_list: "Listed targets",
-  thread_launch: "Launched thread",
-  thread_search: "Searched threads",
-  thread_get: "Read thread",
-  thread_send: "Sent to thread",
-  thread_stop: "Stopped thread",
-  thread_wait: "Waited on threads",
-};
-
-export const TOOL_ICONS: Record<string, IconComponent> = {
-  Glob: FolderSearch,
-  Grep: Search,
-  Read: FileText,
-  Write: FilePen,
-  Edit: Pencil,
-  Bash: Terminal,
-  Agent: StackedLayersIcon,
-  WebSearch: Globe,
-  WebFetch: Globe,
-  browser_open: Globe,
-  browser_inspect: Globe,
-  browser_act: Globe,
-  browser_tabs: Globe,
-  browser_evaluate: Globe,
-  delegate_task: StackedLayersIcon,
-  task_status: ListChecks,
-  task_cancel: CircleSlash,
-  thread_launch: StackedLayersIcon,
-};
-
 export const DEFAULT_ICON: IconComponent = Wrench;
 
-/** Provider-specific shell tool names normalized to `Bash`. */
-const SHELL_TOOL_ALIASES: Record<string, "Bash"> = {
-  PowerShell: "Bash",
-  Shell: "Bash",
-  Terminal: "Bash",
-  command_execution: "Bash",
+/** How one tool call reads in a row: its icon, past-tense label, and the present-tense phase while it runs. */
+interface ToolPresentation {
+  icon: IconComponent;
+  label?: string;
+  phase?: string;
+  /** Singular and plural summary templates; a kind without them counts its calls by name. */
+  summary?: readonly [string, string];
+}
+
+/** The icon and wording shared by every tool of a kind, whichever provider ran it. */
+const KIND_PRESENTATION: Record<ToolKind, ToolPresentation> = {
+  shell: { icon: Terminal, label: "Ran command", phase: "Running a command", summary: ["Ran %d command", "Ran %d commands"] },
+  read: { icon: FileText, label: "Read file", phase: "Reading files", summary: ["Read %d file", "Read %d files"] },
+  list: { icon: FolderSearch, label: "Listed directory", phase: "Searching the codebase", summary: ["Listed %d directory", "Listed %d directories"] },
+  search: { icon: Search, label: "Searched files", phase: "Searching the codebase", summary: ["Searched %d pattern", "Searched %d patterns"] },
+  edit: { icon: Pencil, label: "Edited file", phase: "Making changes", summary: ["Edited %d file", "Edited %d files"] },
+  write: { icon: FilePen, label: "Created file", phase: "Making changes", summary: ["Created %d file", "Created %d files"] },
+  "web-search": { icon: Globe, label: "Searched web", phase: "Searching the web", summary: ["%d web search", "%d web searches"] },
+  "web-fetch": { icon: Globe, label: "Fetched page", phase: "Fetching a page", summary: ["Fetched %d page", "Fetched %d pages"] },
+  browser: { icon: Globe },
+  subagent: { icon: StackedLayersIcon, label: "Delegated task" },
+  "task-list": { icon: DEFAULT_ICON },
+  plan: { icon: DEFAULT_ICON },
+  "approval-review": { icon: DEFAULT_ICON },
+  mcp: { icon: DEFAULT_ICON },
+  other: { icon: DEFAULT_ICON },
 };
 
 /**
- * Provider file-edit tool names normalized to `Edit` so edits get the pencil.
- * Codex reports `file_change` items and `apply_patch` calls; Cursor ACP edit
- * kinds already arrive as `Edit`.
+ * Mcode's own tools, which a kind cannot tell apart: several share one kind but read differently.
+ * Keyed by the tool name without its MCP prefix.
  */
-const EDIT_TOOL_ALIASES: Record<string, "Edit"> = {
-  file_change: "Edit",
-  fileChange: "Edit",
-  apply_patch: "Edit",
+const MCODE_TOOL_PRESENTATION: Record<string, Partial<ToolPresentation>> = {
+  browser_open: { label: "Opened page", phase: "Opening a page" },
+  browser_inspect: { label: "Inspected page", phase: "Inspecting the page" },
+  browser_act: { label: "Acted on page", phase: "Acting on the page" },
+  browser_tabs: { label: "Updated Browser tabs", phase: "Updating Browser tabs" },
+  browser_evaluate: { label: "Evaluated page", phase: "Evaluating the page" },
+  delegate_task: { label: "Delegate task", summary: ["Delegated %d task", "Delegated %d tasks"] },
+  task_status: { icon: ListChecks, label: "Check task", summary: ["Checked %d task", "Checked %d tasks"] },
+  task_cancel: { icon: CircleSlash, label: "Cancel task", summary: ["Cancelled %d task", "Cancelled %d tasks"] },
+  workspace_search: { label: "Searched projects", summary: ["%d project search", "%d project searches"] },
+  worktree_list: { label: "Listed worktrees", summary: ["Listed worktrees %d time", "Listed worktrees %d times"] },
+  thread_target_list: { label: "Listed targets", summary: ["Listed targets %d time", "Listed targets %d times"] },
+  thread_launch: { label: "Launched thread", summary: ["Launched %d thread", "Launched %d threads"] },
+  thread_search: { label: "Searched threads", summary: ["%d thread search", "%d thread searches"] },
+  thread_get: { label: "Read thread", summary: ["Read %d thread", "Read %d threads"] },
+  thread_send: { label: "Sent to thread", summary: ["Sent %d message", "Sent %d messages"] },
+  thread_stop: { label: "Stopped thread", summary: ["Stopped %d thread", "Stopped %d threads"] },
+  thread_wait: { label: "Waited on threads", summary: ["Waited %d time", "Waited %d times"] },
 };
+
+/** A tool call as the readers see it: its typed kind, when a provider set one, and its native name. */
+export interface ToolIdentity {
+  kind?: ToolKind | undefined;
+  toolName: string;
+}
+
+/** The tool name without an MCP server prefix, so Mcode's own tools read the same under every provider. */
+function bareToolName(toolName: string): string {
+  return toolName.match(/(?:^|__)(browser_[a-z_]+)$/)?.[1] ?? stripMcodeMcpPrefix(toolName);
+}
+
+/** Icon for a tool kind, or for the "tool" a run of mixed kinds reads as. */
+export function toolKindIcon(kind: ToolKind | "tool"): IconComponent {
+  return kind === "tool" ? DEFAULT_ICON : KIND_PRESENTATION[kind].icon;
+}
 
 /**
- * Maps provider-specific shell, edit, browser, and Mcode MCP tool names to the canonical label/icon set.
+ * The row wording and icon of a tool call: its kind's. An Mcode tool with its own wording replaces the
+ * kind's, so a thread listing does not read as a codebase search while it runs.
  */
-export function resolveToolName(toolName: string): string {
-  const browserTool = toolName.match(/(?:^|__)(browser_[a-z_]+)$/)?.[1];
-  return SHELL_TOOL_ALIASES[toolName] ?? EDIT_TOOL_ALIASES[toolName] ?? browserTool ?? stripMcodeMcpPrefix(toolName);
+export function toolPresentation(tool: ToolIdentity): ToolPresentation & { label: string } {
+  const name = bareToolName(tool.toolName);
+  const base = KIND_PRESENTATION[toolKindOf(tool)];
+  const own = MCODE_TOOL_PRESENTATION[name];
+  const merged = own ? { icon: base.icon, ...own } : base;
+  return { ...merged, label: merged.label ?? name };
 }
-
-/** Plain label for a tool name, falling back to the name without its Mcode MCP prefix. */
-export function toolDisplayLabel(toolName: string): string {
-  const canonicalName = resolveToolName(toolName);
-  return TOOL_LABELS[canonicalName] ?? canonicalName;
-}
-
-/** Returns true when the tool is a shell/command execution (any provider alias). */
-export function isShellTool(toolName: string): boolean {
-  return resolveToolName(toolName) === "Bash";
-}
-
-/** Present-tense phase labels shown in the streaming indicator. */
-export const TOOL_PHASE_LABELS: Record<string, string> = {
-  Glob: "Searching the codebase",
-  Grep: "Searching the codebase",
-  Read: "Reading files",
-  Edit: "Making changes",
-  Write: "Making changes",
-  Bash: "Running a command",
-  WebSearch: "Searching the web",
-  WebFetch: "Fetching a page",
-  browser_open: "Opening a page",
-  browser_inspect: "Inspecting the page",
-  browser_act: "Acting on the page",
-  browser_tabs: "Updating Browser tabs",
-  browser_evaluate: "Evaluating the page",
-};
-
-/** Singular/plural labels for tool summary text generation. */
-export const TOOL_SUMMARY_VERBS: Record<string, [string, string]> = {
-  Read: ["Read %d file", "Read %d files"],
-  Glob: ["Listed %d directory", "Listed %d directories"],
-  Grep: ["Searched %d pattern", "Searched %d patterns"],
-  Edit: ["Edited %d file", "Edited %d files"],
-  Write: ["Created %d file", "Created %d files"],
-  Bash: ["Ran %d command", "Ran %d commands"],
-  WebSearch: ["%d web search", "%d web searches"],
-  WebFetch: ["Fetched %d page", "Fetched %d pages"],
-  delegate_task: ["Delegated %d task", "Delegated %d tasks"],
-  task_status: ["Checked %d task", "Checked %d tasks"],
-  task_cancel: ["Cancelled %d task", "Cancelled %d tasks"],
-  workspace_search: ["%d project search", "%d project searches"],
-  worktree_list: ["Listed worktrees %d time", "Listed worktrees %d times"],
-  thread_target_list: ["Listed targets %d time", "Listed targets %d times"],
-  thread_launch: ["Launched %d thread", "Launched %d threads"],
-  thread_search: ["%d thread search", "%d thread searches"],
-  thread_get: ["Read %d thread", "Read %d threads"],
-  thread_send: ["Sent %d message", "Sent %d messages"],
-  thread_stop: ["Stopped %d thread", "Stopped %d threads"],
-  thread_wait: ["Waited %d time", "Waited %d times"],
-};
 
 /**
  * Generate a summary string from a group of tool calls.
  * Example: "Read 3 files, 1 search"
  */
-export function buildToolSummaryText(calls: readonly { toolName: string }[]): string {
-  const counts = new Map<string, number>();
-  for (const c of calls) {
-    const name = resolveToolName(c.toolName);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+export function buildToolSummaryText(calls: readonly ToolIdentity[]): string {
+  const counts = new Map<string, { count: number; template?: readonly [string, string]; name: string }>();
+  for (const call of calls) {
+    const name = bareToolName(call.toolName);
+    const { summary } = toolPresentation(call);
+    // A call with no summary wording counts under its own name, so unlike tools stay apart.
+    const key = summary && !MCODE_TOOL_PRESENTATION[name] ? toolKindOf(call) : name;
+    const entry = counts.get(key) ?? { count: 0, template: summary, name };
+    entry.count += 1;
+    counts.set(key, entry);
   }
-  const parts: string[] = [];
-  for (const [name, count] of counts) {
-    const verbs = TOOL_SUMMARY_VERBS[name];
-    if (verbs) {
-      const template = count === 1 ? verbs[0] : verbs[1];
-      parts.push(template.replace("%d", String(count)));
-    } else {
-      parts.push(`${count} ${name} ${count === 1 ? "call" : "calls"}`);
-    }
-  }
+  const parts = [...counts.values()].map(({ count, template, name }) => template
+    ? template[count === 1 ? 0 : 1].replace("%d", String(count))
+    : `${count} ${name} ${count === 1 ? "call" : "calls"}`);
   // "Read 2 files, searched 1 pattern": only the first part opens the sentence.
   return parts.map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(", ");
 }

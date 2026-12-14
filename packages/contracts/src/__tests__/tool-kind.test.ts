@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { legacyToolKind, toolKindOf } from "../compat/tool-kind.js";
+import { isNativeSubagentCall, isSubagentLaunch, legacyToolKind, toolKindOf } from "../compat/tool-kind.js";
 import { AgentEventSchema } from "../events/agent-event.js";
 import { ProviderRuntimeEventSchema } from "../events/provider-runtime-event.js";
 import { ToolCallRecordSchema } from "../models/tool-call-record.js";
@@ -47,6 +47,29 @@ describe("legacy tool kinds", () => {
   it("prefers an explicit kind and otherwise resolves the native name", () => {
     expect(toolKindOf({ toolName: "Bash", kind: "other" })).toBe("other");
     expect(toolKindOf({ toolName: "Bash" })).toBe("shell");
+  });
+});
+
+describe("sub-agent launches", () => {
+  it.each(["Agent", "delegate_task", "mcp__mcode__delegate_task", "mcp:mcode/delegate_task"])("starts a sub-agent: %s", (toolName) => {
+    expect(isSubagentLaunch({ toolName })).toBe(true);
+  });
+
+  it.each([
+    "agent", "mcp__other__delegate_task", "mcp:other/delegate_task", "mcp__mcode__task_status", "delegate_task_v2",
+    "thread_launch", "mcp__mcode__thread_launch", "__McodeSubagentLifecycle",
+  ])("does not start a sub-agent: %s", (toolName) => {
+    expect(isSubagentLaunch({ toolName })).toBe(false);
+  });
+
+  it("follows an explicit kind over the native name", () => {
+    expect(isSubagentLaunch({ toolName: "spawn_agent", kind: "subagent" })).toBe(true);
+    expect(isSubagentLaunch({ toolName: "Agent", kind: "other" })).toBe(false);
+  });
+
+  it("treats only provider-native launches as native", () => {
+    expect(isNativeSubagentCall({ toolName: "Agent" })).toBe(true);
+    expect(isNativeSubagentCall({ toolName: "mcp__mcode__delegate_task" })).toBe(false);
   });
 });
 

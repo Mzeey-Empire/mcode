@@ -13,6 +13,8 @@ import type {
 } from "@/transport/types";
 import {
   collapseSubagentRecords,
+  isNativeSubagentHook,
+  isNativeSubagentRecord,
   isSubagentLifecycleRecord,
   parseSubagentLifecycleInput,
   subagentLifecycleParticipants,
@@ -30,8 +32,6 @@ import {
 import { filterPersistedFinalResponseThoughts, isReasoningSegment } from "./narrative-thought-classification";
 import { approvalSubjectLabel } from "./tool-detail";
 import type { ApprovalReceipt, NarrativeItem, SubagentActivity, ThoughtSegment, TurnNotice } from "./types";
-
-const NATIVE_AGENT_TOOL_NAME = "Agent";
 
 /** Inputs that reconstruct a persisted turn narrative from durable records. */
 export interface PersistedNarrativeInputs {
@@ -70,6 +70,10 @@ const thoughtSegmentCache = new WeakMap<ThoughtSegmentRecord, ThoughtSegment>();
 const hookExecutionCache = new WeakMap<HookExecutionRecord, HookExecution>();
 const approvalReceiptCache = new WeakMap<ApprovalReceiptRecord, ApprovalReceipt>();
 
+function persistedToolClassification(record: ToolCallRecord): Pick<ToolCall, "kind" | "subject"> {
+  return { ...(record.kind ? { kind: record.kind } : {}), ...(record.subject ? { subject: record.subject } : {}) };
+}
+
 /** Maps one persisted tool record to the live row model. */
 export function recordToToolCall(record: ToolCallRecord): ToolCall {
   const cached = toolCallCache.get(record);
@@ -83,6 +87,7 @@ export function recordToToolCall(record: ToolCallRecord): ToolCall {
   const toolCall: ToolCall = {
     id: record.id,
     toolName: record.tool_name,
+    ...persistedToolClassification(record),
     toolInput: lifecycleInput ?? persistedToolInputWithAgentMetadata(record),
     ...(subagentPresentation ? { subagentPresentation } : {}),
     output: record.output_summary || null,
@@ -270,7 +275,7 @@ function persistedToolInput(record: ToolCallRecord): Record<string, unknown> {
 
 function persistedToolInputWithAgentMetadata(record: ToolCallRecord): Record<string, unknown> {
   const input = persistedToolInput(record);
-  if (record.tool_name !== NATIVE_AGENT_TOOL_NAME) return input;
+  if (!isNativeSubagentRecord(record)) return input;
   addPersistedTextField(input, "agentName", record.display_name);
   addPersistedTextField(input, "prompt", record.subagent_prompt);
   addPersistedTextField(input, "subagentType", record.subagent_type);
@@ -281,9 +286,9 @@ function persistedToolInputWithAgentMetadata(record: ToolCallRecord): Record<str
 
 function persistedSubagentPresentation(record: ToolCallRecord): ToolCall["subagentPresentation"] {
   if (isDelegateTaskToolName(record.tool_name)) {
-    return createSubagentLaunchPresentation(record.tool_name, { prompt: record.input_summary }, record.id);
+    return createSubagentLaunchPresentation({ kind: record.kind, toolName: record.tool_name }, { prompt: record.input_summary }, record.id);
   }
-  if (record.tool_name !== NATIVE_AGENT_TOOL_NAME) return undefined;
+  if (!isNativeSubagentRecord(record)) return undefined;
   const input: Record<string, unknown> = {};
   addPersistedTextField(input, "agentName", record.display_name);
   addPersistedProviderAgentInput(input, record.provider_agent_key);
@@ -490,6 +495,6 @@ function createPersistedSubagentActivities(
       .slice()
       .sort((left, right) => left.sort_order - right.sort_order)
       .map(recordToToolCall),
-    hooks: hooks.filter((hook) => hook.toolName === NATIVE_AGENT_TOOL_NAME),
+    hooks: hooks.filter(isNativeSubagentHook),
   }));
 }
