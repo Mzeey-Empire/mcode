@@ -1560,8 +1560,9 @@ async function shutdown(): Promise<void> {
     // Lock file may already be gone
   }
 
+  shutdownCoordinator.setPhase("drain diagnostics warnings");
+  await disposeServerDiagnostics();
   shutdownCoordinator.setPhase("complete shutdown");
-  disposeServerDiagnostics();
   logger.info("Shutdown complete");
   process.exit(0);
 }

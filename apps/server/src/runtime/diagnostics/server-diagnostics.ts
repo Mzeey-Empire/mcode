@@ -212,10 +212,12 @@ export function setServerDiagnosticsLifecycle(phase: EventPayload<"app.stall">["
   lagWatch?.setPhase(phase);
 }
 
-/** Releases the server-owned diagnostics timer when its shutdown scope completes. */
-export function disposeServerDiagnostics(): void {
-  lagWatch?.dispose();
+/** Stops observation and drains queued warnings within the caller's shutdown deadline. */
+export function disposeServerDiagnostics(): Promise<void> {
+  const watch = lagWatch;
   lagWatch = undefined;
+  watch?.dispose();
+  return watch?.drainWarnings() ?? Promise.resolve();
 }
 
 /**

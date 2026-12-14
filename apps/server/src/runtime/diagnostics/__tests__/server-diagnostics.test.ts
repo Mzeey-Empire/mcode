@@ -254,7 +254,7 @@ describe("installed event-loop lag watch", () => {
   });
 
   afterEach(async () => {
-    diagnostics.disposeServerDiagnostics();
+    await diagnostics.disposeServerDiagnostics();
     const observations = await stalls();
     await vi.waitFor(() => {
       const warnings = dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file)));
@@ -283,6 +283,33 @@ describe("installed event-loop lag watch", () => {
     return readRecordings(dir, { kind: "threads", threadIds: [] })
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
   }
+
+  it("waits for queued warnings on server disposal before shutdown can exit", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const append = NodeFS.promises.appendFile.bind(NodeFS.promises);
+    vi.spyOn(NodeFS.promises, "appendFile").mockImplementationOnce(async (...args) => {
+      await blocked;
+      await append(...args);
+    });
+    try {
+      tick(750);
+      let disposed = false;
+      const closing = Promise.resolve(diagnostics.disposeServerDiagnostics()).then(() => { disposed = true; });
+      await Promise.resolve();
+      expect(disposed).toBe(false);
+      release();
+      await closing;
+      expect(dailyLogFiles().flatMap((file) => readJsonl(NodePath.join(dir, "logs", file))))
+        .toEqual([expect.objectContaining({ message: "Event loop stalled", lateMs: 500, warningLossCount: 0 })]);
+      tick(2251);
+      expect(await stalls()).toHaveLength(1);
+    } finally {
+      release();
+      await diagnostics.disposeServerDiagnostics();
+      vi.restoreAllMocks();
+    }
+  });
 
   it("emits once at 500ms lateness and counts only lateness strictly above 2000ms", async () => {
     tick(749);
