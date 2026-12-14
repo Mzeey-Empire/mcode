@@ -1,11 +1,12 @@
 import "reflect-metadata";
 import { Database } from "bun:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AgentEventPublicationService } from "../agent-event-publication-service.js";
 import { createOwnedTestDatabase } from "../../../projects/testing/owned-test-database.js";
 import { WorkspaceRepo } from "../../../projects/persistence/workspace-repo.js";
 import { ThreadRepo } from "../../../thread-control/persistence/thread-repo.js";
 import { openReadOnlyDatabase } from "../../../../runtime/persistence/sqlite/read-only-database.js";
+import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 
 async function fixture() {
   const database = createOwnedTestDatabase();
@@ -24,6 +25,39 @@ async function fixture() {
 }
 
 describe("provider publication status persistence", () => {
+  it("retains synchronous publication independently of optional tracing without waiting for status persistence", async () => {
+    let now = 250;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    serverOperationTimeline.reset();
+    let release!: () => void;
+    const statusSave = new Promise<void>((resolve) => { release = resolve; });
+    const published: string[] = [];
+    const publication = new AgentEventPublicationService({
+      runtime: { getCurrentFileEffectTurnId: () => undefined, shouldSuppressTurnEnded: () => false,
+        shouldSuppressTurnComplete: () => false },
+      threads: { recordTurnOutcome: () => statusSave },
+      pullRequests: { schedule() {} },
+      publishThreadStatus: (event) => { published.push(event.status); now = 750; },
+    });
+    try {
+      publication.publish({ type: "ended", threadId: "thread-a", turnExecutionId: "00000000-0000-4000-8000-000000000001", outcome: "completed" });
+      expect(published).toEqual(["completed"]);
+      now = 1750;
+      release();
+      await publication.drain();
+      expect(serverOperationTimeline.consume(250, 1750)).toEqual({
+        status: "unknown", reason: "inconclusive", candidates: [{ operation: "publication", threadId: "thread-a",
+          executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+        overwrittenCount: 0, omittedCount: 0, uncoveredMs: 1000,
+      });
+    } finally {
+      release();
+      await publication.drain();
+      serverOperationTimeline.reset();
+      clock.mockRestore();
+    }
+  });
+
   it("publishes while an actual writer is locked and drains before ownership closes", async () => {
     const state = await fixture();
     const peer = new Database(state.database.db.filename, { strict: true });

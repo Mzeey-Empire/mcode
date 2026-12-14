@@ -1,5 +1,8 @@
 import "reflect-metadata";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import type { IAgentProvider, ITurnDiffSource, ProviderTurnDiffUpdate } from "@mcode/contracts/providers/interfaces";
+import { serverOperationTimeline } from "../../../../runtime/diagnostics/server-operation-timeline.js";
 import { ProviderEventIngress, type ProviderEventIngressEvent, type ProviderEventIngressDiagnostic } from "../provider-event-ingress.js";
 import type { ProjectedCommittedProviderEvent } from "../../../agents/execution/execution-worker-handler.js";
 
@@ -25,6 +28,46 @@ function createIngress() {
   });
   return { ingress, received, diagnostics };
 }
+
+describe("synchronous Provider callback attribution", () => {
+  it.each(["file-mutation", "turn-diff"])("retains %s callback work and preserves its failure", (kind) => {
+    let now = 250;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    serverOperationTimeline.reset();
+    const provider = new EventEmitter() as EventEmitter & ITurnDiffSource;
+    let turnDiff: ((event: ProviderTurnDiffUpdate) => void) | undefined;
+    provider.onTurnDiff = (handler) => { turnDiff = handler; return () => {}; };
+    const failure = new Error("callback failed");
+    const pause = () => { now = 750; throw failure; };
+    const ingress = new ProviderEventIngress();
+    ingress.start({ resolveAll: () => [provider as unknown as IAgentProvider] }, {
+      handleProjectedCommitted: () => {},
+      handleProviderFileMutation: pause,
+      handleProviderTurnDiff: pause,
+    });
+    const deliver = () => {
+      if (kind === "file-mutation") provider.emit("file_mutation_start", {
+        threadId: "thread-a", turnExecutionId: "execution-a", toolCallId: "tool-a", toolName: "Write", toolInput: {},
+      });
+      else turnDiff!({ turnId: "native-turn", turnExecutionId: "execution-a", deliveryAttempt: 1, revision: 1, state: "invalidated" });
+    };
+    try {
+      expect(deliver).toThrow(failure);
+      expect(serverOperationTimeline.consume(250, 750)).toEqual({
+        status: "observed", candidates: [{ operation: "provider-callback", threadId: kind === "file-mutation" ? "thread-a" : null,
+          executionId: "execution-a", startedAt: 250, endedAt: 750, nestingDepth: 0, overlapMs: 500 }],
+        overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+      });
+      ingress.shutdown();
+      expect(deliver).not.toThrow();
+      expect(serverOperationTimeline.consume(250, 750).candidates).toEqual([]);
+    } finally {
+      ingress.shutdown();
+      serverOperationTimeline.reset();
+      clock.mockRestore();
+    }
+  });
+});
 
 describe("ProviderEventIngress worker commits", () => {
   it("keeps delivery attempt metadata and durable receipt provenance", async () => {

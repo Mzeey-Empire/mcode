@@ -4,6 +4,7 @@ import type { TurnPullRequestCompletionEffect } from "../../pull-requests/index.
 import type { ThreadRepo } from "../../thread-control/persistence/thread-repo.js";
 import { publishParentProviderEvent } from "../events/provider-event-publication.js";
 import { serverWorkTrace } from "../diagnostics/server-work-trace.js";
+import { serverOperationTimeline } from "../../../runtime/diagnostics/server-operation-timeline.js";
 import { logger } from "@mcode/shared";
 
 /** The runtime read surface needed to gate provider event status transitions. */
@@ -28,11 +29,11 @@ export class AgentEventPublicationService {
 
   /** Publish accepted progress while observing compatibility status saves independently. */
   publish(event: AgentEvent): void {
-    if (serverWorkTrace) {
-      serverWorkTrace.measure("publication", event.threadId, event.turnExecutionId, () => this.publishCore(event));
-      return;
-    }
-    this.publishCore(event);
+    serverOperationTimeline.measure("publication", event.threadId, event.turnExecutionId, () => {
+      if (serverWorkTrace) {
+        serverWorkTrace.measure("publication", event.threadId, event.turnExecutionId, () => this.publishCore(event));
+      } else this.publishCore(event);
+    });
   }
 
   private publishCore(event: AgentEvent): void {
