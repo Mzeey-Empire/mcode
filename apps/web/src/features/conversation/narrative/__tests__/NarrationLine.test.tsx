@@ -85,10 +85,30 @@ describe("NarrationLine", () => {
     act(() => vi.advanceTimersByTime(120));
     expect(shown(first.container)).toBe("One sentence. Two sentence.");
     first.unmount();
-    const second = render(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming={false} />));
+    const second = render(inThread("narration-continues", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
     expect(shown(second.container)).toBe("One sentence. Two sentence.");
     act(() => vi.advanceTimersByTime(120));
     expect(shown(second.container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("keeps revealing when paragraphs are appended to a line it already showed", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<NarrationLine text="" isStreaming />);
+    rerender(<NarrationLine text={"One sentence.\n\n"} isStreaming />);
+    expect(shown(container)).toBe("One sentence.");
+    rerender(<NarrationLine text={THREE_PARAGRAPHS} isStreaming />);
+    expect(shown(container)).toBe("One sentence. Two sentence.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(container)).toBe("One sentence. Two sentence. Three sentence.");
+  });
+
+  it("shows a settled narration that opens like the one revealing at once", () => {
+    vi.useFakeTimers();
+    const live = render(inThread("narration-history", <NarrationLine text="" isStreaming />));
+    live.rerender(inThread("narration-history", <NarrationLine text={THREE_PARAGRAPHS} isStreaming />));
+    expect(shown(live.container)).toBe("One sentence.");
+    const history = render(inThread("narration-history", <NarrationLine text={"One sentence.\n\nOlder sentence.\n\n"} isStreaming={false} />));
+    expect(shown(history.container)).toBe("One sentence. Older sentence.");
   });
 
   it("shows a chunk that mounts settled at once", () => {

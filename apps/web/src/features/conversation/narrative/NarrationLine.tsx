@@ -12,9 +12,12 @@ export function narrationLineText(text: string): string {
     .trim();
 }
 
-/** Flattens narration markdown, keeping a blank line between paragraphs so each can be revealed in turn. */
+/**
+ * Flattens narration markdown, keeping a blank line between paragraphs so each can be revealed in turn. Each
+ * paragraph ends in the space that completes its last sentence, so appending a paragraph only appends text.
+ */
 function narrationParagraphs(text: string): string {
-  return text.split(/\r?\n[ \t]*\r?\n/).map(narrationLineText).filter(Boolean).join("\n\n");
+  return text.split(/\r?\n[ \t]*\r?\n/).map(narrationLineText).filter(Boolean).map((paragraph) => `${paragraph} `).join("\n\n");
 }
 
 interface NarrationLineProps {
@@ -26,8 +29,9 @@ interface NarrationLineProps {
 
 function useRevealedNarration(text: string, isStreaming: boolean) {
   const full = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
-  const { text: shown, fades, finish } = useSentenceFades(full ? `${full} ` : "", isStreaming, { threadId: useSubagentThreadId() });
-  const line = full.slice(0, shown.length);
+  const { text: shown, fades, finish } = useSentenceFades(full, isStreaming, { threadId: useSubagentThreadId(), revealKey: "narration" });
+  // The space that ends each paragraph is there for sentence detection, not for display.
+  const line = full.slice(0, shown.length).trimEnd();
   const revealed: ReactNode[] = [];
   let cursor = 0;
   for (const range of fades) {

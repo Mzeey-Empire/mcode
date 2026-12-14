@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { Message, StoredAttachment } from "@/transport";
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import { MessageBubble } from "../MessageBubble";
+import { NarrationLine } from "../../narrative/NarrationLine";
 import { NarrativeRow } from "../../narrative/NarrativeRow";
 import { markParagraphThreadWatched, observeParagraphThread } from "../../narrative/paragraph-reveal";
 import { SubagentProviderScope } from "../../narrative/subagent-provider";
@@ -1090,10 +1091,16 @@ describe("assistant response reveal", () => {
   // Reveals are shared per thread, so each test answers in a thread of its own.
   const answerIn = (threadId: string) => ({ ...makeMessage("One.\n\nTwo.\n\nThree.\n\n"), id: "reveal-answer", thread_id: threadId, role: "assistant" }) satisfies Message;
   const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
+  // The streaming narrative row reveals under the thread's live response key, which the persisted answer then claims.
+  const answeredUnderLiveKey = (answer: Message, messages: Message[] = []) => {
+    resetThreadStoreForTests({ records: new Map([[answer.thread_id, {
+      ...createEmptyThreadRecord(), messages, currentTurnResponseKey: "live-key", assistantResponseKeys: { [answer.id]: "live-key" },
+    }]]) });
+  };
   // A live row that mounts with its text reveals it only in a thread this client watched text arrive in.
   const watch = (threadId: string) => {
     const leave = observeParagraphThread(threadId);
-    markParagraphThreadWatched(threadId, "");
+    markParagraphThreadWatched(threadId);
     return leave;
   };
 
@@ -1138,6 +1145,7 @@ describe("assistant response reveal", () => {
   it("continues on the persisted message that replaces the streaming narrative row", () => {
     vi.useFakeTimers();
     const answer = answerIn("thread-reveal-narrative-row");
+    answeredUnderLiveKey(answer);
     watch(answer.thread_id);
     const live = render(
       <SubagentProviderScope threadId={answer.thread_id}>
@@ -1189,7 +1197,7 @@ describe("assistant response reveal", () => {
     it("shows an answer that streamed one paragraph at a time whole on its persisted message", () => {
       vi.useFakeTimers();
       const answer = answerIn("thread-streamed-in-deltas");
-      holdMessages(answer.thread_id, [answer]);
+      answeredUnderLiveKey(answer, [answer]);
       const deltaRow = (text: string) => (
         <SubagentProviderScope threadId={answer.thread_id}>
           <NarrativeRow rowId="delta" item={{ type: "delta", text }} />
@@ -1265,6 +1273,51 @@ describe("assistant response reveal", () => {
       expect(shown(live.container)).toBe("One. Two.");
       act(() => vi.advanceTimersByTime(120));
       expect(shown(live.container)).toBe("One. Two. Three.");
+    });
+
+    it("keeps both answers whole while the next turn streams narration first", async () => {
+      vi.useFakeTimers();
+      const threadId = "thread-two-turns";
+      const first = { ...answerIn(threadId), id: "first-answer", sequence: 1 };
+      const second = { ...answerIn(threadId), id: "second-answer", content: "Four.\n\nFive.\n\nSix.\n\n", sequence: 3 };
+      const ask = (sequence: number) => ({ ...makeMessage("Again."), id: `ask-${sequence}`, thread_id: threadId, role: "user", sequence }) satisfies Message;
+      const view = (answers: Message[], narration?: string) => (
+        <>
+          {answers.map((answer) => <MessageBubble key={answer.id} message={answer} agentDisplayState={{ phase: "completed" }} />)}
+          {narration !== undefined && (
+            <SubagentProviderScope threadId={threadId}><NarrationLine text={narration} isStreaming /></SubagentProviderScope>
+          )}
+        </>
+      );
+      const settle = async () => {
+        for (const ms of [120, 120, 280]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      };
+      holdMessages(threadId, [first]);
+      watch(threadId);
+      const { container, rerender } = render(view([first]));
+      const responses = () => [...container.querySelectorAll<HTMLElement>('[data-testid="assistant-response-text"]')].map(shown);
+      expect(responses()).toEqual(["One."]);
+      await settle();
+      expect(responses()).toEqual(["One. Two. Three."]);
+
+      act(() => holdMessages(threadId, [first, ask(2)]));
+      for (const narration of ["Looking again. ", "Looking again. Still looking. "]) {
+        rerender(view([first], narration));
+        expect(responses()).toEqual(["One. Two. Three."]);
+        await settle();
+        expect(responses()).toEqual(["One. Two. Three."]);
+      }
+      act(() => holdMessages(threadId, [first, ask(2), second]));
+      rerender(view([first, second], "Looking again. Still looking. "));
+      expect(responses()).toEqual(["One. Two. Three.", "Four."]);
+      await settle();
+      expect(responses()).toEqual(["One. Two. Three.", "Four. Five. Six."]);
+
+      act(() => holdMessages(threadId, [first, ask(2), second, ask(4)]));
+      rerender(view([first, second], "Once more. "));
+      expect(responses()).toEqual(["One. Two. Three.", "Four. Five. Six."]);
+      await settle();
+      expect(responses()).toEqual(["One. Two. Three.", "Four. Five. Six."]);
     });
 
     it("shows the whole answer when the thread is not being watched", () => {
