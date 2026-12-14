@@ -28,6 +28,20 @@ describe("WorktreeSafetyService", () => {
     }
   });
 
+  it("refuses removal when a sibling cannot be checked, not only when it is missing", async () => {
+    const service = new WorktreeSafetyService(new FakeGitExecutor(), TEST_HOST_RUNTIME);
+    const target = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-safety-unreadable-"));
+
+    try {
+      // A NUL byte is neither ENOENT nor ENOTDIR, so it stands for any unreadable path.
+      await expect(
+        service.assessWorktreeRemovalSafety(target, [NodePath.join(target, "bad\0name")], false),
+      ).resolves.toEqual({ safe: false, reason: "identity_uncertain" });
+    } finally {
+      NodeFS.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
   it("blocks removal when the ownership list is truncated", async () => {
     const service = new WorktreeSafetyService(new FakeGitExecutor(), TEST_HOST_RUNTIME);
     const target = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-safety-truncated-"));

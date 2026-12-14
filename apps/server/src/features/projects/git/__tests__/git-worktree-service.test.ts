@@ -190,6 +190,23 @@ describe("GitWorktreeService", () => {
     }
   });
 
+  it("reads an absent path as not registered but refuses one that cannot be resolved", async () => {
+    const repository = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-worktree-registered-"));
+    const gitExecutor = new FakeGitExecutor();
+    gitExecutor.setResponse(["worktree", "list", "--porcelain"], { stdout: "", stderr: "" });
+    const service = new GitWorktreeService({} as WorkspaceRepo, gitExecutor, TEST_HOST_RUNTIME);
+
+    try {
+      await expect(service.isRegisteredWorktreePath(repository, NodePath.join(repository, "absent")))
+        .resolves.toBe(false);
+      // A NUL byte is neither ENOENT nor ENOTDIR, so it stands for any unreadable path.
+      await expect(service.isRegisteredWorktreePath(repository, NodePath.join(repository, "bad\0name")))
+        .rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+    } finally {
+      NodeFS.rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   it("reports a failed git listing instead of an empty worktree list", async () => {
     const gitExecutor = new FakeGitExecutor();
     gitExecutor.setResponse(["worktree", "list", "--porcelain"], new Error("git timed out after 10000ms"));
