@@ -247,7 +247,7 @@ export function installServerDiagnostics() {
   const onExit = (code: number) => {
     if (exited) return;
     exited = true;
-    stopServingForDiagnosticsExit();
+    const stopped = stopServingForDiagnosticsExit();
     void disposeServerDiagnostics();
     const stallWarningLossCount = drainingWatch?.undeliveredWarningCount() ?? 0;
     diag.emit("app.exit", {}, () => ({
@@ -259,7 +259,7 @@ export function installServerDiagnostics() {
       ...(exitControl ? { control: exitControl } : {}),
       ...(exitError !== undefined ? { errors: exitErrors() } : {}),
     }));
-    diag.flushSync();
+    if (stopped) diag.flushSync();
     appendDailyLogSync({
       level: "info",
       message: "Server process exiting",

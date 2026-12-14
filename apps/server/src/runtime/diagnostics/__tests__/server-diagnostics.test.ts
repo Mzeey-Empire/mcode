@@ -201,6 +201,35 @@ it.each(["shutdown", "uncaughtException", "unhandledRejection", "watchdog"] as c
   }
 }, 35_000);
 
+it.each(["uncaughtException", "unhandledRejection", "exit"] as const)("refuses synchronous records but keeps the exit code when a listener stays active on %s", (ending) => {
+  const failure = {
+    uncaughtException: 'setImmediate(() => { throw new TypeError("fatal probe"); });',
+    unhandledRejection: 'Promise.reject(new TypeError("fatal probe"));',
+    exit: "process.exit(0);",
+  }[ending];
+  const result = NodeChildProcess.spawnSync("bun", ["-e", `
+    import { createServer } from "node:http";
+    import { diag } from "@mcode/shared/diagnostics";
+    import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
+    import { setDiagnosticsExitListenerStop } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/exit-record-writer.ts"))};
+    diag.configure({ dir: ${JSON.stringify(NodePath.join(dir, "diagnostics"))}, enabled: true });
+    const server = createServer();
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    // A listener owner whose stop leaves the listener open, as a failed close would.
+    setDiagnosticsExitListenerStop(() => {
+      if (server.listening) throw new Error("listener still active");
+    });
+    installServerDiagnostics();
+    ${failure}
+  `], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(ending === "exit" ? 0 : 1);
+  expect(result.stderr.match(/Diagnostics exit records skipped: listener still active/g)).toHaveLength(1);
+  expect(NodeFS.existsSync(NodePath.join(dir, "server-fatal.log"))).toBe(false);
+  expect(dailyLogFiles()).toEqual([]);
+  expect(readRecordings(dir, { kind: "threads", threadIds: [] }).filter((row) => row.ch === "app.exit")).toEqual([]);
+});
+
 it("lets the process exit naturally while the installed diagnostics watch is active", () => {
   const result = NodeChildProcess.spawnSync("bun", ["-e", `
     import { installServerDiagnostics } from ${JSON.stringify(NodePath.resolve("src/runtime/diagnostics/server-diagnostics.ts"))};
