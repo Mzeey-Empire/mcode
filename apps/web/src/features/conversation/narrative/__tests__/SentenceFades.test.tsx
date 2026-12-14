@@ -7,8 +7,8 @@ import { DeltaBlock } from "../DeltaBlock";
 
 function StreamingMarkdown({ text, streaming = true }: { text: string; streaming?: boolean }) {
   const content = streaming ? committedStreamingText(text).committed : text;
-  const fades = useSentenceFades(content, streaming);
-  return <MarkdownContent content={content} sentenceFades={fades} />;
+  const { text: shown, fades } = useSentenceFades(content, streaming);
+  return <MarkdownContent content={shown} sentenceFades={fades} />;
 }
 
 afterEach(() => {
@@ -77,6 +77,26 @@ describe("sentence reveal", () => {
     expect(container.querySelector(".animate-sentence-fade")).toBeNull();
     rerender(<StreamingMarkdown text="First sentence. Partial" streaming={false} />);
     expect(container.textContent).toBe("First sentence. Partial");
+  });
+
+  it("fades each paragraph in as its reveal step arrives", () => {
+    vi.useFakeTimers();
+    const { container, rerender } = render(<StreamingMarkdown text="" />);
+    rerender(<StreamingMarkdown text={"One.\n\nTwo.\n\nThree.\n\n"} />);
+    const fading = () => [...container.querySelectorAll(".animate-sentence-fade")].map((node) => node.textContent);
+    const shown = () => container.textContent?.replace(/\s+/g, " ").trim();
+    expect(shown()).toBe("One.");
+    expect(fading()).toEqual(["One."]);
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown()).toBe("One. Two.");
+    expect(fading()).toEqual(["One.", "Two."]);
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown()).toBe("One. Two. Three.");
+    expect(fading()).toEqual(["One.", "Two.", "Three."]);
+    act(() => vi.advanceTimersByTime(40));
+    expect(fading()).toEqual(["Two.", "Three."]);
+    act(() => vi.advanceTimersByTime(240));
+    expect(container.querySelector(".animate-sentence-fade")).toBeNull();
   });
 
   it("maps entity and escape offsets to the new sentence without replaying earlier text", () => {

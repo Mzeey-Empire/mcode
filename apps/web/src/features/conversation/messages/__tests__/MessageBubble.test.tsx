@@ -1,10 +1,11 @@
 import { createMockMessage } from "@mcode/contracts/testing";
-import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Message, StoredAttachment } from "@/transport";
 import type { PreviewAnnotationBundle } from "@mcode/contracts/models/browser-preview";
 import { MessageBubble } from "../MessageBubble";
+import { markParagraphThreadWatched, observeParagraphThread } from "../../narrative/paragraph-reveal";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useToastStore } from "@/stores/toastStore";
 import { createEmptyThreadRecord } from "@/stores/thread-record";
@@ -1082,6 +1083,111 @@ describe("MessageBubble assistant plan-questions suppression", () => {
   });
 });
 
+
+describe("assistant response reveal", () => {
+  // Reveals are shared per thread, so each test answers in a thread of its own.
+  const answerIn = (threadId: string) => ({ ...makeMessage("One.\n\nTwo.\n\nThree.\n\n"), id: "reveal-answer", thread_id: threadId, role: "assistant" }) satisfies Message;
+  const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
+
+  beforeAll(async () => {
+    const warm = render(<MessageBubble message={answerIn("thread-warm")} agentDisplayState={{ phase: "completed" }} />);
+    await warm.findByTestId("markdown-content");
+    warm.unmount();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps revealing paragraphs after the turn completes instead of showing the whole answer", () => {
+    vi.useFakeTimers();
+    const answer = answerIn("thread-reveal-completes");
+    const { container, rerender } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
+    expect(shown(container)).toBe("One.");
+    rerender(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+    expect(shown(container)).toBe("One.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(container)).toBe("One. Two.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(container)).toBe("One. Two. Three.");
+  });
+
+  it("continues on the persisted message that replaces the streaming row", () => {
+    vi.useFakeTimers();
+    const answer = answerIn("thread-reveal-replaces");
+    const live = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(live.container)).toBe("One. Two.");
+    live.unmount();
+    const persisted = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+    expect(shown(persisted.container)).toBe("One. Two.");
+    act(() => vi.advanceTimersByTime(120));
+    expect(shown(persisted.container)).toBe("One. Two. Three.");
+  });
+
+  it("shows the whole answer when the turn is stopped mid-reveal", () => {
+    vi.useFakeTimers();
+    const answer = answerIn("thread-reveal-stopped");
+    const { container, rerender } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "streaming" }} textIsStreaming />);
+    expect(shown(container)).toBe("One.");
+    rerender(<MessageBubble message={answer} agentDisplayState={{ phase: "interrupted" }} />);
+    expect(shown(container)).toBe("One. Two. Three.");
+  });
+
+  it("shows a settled answer at once", () => {
+    const { container } = render(<MessageBubble message={answerIn("thread-reveal-history")} agentDisplayState={{ phase: "completed" }} />);
+    expect(shown(container)).toBe("One. Two. Three.");
+  });
+
+  describe("an answer that arrives whole in a watched thread", () => {
+    const watch = (threadId: string) => {
+      const leave = observeParagraphThread(threadId);
+      markParagraphThreadWatched(threadId);
+      return leave;
+    };
+    const holdMessages = (threadId: string, messages: Message[]) => {
+      resetThreadStoreForTests({ records: new Map([[threadId, { ...createEmptyThreadRecord(), messages }]]) });
+    };
+
+    it("reveals one paragraph per step", () => {
+      vi.useFakeTimers();
+      const answer = answerIn("thread-whole-watched");
+      holdMessages(answer.thread_id, [answer]);
+      watch(answer.thread_id);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One.");
+      act(() => vi.advanceTimersByTime(120));
+      expect(shown(container)).toBe("One. Two.");
+      act(() => vi.advanceTimersByTime(120));
+      expect(shown(container)).toBe("One. Two. Three.");
+    });
+
+    it("shows the whole answer when the thread is not being watched", () => {
+      const answer = answerIn("thread-whole-unwatched");
+      holdMessages(answer.thread_id, [answer]);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+    });
+
+    it("shows an earlier answer whole when a later message follows it", () => {
+      const answer = answerIn("thread-whole-earlier");
+      holdMessages(answer.thread_id, [answer, { ...makeMessage("Next."), id: "next", thread_id: answer.thread_id }]);
+      watch(answer.thread_id);
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+    });
+
+    it("shows the whole answer once the thread was left", () => {
+      vi.useFakeTimers();
+      const answer = answerIn("thread-whole-left");
+      holdMessages(answer.thread_id, [answer]);
+      watch(answer.thread_id)();
+      act(() => vi.advanceTimersByTime(1100));
+      const { container } = render(<MessageBubble message={answer} agentDisplayState={{ phase: "completed" }} />);
+      expect(shown(container)).toBe("One. Two. Three.");
+    });
+  });
+});
 
 it("settles the response text independently of a still-running native turn", async () => {
   const message = { ...makeMessage("Finished response"), role: "assistant" } satisfies Message;
