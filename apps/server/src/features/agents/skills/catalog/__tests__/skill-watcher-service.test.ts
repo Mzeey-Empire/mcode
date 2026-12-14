@@ -45,6 +45,9 @@ describe("SkillWatcherService", () => {
     await watcher.stopAll();
     vi.restoreAllMocks();
     vi.mocked(NodeOS.homedir).mockReset();
+    vi.mocked(NodeFSPromises.access).mockImplementation((path, mode) =>
+      NodeFS.promises.access(path, mode),
+    );
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -280,6 +283,61 @@ describe("SkillWatcherService", () => {
 
     expect(stoppedBeforeProbeFinished).toBe(false);
     expect((watcher as unknown as { watchers: unknown[] }).watchers).toEqual([]);
+  });
+
+  function denyAccess(denied: string, code: string): void {
+    vi.mocked(NodeFSPromises.access).mockImplementation(async (path, mode) => {
+      if (path === denied) throw Object.assign(new Error(code), { code });
+      await NodeFS.promises.access(path, mode);
+    });
+  }
+
+  it.each(["EACCES", "EPERM"])(
+    "start() skips a root denied with %s and still watches the others",
+    async (code) => {
+      const denied = NodePath.join(dir, "denied");
+      const healthy = NodePath.join(dir, "healthy");
+      NodeFS.mkdirSync(denied);
+      NodeFS.mkdirSync(healthy);
+      denyAccess(denied, code);
+      const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+      await expect(watcher.start({ parentDirs: [], roots: [denied, healthy] })).resolves.toBeUndefined();
+      NodeFS.writeFileSync(NodePath.join(healthy, "marker.txt"), "x");
+
+      await waitFor(() => invalidateSpy.mock.calls.length > 0);
+      expect((watcher as unknown as { watchers: unknown[] }).watchers).toHaveLength(1);
+    },
+  );
+
+  it("keeps registering a late root after a denied root fails its parent-change probe", async () => {
+    const denied = NodePath.join(dir, "denied");
+    const late = NodePath.join(dir, "late");
+    NodeFS.mkdirSync(denied);
+    denyAccess(denied, "EACCES");
+    await watcher.start({ parentDirs: [dir], roots: [denied, late] });
+    const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+    NodeFS.mkdirSync(late);
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+    invalidateSpy.mockClear();
+    NodeFS.writeFileSync(NodePath.join(late, "marker.txt"), "x");
+
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
+  });
+
+  it("lets start() be retried after an unexpected probe failure", async () => {
+    const root = NodePath.join(dir, "skills");
+    NodeFS.mkdirSync(root);
+    const failure = Object.assign(new Error("I/O failure"), { code: "EIO" });
+    vi.mocked(NodeFSPromises.access).mockRejectedValueOnce(failure);
+    const invalidateSpy = vi.spyOn(svc, "invalidate");
+
+    await expect(watcher.start({ parentDirs: [], roots: [root] })).rejects.toMatchObject({ code: "EIO" });
+    await watcher.start({ parentDirs: [], roots: [root] });
+    NodeFS.writeFileSync(NodePath.join(root, "marker.txt"), "x");
+
+    await waitFor(() => invalidateSpy.mock.calls.length > 0);
   });
 
   it("rejects unexpected probe failures rather than treating them as missing directories", async () => {
