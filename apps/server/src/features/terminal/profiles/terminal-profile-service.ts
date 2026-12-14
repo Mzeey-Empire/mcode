@@ -82,27 +82,29 @@ export function createTerminalProfileServiceOptions(
     platform: terminalPlatform(platform),
     resolveExecutable: async (executable) => {
       if (NodePath.isAbsolute(executable)) {
-        try {
-          return NodeFS.statSync(executable).isFile() ? executable : null;
-        } catch {
-          return null;
-        }
+        return await isProfileExecutableFile(executable) ? executable : null;
       }
       if (platform === "win32" && executable.toLowerCase() === "powershell.exe") {
         const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
         if (systemRoot) {
           const systemShell = NodePath.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-          try {
-            if (NodeFS.statSync(systemShell).isFile()) return systemShell;
-          } catch {
-            // An unusual Windows installation may still expose PowerShell through PATH.
-          }
+          if (await isProfileExecutableFile(systemShell)) return systemShell;
         }
       }
       return await which(executable, { nothrow: true });
     },
     createId: NodeCrypto.randomUUID,
   };
+}
+
+async function isProfileExecutableFile(executable: string): Promise<boolean> {
+  try {
+    return (await NodeFS.promises.stat(executable)).isFile();
+  } catch (error) {
+    // Filesystem failures mean unavailable, including inaccessible installations.
+    if (error instanceof Error && "code" in error) return false;
+    throw error;
+  }
 }
 
 /** Discovers, persists, validates, and resolves immutable Terminal profiles. */
@@ -132,15 +134,15 @@ export class TerminalProfileService {
     });
   }
 
-  private discoverCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
+  private async discoverCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
     if (this.certifiedDiscovery) return this.certifiedDiscovery;
     const discovery = this.probeCertifiedProfiles();
     this.certifiedDiscovery = discovery;
-    const clearDiscovery = () => {
+    try {
+      return await discovery;
+    } finally {
       if (this.certifiedDiscovery === discovery) this.certifiedDiscovery = null;
-    };
-    void discovery.then(clearDiscovery, clearDiscovery);
-    return discovery;
+    }
   }
 
   private async probeCertifiedProfiles(): Promise<readonly TerminalResolvedProfile[]> {
@@ -152,15 +154,15 @@ export class TerminalProfileService {
     return Object.freeze(resolved.filter((profile): profile is TerminalResolvedProfile => profile !== null));
   }
 
-  private discoverAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
+  private async discoverAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
     if (this.automaticDiscovery) return this.automaticDiscovery;
     const discovery = this.probeAutomaticProfile();
     this.automaticDiscovery = discovery;
-    const clearDiscovery = () => {
+    try {
+      return await discovery;
+    } finally {
       if (this.automaticDiscovery === discovery) this.automaticDiscovery = null;
-    };
-    void discovery.then(clearDiscovery, clearDiscovery);
-    return discovery;
+    }
   }
 
   private async probeAutomaticProfile(): Promise<TerminalResolvedProfile | null> {
