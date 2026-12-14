@@ -21,14 +21,14 @@ beforeEach(async () => {
   NodeFS.mkdirSync(threadRoot);
   NodeFS.writeFileSync(NodePath.join(root, "a..b.png"), png);
   NodeFS.writeFileSync(NodePath.join(threadRoot, "a..b.png"), "thread image");
-  server = NodeHTTP.createServer((req, res) => {
-    const handled = handleWorkspaceImageRequest(req, res, {
+  server = NodeHTTP.createServer(async (req, res) => {
+    const handled = await handleWorkspaceImageRequest(req, res, {
       authToken: "image-test-token",
       fileService: {
-        resolveWorkspaceFile(workspaceId, relativePath, threadId) {
+        async resolveWorkspaceFile(workspaceId, relativePath, threadId) {
           if (workspaceId !== "workspace-1") throw new Error("Unknown workspace");
           if (threadId && threadId !== "thread-1") throw new Error("Thread does not belong to workspace");
-          return validateWorkspaceFilePath(threadId ? threadRoot : root, relativePath, process.platform);
+          return await validateWorkspaceFilePath(threadId ? threadRoot : root, relativePath, process.platform);
         },
       },
     });

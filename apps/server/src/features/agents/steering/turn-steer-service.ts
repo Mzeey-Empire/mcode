@@ -107,7 +107,6 @@ export class TurnSteerService {
     let turn: NewSteer["turn"];
     try {
       turn = this.steerableTurn(params);
-      this.validateMentions(turn, params);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -171,10 +170,10 @@ export class TurnSteerService {
   }
 
   /** The checks `agent.send` applies, so a steer cannot carry a mention a new turn would refuse. */
-  private validateMentions(turn: SteerableTurn, params: TurnSteerParams): void {
+  private async validateMentions(turn: SteerableTurn, params: TurnSteerParams): Promise<void> {
     if (!params.mentions?.length) return;
     try {
-      validateMessageMentions(this.files, { workspaceId: turn.workspaceId, threadId: params.threadId,
+      await validateMessageMentions(this.files, { workspaceId: turn.workspaceId, threadId: params.threadId,
         providerId: turn.providerId }, params.content, params.mentions);
     } catch (error) {
       throw new TurnSteerMentionError(error);
@@ -207,6 +206,8 @@ export class TurnSteerService {
       const { params, payload, inputsHash, turn } = steer;
       const messageId = params.messageId;
       // Before the row, so a mention whose file cannot be read leaves nothing held.
+      yield* restore(Effect.tryPromise({ try: () => this.validateMentions(turn, params),
+        catch: (cause) => cause instanceof TurnSteerMentionError ? cause : new TurnSteerMentionError(cause) }));
       const message = yield* restore(Effect.tryPromise({ try: () => this.providerMessage(turn, params),
         catch: (cause) => cause instanceof TurnSteerMentionError ? cause : new TurnSteerMentionError(cause) }));
       yield* this.repo.insertPendingEffect({ messageId, threadId: params.threadId, turnExecutionId: params.turnExecutionId,

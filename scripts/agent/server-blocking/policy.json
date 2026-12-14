@@ -191,36 +191,6 @@
           "reason": "The Vitest afterEach hook removes only directories recorded by projectRootTestFixture, after closing their composition roots."
         }
       },
-      "apps/server/src/features/projects/files/file-service.ts": {
-        "existsSync": {
-          "count": 3,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "readdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/files/workspace-file-access.ts": {
-        "realpathSync": {
-          "count": 2,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
-      "apps/server/src/features/projects/icons/project-icon-service.ts": {
-        "statSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/features/projects/testing/owned-test-database.ts": {
         "mkdtempSync": {
           "count": 1,

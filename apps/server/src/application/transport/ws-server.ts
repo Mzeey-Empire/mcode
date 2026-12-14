@@ -186,7 +186,12 @@ export function createWsServer(deps: WsServerDeps): {
       if (handleShutdownRequest(req, res, deps)) return;
       if (handleLaunchTelemetryRequest(req, res, deps.authToken)) return;
       if (handleAttachmentRequest(req, res, deps, admission)) return;
-      if (handleWorkspaceImageRequest(req, res, deps)) return;
+      if (requestPath.startsWith("/workspace-images/")) {
+        admitHttpRequest(res, admission, async () => {
+          if (!await handleWorkspaceImageRequest(req, res, deps)) sendHttpFailure(res, 404, "Not found");
+        });
+        return;
+      }
 
       res.writeHead(404);
       res.end("Not found");

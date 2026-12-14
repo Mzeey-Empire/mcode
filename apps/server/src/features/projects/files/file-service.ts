@@ -93,7 +93,7 @@ export class FileService {
       );
       return entries;
     } catch (error) {
-      if (NodeFS.existsSync(NodePath.join(cwd, ".git"))) throw error;
+      if (await hasGitMetadata(cwd)) throw error;
       return null;
     }
   }
@@ -124,11 +124,11 @@ export class FileService {
       const paths = yield* filePromise(async () => {
         try {
           const status = await this.readStatus(cwd);
-          return status === null ? listDirectoryTree(cwd).paths : status.map((entry) => entry.path);
+          return status === null ? (await listDirectoryTree(cwd)).paths : status.map((entry) => entry.path);
         } catch {
           // Non-git folders fingerprint the same bounded listing `list` falls back to.
-          if (NodeFS.existsSync(NodePath.join(cwd, ".git"))) return null;
-          return listDirectoryTree(cwd).paths;
+          if (await hasGitMetadata(cwd)) return null;
+          return (await listDirectoryTree(cwd)).paths;
         }
       });
       if (paths === null) return null;
@@ -159,11 +159,9 @@ export class FileService {
   /** Validate containment before reading bytes in the caller's fiber. */
   readEffect(workspaceId: string, relativePath: string, threadId?: string, as?: "text"): Effect.Effect<FileReadResult, WorkspaceFileError> {
     return Effect.gen({ self: this }, function* () {
-      const { path, fullPath, size } = yield* fileOperation(() => {
-        const cwd = this.resolveWorkingDir(workspaceId, threadId);
-        const validated = validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform);
-        return { ...validated, size: NodeFS.statSync(validated.fullPath).size };
-      });
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const { path, fullPath } = yield* filePromise(() => validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform));
+      const { size } = yield* filePromise(() => NodeFS.promises.stat(fullPath));
       const mime = workspaceImageMime(path);
       if (mime && as !== "text") {
         if (size > WORKSPACE_IMAGE_MAX_BYTES.file) return { kind: "too-large", path, size, limit: WORKSPACE_IMAGE_MAX_BYTES.file };
@@ -193,10 +191,8 @@ export class FileService {
   /** Validate containment before spawning Git for changed line ranges. */
   changedLinesEffect(workspaceId: string, relativePath: string, threadId?: string) {
     return Effect.gen({ self: this }, function* () {
-      const { cwd, path } = yield* fileOperation(() => {
-        const cwd = this.resolveWorkingDir(workspaceId, threadId);
-        return { cwd, path: validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform).path };
-      });
+      const cwd = yield* fileOperation(() => this.resolveWorkingDir(workspaceId, threadId));
+      const { path } = yield* filePromise(() => validateWorkspaceFilePath(cwd, relativePath, this.hostRuntime.platform));
       return yield* filePromise(() => this.readChangedLines(cwd, path));
     });
   }
@@ -257,19 +253,19 @@ export class FileService {
    * Validate that a relative file mention resolves to an existing file inside
    * the workspace or thread working directory.
    */
-  validateMentionPath(
+  async validateMentionPath(
     workspaceId: string,
     relativePath: string,
     threadId?: string,
-  ): void {
+  ): Promise<void> {
     const rootDir = this.resolveWorkingDir(workspaceId, threadId);
-    const { fullPath } = validateWorkspaceFilePath(rootDir, relativePath, this.hostRuntime.platform);
-    assertFileSize(fullPath, relativePath);
+    const { fullPath } = await validateWorkspaceFilePath(rootDir, relativePath, this.hostRuntime.platform);
+    await assertFileSize(fullPath, relativePath);
   }
 
   /** Resolves a workspace-relative path to a contained real file using the host's path rules. */
-  resolveWorkspaceFile(workspaceId: string, relativePath: string, threadId?: string): { path: string; fullPath: string } {
-    return validateWorkspaceFilePath(this.resolveWorkingDir(workspaceId, threadId), relativePath, this.hostRuntime.platform);
+  async resolveWorkspaceFile(workspaceId: string, relativePath: string, threadId?: string): Promise<{ path: string; fullPath: string }> {
+    return await validateWorkspaceFilePath(this.resolveWorkingDir(workspaceId, threadId), relativePath, this.hostRuntime.platform);
   }
 
   /**
@@ -326,12 +322,12 @@ async function listWorkspaceFilesFromGit(root: string, gitExecutor: GitExecutor)
     return { paths: [...paths], truncated };
   } catch (err) {
     // Non-git folders have no ls-files source; a real repo failure still throws.
-    if (NodeFS.existsSync(NodePath.join(root, ".git"))) {
+    if (await hasGitMetadata(root)) {
       throw new Error(
         `Failed to list files: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    return listDirectoryTree(root);
+    return await listDirectoryTree(root);
   }
 }
 
@@ -374,9 +370,9 @@ function textEncoding(bytes: Buffer): "utf-8" | "utf-16le" | "utf-16be" | null {
   return bytes.subarray(0, 8192).includes(0) ? null : "utf-8";
 }
 
-function assertFileSize(fullPath: string, relativePath: string): void {
+async function assertFileSize(fullPath: string, relativePath: string): Promise<void> {
   const maxFileSize = 256 * 1024;
-  const { size } = NodeFS.statSync(fullPath);
+  const { size } = await NodeFS.promises.stat(fullPath);
   if (size > maxFileSize) {
     throw new Error(
       `File too large for injection: ${relativePath} (${size} bytes, max ${maxFileSize})`,
@@ -404,22 +400,33 @@ function diffFingerprints(
  * cannot provide an ignore-aware listing. Skips `.git` and `node_modules`
  * and stops at the depth/entry caps so huge trees stay cheap.
  */
-function listDirectoryTree(root: string): WorkspaceFileList {
+async function listDirectoryTree(root: string): Promise<WorkspaceFileList> {
   const results: string[] = [];
   let truncated = false;
-  const walk = (dir: string, depth: number): void => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > LIST_WALK_MAX_DEPTH) { truncated = true; return; }
-    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of await NodeFS.promises.readdir(dir, { withFileTypes: true })) {
       if (results.length >= LIST_WALK_MAX_ENTRIES) { truncated = true; return; }
       if (entry.isDirectory() && LIST_WALK_SKIPPED_DIRS.has(entry.name)) continue;
       const relative = NodePath.relative(root, NodePath.join(dir, entry.name)).replaceAll(NodePath.sep, "/");
       if (entry.isDirectory()) {
-        walk(NodePath.join(dir, entry.name), depth + 1);
+        await walk(NodePath.join(dir, entry.name), depth + 1);
       } else if (entry.isFile()) {
         results.push(relative);
       }
     }
   };
-  walk(root, 0);
+  await walk(root, 0);
   return { paths: results, truncated };
+}
+
+// Only missing metadata means a plain folder; other disk errors must not hide a Git failure.
+async function hasGitMetadata(cwd: string): Promise<boolean> {
+  try {
+    await NodeFS.promises.stat(NodePath.join(cwd, ".git"));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return false;
+    throw error;
+  }
 }

@@ -270,16 +270,13 @@ describe("FileService viewer", () => {
     await expect(service.read("workspace-1", "missing.ts")).rejects.toMatchObject({ code: "not_found" });
   });
 
-  // Written against both the synchronous and the awaited interface: a sync throw and a rejection settle alike.
-  const settle = <T,>(run: () => T | Promise<T>): Promise<T> => (async () => run())();
-
   it("reports a missing file and a directory as the same typed not-found error on every entry point", async () => {
     const { root, service } = fixture();
     NodeFS.mkdirSync(NodePath.join(root, "src"));
     for (const path of ["missing.ts", "src", "src/missing.ts"]) {
       await expect(service.read("workspace-1", path)).rejects.toMatchObject({ code: "not_found", message: "This file no longer exists." });
-      await expect(settle(() => service.validateMentionPath("workspace-1", path))).rejects.toMatchObject({ code: "not_found" });
-      await expect(settle(() => service.resolveWorkspaceFile("workspace-1", path))).rejects.toMatchObject({ code: "not_found" });
+      await expect(service.validateMentionPath("workspace-1", path)).rejects.toMatchObject({ code: "not_found" });
+      await expect(service.resolveWorkspaceFile("workspace-1", path)).rejects.toMatchObject({ code: "not_found" });
     }
   });
 
@@ -289,8 +286,8 @@ describe("FileService viewer", () => {
     NodeFS.writeFileSync(NodePath.join(outside, "secret.ts"), "secret");
     NodeFS.symlinkSync(outside, NodePath.join(root, "escape"), "junction");
     await expect(service.read("workspace-1", "escape/secret.ts")).rejects.toThrow("File path escapes workspace root");
-    await expect(settle(() => service.validateMentionPath("workspace-1", "escape/secret.ts"))).rejects.toThrow("File path escapes workspace root");
-    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "escape/secret.ts"))).rejects.toThrow("File path escapes workspace root");
+    await expect(service.validateMentionPath("workspace-1", "escape/secret.ts")).rejects.toThrow("File path escapes workspace root");
+    await expect(service.resolveWorkspaceFile("workspace-1", "escape/secret.ts")).rejects.toThrow("File path escapes workspace root");
   });
 
   it("refuses a file symlink that leaves the workspace", async (context) => {
@@ -305,7 +302,7 @@ describe("FileService viewer", () => {
       throw error;
     }
     await expect(service.read("workspace-1", "link.ts")).rejects.toThrow("File path escapes workspace root");
-    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "link.ts"))).rejects.toThrow("File path escapes workspace root");
+    await expect(service.resolveWorkspaceFile("workspace-1", "link.ts")).rejects.toThrow("File path escapes workspace root");
   });
 
   it("resolves a link that stays inside the workspace to the canonical file", async () => {
@@ -314,8 +311,8 @@ describe("FileService viewer", () => {
     NodeFS.writeFileSync(NodePath.join(root, "real", "a.ts"), "inside");
     NodeFS.symlinkSync(NodePath.join(root, "real"), NodePath.join(root, "alias"), "junction");
     await expect(service.read("workspace-1", "alias/a.ts")).resolves.toMatchObject({ kind: "text", path: "alias/a.ts", content: "inside" });
-    await expect(settle(() => service.resolveWorkspaceFile("workspace-1", "alias/a.ts"))).resolves.toEqual({
-      path: "alias/a.ts", fullPath: NodeFS.realpathSync(NodePath.join(root, "real", "a.ts")),
+    await expect(service.resolveWorkspaceFile("workspace-1", "alias/a.ts")).resolves.toEqual({
+      path: "alias/a.ts", fullPath: NodeFS.realpathSync.native(NodePath.join(root, "real", "a.ts")),
     });
   });
 
@@ -323,8 +320,8 @@ describe("FileService viewer", () => {
     const { root, service } = fixture();
     NodeFS.writeFileSync(NodePath.join(root, "edge.txt"), Buffer.alloc(256 * 1024, 120));
     NodeFS.writeFileSync(NodePath.join(root, "over.txt"), Buffer.alloc(256 * 1024 + 1, 120));
-    await expect(settle(() => service.validateMentionPath("workspace-1", "edge.txt"))).resolves.toBeUndefined();
-    await expect(settle(() => service.validateMentionPath("workspace-1", "over.txt")))
+    await expect(service.validateMentionPath("workspace-1", "edge.txt")).resolves.toBeUndefined();
+    await expect(service.validateMentionPath("workspace-1", "over.txt"))
       .rejects.toThrow("File too large for injection: over.txt (262145 bytes, max 262144)");
   });
 
@@ -335,7 +332,7 @@ describe("FileService viewer", () => {
     await expect(service.read("workspace-1", "large.txt")).resolves.toEqual({
       kind: "text", path: "large.txt", size: 1048576, encoding: "utf-8", content,
     });
-    expect(() => service.validateMentionPath("workspace-1", "large.txt")).toThrow("too large for injection");
+    await expect(service.validateMentionPath("workspace-1", "large.txt")).rejects.toThrow("too large for injection");
   });
 
   it("returns too-large for 3 MB text and images above 20 MB", async () => {

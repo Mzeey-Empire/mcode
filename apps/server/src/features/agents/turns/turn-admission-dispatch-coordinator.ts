@@ -518,7 +518,7 @@ export class TurnAdmissionDispatchCoordinator {
       }
       const providerId = this.selectProvider(thread.provider, command.provider);
       const workspace = this.requireWorkspace(thread.workspace_id);
-      const mentions = this.validateMentions({
+      const mentions = yield* this.validateMentions({
         workspaceId: workspace.id,
         threadId: thread.id,
         content: command.content,
@@ -559,14 +559,14 @@ export class TurnAdmissionDispatchCoordinator {
       yield* Effect.tryPromise({ try: () => this.assertProviderAvailable(command.threadId, providerId), catch: (error) => error });
       command = yield* Effect.tryPromise({ try: () => this.resolveDefaultModel(command, providerId, thread), catch: (error) => error });
       const workspace = this.requireWorkspace(thread.workspace_id);
-      const mentions = this.validateMentions({
+      const mentions = yield* this.validateMentions({
         workspaceId: workspace.id,
         threadId: command.threadId,
         content: command.content,
         mentions: command.mentions ?? [],
         providerId,
       });
-      const commentMentions = this.validateCommentMentions(command, workspace.id, providerId);
+      const commentMentions = yield* this.validateCommentMentions(command, workspace.id, providerId);
       const automatic = yield* this.admitAutomaticSetup(command, thread, mentions, providerId);
       if (automatic.kind !== "continue") return automatic;
       return yield* Effect.gen({ self: this }, function* () {
@@ -785,23 +785,33 @@ export class TurnAdmissionDispatchCoordinator {
     content: string;
     mentions: readonly MessageMention[];
     providerId: ProviderId;
-  }): MessageMention[] {
-    return validateMessageMentions(this.files, input, input.content, input.mentions);
+  }): Effect.Effect<MessageMention[], unknown> {
+    return Effect.tryPromise({
+      try: () => validateMessageMentions(this.files, input, input.content, input.mentions),
+      catch: (error) => error,
+    });
   }
 
-  private validateCommentMentions(command: SendMessageCommand, workspaceId: string, providerId: ProviderId): MessageMention[] {
+  private validateCommentMentions(command: SendMessageCommand, workspaceId: string, providerId: ProviderId): Effect.Effect<MessageMention[], unknown> {
     const comments = [
       ...(command.selectedTextComments ?? []),
       ...(command.previewAnnotations?.annotations.filter(isDiffAnnotationPayload) ?? []),
       ...(command.previewAnnotations?.annotations.filter(isFileAnnotationPayload) ?? []),
     ];
-    return comments.flatMap((comment) => this.validateMentions({
-      workspaceId,
-      threadId: command.threadId,
-      providerId,
-      content: comment.note,
-      mentions: comment.mentions ?? [],
-    }));
+    return Effect.gen({ self: this }, function* () {
+      const validated: MessageMention[] = [];
+      for (const comment of comments) {
+        const mentions = yield* this.validateMentions({
+          workspaceId,
+          threadId: command.threadId,
+          providerId,
+          content: comment.note,
+          mentions: comment.mentions ?? [],
+        });
+        validated.push(...mentions);
+      }
+      return validated;
+    });
   }
 
   private admitAutomaticSetup(
