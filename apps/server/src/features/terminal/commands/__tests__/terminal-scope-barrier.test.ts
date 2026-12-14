@@ -14,7 +14,6 @@ import { InMemoryPtyHostAdapter } from "../../testing/in-memory-pty-host-adapter
 import { actionTerminalTestFixture, ACTION_TEST_THREAD, ACTION_TEST_WORKSPACE } from "../../testing/action-terminal-test-fixture.js";
 import { TerminalCommandService } from "../terminal-command-service.js";
 
-// Delay the filesystem boundary while retaining real metadata reads after release.
 const barrier = vi.hoisted(() => ({
   held: new Map<string, { gate: Promise<void>; reached: () => void }>(),
 }));
@@ -59,7 +58,6 @@ afterEach(async () => {
   await NodeFSPromises.rm(root, { recursive: true, force: true });
 });
 
-/** Holds the next metadata reads of one path until the returned release is called. */
 function holdMetadataReads(path: string) {
   let release!: () => void;
   let reached = false;
@@ -74,8 +72,7 @@ function holdMetadataReads(path: string) {
   };
 }
 
-/** Lets every already-queued timer, I/O callback and microtask run. */
-async function flushEventLoop(): Promise<void> {
+async function yieldFiveEventLoopTurns(): Promise<void> {
   for (let turn = 0; turn < 5; turn++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
@@ -151,7 +148,7 @@ describe("Terminal scope check behind an external I/O barrier", () => {
       data: { threadId: otherThread.id, executionId: "00000000-0000-4000-8000-000000000001", mode: "durable" },
     }]);
 
-    await flushEventLoop();
+    await yieldFiveEventLoopTurns();
     expect(heldSettled).toBe(false);
     hold.release();
     const prepared = await heldPreparation;
@@ -185,7 +182,7 @@ describe("Terminal scope check behind an external I/O barrier", () => {
 
       await fixture.terminals.write(shell.ptyId, "echo alive\n");
       host.emitOutput(shell.ptyId, new TextEncoder().encode("alive\n"));
-      await flushEventLoop();
+      await yieldFiveEventLoopTurns();
       expect(settled).toBe(false);
       expect(fixture.terminals.listActiveSessions()).toEqual(before);
       expect(close).not.toHaveBeenCalled();

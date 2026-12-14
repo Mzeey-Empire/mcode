@@ -33,7 +33,6 @@ afterEach(async () => {
   await NodeFSPromises.rm(root, { recursive: true, force: true });
 });
 
-/** Builds resolver dependencies over real paths with the production directory check. */
 function dependencies(options: {
   readonly workspacePath: string;
   readonly worktreePath?: string | null;
@@ -55,57 +54,53 @@ function dependencies(options: {
   };
 }
 
-// The async wrapper keeps these cases valid for any return shape of the resolver.
-const resolve = async (scope: TerminalScope, deps: TerminalScopeResolverDependencies) =>
-  resolveTerminalScope(scope, deps);
-
 const workspaceScope: TerminalScope = { kind: "workspace", workspaceId };
 const threadScope: TerminalScope = { kind: "thread", workspaceId, threadId };
 
 describe("resolveTerminalScope", () => {
   it("resolves a workspace scope to its existing directory", async () => {
-    await expect(resolve(workspaceScope, dependencies({ workspacePath: root }))).resolves.toBe(root);
+    await expect(resolveTerminalScope(workspaceScope, dependencies({ workspacePath: root }))).resolves.toBe(root);
   });
 
   it("resolves a Thread scope to the checkout chosen for that Thread", async () => {
     const worktree = NodePath.join(root, "worktree");
     await NodeFSPromises.mkdir(worktree);
-    await expect(resolve(threadScope, dependencies({ workspacePath: root, worktreePath: worktree })))
+    await expect(resolveTerminalScope(threadScope, dependencies({ workspacePath: root, worktreePath: worktree })))
       .resolves.toBe(worktree);
   });
 
   it("refuses a directory that does not exist", async () => {
     const missing = NodePath.join(root, "missing");
-    const refusal = resolve(workspaceScope, dependencies({ workspacePath: missing }));
+    const refusal = resolveTerminalScope(workspaceScope, dependencies({ workspacePath: missing }));
     await expect(refusal).rejects.toBeInstanceOf(TerminalScopeResolutionError);
     await expect(refusal).rejects.toThrow("The Terminal scope is invalid");
   });
 
   it("refuses a Thread whose own checkout is missing even when the workspace exists", async () => {
     const missing = NodePath.join(root, "removed-worktree");
-    await expect(resolve(threadScope, dependencies({ workspacePath: root, worktreePath: missing })))
+    await expect(resolveTerminalScope(threadScope, dependencies({ workspacePath: root, worktreePath: missing })))
       .rejects.toBeInstanceOf(TerminalScopeResolutionError);
   });
 
   it("refuses a path that is a file", async () => {
     const file = NodePath.join(root, "not-a-directory");
     await NodeFSPromises.writeFile(file, "content");
-    await expect(resolve(workspaceScope, dependencies({ workspacePath: file })))
+    await expect(resolveTerminalScope(workspaceScope, dependencies({ workspacePath: file })))
       .rejects.toBeInstanceOf(TerminalScopeResolutionError);
   });
 
   it("refuses a relative path even when it exists", async () => {
-    await expect(resolve(workspaceScope, dependencies({ workspacePath: "." })))
+    await expect(resolveTerminalScope(workspaceScope, dependencies({ workspacePath: "." })))
       .rejects.toBeInstanceOf(TerminalScopeResolutionError);
   });
 
   it("refuses a Thread owned by another workspace", async () => {
-    await expect(resolve(threadScope, dependencies({ workspacePath: root, threadWorkspaceId: otherWorkspaceId })))
+    await expect(resolveTerminalScope(threadScope, dependencies({ workspacePath: root, threadWorkspaceId: otherWorkspaceId })))
       .rejects.toBeInstanceOf(TerminalScopeResolutionError);
   });
 
   it("refuses the home scope because it has no checkout", async () => {
-    await expect(resolve({ kind: "home" }, dependencies({ workspacePath: root })))
+    await expect(resolveTerminalScope({ kind: "home" }, dependencies({ workspacePath: root })))
       .rejects.toBeInstanceOf(TerminalScopeResolutionError);
   });
 });
@@ -148,6 +143,13 @@ describe("TerminalCommandService scope refusal", () => {
       output: "The current Thread checkout is unavailable",
     });
     expect(resolveLaunchProfile).not.toHaveBeenCalled();
+  });
+
+  it("propagates the filesystem error when the checkout links to itself", async () => {
+    const loop = NodePath.join(root, "loop");
+    await NodeFSPromises.symlink(loop, loop, process.platform === "win32" ? "junction" : "dir");
+    const { service } = commandService(loop);
+    await expect(service.prepare(request)).rejects.toMatchObject({ syscall: "stat", path: loop });
   });
 
   it("prepares a command rooted in an existing checkout", async () => {

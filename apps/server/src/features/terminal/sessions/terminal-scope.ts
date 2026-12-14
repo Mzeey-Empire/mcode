@@ -54,7 +54,10 @@ async function isExistingAbsoluteDirectory(path: string): Promise<boolean> {
   if (!NodePath.isAbsolute(path)) return false;
   try {
     return (await NodeFSPromises.stat(path)).isDirectory();
-  } catch {
-    return false;
+  } catch (error) {
+    // Only an absent path is a refusal; any other stat failure reaches the caller so it is not reported as a missing checkout.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
   }
 }
