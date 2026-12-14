@@ -58,10 +58,21 @@ function countLines(files: Map<string, string[]>): number {
   return count;
 }
 
+/**
+ * Dropped-record count handed to the owner for writing as a marker, and the files that took its
+ * lines. Every marker line carries the whole count, so one of them reaching disk settles it.
+ */
+interface DropReport {
+  count: number;
+  keys: Set<string>;
+}
+
 /** Lines taken from the queue together. */
 interface QueuedBatch {
   files: Map<string, string[]>;
   bytes: number;
+  /** The report outstanding when the batch was taken; its marker lines are in this batch. */
+  report?: DropReport;
 }
 
 /** Callbacks and location for one recording directory. */
@@ -95,6 +106,10 @@ export class Sink {
   private unconfirmed?: QueuedBatch;
   private queuedAndWritingBytes = 0;
   private droppedCount = 0;
+  /** Reported to the owner, but no marker line has reached disk yet. At most one at a time. */
+  private report?: DropReport;
+  /** Collects the files that take the lines the owner writes while a report is being made. */
+  private reportKeys?: Set<string>;
   private readonly fileSizes = new Map<string, number>();
   private readonly queuedSignal = Latch.makeUnsafe();
   private readonly flushSignal = Latch.makeUnsafe();
@@ -136,6 +151,7 @@ export class Sink {
     const lines = this.queued.get(key) ?? [];
     lines.push(line);
     this.queued.set(key, lines);
+    this.reportKeys?.add(key);
     this.queuedBytes += bytes;
     this.queuedAndWritingBytes += bytes;
     this.scheduleFlush();
@@ -200,6 +216,7 @@ export class Sink {
           // flushSync empties the map once it has rewritten the lines, which ends this loop early.
           for (const [key, lines] of batch.files) {
             yield* Effect.tryPromise(() => this.appendLines(key, lines.join("")));
+            this.settleReport(batch, key);
             batch.files.delete(key);
           }
           this.queuedAndWritingBytes -= batch.bytes;
@@ -231,6 +248,7 @@ export class Sink {
           for (const [key, lines] of batch.files) {
             const text = recovering ? afterAnyTornLine(lines) : lines.join("");
             yield* Effect.tryPromise(() => this.appendLines(key, text));
+            this.settleReport(batch, key);
             batch.files.delete(key);
           }
           this.queuedAndWritingBytes -= batch.bytes;
@@ -241,7 +259,7 @@ export class Sink {
   }
 
   private takeBatch(): QueuedBatch {
-    const batch = { files: this.queued, bytes: this.queuedBytes };
+    const batch = { files: this.queued, bytes: this.queuedBytes, report: this.report };
     this.queued = new Map();
     this.queuedBytes = 0;
     return batch;
@@ -253,6 +271,7 @@ export class Sink {
     try {
       for (const [key, lines] of unconfirmed.files) {
         this.appendLinesSync(key, afterAnyTornLine(lines));
+        this.settleReport(unconfirmed, key);
         unconfirmed.files.delete(key);
       }
     } catch (error) {
@@ -266,6 +285,7 @@ export class Sink {
     try {
       for (const [key, lines] of batch.files) {
         this.appendLinesSync(key, lines.join(""));
+        this.settleReport(batch, key);
         batch.files.delete(key);
       }
       this.queuedAndWritingBytes -= batch.bytes;
@@ -274,25 +294,51 @@ export class Sink {
     }
   }
 
+  /**
+   * Hands the drop count to the owner to write as a marker. The count stays outstanding until a
+   * marker line is on disk, and stays in droppedCount when the owner queued none (the cap can
+   * refuse them), so a failure between the report and the write cannot lose it.
+   */
   private reportDrops(): boolean {
-    if (this.droppedCount === 0) return false;
+    if (this.droppedCount === 0 || this.report) return false;
     const count = this.droppedCount;
+    const keys = new Set<string>();
     this.droppedCount = 0;
-    this.options.onDropped(count);
+    this.reportKeys = keys;
+    try {
+      this.options.onDropped(count);
+    } finally {
+      this.reportKeys = undefined;
+    }
+    if (keys.size === 0) {
+      this.droppedCount += count;
+      return false;
+    }
+    this.report = { count, keys };
     return true;
+  }
+
+  /** A marker line of the batch's report reached disk, so that report's count is recorded. */
+  private settleReport(batch: QueuedBatch, key: string): void {
+    if (batch.report && batch.report === this.report && batch.report.keys.has(key)) {
+      this.report = undefined;
+    }
   }
 
   /**
    * A failed write ends recording. Every record not yet on disk, in the failed batch, still queued
-   * or dropped at the cap and not yet reported, counts as lost and goes to onFailure. The sink
+   * or dropped at the cap, counts as lost and goes to onFailure. A reported drop count whose marker
+   * never landed counts too, on top of the marker lines it was written as. The sink
    * writes no marker of its own: a file that just refused a write is the wrong place to record
    * that, and a retry on the serving thread would block it. The owner keeps the count and hands
    * it to the next sink.
    */
   private markFailed(error: unknown, unwritten: Map<string, string[]>): void {
     if (this.failed) return;
-    const lost = this.droppedCount + countLines(unwritten) + countLines(this.queued);
+    const lost =
+      this.droppedCount + (this.report?.count ?? 0) + countLines(unwritten) + countLines(this.queued);
     this.droppedCount = 0;
+    this.report = undefined;
     unwritten.clear();
     this.takeBatch();
     this.queuedAndWritingBytes = 0;

@@ -3,8 +3,11 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import { runWithLayer } from "../../effect/testing.js";
 import { logger } from "../../logging/index.js";
 import { DiagRecorder, parseDiagLine, threadRecordingFileId, type DiagRecord } from "../index.js";
+import { Sink } from "../internal/sink.js";
 
 /** Names of the sink's synchronous filesystem calls made while `active`, so a test can prove there were none. */
 const syncCalls = vi.hoisted(() => ({ active: false, names: [] as string[] }));
@@ -325,8 +328,22 @@ describe("diagnostics recorder", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.getTimerCount()).toBe(0);
-    expect(threadEvents("a").map((record) => record.d)).toEqual([{ operation: "pending" }]);
-    expect(runStates(processRecords())).toEqual(["on", "off"]);
+    vi.useRealTimers();
+    await vi.waitFor(() => {
+      expect(threadEvents("a").map((record) => record.d)).toEqual([{ operation: "pending" }]);
+      expect(runStates(processRecords())).toEqual(["on", "off"]);
+    }, { interval: 5 });
+  });
+
+  it("turning recording off writes its off marker in the background, without a synchronous call", async () => {
+    recorder.configure({ dir, enabled: true });
+    recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "start" }));
+    const syncCalls = watchSyncSinkCalls();
+
+    recorder.configure({ enabled: false });
+
+    await vi.waitFor(() => expect(runStates(processRecords())).toEqual(["on", "off"]), { interval: 5 });
+    expect(syncCalls()).toEqual([]);
   });
 
   describe("after a write failure", () => {
@@ -336,6 +353,16 @@ describe("diagnostics recorder", () => {
 
     function unblockThreadFolder(): void {
       NodeFS.rmSync(NodePath.join(dir, "t"), { force: true });
+    }
+
+    function blockProcessFolder(): void {
+      const folder = NodePath.join(dir, "p");
+      NodeFS.rmSync(folder, { recursive: true, force: true });
+      NodeFS.writeFileSync(folder, "");
+    }
+
+    function unblockProcessFolder(): void {
+      NodeFS.rmSync(NodePath.join(dir, "p"), { force: true });
     }
 
     /** Retention sweeps log their own warnings against the blocked folder; only the failure warning counts. */
@@ -442,6 +469,29 @@ describe("diagnostics recorder", () => {
       expect(failureWarnings(warn)[1]).toMatchObject([expect.any(String), { lostRecords: 4 }]);
     });
 
+    it("keeps a reported loss outstanding when the flush carrying its marker fails", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      recorder.configure({ dir, enabled: true });
+      blockThreadFolder();
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "lost" }));
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(1), { interval: 5 });
+      unblockThreadFolder();
+
+      // The first flush after recovery succeeds and queues the dropped marker for the next one.
+      recorder.configure({ enabled: true });
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "after-retry" }));
+      await vi.waitFor(() => expect(threadEvents("a")).toHaveLength(1), { interval: 5 });
+      blockProcessFolder();
+      await vi.waitFor(() => expect(failureWarnings(warn)).toHaveLength(2), { interval: 5 });
+
+      // The 2 records the first failure lost were being reported, plus the 2 marker lines now lost.
+      expect(failureWarnings(warn)[1]).toMatchObject([expect.any(String), { lostRecords: 4 }]);
+
+      unblockProcessFolder();
+      recorder.configure({ enabled: true });
+      await vi.waitFor(() => expect(droppedMarkers()).toMatchObject([{ dropped: 4 }]), { interval: 5 });
+    });
+
     it("starts on a fresh line after a failure, so a torn tail cannot swallow the next record", async () => {
       const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
       recorder.configure({ dir, enabled: true });
@@ -458,6 +508,31 @@ describe("diagnostics recorder", () => {
       recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "after-retry" }));
       await vi.waitFor(() => expect(threadEvents("a")).toHaveLength(1), { interval: 5 });
       await vi.waitFor(() => expect(runStates(readableProcessRecords())).toEqual(["on", "on", "dropped"]), { interval: 5 });
+    });
+
+    it("reports the same loss again when the owner could not queue its marker", async () => {
+      const reported: number[] = [];
+      const record = (n: number): DiagRecord => ({
+        t: n, n, ch: "diag", k: "run", run: "run", pid: 1, state: "on",
+      });
+
+      await runWithLayer(Effect.scoped(Effect.gen(function* () {
+        const sink = yield* Sink.make({
+          dir,
+          runId: "run",
+          carriedLoss: 5,
+          onFailure: (error) => {
+            throw error;
+          },
+          onDropped: (count) => {
+            reported.push(count);
+          },
+        });
+        sink.write(record(1));
+        yield* Effect.promise(() => vi.waitFor(() => expect(reported).toEqual([5]), { interval: 5 }));
+        sink.write(record(2));
+        yield* Effect.promise(() => vi.waitFor(() => expect(reported).toEqual([5, 5]), { interval: 5 }));
+      })), Layer.empty);
     });
 
     it("writes again when recording is turned back on", () => {

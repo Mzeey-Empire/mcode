@@ -916,45 +916,41 @@
         },
         "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
           "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+          "reason": "recorder.ts:150-152 directly calls Sink.flushSync for exit and fatal callers (server-diagnostics exit hook, reliability-harness control). Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
         }
       },
       "apps/server/src/runtime/reliability-harness/control.ts": {
         "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
           "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+          "reason": "recorder.ts:150-152 directly calls Sink.flushSync for exit and fatal callers (server-diagnostics exit hook, reliability-harness control). Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
         }
       },
       "packages/shared/src/diagnostics/internal/sink.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.rewriteUnconfirmedSync": {
           "count": 1,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.writeQueuedSync": {
           "count": 2,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.appendLinesSync": {
           "count": 2,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.sizeOfSync": {
           "count": 1,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         },
         "packages/shared/src/diagnostics/internal/sink.ts#rotateIfPresentSync": {
           "count": 1,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         }
       },
       "packages/shared/src/diagnostics/recorder.ts": {
         "packages/shared/src/diagnostics/internal/sink.ts#Sink.flushSync": {
           "count": 1,
-          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
-        },
-        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
-          "count": 1,
-          "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+          "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
         }
       },
       "packages/shared/src/logging/index.ts": {
@@ -2215,37 +2211,37 @@
     {
       "file": "packages/shared/src/diagnostics/recorder.ts",
       "symbol": "DiagRecorder.flushSync",
-      "reason": "recorder.ts:148-149 directly calls Sink.flushSync, including from stop:190. Pending data can be written synchronously; empty or disabled recording can do no I/O."
+      "reason": "recorder.ts:150-152 directly calls Sink.flushSync for exit and fatal callers (server-diagnostics exit hook, reliability-harness control). Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.flushSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.rewriteUnconfirmedSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.writeQueuedSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.appendLinesSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "Sink.sizeOfSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "packages/shared/src/diagnostics/internal/sink.ts",
       "symbol": "rotateIfPresentSync",
-      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control) and DiagRecorder.stop when a settings change turns recording off. Owner: #2922, which settles fatal and exit records. A failed write and a saturated sink make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
+      "reason": "sink.ts flushSync calls rewriteUnconfirmedSync and writeQueuedSync, which reach appendLinesSync; sizeOfSync creates and stats uncached files and rotateIfPresentSync renames segments. Execution context: exit and fatal paths (server-diagnostics exit hook, reliability-harness control). Owner: #2922, which settles fatal and exit records. A failed write, a saturated sink and turning recording off make no synchronous call: ordinary write queues, appendLines awaits filesystem APIs, and markFailed only counts the loss for the recorder."
     },
     {
       "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",

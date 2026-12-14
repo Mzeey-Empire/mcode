@@ -194,6 +194,7 @@ export class DiagRecorder {
     this.sink.sweepRetention();
   }
 
+  /** The off marker goes out with the sink's background flush; settings changes run on the serving thread. */
   private stop(): void {
     this.writeMarker("off");
     this.enabled = false;

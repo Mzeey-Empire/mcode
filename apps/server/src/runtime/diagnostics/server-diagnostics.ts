@@ -163,8 +163,6 @@ export function startEventLoopLagWatch() {
           totals: { ...totals },
         };
         diag.emit("app.stall", {}, () => observation);
-        // diag.emit queues; the shared sink writes no synchronous failure marker. This queue
-        // covers only normal-log warnings.
         enqueueWarning(observation);
       } else serverOperationTimeline.reset();
       lastOnTimeAt = now;
