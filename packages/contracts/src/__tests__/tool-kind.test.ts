@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { legacyToolKind, toolKindOf } from "../compat/tool-kind.js";
 import { AgentEventSchema } from "../events/agent-event.js";
 import { ProviderRuntimeEventSchema } from "../events/provider-runtime-event.js";
+import { ToolCallRecordSchema } from "../models/tool-call-record.js";
 
 describe("legacy tool kinds", () => {
   it.each([
@@ -49,14 +50,39 @@ describe("legacy tool kinds", () => {
   });
 });
 
+const classification = {
+  kind: "read",
+  subject: { paths: ["src/main.ts"], pattern: "main", command: "cat src/main.ts", url: "https://example.com", description: "Inspect entry point" },
+};
+
 describe("tool event classification", () => {
   const event = { type: "toolUse", threadId: "thread", toolCallId: "call", toolName: "Read", toolInput: {} };
 
   it("retains kind and subject through agent and runtime parsing while accepting old events", () => {
-    const classified = { ...event, kind: "read", subject: { paths: ["src/main.ts"], pattern: "main", command: "cat src/main.ts", url: "https://example.com", description: "Inspect entry point" } };
+    const classified = { ...event, ...classification };
     expect(AgentEventSchema().parse(classified)).toEqual(classified);
     expect(ProviderRuntimeEventSchema().parse({ event: classified })).toEqual({ event: classified });
     expect(AgentEventSchema().parse(event)).toEqual(event);
+  });
+
+  it.each([
+    ["toolProgress", { type: "toolProgress", threadId: "thread", toolCallId: "call", toolName: "Read", elapsedSeconds: 2 }],
+    ["hookStarted", { type: "hookStarted", threadId: "thread", hookName: "guard", hookType: "permission", toolName: "Read" }],
+  ])("retains kind and subject on %s and still parses it without them", (_name, legacy) => {
+    const classified = { ...legacy, ...classification };
+    expect(AgentEventSchema().parse(classified)).toEqual(classified);
+    expect(AgentEventSchema().parse(legacy)).toEqual(legacy);
+  });
+
+  it("retains kind and subject on a stored tool call record and still parses a legacy record", () => {
+    const legacy = {
+      id: "call", message_id: "message", parent_tool_call_id: null, tool_name: "Read",
+      input_summary: "", output_summary: "", status: "completed",
+      started_at: "2026-01-01T00:00:00.000Z", completed_at: null, sort_order: 0,
+    };
+    const classified = { ...legacy, ...classification };
+    expect(ToolCallRecordSchema().parse(classified)).toEqual(classified);
+    expect(ToolCallRecordSchema().parse(legacy)).toEqual(legacy);
   });
 
   it("rejects invalid kinds, oversized path lists and unknown subject fields", () => {
