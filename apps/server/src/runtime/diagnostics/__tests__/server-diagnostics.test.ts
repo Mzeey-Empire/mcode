@@ -52,7 +52,11 @@ function stallWarnings(): Array<Record<string, unknown>> {
     .filter((record) => record.level === "warn" && record.message === "Event loop stalled");
 }
 
-it.each(["shutdown", "uncaughtException", "unhandledRejection", "watchdog"] as const)("stops real listeners before writing durable %s records", (ending) => {
+it.each([
+  "shutdown", "uncaughtException", "unhandledRejection", "watchdog", "uncaughtException after a failed connection close",
+] as const)("stops real listeners before writing durable %s records", (scenario) => {
+  // A failed stop step must not leave later listeners open and refuse every record.
+  const ending = scenario === "uncaughtException after a failed connection close" ? "uncaughtException" : scenario;
   NodeFS.mkdirSync(".dev", { recursive: true });
   const dataDir = NodeFS.mkdtempSync(NodePath.resolve(".dev/mcode-stall-lifecycle-"));
   try {
@@ -70,6 +74,9 @@ it.each(["shutdown", "uncaughtException", "unhandledRejection", "watchdog"] as c
         const create = module.createServer;
         module.createServer = (...args) => {
           const server = create(...args);
+          if (module === http && ${JSON.stringify(scenario !== ending)}) {
+            server.closeAllConnections = () => { throw new Error("connection close failed"); };
+          }
           listeners.push(server);
           return server;
         };
@@ -172,6 +179,7 @@ it.each(["shutdown", "uncaughtException", "unhandledRejection", "watchdog"] as c
     const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
     expect(result.status, result.stdout + result.stderr + fatal).toBe(ending === "shutdown" ? 0 : 1);
     expect(result.stderr).not.toContain("diagnostics write while listening");
+    expect(result.stderr).not.toContain("Diagnostics exit records skipped");
     const logs = NodeFS.readdirSync(NodePath.join(dataDir, "logs"))
       .filter((file) => file.startsWith("mcode.log."))
       .flatMap((file) => readJsonl(NodePath.join(dataDir, "logs", file)));
@@ -225,6 +233,12 @@ it.each(["uncaughtException", "unhandledRejection", "exit"] as const)("refuses s
   expect(result.error, result.stderr).toBeUndefined();
   expect(result.status, result.stderr).toBe(ending === "exit" ? 0 : 1);
   expect(result.stderr.match(/Diagnostics exit records skipped: listener still active/g)).toHaveLength(1);
+  // Installed fatal handlers replace the runtime's crash report, so stderr must still carry the error.
+  const fatalLines = result.stderr.split(/\r?\n/).filter((line) => line.includes('"level":"fatal"'));
+  expect(fatalLines.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual(ending === "exit" ? [] : [
+    expect.objectContaining({ kind: ending, errorName: "TypeError", error: "fatal probe",
+      stack: expect.stringContaining("fatal probe") }),
+  ]);
   expect(NodeFS.existsSync(NodePath.join(dir, "server-fatal.log"))).toBe(false);
   expect(dailyLogFiles()).toEqual([]);
   expect(readRecordings(dir, { kind: "threads", threadIds: [] }).filter((row) => row.ch === "app.exit")).toEqual([]);

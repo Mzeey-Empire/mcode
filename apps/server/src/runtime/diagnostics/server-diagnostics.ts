@@ -65,7 +65,8 @@ function describeError(error: unknown): Record<string, unknown> {
 /**
  * Stop serving and write a fatal record to today's log and server-fatal.log, then let the
  * caller exit. The second file keeps a stable crash history even when the
- * daily file rotates or is the component that failed.
+ * daily file rotates or is the component that failed. When listeners refuse to
+ * stop, the record goes to stderr instead.
  */
 export function recordFatalError(
   kind: "uncaughtException" | "unhandledRejection",
@@ -80,6 +81,12 @@ export function recordFatalError(
     uptimeSeconds: Math.round(process.uptime() * 100) / 100,
     ...describeError(error),
   };
+  // Installed fatal handlers replace the runtime's own crash report, so a refused boundary
+  // must still surface the error beside the refusal line instead of losing it.
+  if (!stopServingForDiagnosticsExit()) {
+    process.stderr.write(JSON.stringify(record) + "\n");
+    return;
+  }
   appendExitRecordSync(() => dailyLogPath(new Date()), record);
   appendExitRecordSync(() => NodePath.join(getMcodeDir(), FATAL_LOG_NAME), record);
 }

@@ -1195,12 +1195,23 @@ const { httpServer, wss, stopAdmissionAndDrain, close: closeTransport } = create
 });
 
 setDiagnosticsExitListenerStop(() => {
-  for (const client of wss.clients) client.terminate();
-  httpServer.closeAllConnections();
-  if (httpServer.listening) httpServer.close();
-  ipcServer.stopForExit();
+  // One failed step must not leave the later listeners open; the final listening check decides.
+  const failures: string[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  for (const client of wss.clients) attempt(() => client.terminate());
+  attempt(() => httpServer.closeAllConnections());
+  attempt(() => {
+    if (httpServer.listening) httpServer.close();
+  });
+  attempt(() => ipcServer.stopForExit());
   if (httpServer.listening || ipcServer.isListening) {
-    throw new Error("Request listeners remained active at the diagnostics exit boundary");
+    throw new Error(["Request listeners remained active at the diagnostics exit boundary", ...failures].join("; "));
   }
 });
 
