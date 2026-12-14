@@ -53,7 +53,8 @@ function stallWarnings(): Array<Record<string, unknown>> {
 }
 
 it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
-  const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-stall-lifecycle-"));
+  NodeFS.mkdirSync(".dev", { recursive: true });
+  const dataDir = NodeFS.mkdtempSync(NodePath.resolve(".dev/mcode-stall-lifecycle-"));
   try {
     const result = NodeChildProcess.spawnSync("bun", ["-e", `
       import { existsSync, readFileSync } from "node:fs";
