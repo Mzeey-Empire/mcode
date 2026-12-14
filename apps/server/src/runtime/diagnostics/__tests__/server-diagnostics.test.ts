@@ -52,7 +52,7 @@ function stallWarnings(): Array<Record<string, unknown>> {
     .filter((record) => record.level === "warn" && record.message === "Event loop stalled");
 }
 
-it("resets stall timing at the real HTTP listening and shutdown transitions", () => {
+it.each(["shutdown", "uncaughtException", "unhandledRejection", "watchdog"] as const)("stops real listeners before writing durable %s records", (ending) => {
   NodeFS.mkdirSync(".dev", { recursive: true });
   const dataDir = NodeFS.mkdtempSync(NodePath.resolve(".dev/mcode-stall-lifecycle-"));
   try {
@@ -61,6 +61,31 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
       import { join } from "node:path";
       import { build } from "esbuild";
       import { transform } from "@swc/core";
+      const fs = require("node:fs");
+      const http = require("node:http");
+      const net = require("node:net");
+      const listeners = [];
+      let checkWrites = false;
+      for (const module of [http, net]) {
+        const create = module.createServer;
+        module.createServer = (...args) => {
+          const server = create(...args);
+          listeners.push(server);
+          return server;
+        };
+      }
+      for (const name of ["mkdirSync", "appendFileSync", "statSync", "renameSync"]) {
+        const original = fs[name];
+        fs[name] = (...args) => {
+          const path = String(args[0]);
+          const diagnostic = path.includes("diagnostics") || path.includes("server-fatal.log")
+            || path.includes("mcode.log.") || path === join(process.env.MCODE_DATA_DIR, "logs");
+          if (checkWrites && diagnostic && listeners.some(server => server.listening)) {
+            console.error("diagnostics write while listening: " + name);
+          }
+          return original(...args);
+        };
+      }
 
       // Match the runtime's SWC decorator metadata and CJS module ordering.
       const options = JSON.parse(readFileSync(".swcrc", "utf8"));
@@ -75,6 +100,7 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
         ...(entry ? { entryPoints: [entry] } : { stdin: {
           contents: 'export { startServer } from "./src/application/bootstrap/server-bootstrap.ts";'
             + 'export { installServerDiagnostics } from "./src/runtime/diagnostics/server-diagnostics.ts";'
+            + 'export { createShutdownCoordinator } from "./src/runtime/lifecycle/shutdown-coordinator.ts";'
             + 'export { diag } from "@mcode/shared/diagnostics";',
           resolveDir: process.cwd(),
         } }),
@@ -90,7 +116,7 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
           }));
         } }],
       })));
-      const { startServer, installServerDiagnostics, diag } = require(join(process.env.MCODE_DATA_DIR, "lifecycle.cjs"));
+      const { startServer, installServerDiagnostics, diag, createShutdownCoordinator } = require(join(process.env.MCODE_DATA_DIR, "lifecycle.cjs"));
 
       let now = 0;
       Object.defineProperty(performance, "now", { value: () => now });
@@ -114,6 +140,22 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
       observe();
       now = 4000;
       observe();
+      checkWrites = true;
+      if (${JSON.stringify(ending)} === "watchdog") {
+        const coordinator = createShutdownCoordinator({
+          deadlineMs: 25,
+          shutdown: () => new Promise(() => {}),
+        });
+        await coordinator.requestShutdown({ trigger: "signal", signal: "SIGTERM" });
+      }
+      if (${JSON.stringify(ending)} === "uncaughtException") {
+        setImmediate(() => { throw new TypeError("serving fatal probe"); });
+        await new Promise(() => {});
+      }
+      if (${JSON.stringify(ending)} === "unhandledRejection") {
+        Promise.reject(new TypeError("serving fatal probe"));
+        await new Promise(() => {});
+      }
       now = 5000;
       process.emit("SIGTERM");
       now = 5749;
@@ -128,10 +170,25 @@ it("resets stall timing at the real HTTP listening and shutdown transitions", ()
     expect(result.error, result.stderr).toBeUndefined();
     const fatalPath = NodePath.join(dataDir, "server-fatal.log");
     const fatal = NodeFS.existsSync(fatalPath) ? NodeFS.readFileSync(fatalPath, "utf8") : "";
-    const recordings = readRecordings(dataDir, { kind: "threads", threadIds: [] });
-    const exits = recordings.filter((row) => row.ch === "app.exit");
-    expect(result.status, result.stdout + result.stderr + fatal + JSON.stringify(exits)).toBe(0);
-    const observations = recordings
+    expect(result.status, result.stdout + result.stderr + fatal).toBe(ending === "shutdown" ? 0 : 1);
+    expect(result.stderr).not.toContain("diagnostics write while listening");
+    const logs = NodeFS.readdirSync(NodePath.join(dataDir, "logs"))
+      .filter((file) => file.startsWith("mcode.log."))
+      .flatMap((file) => readJsonl(NodePath.join(dataDir, "logs", file)));
+    expect(logs.filter((row) => row.message === "Server process exiting")).toEqual([
+      expect.objectContaining({ exitCode: ending === "shutdown" ? 0 : 1 }),
+    ]);
+    const exits = readRecordings(dataDir, { kind: "threads", threadIds: [] })
+      .filter((row) => row.ch === "app.exit").map((row) => row.d);
+    expect(exits).toEqual([expect.objectContaining({ code: ending === "shutdown" ? 0 : 1 })]);
+    if (ending === "uncaughtException" || ending === "unhandledRejection") {
+      expect(readJsonl(fatalPath)).toEqual([
+        expect.objectContaining({ kind: ending, errorName: "TypeError", error: "serving fatal probe" }),
+      ]);
+      return;
+    }
+    if (ending === "watchdog") return;
+    const observations = readRecordings(dataDir, { kind: "threads", threadIds: [] })
       .filter((row) => row.ch === "app.stall").map((row) => row.d);
     expect(observations).toMatchObject([
       { phase: "serving", intervalMs: 2251, lateMs: 2001,

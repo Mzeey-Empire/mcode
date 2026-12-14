@@ -16,6 +16,7 @@ export class IpcPushServer {
   private server: NodeNet.Server | null = null;
   private connectionHandler: ((port: MessagePortLike) => void) | null = null;
   private scope: Scope.Closeable | null = null;
+  private readonly sockets = new Set<NodeNet.Socket>();
 
   /** Whether the server is actively listening. */
   get isListening(): boolean {
@@ -77,8 +78,14 @@ export class IpcPushServer {
     return runBoundary(Effect.gen({ self: this }, function* () {
       const scope = yield* Scope.fork(serverScope);
       yield* Effect.acquireRelease(
-        Effect.succeed(socket),
-        (resource) => Effect.sync(() => resource.destroy()),
+        Effect.sync(() => {
+          this.sockets.add(socket);
+          return socket;
+        }),
+        (resource) => Effect.sync(() => {
+          this.sockets.delete(resource);
+          resource.destroy();
+        }),
       ).pipe(Effect.provideService(Scope.Scope, scope));
       socket.on("close", () => { void runBoundary(Scope.close(scope, Exit.void)); });
       socket.on("error", (err) => {
@@ -88,11 +95,24 @@ export class IpcPushServer {
     }));
   }
 
+  /** Stops serving immediately so fatal and watchdog exits can persist diagnostics safely. */
+  stopForExit(): void {
+    this.disconnectClients();
+    if (this.server?.listening) this.server.close();
+  }
+
   /** Close the server and all connected sockets. */
   async close(): Promise<void> {
     const scope = this.scope;
     this.scope = null;
     if (scope) await runBoundary(Scope.close(scope, Exit.void));
+  }
+
+  private disconnectClients(): void {
+    for (const socket of this.sockets) {
+      socket.destroy();
+    }
+    this.sockets.clear();
   }
 }
 

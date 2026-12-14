@@ -489,16 +489,6 @@
           "reason": "Unreachable from all six production entries; included by the production server source rule and counted."
         }
       },
-      "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
-        "mkdirSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        },
-        "appendFileSync": {
-          "count": 1,
-          "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
-        }
-      },
       "apps/server/src/runtime/persistence/sqlite/bootstrap-drizzle.ts": {
         "readFileSync": {
           "count": 4,
@@ -902,10 +892,6 @@
         }
       },
       "apps/server/src/runtime/diagnostics/server-diagnostics.ts": {
-        "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendJsonlSync": {
-          "count": 3,
-          "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
-        },
         "apps/server/src/runtime/diagnostics/server-diagnostics.ts#appendDailyLogSync": {
           "count": 1,
           "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
@@ -914,12 +900,6 @@
           "count": 2,
           "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
         },
-        "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
-          "count": 1,
-          "reason": "recorder.ts:150-152 directly calls Sink.flushSync for exit and fatal callers (server-diagnostics exit hook, reliability-harness control). Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
-        }
-      },
-      "apps/server/src/runtime/reliability-harness/control.ts": {
         "packages/shared/src/diagnostics/recorder.ts#DiagRecorder.flushSync": {
           "count": 1,
           "reason": "recorder.ts:150-152 directly calls Sink.flushSync for exit and fatal callers (server-diagnostics exit hook, reliability-harness control). Owner: #2922. Turning recording off no longer flushes synchronously; the off marker leaves with the sink's background flush."
@@ -2250,11 +2230,6 @@
     },
     {
       "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
-      "symbol": "appendJsonlSync",
-      "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
-    },
-    {
-      "file": "apps/server/src/runtime/diagnostics/server-diagnostics.ts",
       "symbol": "recordFatalError",
       "reason": "server-diagnostics.ts:36-40 mkdirSync/appendFileSync; appendDailyLogSync:47-48 and recordFatalError:74-88 call it synchronously. installServerDiagnostics:151-186 installs callbacks and a lag watch; the installation call is excluded and callback writes remain counted."
     },
@@ -2356,6 +2331,12 @@
     }
   ],
   "exemptions": [
+    {
+      "path": "apps/server/src/runtime/diagnostics/exit-record-writer.ts",
+      "class": "shutdown",
+      "reason": "Only terminal diagnostics mkdirSync and appendFileSync, after request listeners stop; owned by #2922.",
+      "evidence": "appendExitRecordSync calls stopServingForDiagnosticsExit before either filesystem call. server-bootstrap registers the boundary before listen: it terminates WebSockets, closes HTTP connections/listening and stops IPC, then refuses persistence if a listener remains active. The exit hook crosses the same boundary before DiagRecorder.flushSync. Child-process tests in server-diagnostics.test.ts observe real HTTP/IPC listener state at each synchronous diagnostics filesystem call for fatal and normal exits."
+    },
     {
       "path": "apps/server/src/features/pull-requests/links/pull-request-link-repair.ts",
       "class": "worker",
