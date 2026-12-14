@@ -44,12 +44,16 @@ describe("sentence reveal", () => {
     expect(container.querySelector(".animate-sentence-fade")?.textContent).toBe("Next sentence!");
   });
 
-  it("completes interrupted text immediately and removes an active fade", () => {
+  it("completes closed text immediately and fades in what it released", () => {
     vi.useFakeTimers();
     const { container, rerender } = render(<StreamingMarkdown text="First sentence. Partial **bold" />);
     expect(container.querySelectorAll(".animate-sentence-fade")).toHaveLength(1);
     rerender(<StreamingMarkdown text="First sentence. Partial **bold" streaming={false} />);
     expect(container.textContent).toBe("First sentence. Partial **bold");
+    const fading = [...container.querySelectorAll(".animate-sentence-fade")].map((node) => node.textContent).join("|");
+    expect(fading).toContain("First sentence.");
+    expect(fading).toContain("Partial");
+    act(() => vi.advanceTimersByTime(280));
     expect(container.querySelector(".animate-sentence-fade")).toBeNull();
   });
 
