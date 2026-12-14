@@ -13,10 +13,11 @@ import {
 } from "./parent-assistant-text-recovery-journal-record.js";
 
 /**
- * Journal operations owned by the canonical writer worker: append, drain, drainAll and discard.
- * They stay synchronous because the writer commits inside one SQLite transaction and the fsync
- * is the durability barrier before text is published. Serving code uses
- * ParentAssistantTextServingRecoveryJournal and never calls this class.
+ * Journal operations placed with the canonical writer worker: drain, drainAll and discard run
+ * there, inside the writer's SQLite transaction. They stay synchronous for that reason. append has
+ * no production caller (only tests and apps/server/scripts/prepare-startup-cutoff-turn.ts); it sits
+ * here because its fsync is the synchronous durability barrier, so a serving conversion must leave
+ * it alone. Serving code uses ParentAssistantTextServingRecoveryJournal and never calls this class.
  */
 export class ParentAssistantTextWorkerRecoveryJournal {
   constructor(private readonly directory?: string) {}

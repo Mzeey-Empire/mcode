@@ -14,6 +14,8 @@ import {
  * Journal operations owned by the serving process: drainAsync, drainAllAsync and discard.
  * Startup recovery and the checkpoint service call them after the application writer commits.
  * Worker code uses ParentAssistantTextWorkerRecoveryJournal and never calls this class.
+ * discard and readRecords deliberately exist in both journals so the serving conversion can change
+ * this file without touching worker-owned work.
  */
 export class ParentAssistantTextServingRecoveryJournal {
   constructor(private readonly directory?: string) {}
