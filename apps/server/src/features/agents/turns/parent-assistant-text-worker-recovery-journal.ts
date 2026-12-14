@@ -14,7 +14,11 @@ import {
 
 /**
  * Journal operations placed with the canonical writer worker: drain, drainAll and discard run
- * there, inside the writer's SQLite transaction. They stay synchronous for that reason. append has
+ * synchronously on the writer worker thread, never inside a SQLite transaction, so a rollback
+ * cannot undo an unlink. drainAll runs before the transaction that consumes the imported text and
+ * commits each chunk in its own transaction before it unlinks the file. discard runs only after the
+ * transaction that retires, resets or reclassifies the text has committed; the caller-owned
+ * *InTransaction methods never touch the journal. append has
  * no production caller (only tests and apps/server/scripts/prepare-startup-cutoff-turn.ts); it sits
  * here because its fsync is the synchronous durability barrier, so a serving conversion must leave
  * it alone. Serving code uses ParentAssistantTextServingRecoveryJournal and never calls this class.
