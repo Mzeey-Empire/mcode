@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { endedWithoutCompleting } from "@/stores/thread-lifecycle";
+import { useThreadRecord } from "@/stores/thread-selectors";
 import {
+  endParagraphReveal,
   finishParagraphReveals,
   markParagraphThreadWatched,
   observeParagraphThread,
   resumeParagraphReveal,
   revealStepMs,
   trackParagraphReveal,
+  useParagraphArrival,
   useParagraphRevealEpoch,
-  useParagraphThreadWatched,
 } from "./paragraph-reveal";
 import { blockEnds, completedSentenceEnds } from "./streaming-blocks";
 
@@ -92,9 +95,9 @@ function isUpToDate(state: FadeState, content: string, flags: Pick<FadeState, "l
   return unchanged && (showing || state.text === state.target);
 }
 
-function nextFadeState(state: FadeState, content: string, isStreaming: boolean, arriving: boolean, reducedMotion: boolean, epoch: number): FadeState {
+function nextFadeState(state: FadeState, content: string, isStreaming: boolean, arriving: boolean, instant: boolean, epoch: number): FadeState {
   const live = state.live || isStreaming || arriving;
-  const animate = live && !reducedMotion;
+  const animate = live && !instant;
   const showing = animate && epoch === state.epoch;
   if (isUpToDate(state, content, { live, streaming: isStreaming, epoch }, showing)) return state;
   const caughtUp = showing ? state : { ...state, text: state.target, ranges: [], paced: false, epoch };
@@ -109,14 +112,44 @@ function nextTick(state: FadeState, now: number): FadeState {
   return { ...showThrough({ ...state, ranges }, end, true), stepAt: now + state.stepMs };
 }
 
-/** A row that replaces one mid-reveal starts from what was shown and carries on at the same pace. */
+/** A row that replaces one mid-reveal starts from what was shown, keeping the step so the jump still ends on time. */
 function initialFadeState(threadId: string | undefined, content: string, isStreaming: boolean, epoch: number): FadeState {
   const idle = { text: "", target: "", ranges: [], live: false, streaming: isStreaming, paced: false, stepAt: 0, stepMs: 0, epoch };
   const resumed = threadId ? resumeParagraphReveal(threadId, content) : undefined;
   if (resumed === undefined) return idle;
-  const steps = blockEnds(content).filter((end) => end > resumed.length).length;
-  const stepMs = revealStepMs(steps);
-  return { ...idle, text: resumed, target: content, live: true, paced: true, stepAt: Date.now() + stepMs, stepMs };
+  return { ...idle, text: resumed.text, target: content, live: true, paced: true, stepAt: Date.now() + resumed.stepMs, stepMs: resumed.stepMs };
+}
+
+/** Reduced motion and a stopped turn show text at once, with no paragraph steps or fades. */
+function useShowsAtOnce(threadId: string | undefined): boolean {
+  const reducedMotion = usePrefersReducedMotion();
+  const stopped = useThreadRecord(threadId, (record) => endedWithoutCompleting(record.runtimePhase));
+  return reducedMotion || stopped;
+}
+
+function isRevealing(state: FadeState): boolean {
+  return state.text.length < state.target.length || (state.paced && state.ranges.length > 0);
+}
+
+/** Publishes the row to its thread: that it is mounted and watching, how far its reveal got, and that it ended. */
+function useSharedReveal(threadId: string | undefined, state: FadeState, watchedArrival: boolean): void {
+  const registered = useRef(state.paced ? state.text : undefined);
+  useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
+  useEffect(() => {
+    if (threadId && state.live && state.target) markParagraphThreadWatched(threadId);
+  }, [threadId, state.live, state.target]);
+  useEffect(() => {
+    if (!threadId) return;
+    if (isRevealing(state)) {
+      if (state.text !== registered.current) trackParagraphReveal(threadId, registered.current, state.text, state.stepMs);
+      registered.current = state.text;
+      return;
+    }
+    // A row that watched its text arrive has shown all of it once it is live and closed, even when nothing was paced.
+    const arrived = watchedArrival && state.live && !state.streaming;
+    if (registered.current !== undefined || arrived) endParagraphReveal(threadId, registered.current, arrived ? state.target : undefined);
+    registered.current = undefined;
+  }, [threadId, state, watchedArrival]);
 }
 
 function nextDueAt(state: FadeState): number {
@@ -157,12 +190,11 @@ export interface SentenceFadeScope {
  * `finish` show everything at once.
  */
 export function useSentenceFades(content: string, isStreaming: boolean, { threadId, watchedArrival = false }: SentenceFadeScope = {}): SentenceReveal {
-  const reducedMotion = usePrefersReducedMotion();
+  const instant = useShowsAtOnce(threadId);
   const epoch = useParagraphRevealEpoch(threadId);
-  const arriving = useParagraphThreadWatched(threadId) && watchedArrival;
+  const arriving = useParagraphArrival(threadId, content) && watchedArrival;
   const [state, setState] = useState(() => initialFadeState(threadId, content, isStreaming, epoch));
-  const registered = useRef(state.paced ? state.text : undefined);
-  const next = nextFadeState(state, content, isStreaming, arriving, reducedMotion, epoch);
+  const next = nextFadeState(state, content, isStreaming, arriving, instant, epoch);
   if (next !== state) setState(next);
   useEffect(() => {
     const dueAt = nextDueAt(state);
@@ -170,22 +202,11 @@ export function useSentenceFades(content: string, isStreaming: boolean, { thread
     const timer = window.setTimeout(() => setState((current) => nextTick(current, Date.now())), Math.max(0, dueAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [state]);
-  useEffect(() => (threadId ? observeParagraphThread(threadId) : undefined), [threadId]);
-  useEffect(() => {
-    if (threadId && state.live && state.target) markParagraphThreadWatched(threadId);
-  }, [threadId, state.live, state.target]);
-  useEffect(() => {
-    if (!threadId) return;
-    const revealing = state.text.length < state.target.length || (state.paced && state.ranges.length > 0);
-    const shown = revealing ? state.text : undefined;
-    if (shown === registered.current) return;
-    trackParagraphReveal(threadId, registered.current, shown);
-    registered.current = shown;
-  }, [threadId, state]);
+  useSharedReveal(threadId, state, watchedArrival);
   const finish = () => {
     setState((current) => ({ ...current, text: current.target, ranges: [], paced: false }));
     if (threadId) finishParagraphReveals(threadId);
   };
-  const animate = (state.live || isStreaming) && !reducedMotion;
+  const animate = (state.live || isStreaming) && !instant;
   return { text: state.text, fades: animate ? state.ranges : [], finish: state.text.length < state.target.length ? finish : undefined };
 }

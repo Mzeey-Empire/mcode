@@ -23,7 +23,8 @@ import { usePlanStore } from "@/stores/planStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { Button } from "@/components/ui/button";
 import { DeltaBlock } from "../narrative/DeltaBlock";
-import { finishParagraphReveals, isParagraphThreadWatched, useParagraphRevealing } from "../narrative/paragraph-reveal";
+import { finishParagraphReveals, isParagraphArrival, useParagraphArrival, useParagraphRevealing } from "../narrative/paragraph-reveal";
+import { blockEnds } from "../narrative/streaming-blocks";
 import { TURN_PROSE_CLASS } from "../narrative/narrative-layout";
 import { PersistedTurnHooks } from "../narrative/PersistedTurnHooks";
 import { TimelineNote } from "../narrative/TimelineNote";
@@ -784,15 +785,18 @@ function AssistantGoalNotice({ goal }: { goal: NonNullable<ReturnType<typeof par
 
 /** Whether the response keeps its paragraph reveal going, which Stop ends at once. */
 function useRevealedResponse(message: Message, agentDisplayState: AgentDisplayState | undefined): boolean {
-  const revealing = useParagraphRevealing(message.thread_id, stripPlanFences(message.content));
+  const { thread_id: threadId } = message;
+  const content = stripPlanFences(message.content);
+  const revealing = useParagraphRevealing(threadId, content);
   const stopped = agentDisplayState?.phase === "interrupted" || agentDisplayState?.phase === "cancelled" || agentDisplayState?.phase === "errored";
   useEffect(() => {
-    if (stopped) finishParagraphReveals(message.thread_id);
-  }, [stopped, message.thread_id]);
-  const isLatest = useThreadRecord(message.thread_id, (record) => record.messages.at(-1)?.id === message.id);
-  // A newest message that mounts while this client watches its thread arrived whole, so it reveals; history never did.
-  const [arrivedWhole] = useState(() => isLatest && isParagraphThreadWatched(message.thread_id));
-  return (revealing || arrivedWhole) && !stopped;
+    if (stopped) finishParagraphReveals(threadId);
+  }, [stopped, threadId]);
+  const isLatest = useThreadRecord(threadId, (record) => record.messages.at(-1)?.id === message.id);
+  // The newest answer of a watched thread that mounts with no streaming row before it started the reveal itself; the store records it as shown when it ends, which settles the answer.
+  const [startsReveal] = useState(() => isLatest && blockEnds(content).length > 1 && isParagraphArrival(threadId, content));
+  const arriving = useParagraphArrival(threadId, content);
+  return (revealing || (startsReveal && arriving)) && !stopped;
 }
 
 /** Renders the assistant response text without metadata or action controls. */

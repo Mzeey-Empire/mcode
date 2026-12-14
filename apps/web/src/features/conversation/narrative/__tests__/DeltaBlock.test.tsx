@@ -1,6 +1,8 @@
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DeltaBlock } from "../DeltaBlock";
+import { SubagentProviderScope } from "../subagent-provider";
 
 const THREE_PARAGRAPHS = "One.\n\nTwo.\n\nThree.\n\n";
 const shown = (container: HTMLElement) => container.textContent?.replace(/\s+/g, " ").trim();
@@ -168,6 +170,41 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(second.container)).toBe("One. Two.");
     act(() => vi.advanceTimersByTime(120));
     expect(shown(second.container)).toBe("One. Two. Three.");
+  });
+
+  it("continues in the enclosing thread when no thread is passed", () => {
+    vi.useFakeTimers();
+    const inScope = (block: ReactElement) => <SubagentProviderScope threadId="delta-scope">{block}</SubagentProviderScope>;
+    const first = render(inScope(<DeltaBlock text="" isStreaming />));
+    first.rerender(inScope(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming />));
+    act(() => vi.advanceTimersByTime(120));
+    first.unmount();
+    const second = render(inScope(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} />));
+    expect(shown(second.container)).toBe("One. Two.");
+  });
+
+  it("keeps the step it was paced with when a block continues the reveal, so the jump still ends on time", () => {
+    vi.useFakeTimers();
+    const paragraphs = Array.from({ length: 25 }, (_, index) => `P${index + 1}.\n\n`).join("");
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-pace" />);
+    first.rerender(<DeltaBlock text={paragraphs} isStreaming revealThreadId="delta-pace" />);
+    for (let elapsed = 0; elapsed < 500; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    first.unmount();
+    const second = render(<DeltaBlock text={paragraphs} isStreaming={false} revealThreadId="delta-pace" />);
+    expect(shown(second.container)).toContain("P11.");
+    expect(shown(second.container)).not.toContain("P12.");
+    for (let elapsed = 0; elapsed < 700; elapsed += 50) act(() => vi.advanceTimersByTime(50));
+    expect(shown(second.container)).toContain("P25.");
+  });
+
+  it("does not continue a reveal once its thread was left", () => {
+    vi.useFakeTimers();
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-left" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-left" />);
+    first.unmount();
+    act(() => vi.advanceTimersByTime(200));
+    const again = render(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming={false} revealThreadId="delta-left" />);
+    expect(shown(again.container)).toBe("One. Two. Three.");
   });
 
   it("reveals text that arrives already settled in a thread this client is watching", () => {
