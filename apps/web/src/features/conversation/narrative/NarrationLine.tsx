@@ -25,11 +25,13 @@ interface NarrationLineProps {
   text: string;
   /** True while text still arrives. */
   isStreaming: boolean;
+  /** Identifies this narration among the thread's reveals, so another narration never continues its progress. */
+  revealKey?: string;
 }
 
-function useRevealedNarration(text: string, isStreaming: boolean) {
+function useRevealedNarration(text: string, isStreaming: boolean, revealKey: string | undefined) {
   const full = narrationParagraphs(isStreaming ? committedStreamingText(text).committed : text);
-  const { text: shown, fades, finish } = useSentenceFades(full, isStreaming, { threadId: useSubagentThreadId(), revealKey: "narration" });
+  const { text: shown, fades, finish } = useSentenceFades(full, isStreaming, { threadId: useSubagentThreadId(), revealKey });
   // The space that ends each paragraph is there for sentence detection, not for display.
   const line = full.slice(0, shown.length).trimEnd();
   const revealed: ReactNode[] = [];
@@ -44,8 +46,8 @@ function useRevealedNarration(text: string, isStreaming: boolean) {
 }
 
 /** The agent's narration, always shown in full with wrapping. */
-export function NarrationLine({ text, isStreaming }: NarrationLineProps) {
-  const { revealed, finish } = useRevealedNarration(text, isStreaming);
+export function NarrationLine({ text, isStreaming, revealKey }: NarrationLineProps) {
+  const { revealed, finish } = useRevealedNarration(text, isStreaming, revealKey);
 
   return (
     <div className="min-w-0 max-w-full break-words text-body-small text-ink" onClick={finish}>

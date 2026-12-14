@@ -136,7 +136,8 @@ function initialFadeState(threadId: string | undefined, revealKey: string, conte
   const resumed = isStreaming || watchedArrival ? resumeParagraphReveal(threadId, revealKey, content) : undefined;
   if (resumed) {
     const ranges = resumed.ranges.filter((range) => range.startedAt + FADE_MS > Date.now());
-    return { ...idle, text: resumed.text, target: content, ranges, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs };
+    // The replacement row can hold paragraphs the row before it never received, so the cap counts them too.
+    return repace({ ...idle, text: resumed.text, target: content, ranges, live: true, paced: true, stepAt: resumed.nextStepAt, paragraphIntervalMs: resumed.paragraphIntervalMs });
   }
   const arrives = isStreaming && isParagraphThreadOnScreen(threadId);
   if (!isParagraphThreadWatched(threadId) && !arrives) return { ...idle, text: content, target: content, live: isStreaming };

@@ -287,6 +287,19 @@ describe("DeltaBlock paragraph reveal", () => {
     expect(shown(second.container)).toContain("P22.");
   });
 
+  it("keeps the cap when the extra paragraphs first appear on the row that replaces it", () => {
+    vi.useFakeTimers();
+    const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
+    const first = render(<DeltaBlock text="" isStreaming revealThreadId="delta-handoff-grows" />);
+    first.rerender(<DeltaBlock text={THREE_PARAGRAPHS} isStreaming revealThreadId="delta-handoff-grows" />);
+    act(() => vi.advanceTimersByTime(60));
+    first.unmount();
+    const second = render(<DeltaBlock text={THREE_PARAGRAPHS + more} isStreaming={false} revealThreadId="delta-handoff-grows" />);
+    expect(shown(second.container)).toBe("One.");
+    advance(1200, 50);
+    expect(shown(second.container)).toContain("P22.");
+  });
+
   it("keeps a second jump that lands mid-reveal within the cap", () => {
     vi.useFakeTimers();
     const more = Array.from({ length: 22 }, (_, index) => `P${index + 1}.\n\n`).join("");
