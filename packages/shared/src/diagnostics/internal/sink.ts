@@ -84,7 +84,11 @@ export interface SinkOptions {
    * accepts no more records afterwards and writes nothing further itself.
    */
   onFailure(error: unknown, lostRecords: number): void;
-  /** Called with the number of records dropped at the memory cap, once a flush has succeeded. */
+  /**
+   * Called after a successful flush with the number of records lost since the last report: those
+   * dropped at the memory cap, and the carriedLoss an earlier sink lost to failed writes. The owner
+   * writes the count as a marker through write(); a count it queues no marker for is reported again.
+   */
   onDropped(count: number): void;
   /**
    * Records an earlier sink lost to a failed write. They are reported with the first successful

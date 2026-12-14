@@ -535,6 +535,32 @@ describe("diagnostics recorder", () => {
       })), Layer.empty);
     });
 
+    it("keeps recording in a new folder when the folder it left fails a delayed write", async () => {
+      const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
+      const left = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mcode-diag-left-"));
+      recorder.configure({ dir: left, enabled: true });
+      recorder.emit("cursor.session", { th: "a" }, () => ({ operation: "before-move" }));
+      recorder.flushSync();
+      recorder.configure({ enabled: false });
+      NodeFS.rmSync(left, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+
+      recorder.configure({ dir, enabled: true });
+      const warnings: { mock: { calls: unknown[][] } } = warn;
+      const leftFolderFailures = () =>
+        warnings.mock.calls.filter(([message]) => message === "Diagnostics recording failed in a folder it had already left");
+      await vi.waitFor(() => expect([...leftFolderFailures(), ...failureWarnings(warn)]).toHaveLength(1), {
+        interval: 5,
+        timeout: 2000,
+      });
+      recorder.emit("cursor.session", { th: "b" }, () => ({ operation: "after-move" }));
+      recorder.flushSync();
+
+      const events = parseFile(threadFile("b")).filter((record) => record.k === "ev");
+      expect(events.map((record) => record.d)).toEqual([{ operation: "after-move" }]);
+      expect(failureWarnings(warn)).toEqual([]);
+      expect(leftFolderFailures()).toMatchObject([[expect.any(String), { dir: left, lostRecords: 2 }]]);
+    });
+
     it("writes again when recording is turned back on", () => {
       vi.spyOn(logger, "warn").mockReturnValue(logger);
       recorder.configure({ dir, enabled: true });

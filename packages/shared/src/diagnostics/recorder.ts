@@ -201,6 +201,11 @@ export class DiagRecorder {
     this.discardSink();
   }
 
+  /**
+   * A sink replaced by a directory change still flushes what it held in the background. Its
+   * callbacks then speak only for its own folder: its failure must not turn off the active sink,
+   * and its drop marker belongs with the records it dropped.
+   */
   private createSink(dir: string): Sink {
     const carriedLoss = this.lostRecords;
     this.lostRecords = 0;
@@ -208,8 +213,21 @@ export class DiagRecorder {
     const options = {
       dir,
       runId: this.runId,
-      onFailure: (error: unknown, lostRecords: number) => this.fail(error, lostRecords),
-      onDropped: (count: number) => this.writeMarker("dropped", count),
+      onFailure: (error: unknown, lostRecords: number) => {
+        if (sink === this.sink) {
+          this.fail(error, lostRecords);
+          return;
+        }
+        logger.warn("Diagnostics recording failed in a folder it had already left", {
+          dir,
+          error: describeError(error),
+          lostRecords,
+        });
+      },
+      onDropped: (count: number) => {
+        if (sink === this.sink) this.writeMarker("dropped", count);
+        else sink.write(this.runMarker("dropped", count));
+      },
       carriedLoss,
     };
     // Configuration and fatal-path flushing need the sink before this call returns.
@@ -237,7 +255,8 @@ export class DiagRecorder {
       Effect.map((exit) => { result = exit; }),
     ));
     if (Exit.isFailure(result)) throw Cause.squash(result.cause);
-    return result.value;
+    const sink: Sink = result.value;
+    return sink;
   }
 
   private discardSink(): void {
