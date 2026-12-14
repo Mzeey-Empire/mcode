@@ -13,6 +13,15 @@ const CLI = NodePath.join(import.meta.dirname, "verify-mcode.mjs");
 const BROWSER_PROOF = NodePath.join(import.meta.dirname, "browser-opencode-proof.mjs");
 const BUN = process.env.BUN_EXE || "bun";
 
+NodeTest.test("subagent proof accepts a selected current Codex model and rejects another provider", () => {
+  const args = ["live", "--provider", "codex", "--model", "gpt-6.1-terra", "--scenario", "subagent", "--confirm-provider-call"];
+  const parsed = parseArguments(args);
+  NodeAssertStrict.equal(parsed.provider, "codex");
+  NodeAssertStrict.equal(parsed.model, "gpt-6.1-terra");
+  NodeAssertStrict.equal(parsed.scenario, "subagent");
+  NodeAssertStrict.throws(() => parseArguments(args.map((value) => value === "codex" ? "claude" : value)));
+});
+
 NodeTest.test("focused test files exist in each phase's workspace", () => {
   const repoRoot = NodePath.resolve(import.meta.dirname, "../../../..");
   const missingFiles = [];

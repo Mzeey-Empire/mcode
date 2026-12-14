@@ -58,7 +58,7 @@ const OPENCODE_RESUME_WORKSPACE_NAME = "Verify OpenCode resume";
 const OPENCODE_SESSION_INVALIDATED_SUBTYPE = "sdk_session_invalidated";
 const SCENARIO_REQUIREMENTS = {
   "devin-permission": { provider: "devin" },
-  subagent: { provider: "codex", model: "gpt-5.6-terra" },
+  subagent: { provider: "codex" },
   "opencode-resume": { provider: "opencode", model: OPENCODE_RESUME_MODEL },
   "opencode-attach": { provider: "opencode" },
 };
