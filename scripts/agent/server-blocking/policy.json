@@ -361,6 +361,34 @@
           "reason": "Runtime imports from apps/server/src/index.ts. Retained and counted; no execution exemption subtracted."
         }
       },
+      "apps/server/src/features/replay/capture.ts": {
+        "mkdirSync": {
+          "count": 1,
+          "reason": "Offline replay capture CLI (bun run replay:capture); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 1,
+          "reason": "Offline replay capture CLI (bun run replay:capture); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/replay/obfuscate.ts": {
+        "existsSync": {
+          "count": 1,
+          "reason": "Offline replay obfuscation CLI (bun run replay:obfuscate); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        },
+        "readFileSync": {
+          "count": 2,
+          "reason": "Offline replay obfuscation CLI (bun run replay:obfuscate); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        },
+        "mkdirSync": {
+          "count": 2,
+          "reason": "Offline replay obfuscation CLI (bun run replay:obfuscate); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        },
+        "writeFileSync": {
+          "count": 2,
+          "reason": "Offline replay obfuscation CLI (bun run replay:obfuscate); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
+        }
+      },
       "apps/server/src/features/settings/settings-service.ts": {
         "readFileSync": {
           "count": 1,
@@ -1781,6 +1809,12 @@
         "drizzle-orm/bun-sqlite:value": {
           "count": 1,
           "reason": "Runtime imports from apps/server/src/index.ts, apps/server/src/features/agents/canonical/canonical-agent-writer.worker.ts. Retained and counted; no execution exemption subtracted."
+        }
+      },
+      "apps/server/src/features/replay/capture.ts": {
+        "bun:sqlite:value": {
+          "count": 1,
+          "reason": "Offline replay capture CLI (bun run replay:capture); never imported by the server runtime. Retained and counted; no execution exemption subtracted."
         }
       },
       "apps/server/src/features/startup-fix/composition/register-startup-fix.ts": {
