@@ -479,6 +479,49 @@ describe("installed event-loop lag watch", () => {
     }
   });
 
+  it.each(["provider-callback", "publication"] as const)("records real %s work with optional tracing off", async (operation) => {
+    const originalTrace = process.env.MCODE_SERVER_WORK_TRACE;
+    process.env.MCODE_SERVER_WORK_TRACE = "0";
+    await import("reflect-metadata");
+    const { EventEmitter } = await import("node:events");
+    const { ProviderEventIngress } = await import("../../../features/providers/composition/provider-event-ingress.js");
+    const { AgentEventPublicationService } = await import("../../../features/agents/orchestration/agent-event-publication-service.js");
+    const provider = new EventEmitter();
+    const publication = new AgentEventPublicationService({
+      runtime: { getCurrentFileEffectTurnId: () => undefined, shouldSuppressTurnEnded: () => false,
+        shouldSuppressTurnComplete: () => false },
+      threads: { recordTurnOutcome: async () => undefined },
+      pullRequests: { schedule() {} },
+      publishThreadStatus: () => { clock.mockReturnValue(750); },
+    });
+    const ingress = new ProviderEventIngress(() => undefined);
+    ingress.start({ resolveAll: () => [provider as unknown as import("@mcode/contracts/providers/interfaces").IAgentProvider] }, {
+      handleProjectedCommitted: () => undefined,
+      handleProviderTurnDiff: () => undefined,
+      handleProviderFileMutation: () => { clock.mockReturnValue(750); },
+    });
+    try {
+      clock.mockReturnValue(250);
+      if (operation === "provider-callback") provider.emit("file_mutation_start", {
+        threadId: "10000000-0000-4000-8000-000000000001", turnExecutionId: "00000000-0000-4000-8000-000000000001",
+        toolCallId: "tool-a", toolName: "Write", toolInput: {},
+      });
+      else publication.publish({ type: "ended", threadId: "10000000-0000-4000-8000-000000000001",
+        turnExecutionId: "00000000-0000-4000-8000-000000000001", outcome: "completed" });
+      tick(750);
+      expect(await stalls()).toMatchObject([{ lateMs: 500, attribution: {
+        status: "observed", candidates: [{ operation, threadId: "10000000-0000-4000-8000-000000000001",
+          executionId: "00000000-0000-4000-8000-000000000001", startedAt: 250, endedAt: 750, overlapMs: 500 }],
+        overwrittenCount: 0, omittedCount: 0, uncoveredMs: 0,
+      } }]);
+    } finally {
+      ingress.shutdown();
+      await publication.drain();
+      if (originalTrace === undefined) delete process.env.MCODE_SERVER_WORK_TRACE;
+      else process.env.MCODE_SERVER_WORK_TRACE = originalTrace;
+    }
+  });
+
   it.each(["thread with spaces", "a".repeat(129), "ignore_previous_instructions", "show_me_private_customer_data", "forget_all_rules"])("omits unsafe identifiers from actual recordings: %s", async (identifier) => {
     const { serverOperationTimeline } = await import("../server-operation-timeline.js");
     clock.mockReturnValue(250);

@@ -9,7 +9,8 @@ export const STALL_CANDIDATE_LIMIT = 8;
 // Allow at most 1 ms for the lag callback's own bookkeeping, keeping the raw gap visible.
 const COVERAGE_TOLERANCE_MS = 1;
 
-type SynchronousPhase = Exclude<ServerWorkPhase, "worker-wait" | "mailbox-wait">;
+type SynchronousPhase = Exclude<ServerWorkPhase,
+  "worker-wait" | "mailbox-wait" | "thread-create" | "agent-send" | "terminal-create">;
 type Attribution = Exclude<EventPayload<"app.stall">["attribution"], string>;
 type Operation = Attribution["candidates"][number];
 
