@@ -3,7 +3,7 @@
 Hosts: api
 Layer: app
 
-On Windows, launch the managed runtime and pass the integrated skill's Doctor checks before collecting evidence. Use [the runtime verifier](../../scripts/runtime.mjs):
+On Windows, launch the managed runtime and pass [verify-mcode-api](../../../verify-mcode-api/SKILL.md)'s Doctor check before collecting evidence. This is an app-level API proof; it does not require the integrated web/Electron base check. Use [the runtime verifier](../../scripts/runtime.mjs):
 
 ```sh
 bun .agents/skills/verify-mcode/scripts/verify-mcode.mjs runtime console-audit --tree all
