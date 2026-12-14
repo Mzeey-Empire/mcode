@@ -2,6 +2,7 @@ import sdkMetadata from "../../../../../../packages/providers/node_modules/@anth
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { createClaudeProvider, type ClaudeProviderBoundary } from "@mcode/providers";
+import { runBoundary, startBoundary } from "@mcode/shared/effect";
 import { hostRuntime } from "@mcode/shared/node/host-runtime";
 import { BrowserAutomationSessionLease } from "../../browser-automation/access/browser-automation-session-lease.js";
 import { McodeProviderPort } from "../mcode-provider-port.js";
@@ -38,6 +39,7 @@ function createClaudeFixture(port: McodeProviderPort) {
     configuration: { cliPath: process.execPath, idleSessionTtlMs: 60_000 },
     claude: { skills: { list: async () => [] } },
     host: {
+      effect: { runner: { run: runBoundary, start: startBoundary } },
       occupancy: new SessionOccupancyRegistry({ now: Date.now }),
       runtime: hostRuntime,
       environment: { snapshot: () => ({}) },
